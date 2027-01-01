@@ -152,6 +152,8 @@ export class MergeHarness {
   /** The commit GitHub shows for the pull request. */
   monitored: string | null = sha("a");
   busy = false;
+  /** Runs while the check asks whether the workspace is in use. */
+  whileBusy: () => void | Promise<void> = () => {};
   /** What merging the target branch gives: a commit, or null for a conflict. */
   merged: string | null = sha("c");
   checkoutError: string | null = null;
@@ -255,7 +257,7 @@ export class MergeHarness {
         ensureCommit: async () => {},
         fetch: async (_environment, branch) => {
           this.calls.push(`fetch ${branch}`);
-          if (branch !== "main") return this.branchTip;
+          if (branch === this.environment.branch) return this.branchTip;
           if (this.targetError) throw this.targetError;
           return this.target;
         },
@@ -290,7 +292,10 @@ export class MergeHarness {
         if (this.compareError) throw this.compareError;
         return this.changes;
       },
-      workspaceBusy: async () => this.busy,
+      workspaceBusy: async () => {
+        await this.whileBusy();
+        return this.busy;
+      },
       readPullRequest: async () => this.pull,
       readChecks: async (_environment, headSha) => {
         this.checkReads.push(headSha);
@@ -333,11 +338,12 @@ export class MergeHarness {
     return this.checks.get("env-1");
   }
 
-  decide(headSha = sha("a")) {
+  decide(headSha = sha("a"), baseRef?: string) {
     return this.service.decide({
       environmentId: "env-1",
       prUrl: PR_URL,
       headSha,
+      ...(baseRef ? { baseRef } : {}),
       origin: this.origin,
     });
   }

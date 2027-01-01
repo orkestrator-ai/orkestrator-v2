@@ -2,7 +2,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { PrMonitorEnvironmentState } from "@orkestrator/protocol/pr-monitor";
 import { PrAutoMergeController } from "../git/pr-auto-merge.js";
-import { CHECKS_ASK_MS, CHECKS_ASK_PASSED_MS, SPARED_REPORT } from "./github-checks.js";
+import {
+  CHECKS_ASK_MS,
+  CHECKS_ASK_PASSED_MS,
+  GitHubChecks,
+  type GitHubChecksReading,
+  SPARED_REPORT,
+} from "./github-checks.js";
 import {
   buildPipelineRecord,
   finishedTests,
@@ -11,7 +17,7 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
-import { MERGE_CHECK_HOLD_MS } from "./service.js";
+import { MERGE_CHECK_HOLD_MS, mergeReport } from "./service.js";
 
 let harness: MergeHarness;
 beforeEach(() => {
@@ -36,6 +42,12 @@ const starts = () =>
 const cancels = () =>
   harness.calls.filter((command) => command === "cancel_review_validation").length;
 const READY = { kind: "ready", report: [SPARED_REPORT] };
+const FAILED_BEFORE =
+  "`src/app.test.ts` failed here before GitHub's checks passed, and did not run again.";
+const failingPipeline = () =>
+  buildPipelineRecord({
+    changeTests: finishedTests([testItem("src/app.test.ts", { status: "failed" })]),
+  });
 
 /** A check whose tests run and do not end by themselves. */
 async function runningTests() {
@@ -87,16 +99,34 @@ describe("before any test ran", () => {
 
   test("they do not explain a failure the pipeline left open", async () => {
     pass();
-    harness.pipelines = [
-      buildPipelineRecord({
-        changeTests: finishedTests([testItem("src/app.test.ts", { status: "failed" })]),
-      }),
-    ];
+    harness.pipelines = [failingPipeline()];
     for (const head of [sha("a"), NEW])
       expect(await harness.decide(head)).toMatchObject({ kind: "testing" });
-    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed", owesFailures: true });
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    expect(harness.check).not.toHaveProperty("checksCanSpare");
     expect(harness.repo.ran.map(({ command }) => command)).toContain("bun test src/app.test.ts");
     expect(harness.checkReads).toEqual([]);
+  });
+
+  test("they add nothing to a pass for a commit nobody knows", async () => {
+    pass();
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem("src/app.test.ts")], { headRef: undefined }),
+      }),
+    ];
+    await runningTests();
+    harness.now += CHECKS_ASK_MS;
+    await harness.service.pass("env-1");
+    expect(await harness.decide(NEW)).toMatchObject({ kind: "testing" });
+    expect(harness.check).toMatchObject({ status: "running" });
+    expect(harness.checkReads).toEqual([]);
+    harness.repo.holdRuns = false;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed", headSha: NEW });
+    expect(harness.check).not.toHaveProperty("spared");
+    // These tests passed for a known commit, which the next one's checks add to.
+    harness.monitored = sha("d");
+    expect(await harness.decide(sha("d"))).toEqual(READY as never);
   });
 
   test("they do not clear a failure found here for the same commit", async () => {
@@ -176,6 +206,13 @@ describe("while the tests run", () => {
     expect(harness.check).toMatchObject({ status: "running" });
     expect(harness.check).not.toHaveProperty("spared");
     harness.repo.intercept = intercept;
+    // A merge attempt asks GitHub itself, where a check started again meanwhile.
+    harness.githubChecks = () => ({ state: "other" });
+    harness.now += 1_000;
+    expect(await harness.decide(NEW)).toMatchObject({ kind: "testing" });
+    expect(cancels()).toBe(1);
+    pass();
+    harness.now += CHECKS_ASK_MS;
     await harness.service.pass("env-1");
     expect(harness.check).toMatchObject({ outcome: "passed", spared: true });
     expect(starts()).toBe(1);
@@ -238,25 +275,110 @@ describe("while the tests run", () => {
     expect(harness.repo.ran.every((run) => run.head === sha("c"))).toBe(true);
   });
 
-  test("a failure seen before that is named in the merge report", async () => {
-    harness.repo.outcomes.set("src/app.test.ts", "failed");
-    await harness.decide(NEW);
-    for (let count = 0; !harness.check?.aloneId && count < 10; count += 1) {
-      harness.repo.holdRuns = false;
-      await harness.service.pass("env-1");
-    }
-    const failed = harness.check!.tests!.items.find((item) => item.id === harness.check!.aloneId)!;
-    failed.status = "failed";
+  test("a check from before this was recorded settles its failure by its own tests", async () => {
+    harness.pipelines = [failingPipeline()];
+    await runningTests();
+    // A record of the older version says nothing about it either.
+    expect(harness.check).not.toHaveProperty("checksCanSpare");
+    harness.service.stop();
+    harness.service = harness.create();
+    await harness.service.start();
+    pass();
+    harness.monitoredPassed = true;
+    harness.now += CHECKS_ASK_MS;
+    await harness.service.pass("env-1");
+    expect(await harness.decide(NEW)).toMatchObject({ kind: "testing" });
+    expect(cancels()).toBe(0);
+    harness.repo.holdRuns = false;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    expect(harness.check).not.toHaveProperty("spared");
+  });
+
+  test("a test that failed in the run they stop is named in the merge report", async () => {
+    await runningTests();
+    const { intercept } = harness.repo;
+    harness.repo.intercept = (command, args) => {
+      const answer = intercept(command, args) as {
+        results: { command: string; status: string }[];
+      };
+      if (command !== "status_review_validation") return answer;
+      return {
+        ...answer,
+        results: answer.results.map((result) =>
+          result.command.includes("src/app.test.ts")
+            ? { ...result, status: "failed", exitCode: 1 }
+            : result,
+        ),
+      };
+    };
+    await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running" });
     pass();
     harness.now += CHECKS_ASK_MS;
     await harness.service.pass("env-1");
     expect(harness.check).toMatchObject({ outcome: "passed", spared: true });
-    const decision = await harness.decide(NEW);
-    expect(decision).toMatchObject({ kind: "ready" });
-    expect((decision as { report: string[] }).report).toContain(
-      "`src/app.test.ts` failed here before GitHub's checks passed, and did not run again.",
-    );
+    expect(await harness.decide(NEW)).toEqual({
+      kind: "ready",
+      report: [SPARED_REPORT, FAILED_BEFORE],
+    });
+    // Nobody explained it, so the next commit's checks do not either.
+    harness.repo.intercept = intercept;
+    harness.monitored = sha("d");
+    expect(await harness.decide(sha("d"))).toMatchObject({ kind: "testing" });
+    expect(harness.check).not.toHaveProperty("checksCanSpare");
   });
+
+  test.each([
+    ["waits to run again alone", false],
+    ["runs again alone", true],
+  ])("a failed test that %s is named in the merge report", async (_name, started) => {
+    harness.repo.outcomes.set("src/app.test.ts", "failed");
+    await harness.decide(NEW);
+    for (let count = 0; !harness.check?.aloneId && count < 10; count += 1)
+      await harness.service.pass("env-1");
+    expect(harness.check).toMatchObject({ status: "running", aloneId: "item-src/app.test.ts" });
+    if (started) {
+      harness.repo.holdRuns = true;
+      await harness.service.pass("env-1");
+      expect(starts()).toBe(2);
+    }
+    pass();
+    harness.now += CHECKS_ASK_MS;
+    await harness.service.pass("env-1");
+    expect(cancels()).toBe(started ? 1 : 0);
+    expect(harness.check).toMatchObject({ outcome: "passed", spared: true });
+    expect(await harness.decide(NEW)).toEqual({
+      kind: "ready",
+      report: [SPARED_REPORT, FAILED_BEFORE],
+    });
+  });
+});
+
+test("one failed command of several files does not say which of them failed", () => {
+  const files = ["a", "b", "c", "d"].map((name) => `src/${name}.test.ts`);
+  expect(mergeReport(undefined, { settled: [], spared: true, unexplained: [files] })).toEqual([
+    "At least one of `src/a.test.ts`, `src/b.test.ts`, `src/c.test.ts` and 1 more failed here before GitHub's checks passed, and did not run again.",
+  ]);
+});
+
+test("an older answer that comes in late does not replace a newer one", async () => {
+  const answers: Array<(reading: GitHubChecksReading) => void> = [];
+  const checks = new GitHubChecks({
+    readChecks: () =>
+      new Promise((resolve) => {
+        answers.push(resolve);
+      }),
+    monitoredChecksPassed: () => false,
+    now: () => harness.now,
+  });
+  const older = checks.read(harness.environment, NEW);
+  const newer = checks.read(harness.environment, NEW);
+  answers[1]!({ state: "other" });
+  expect(await newer).toEqual({ state: "other" });
+  answers[0]!({ state: "passed" });
+  expect(await older).toEqual({ state: "other" });
+  expect(await checks.follow(harness.environment, NEW)).toEqual({ state: "other" });
+  expect(answers).toHaveLength(2);
 });
 
 describe("afterwards", () => {
@@ -265,7 +387,9 @@ describe("afterwards", () => {
     pass();
     harness.now += CHECKS_ASK_MS;
     await harness.service.pass("env-1");
-    harness.now += CHECKS_ASK_PASSED_MS;
+    expect(harness.check).toMatchObject({ outcome: "passed", spared: true });
+    // Right away, while the answer that ended the tests is still a fresh one.
+    harness.now += 1_000;
     harness.githubChecks = () => ({ state: "other" });
     harness.repo.holdRuns = false;
     expect(await harness.decide(NEW)).toMatchObject({ kind: "testing" });

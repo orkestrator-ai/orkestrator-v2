@@ -59,6 +59,10 @@ describe("what GitHub's checks say about a commit", () => {
     ["only a commit status", [status()]],
     ["only a deployment", [job({ name: "production", workflowName: "Deploy" })]],
     ["only skipped jobs", [job({ conclusion: "SKIPPED" })]],
+    [
+      "a deployment beside the skipped tests of its CI workflow",
+      [job({ conclusion: "SKIPPED" }), job({ name: "deploy" })],
+    ],
   ])("%s spares nothing", async (_name, checks) => {
     expect(await read(checks)).toEqual({ state: "other" });
   });
@@ -86,6 +90,7 @@ describe("a CI job", () => {
     ["Deploy", "e2e tests"],
     ["Release", "unit"],
     ["preview_environment", "e2e_tests"],
+    ["CI and deploy", "build"],
   ])("%s / %s is one", (workflowName, name) => {
     expect(isPassedCiJob(job({ workflowName, name }))).toBe(true);
   });
@@ -97,6 +102,12 @@ describe("a CI job", () => {
     ["Preview", "web"],
     ["Publish package", "npm"],
     ["Labeler", "label"],
+    ["CI", "deploy"],
+    ["CI", "publish"],
+    ["CI", "Deploy to test"],
+    ["Tests", "publish_report"],
+    ["Lint PR", "Validate PR title"],
+    ["Validate PR title", "main"],
     ["", "ci"],
   ])("%s / %s is none", (workflowName, name) => {
     expect(isPassedCiJob(job({ workflowName, name }))).toBe(false);

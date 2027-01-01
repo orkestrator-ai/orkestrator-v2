@@ -36,26 +36,39 @@ export interface GitHubChecksSource {
 interface Asked {
   headSha: string;
   at: number;
+  /** Which question it answers; a later one has a higher number. */
+  order: number;
   reading: GitHubChecksReading;
 }
 
 export class GitHubChecks {
   private readonly asked = new Map<string, Asked>();
+  private order = 0;
 
   constructor(private readonly source: GitHubChecksSource) {}
 
-  /** GitHub's answer now. Never rejects. */
+  /**
+   * GitHub's answer now, which every merge attempt asks for. Never rejects. Two
+   * can be under way at once: an answer that comes in after the one to a later
+   * question is out of date, so the later one counts.
+   */
   async read(environment: Environment, headSha: string): Promise<GitHubChecksReading> {
     const at = this.source.now();
+    const order = ++this.order;
     const reading = await this.source
       .readChecks(environment, headSha)
       .catch((): GitHubChecksReading => ({ state: "other" }));
+    const last = this.asked.get(environment.id);
+    if (last && last.order > order) return last.headSha === headSha ? last.reading : reading;
     if (this.asked.size > 5_000) this.asked.delete(this.asked.keys().next().value!);
-    this.asked.set(environment.id, { headSha, at, reading });
+    this.asked.set(environment.id, { headSha, at, order, reading });
     return reading;
   }
 
-  /** The last answer while it is fresh enough for a check that goes on anyway. */
+  /**
+   * The last answer while it is fresh enough for a check that goes on anyway.
+   * Never for a merge attempt: a check can have started again since.
+   */
   async follow(environment: Environment, headSha: string): Promise<GitHubChecksReading> {
     const last = this.asked.get(environment.id);
     if (!last || last.headSha !== headSha) return this.read(environment, headSha);
@@ -64,7 +77,7 @@ export class GitHubChecks {
       const waitMs = last.reading.waitMs - since;
       return waitMs > 0 ? { state: "unsettled", waitMs } : this.read(environment, headSha);
     }
-    // A good answer lets something merge, so it stands only for a moment.
+    // A good answer ends a run, so it stands only for a moment.
     const soon =
       last.reading.state === "passed" || this.source.monitoredChecksPassed(environment.id, headSha);
     return since >= (soon ? CHECKS_ASK_PASSED_MS : CHECKS_ASK_MS)

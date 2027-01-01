@@ -3,8 +3,10 @@
  * Without that limit a busy target branch starts another round each time one
  * passed, and nothing merges.
  *
- * A round belongs to the request it ran for, so a new one may test again. It
- * counts only while the pull request still contains the merge it made.
+ * A round belongs to the request it ran for, so a new one may test again, and to
+ * the branch that came in: a pull request that merges into another one now was
+ * never tested with it. It counts only while the pull request still contains the
+ * merge it made.
  */
 import type { MergeCheckRecord, MergeOrigin, TargetRound } from "./record.js";
 
@@ -31,20 +33,26 @@ export function requestKey(origin: MergeOrigin): string | undefined {
   }
 }
 
-/** The newest round this request had, or undefined. */
+/** The newest round this request had with this target branch, or undefined. */
 export function roundFor(
   rounds: readonly TargetRound[] | undefined,
   origin: MergeOrigin,
+  targetBranch: string,
 ): TargetRound | undefined {
   const request = requestKey(origin);
-  return request === undefined ? undefined : rounds?.findLast((round) => round.request === request);
+  if (request === undefined) return undefined;
+  return rounds?.findLast(
+    (round) => round.request === request && round.targetBranch === targetBranch,
+  );
 }
 
-/** Notes that the target branch came in with this commit, for the request that asked. */
+/** Notes that the check's target branch came in with this commit, for the request that asked. */
 export function noteRound(record: MergeCheckRecord, origin: MergeOrigin, headSha: string): void {
   const request = requestKey(origin);
   if (request === undefined) return;
-  record.targetRounds = mergeRounds(record.targetRounds, [{ request, headSha }]);
+  record.targetRounds = mergeRounds(record.targetRounds, [
+    { request, targetBranch: record.targetBranch, headSha },
+  ]);
 }
 
 /** Both lists, each round once. A merge attempt can add one while a pass works on its own copy. */
@@ -54,7 +62,7 @@ export function mergeRounds(
 ): TargetRound[] {
   const rounds = new Map(
     [...(left ?? []), ...(right ?? [])].map((round) => [
-      `${round.request} ${round.headSha}`,
+      JSON.stringify([round.request, round.targetBranch, round.headSha]),
       round,
     ]),
   );

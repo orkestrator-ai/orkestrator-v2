@@ -56,10 +56,11 @@ export type MergeOrigin =
       request?: string;
     };
 
-/** The target branch came into the pull request with this commit, for this request. */
+/** This target branch came into the pull request with this commit, for this request. */
 export interface TargetRound {
   /** `requestKey` in `target-rounds.ts`. */
   request: string;
+  targetBranch: string;
   headSha: string;
 }
 
@@ -109,12 +110,18 @@ export interface MergeCheckRecord {
   /** Every request that had the target branch brought in, also by earlier checks. */
   targetRounds?: TargetRound[];
   /**
-   * An earlier result left a failure nobody explained, so these tests settle it.
-   * GitHub's passed checks do not.
+   * GitHub's passed checks can stand in for these tests: the results it continues
+   * are for a known earlier commit and left no failure nobody explained. Absent
+   * also on a check from before this was recorded, which then runs its tests.
    */
-  owesFailures?: true;
+  checksCanSpare?: true;
   /** It ended because GitHub's checks passed for this commit, not by its own tests. */
   spared?: true;
+  /**
+   * What had failed when GitHub's checks ended it, and nobody looked at again: the
+   * targets of each failed command. Its entries alone do not show that.
+   */
+  unexplained?: string[][];
   /** What it waits for before its tests start, while that is no hold yet. */
   waitsFor?: string;
   /** Sealed packages of one check are numbered. */
@@ -182,9 +189,16 @@ function isHold(value: unknown): value is MergeCheckHold {
 
 function areTargetRounds(value: unknown): boolean {
   return (
-    Array.isArray(value) && value.every((round) => text(round?.request) && commit(round?.headSha))
+    Array.isArray(value) &&
+    value.every(
+      (round) => text(round?.request) && text(round?.targetBranch) && commit(round?.headSha),
+    )
   );
 }
+
+const areTargetGroups = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.every((group) => Array.isArray(group) && group.length > 0 && group.every(text));
 
 function isTicketChecks(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
@@ -227,8 +241,9 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.hold === undefined || isHold(record.hold)) &&
     typeof record.updateTarget === "boolean" &&
     (record.targetRounds === undefined || areTargetRounds(record.targetRounds)) &&
-    optionalMark(record.owesFailures) &&
+    optionalMark(record.checksCanSpare) &&
     optionalMark(record.spared) &&
+    (record.unexplained === undefined || areTargetGroups(record.unexplained)) &&
     optionalText(record.waitsFor) &&
     (record.runIds === undefined || (Array.isArray(record.runIds) && record.runIds.every(text))) &&
     Number.isSafeInteger(record.round) &&

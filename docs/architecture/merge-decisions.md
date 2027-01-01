@@ -136,13 +136,18 @@ still worth something: running the affected tests again for a commit that GitHub
 already tested only costs time. So they count as the test of the newer commits
 when all of this holds (`github-checks.ts`, `readGitHubChecks`):
 
-- The pull request's own pipeline or Multi Review passed, for an earlier commit,
-  and left no failure that nothing explained.
+- The pull request's own pipeline or Multi Review passed, for an earlier commit
+  that its record names, and left no failure that nothing explained. Without a
+  known commit, GitHub's checks have no pass to add to. The merge check
+  that starts stores whether this holds (`checksCanSpare`); one from a version
+  that did not store it runs its tests.
 - GitHub reports every check of exactly this commit as finished and passed.
   Skipped and neutral ones count as passed, as GitHub counts them.
 - At least one of them is a CI job that ran and succeeded: a job of a GitHub
   Actions workflow which, by its name, does not only deploy, publish or keep
-  house. A commit status or another app's check can stand for anything, so it does not
+  house. The job's own name decides first, so the `deploy` job of a workflow
+  called `CI` is none; the workflow's name counts only where the job's says
+  neither. A commit status or another app's check can stand for anything, so it does not
   count as one, but it still has to pass.
 - The last one finished at least [45 seconds](#after-the-last-finished-check)
   ago. Until then no test starts, and the check says what it waits for.
@@ -162,12 +167,16 @@ GitHub's checks never end a check that exists for something they do not answer:
 | Reason for the check | Why they do not help |
 | --- | --- |
 | The target branch has to be merged in | They ran on a commit without it. Once the merge is pushed, they can spare the tests of that commit |
-| A failure the earlier results left unexplained | The check has to settle that failure (`owesFailures`) |
+| A failure the earlier results left unexplained, or a test that had failed in a check they ended before | The check has to settle that failure |
+| Results for a commit nobody knows | Nothing shows that an earlier commit passed |
 | A merge check that already ended `failed` for this commit | The failure was shown to be from the change, or nothing showed otherwise |
 
-A spared commit is looked at again at each merge attempt, because a check can be
-started again on GitHub. The merge report says that the tests did not run again
-here, and names a test that had failed in the run that was stopped.
+Every merge attempt asks GitHub anew, also for a spared commit, because a check can be
+started again there. Only a running check's own passes reuse an answer for a
+moment, and an answer that comes in after the one to a later question is dropped.
+The merge report says that the tests did not run again here. It also names what
+had failed when the check ended (`unexplained`): a failed command of the run that
+was stopped, and a test that waited to run again alone or did so.
 
 ### One round with the target branch
 
@@ -185,7 +194,9 @@ reports still stops it, and [Resolve](github-pull-requests.md#auto-merge) takes 
 | A coordinator, Autonomous | The standing permission, for this pull request |
 | A coordinator on another machine | The same two, by the name it sends (`request`) |
 
-A round counts only while the pull request still contains the merge it made, and
+A round is for one target branch: a pull request that merges into another one
+now, as a stacked one does once its parent merged, is compared with that one and
+can get a round with it. A round counts only while the pull request still contains the merge it made, and
 only once the target branch came in: one whose merge was taken back is none. A
 request that joins while the tests of a round run has had that round too. Later commits
 of the pull request are tested as always, without bringing the target

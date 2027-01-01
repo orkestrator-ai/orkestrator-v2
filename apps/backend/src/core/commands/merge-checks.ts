@@ -31,14 +31,18 @@ export async function assertChecksSettled(
 /** Names of jobs that publish or keep house. They say nothing about the code. */
 const NO_TEST_JOB =
   /\b(?:deploy\w*|previews?|publish\w*|releases?|pages|label\w*|triage|stale|assign\w*|cla|title)\b/i;
-/** A job named like this tests something, whatever else its name says. */
+/** A job named like this checks the code. */
 const TEST_JOB = /\b(?:ci|tests?|testing|e2e|unit|specs?|lint\w*|type-?checks?|verify|validate)\b/i;
+/** A workflow named like this runs tests, also when it deploys or publishes as well. */
+const TEST_WORKFLOW = /\b(?:ci|tests?|testing|e2e|unit|specs?|type-?checks?)\b/i;
 
 /**
  * Whether a check is a CI job that ran and succeeded: a job of a GitHub Actions
- * workflow, and not one that by its name only deploys or keeps house. A commit
- * status and another app's check can stand for anything, a deployment
- * included, so they do not count as one.
+ * workflow, and not one that by its name only deploys or keeps house. The job's
+ * own name decides, because a CI workflow can also deploy; the workflow's name
+ * counts only where the job's says neither. A commit status and another app's
+ * check can stand for anything, a deployment included, so they do not count as
+ * one. In doubt it is none: the affected tests then run.
  */
 export function isPassedCiJob(value: unknown): boolean {
   const check = (typeof value === "object" && value !== null ? value : {}) as Record<
@@ -49,8 +53,11 @@ export function isPassedCiJob(value: unknown): boolean {
   if (typeof workflowName !== "string" || !workflowName.trim()) return false;
   if (String(conclusion).toUpperCase() !== "SUCCESS" || prCheckOutcome(check) !== "passed")
     return false;
-  const names = `${workflowName} ${typeof name === "string" ? name : ""}`.replaceAll("_", " ");
-  return TEST_JOB.test(names) || !NO_TEST_JOB.test(names);
+  const job = typeof name === "string" ? name.replaceAll("_", " ") : "";
+  if (NO_TEST_JOB.test(job)) return false;
+  if (TEST_JOB.test(job)) return true;
+  const workflow = workflowName.replaceAll("_", " ");
+  return TEST_WORKFLOW.test(workflow) || !NO_TEST_JOB.test(workflow);
 }
 
 /**

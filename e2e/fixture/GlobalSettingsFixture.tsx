@@ -10,9 +10,21 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 function installGlobalSettingsFixture() {
   const config = appCommandStore(useConfigStore.def).getState().config;
   const cursorDisabled = new URLSearchParams(window.location.search).has("cursor-disabled");
+  const defaultModel = new URLSearchParams(window.location.search).get("default-model");
   const initialConfig: AppConfig = cursorDisabled
     ? { ...config, global: { ...config.global, enabledAgentPlatforms: ["claude"] } }
-    : config;
+    : defaultModel
+      ? {
+          ...config,
+          global: {
+            ...config.global,
+            agentSettings: {
+              ...config.global.agentSettings,
+              platforms: { opencode: { model: defaultModel } },
+            },
+          },
+        }
+      : config;
   const readConfig = (): AppConfig =>
     JSON.parse(localStorage.getItem("global-settings-config") ?? JSON.stringify(initialConfig));
   const expiryBackend = new URLSearchParams(window.location.search).has("expiry-backend");
@@ -101,6 +113,24 @@ function installGlobalSettingsFixture() {
               hint: "Sign the active Claude account in again from this card.",
             },
             signOut: false,
+          } as T;
+        case "get_opencode_provider_login":
+          return { state: "idle" } as T;
+        case "list_opencode_provider_auth":
+          // A machine where nothing is signed in, in the order its backend sorts them.
+          return {
+            providers: [
+              ["anthropic", "Anthropic"],
+              ["opencode", "OpenCode"],
+              ["opencode-go", "OpenCode Go"],
+            ].map(([id, label]) => ({
+              id,
+              label,
+              connected: false,
+              storedLogin: false,
+              allowed: false,
+              methods: [{ index: 0, type: "api", label: "API key", prompts: [] }],
+            })),
           } as T;
         default:
           throw new Error(`Unexpected global settings fixture command: ${command}`);

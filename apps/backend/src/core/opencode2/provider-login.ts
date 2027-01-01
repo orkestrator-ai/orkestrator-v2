@@ -29,6 +29,7 @@ import {
   removeOpenCode2Credentials,
 } from "./credentials.js";
 import {
+  OPENCODE2_HOST_REQUEST_START_TIMEOUT_MS,
   withOpenCode2HostDatabaseServer,
   type WithOpenCode2HostDatabaseServer,
 } from "./host-database-server.js";
@@ -56,6 +57,8 @@ const log = createLogger("native-agent.opencode");
 /** OAuth device codes last about 15 minutes; give the whole sign-in a little more. */
 const LOGIN_TOTAL_TIMEOUT_MS = 16 * 60_000;
 const REQUEST_TIMEOUT_MS = 45_000;
+/** What the pane waits for; an OAuth sign-in reports through its progress instead. */
+const PANE_REQUEST = { startTimeoutMs: OPENCODE2_HOST_REQUEST_START_TIMEOUT_MS } as const;
 const ATTEMPT_POLL_INTERVAL_MS = 1_000;
 /** The integration list names every provider 2.x knows, with its sign-in forms. */
 const MAX_INTEGRATION_LIST_BYTES = 4 * 1024 * 1024;
@@ -225,9 +228,21 @@ function usableConnection(value: unknown): boolean {
 }
 
 /**
+ * OpenCode's own provider is enabled on every machine: without a login it
+ * serves the free models with this shared key, so being enabled with it is not
+ * being connected. The key is the same fixed word for everyone, not a secret.
+ */
+const OPENCODE_FREE_ACCESS_KEY = "public";
+
+function isOpenCodeFreeAccess(id: string, provider: Record<string, unknown> | null): boolean {
+  return id === "opencode" && asRecord(provider?.settings)?.apiKey === OPENCODE_FREE_ACCESS_KEY;
+}
+
+/**
  * Field by field from 2.x's integration list (`GET /api/integration`) and
  * enabled providers (`GET /api/provider`). Provider rows carry their settings,
- * API keys included, so only id, name and activation are read from them.
+ * API keys included, so only id, name and activation are passed on from them
+ * and a key is compared only with OpenCode's shared free-access one.
  */
 export function normalizeOpenCodeProviderAuth(
   integrations: unknown,
@@ -239,6 +254,7 @@ export function normalizeOpenCodeProviderAuth(
     const provider = asRecord(candidate);
     const id = nonEmptyString(provider?.id)?.trim();
     if (!id || !PROVIDER_ID_PATTERN.test(id) || provider?.activation === "disabled") continue;
+    if (isOpenCodeFreeAccess(id, provider)) continue;
     enabled.set(id, bounded(provider?.name, MAX_LABEL_LENGTH));
   }
   const allowed = (id: string) =>
@@ -357,24 +373,28 @@ export function createOpenCodeProviderLogin(
       const allowedProviders = normalizeOpenCodeModelProviders(
         (await context.storage.loadConfig()).global.openCodeModelProviders,
       );
-      return dependencies.withServer(context, async (client) => {
-        const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        const [integrations, providers] = await Promise.all([
-          call("Reading OpenCode sign-in methods", () =>
-            client.api<unknown>("GET", "/api/integration", "OpenCode integration list", {
-              maxBytes: MAX_INTEGRATION_LIST_BYTES,
-              signal,
-            }),
-          ),
-          call("Reading OpenCode providers", () =>
-            client.api<unknown>("GET", "/api/provider", "OpenCode provider list", {
-              maxBytes: MAX_PROVIDER_LIST_BYTES,
-              signal,
-            }),
-          ),
-        ]);
-        return normalizeOpenCodeProviderAuth(integrations, providers, allowedProviders);
-      });
+      return dependencies.withServer(
+        context,
+        async (client) => {
+          const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+          const [integrations, providers] = await Promise.all([
+            call("Reading OpenCode sign-in methods", () =>
+              client.api<unknown>("GET", "/api/integration", "OpenCode integration list", {
+                maxBytes: MAX_INTEGRATION_LIST_BYTES,
+                signal,
+              }),
+            ),
+            call("Reading OpenCode providers", () =>
+              client.api<unknown>("GET", "/api/provider", "OpenCode provider list", {
+                maxBytes: MAX_PROVIDER_LIST_BYTES,
+                signal,
+              }),
+            ),
+          ]);
+          return normalizeOpenCodeProviderAuth(integrations, providers, allowedProviders);
+        },
+        PANE_REQUEST,
+      );
     });
   }
 
@@ -391,18 +411,22 @@ export function createOpenCodeProviderLogin(
     const inputs = validateInputs(metadata);
     const release = context.runtime.localServers.openCodeProviderLogin.reserveMutation();
     try {
-      await dependencies.withServer(context, async (client) => {
-        const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        await call("Saving the API key", async () => {
-          await client.api("POST", route(id, "/connect/key"), "OpenCode key connect", {
-            body: { key: trimmed, ...(inputs ? { answer: inputs } : {}) },
-            signal,
+      await dependencies.withServer(
+        context,
+        async (client) => {
+          const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+          await call("Saving the API key", async () => {
+            await client.api("POST", route(id, "/connect/key"), "OpenCode key connect", {
+              body: { key: trimmed, ...(inputs ? { answer: inputs } : {}) },
+              signal,
+            });
+            // The connect adds a credential beside any earlier one; keep only it.
+            await keepActiveOpenCode2Credential(client, id, signal);
           });
-          // The connect adds a credential beside any earlier one; keep only it.
-          await keepActiveOpenCode2Credential(client, id, signal);
-        });
-        await exportOrExplain(context, client, id, signal);
-      });
+          await exportOrExplain(context, client, id, signal);
+        },
+        PANE_REQUEST,
+      );
     } finally {
       release();
     }
@@ -412,11 +436,15 @@ export function createOpenCodeProviderLogin(
     const id = assertOpenCodeProviderId(providerId);
     const release = context.runtime.localServers.openCodeProviderLogin.reserveMutation();
     try {
-      await dependencies.withServer(context, async (client) => {
-        const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        await call("Signing out", () => removeOpenCode2Credentials(client, id, signal));
-        await exportOrExplain(context, client, id, signal);
-      });
+      await dependencies.withServer(
+        context,
+        async (client) => {
+          const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+          await call("Signing out", () => removeOpenCode2Credentials(client, id, signal));
+          await exportOrExplain(context, client, id, signal);
+        },
+        { ...PANE_REQUEST, credentialsOnly: true },
+      );
     } finally {
       release();
     }
@@ -620,7 +648,7 @@ export function createOpenCodeProviderLogin(
             AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           );
         },
-        { private: true },
+        { private: true, signal: controller.signal },
       )
       .then(
         () => {

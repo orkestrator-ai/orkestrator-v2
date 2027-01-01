@@ -33,6 +33,7 @@ import { providerAccountLabel } from "../provider-stop.js";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { boundedLine, PLAN_WAITING_HINT } from "./waiting-status.js";
 import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
+import { unrepairedCheckLine } from "@orkestrator/protocol/test-gaps";
 import { testGapNotice } from "./review-test-status.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
@@ -129,14 +130,18 @@ export function buildPipelineStatus(
           ...testGapNotice(snapshot.changeTests),
         ]
       : [];
+    const unrepaired = isChangeTestState(snapshot.changeTests)
+      ? unrepairedCheckLine(snapshot.changeTests, 400)
+      : undefined;
+    if (unrepaired) tests.unshift(boundedLine(unrepaired));
     const used = task.length + verification.length + tests.length + delivery.length;
     const criteria = criteriaNoticeLines(buildPipelineCriteriaReport(snapshot), MAX_DETAILS - used);
     return {
       key: "complete",
       state: "completed",
-      tone: "success",
+      tone: unrepaired ? "attention" : "success",
       terminal: true,
-      headline: "completed",
+      headline: unrepaired ? "completed, but its change still fails a check" : "completed",
       details: [...task, ...verification, ...tests, ...criteria, ...delivery],
       tools: [read],
       mode: "off",

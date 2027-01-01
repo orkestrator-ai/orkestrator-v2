@@ -7,6 +7,7 @@ import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
 import { homeDirectory, homeFleet } from "../coordinator/index.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { forgivingToolServer } from "./forgiving-input.js";
 import { registerAgentAccessTool } from "./home-agent-access.js";
 import { addEnvironmentLinks } from "./environment-links.js";
 import { createProjectStatusReader } from "./home-status.js";
@@ -77,13 +78,14 @@ export function homeProjectTools(
   server: McpServer = new McpServer({ name: "orkestrator-home", version: "1.0.0" }),
 ) {
   if (!granted) return server;
+  const tools = forgivingToolServer(server);
   const annotations = {
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
   };
-  server.registerTool(
+  tools.registerTool(
     "list_visible_projects",
     {
       description:
@@ -100,7 +102,7 @@ export function homeProjectTools(
       });
     },
   );
-  server.registerTool(
+  tools.registerTool(
     "resolve_project_coordinator",
     {
       description:
@@ -119,7 +121,7 @@ export function homeProjectTools(
       );
     },
   );
-  server.registerTool(
+  tools.registerTool(
     "get_project_status",
     {
       description:
@@ -176,7 +178,7 @@ export function homeProjectTools(
     conversationId: delegation.conversationId,
     mailboxIncarnationId: delegation.mailboxIncarnationId,
   };
-  server.registerTool(
+  tools.registerTool(
     "list_waiting_on_user",
     {
       description:
@@ -210,7 +212,7 @@ export function homeProjectTools(
   );
   if (identity) {
     const writes = { ...annotations, readOnlyHint: false, openWorldHint: true };
-    server.registerTool(
+    tools.registerTool(
       "list_delegated_work",
       {
         description:
@@ -223,7 +225,7 @@ export function homeProjectTools(
           await invoke<Record<string, unknown>>("list_home_project_work", { ...identity, offset }),
         ),
     );
-    server.registerTool(
+    tools.registerTool(
       "ack_project_update",
       {
         description:
@@ -239,7 +241,7 @@ export function homeProjectTools(
           }),
         ),
     );
-    server.registerTool(
+    tools.registerTool(
       "answer_project_question",
       {
         description:
@@ -261,7 +263,7 @@ export function homeProjectTools(
           }),
         ),
     );
-    server.registerTool(
+    tools.registerTool(
       "ask_project_status",
       {
         description:
@@ -294,7 +296,7 @@ export function homeProjectTools(
         }
       },
     );
-    server.registerTool(
+    tools.registerTool(
       "get_status_update",
       {
         description:
@@ -315,8 +317,8 @@ export function homeProjectTools(
           }),
         ),
     );
-    registerAgentAccessTool(server, invoke, identity, annotations);
-    server.registerTool(
+    registerAgentAccessTool(tools, invoke, identity, annotations);
+    tools.registerTool(
       "delegate_project_work",
       {
         description:

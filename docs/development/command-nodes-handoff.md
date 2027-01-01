@@ -42,7 +42,8 @@ matrix with evidence for every row are in
   every link connection and config change; the leaf keeps one copy per
   controller (`controller-settings.json`) and `ConfigRepository.loadConfig`
   lays the most recently changed one over the leaf's own config. Writers use
-  `loadOwnConfig`. See [Settings](../architecture/command-nodes.md#settings).
+  `loadOwnConfig`. Newly enabled agent platforms are the exception: they are
+  saved in the leaf's own config. See [Settings](../architecture/command-nodes.md#settings).
 
 ## Portal
 

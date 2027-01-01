@@ -237,6 +237,19 @@ describe("Codex app-server configuration", () => {
     expect(JSON.stringify(overrides)).not.toContain("project-secret");
   });
 
+  test("points a coordinator's Git at empty settings, and no other session's", () => {
+    const overrides = codexAppServerConfigOverrides(COORDINATOR_ENV);
+    expect(overrides).toMatchObject({
+      "shell_environment_policy.set.GIT_CONFIG_GLOBAL": '"/dev/null"',
+      "shell_environment_policy.set.GIT_CONFIG_NOSYSTEM": '"1"',
+    });
+    // It replaces reading the user's file; it does not grant it.
+    expect(overrides["permissions.coordinator-conversation-1.filesystem"]).not.toContain(
+      ".gitconfig",
+    );
+    expect(Object.keys(codexAppServerConfigOverrides({})).join()).not.toContain("GIT_CONFIG");
+  });
+
   test("grants read on the conversation's attachment directory, and only when one is named", () => {
     // A coordinator's attachments are staged outside the checkout, so without
     // this grant a pasted image resolves to a path the profile denies.

@@ -17,6 +17,7 @@ import type { Environment, NativeAgentProvider } from "./models.js";
 import { isProjectHomeEnvironment } from "./project-home-environment.js";
 import { withShellLaunchNotes } from "./terminal-project-notes.js";
 import { editWorkerTab, openWorkerBrowserTab } from "./worker-tab-actions.js";
+import { missingEnvironmentMessage } from "./missing-environment.js";
 
 /**
  * The worker surfaces as they run on the node that owns the worker: a
@@ -59,7 +60,7 @@ export async function requireProjectWorker(
   const id = asNonBlankString(environmentId, "environmentId");
   const environment = await context.storage.getEnvironment(id);
   if (!environment || environment.projectId !== projectId)
-    throw new Error("Environment not found in this project");
+    throw new Error(missingEnvironmentMessage(id));
   if (isProjectHomeEnvironment(environment))
     throw new Error("Coordinator credential cannot act on the project checkout");
   if (environment.deletionRequestedAt || environment.lifecycleOperation === "deleting")

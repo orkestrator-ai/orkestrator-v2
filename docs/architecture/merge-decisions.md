@@ -7,7 +7,7 @@ One setting decides, per machine: Settings → Version control → Auto-merge �
 
 | Setting | What has to be true |
 | --- | --- |
-| On (default) | GitHub's checks pass, and [no further one appears](#after-the-last-finished-check) for a short while after the last one finished. Nothing else on this page runs |
+| On (default) | GitHub's checks pass, and [no further one appears](#after-the-last-finished-check) for a short while after the last one finished. Nothing else on this page runs, but a [check the build left failing](#a-check-the-build-left-failing) keeps the pull request from reading as ready, and Auto-merge off it |
 | Off | The environment's own build pipeline or Multi Review passed, for the commit that merges. GitHub's checks never hold the merge, whether they fail, are missing or still run. Once all of them passed they can [spare a run of the affected tests](#when-githubs-checks-spare-a-run) |
 
 It covers every automatic merge and every "ready to merge" answer: a
@@ -75,7 +75,7 @@ answers for one commit, right before a merge:
 | `checks-required` | The setting is on | GitHub's checks decide |
 | `ready` | The results hold | The merge, with a report |
 | `testing` | Tests have to run first | A [merge check](#the-merge-check) started, or is running. Nobody retries |
-| `refused` | It does not merge by itself | The reason is shown |
+| `refused` | It does not merge by itself | The reason is shown. With cause `held` its tests wait and start by themselves, so a coordinator is told what it is for `testing` |
 
 It reads, in this order:
 
@@ -102,8 +102,9 @@ It reads, in this order:
    check runs the tests the newer commits affect. A check belongs to the results it
    continued (`fingerprint`: their commit and run), so when the same workflow
    tests again, its newer results decide and the old check is ignored.
-3. **Whether a failure is left** that nothing explains. Otherwise a merge check
-   settles it.
+3. **Whether a failure is left.** One that nothing explains is settled by a merge
+   check. A format, lint, type or guard check that the build
+   [left failing](#a-check-the-build-left-failing) refuses the merge at once.
 4. **Whether the target branch changed something relevant**
    (`target-changes.ts`). Otherwise it merges at once. This is asked
    [once for each request](#one-round-with-the-target-branch).
@@ -133,6 +134,27 @@ otherwise. A pull request that changes those rules is judged by the ones from
 before its change, so it cannot turn code into documentation for its own merge. When
 Git finds a conflict, or is older than 2.38 and cannot tell, the file counts as
 relevant.
+
+### A check the build left failing
+
+A build can end with a format, lint, type or guard check that its change broke and
+[no Fix repaired](test-step.md#a-check-that-still-fails-after-the-last-round). For
+that commit the decision is `refused` with the check and its error, and the stored
+result is `failed` with the same reason and the commit (`leftCheckFailing`). It does
+not run again at that commit, because it would fail the same way. A later commit is
+tested like any other, and the check with it. When the branch goes back to the commit
+that fails, the refusal is back too.
+
+It holds from the moment the last round ended, also while the build still opens the
+pull request, is paused there or stops (`buildPipelineEvidence`). The pull request can
+be open by then, and "still working" would not hold it while the setting is on.
+
+Nothing then shows the pull request as ready, also while "Require checks to pass" is
+on: GitHub need not run that check at all. This is the one result of a build that
+counts there. It takes back the green name and the `pr-ready` notice, and the
+Auto-merge switch waits. Auto-merge also asks again right before it merges, and is
+refused. A merge that a coordinator or a person asks for is still
+decided by GitHub's checks while the setting is on.
 
 ### When GitHub's checks spare a run
 
@@ -527,6 +549,7 @@ merge.
 | A file setup copied is recognised by its contents | Ignore the paths setup may write; the pipeline's record of changed paths (`prTrackedBaseline`) | Both know only names, so an agent's edit of the same file would pass |
 | The merge keeps setup's version in the workspace by never touching the file | Set it aside and put it back; stash it | A crash in between would lose it, or leave it for somebody else to find |
 | A merge commit without a configured identity is from Orkestrator | The author of the branch's last commit; ask the user to set one | That author did not make the merge, and may be another contributor or a name an agent invented. Asking leaves the pull request unmergeable on a machine nobody signs in to |
+| A check the build left failing makes the pull request not ready with the setting on as well | Only with it off | The build knows that the change is broken, and GitHub may not run that check, or may not have run it yet |
 | A failed comparison merges the target in and tests | Merge and report it | The tests answer the question the comparison could not |
 | The comparison reads a temporary copy of the commit when the checkout differs | `git worktree add`; the checkout as it is | A worktree leaves metadata in the user's repository; an agent can have the checkout on other content |
 | Another machine's merge takes a turn that lapses | One lane per machine; no order | Two merges at once would each decide on a target branch the other one changes. The lapse keeps a lost coordinator from stopping the lane |

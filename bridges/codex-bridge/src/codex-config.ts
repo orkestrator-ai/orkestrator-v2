@@ -844,6 +844,12 @@ export function codexAppServerConfigOverrides(
     overrides["shell_environment_policy.exclude"] = JSON.stringify([
       ...new Set([...userExclusions, ...CODEX_COORDINATOR_SHELL_EXCLUDE]),
     ]);
+    // The profile does not let a command read the user's Git settings, and where
+    // the sandbox refuses that read (macOS) Git stops with an error, whatever it
+    // was asked. Empty settings let it work and grant nothing. The system file
+    // can lie outside the readable roots too.
+    overrides["shell_environment_policy.set.GIT_CONFIG_GLOBAL"] = JSON.stringify("/dev/null");
+    overrides["shell_environment_policy.set.GIT_CONFIG_NOSYSTEM"] = JSON.stringify("1");
   }
   if (rawUrl && token) {
     try {

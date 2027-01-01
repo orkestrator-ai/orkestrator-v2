@@ -378,10 +378,15 @@ function GraphCanvasInner({
         fit();
       }
     });
-    observer.observe(root);
+    // This effect can run inside React Flow's own size callback, which is what
+    // marks the nodes as measured. Observing an element there is too late for
+    // that frame, and the browser reports it as an error event
+    // ("ResizeObserver loop completed with undelivered notifications.").
+    const start = requestAnimationFrame(() => observer.observe(root));
     fit();
     return () => {
       observer.disconnect();
+      cancelAnimationFrame(start);
       cancelAnimationFrame(frame);
     };
   }, [editing, flow, nodesInitialized, isActive, model.order.length]);

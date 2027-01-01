@@ -800,6 +800,13 @@ can cause a duplicate count after reload; this is best-effort diagnostic deliver
 - **Recorded once, at the root.** Every boundary's catch passes through React's root
   `onCaughtError`, which receives the boundary instance; a boundary names itself with a
   static `diagnosticBoundary`. Nothing is added to each boundary's `componentDidCatch`.
+- **One browser notice is left out.** When a size change is delivered one frame late,
+  the browser sends the window an `error` event with no error object and a fixed text
+  (`ResizeObserver loop completed with undelivered notifications.`, or `ResizeObserver
+  loop limit exceeded` in older Chromium). Nothing is broken, so the handler in
+  `renderer-bootstrap.ts` drops it before the ring, the console line and the startup
+  marker. It matches those exact texts only; any other error that mentions
+  `ResizeObserver` is recorded.
 - **Bounded in the renderer.** At most 100 distinct entries, the least recently seen
   dropped first. A repeat only raises a count.
 - **Sent by every renderer, to its own backend.** A desktop window's renderer and a

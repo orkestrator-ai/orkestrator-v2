@@ -1237,6 +1237,28 @@ export class ConfigRepository {
   }
 
   /**
+   * Add platforms to the ones enabled here, for a leaf taking over what was
+   * enabled on its command node. Read and written under the config lock, so it
+   * cannot undo a choice saved meanwhile; writes nothing when all are enabled.
+   */
+  async enableAgentPlatforms(platforms: readonly AgentPlatform[]): Promise<void> {
+    await this.enqueueConfigMutation(async () => {
+      const config = await this.loadOwnConfig();
+      const enabled = normalizeAgentPlatforms(config.global.enabledAgentPlatforms, []);
+      if (platforms.every((platform) => enabled.includes(platform))) return;
+      const validated = this.validateGlobalConfigForSave(
+        { ...config.global, enabledAgentPlatforms: [...enabled, ...platforms] },
+        {},
+      );
+      await this.commitGlobalConfig(config, validated, {
+        preserveCredentials: true,
+        keepOwnInherited: false,
+        intent: { set: ["enabledAgentPlatforms"] },
+      });
+    });
+  }
+
+  /**
    * Which global settings this node stores, read from the stored file rather
    * than the normalised config (normalisation fills in keys the user never
    * set), and which it takes from the command node it follows. Names only.

@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   evaluateSetupTrust,
+  gitFileReader,
   parseSetupLocalCommands,
   readDefaultBranchSetupCommands,
   readSetupLocalCommands,
@@ -34,6 +35,22 @@ function approvals(approved: string[] = []) {
     },
   };
 }
+
+describe("a file on a branch", () => {
+  test("one that Git fails to read counts as absent only where that is asked for", async () => {
+    const reader = (unreadable: "absent" | "throw" | undefined, listed: string) =>
+      gitFileReader("x.json", {
+        unreadable,
+        run: async (_command, args) => {
+          if (args.includes("cat-file")) throw new Error("timed out");
+          return { stdout: args.includes("ls-tree") ? listed : "" };
+        },
+      })("/repo", "main");
+    expect(await reader(undefined, "x.json\n")).toBe("");
+    await expect(reader("throw", "x.json\n")).rejects.toThrow("timed out");
+    expect(await reader("throw", "")).toBe("");
+  });
+});
 
 describe("setupLocal commands", () => {
   test("a string or an array of non-blank strings", () => {

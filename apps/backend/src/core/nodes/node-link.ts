@@ -10,6 +10,7 @@ import {
   LINK_HEADER,
   LINK_STABLE_HEADER,
   linkProofDigest,
+  leavesLinkUntested,
   readableDiagnostics,
   withholdsForLink,
 } from "./diagnostics-link.js";
@@ -1016,8 +1017,11 @@ export class NodeLink {
       if (command === "get_node_diagnostics") {
         if (withholdsForLink(payload.result)) {
           if (proof) this.noteLink(true);
-          // An answer nobody can read does not show that the link works.
-        } else if (readableDiagnostics(payload.result)) this.noteLink(false);
+          // An answer nobody can read does not show that the link works, and
+          // neither does one that was not asked for anything it protects.
+        } else if (!leavesLinkUntested(payload.result) && readableDiagnostics(payload.result)) {
+          this.noteLink(false);
+        }
       }
       return payload.result as T;
     } catch (error) {

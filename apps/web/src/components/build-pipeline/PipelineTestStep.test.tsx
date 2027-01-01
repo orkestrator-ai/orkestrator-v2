@@ -418,6 +418,33 @@ describe("the Test step in the pipeline tab", () => {
     expect(node.textContent).toContain("5 without a pass");
   });
 
+  test("a check the change still breaks leads Notes and the Test step with its error", () => {
+    const state = changeTests({ rules: "required" });
+    const detail = "Exit code 1. The error: src/totals.ts:12: unused variable";
+    const broken: ChangeTestItem = {
+      ...state.items[2]!,
+      id: "t4",
+      target: "bun run lint",
+      status: "failed",
+      verdict: "related",
+      unrepaired: true,
+      detail,
+    };
+    state.items = [...state.items, broken];
+    renderPipelineTab(verified({ validationRun: testedRun(), changeTests: state }));
+    const notes = screen.getByTestId("pipeline-notes");
+    const section = within(notes).getByRole("region", { name: "Not ready to merge" });
+    expect(section.textContent).toContain("bun run lint");
+    expect(section.textContent).toContain("Still fails because of this change.");
+    expect(section.textContent).toContain(detail);
+    expect(notes.textContent).not.toContain("Nothing was flagged");
+    expect(graphNode("Notes").textContent).toContain("Not ready to merge");
+    selectNode("Test");
+    // The list points to it without repeating the error.
+    expect(text().split(detail)).toHaveLength(2);
+    expect(screen.getByRole("region", { name: "Not ready to merge" })).toBeTruthy();
+  });
+
   test("a step that ran no test is grey and gives the reason", () => {
     renderPipelineTab(
       verified({

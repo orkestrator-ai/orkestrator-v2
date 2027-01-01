@@ -236,6 +236,15 @@ test("missing after preload failure", () => { throw new Error("head only"); });
         ),
       );
       expect(result.triage?.mergeBase).toBe(base);
+      // First, because a step that went wrong is named here with its reason.
+      expect(result.triage?.limitations).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("skipped or unreported"),
+          expect.stringContaining("lacked matching failure diagnostics"),
+          expect.stringContaining("load.test.ts on the merge base (error outside any test)"),
+          expect.stringContaining("preload.test.ts on the merge base (error outside any test)"),
+        ]),
+      );
       expect(failures.get("shared assertion")?.reasons).toContain("failed-on-merge-base");
       expect(failures.get("Actions-only failure")?.reasons).toContain("failed-on-merge-base");
       expect(failures.get("Actions-only failure")?.reasons).not.toContain("passed-on-merge-base");
@@ -249,14 +258,6 @@ test("missing after preload failure", () => { throw new Error("head only"); });
       expect(failures.get("missing after preload failure")?.reasons).toBeDefined();
       expect(failures.get("missing after preload failure")?.reasons).not.toContain(
         "passed-on-merge-base",
-      );
-      expect(result.triage?.limitations).toEqual(
-        expect.arrayContaining([
-          expect.stringContaining("skipped or unreported"),
-          expect.stringContaining("lacked matching failure diagnostics"),
-          expect.stringContaining("load.test.ts on the merge base (error outside any test)"),
-          expect.stringContaining("preload.test.ts on the merge base (error outside any test)"),
-        ]),
       );
       expect(seenEnv.length).toBeGreaterThan(5);
       expect(new Set(seenEnv.map((env) => env.ORKESTRATOR_PORT_BASE)).size).toBe(1);

@@ -72,6 +72,14 @@ liveTest(
   async () => {
     const p = provider!;
     const id = await p.createSession("build", "live", { model: "fixture/fixture" });
+    // The run the report wakes is held for longer than several polls, so the
+    // wait below always meets it while it is still going.
+    let heldRuns = 0;
+    fixture!.model.hold = async ({ texts }) => {
+      if (!texts.some((text) => text.includes('state="completed"'))) return;
+      heldRuns += 1;
+      await Bun.sleep(1_000);
+    };
     await p.send(id, launch(4), { requestId: "bg-1" });
     // The parent's own run settles while the child works.
     await until(async () => (await idleRows(id)) === 1);
@@ -93,6 +101,8 @@ liveTest(
       const { status, backgroundWorkLive } = await p.observeSession(id);
       return status === "idle" && backgroundWorkLive !== true;
     }, 30_000);
+    fixture!.model.hold = undefined;
+    expect(heldRuns).toBeGreaterThan(0);
     expect(await p.status(id)).toBe("idle");
     expect(await p.activity(id)).toBe("idle");
     expect(await p.settleTurn(id, "bg-1")).toBe(true);

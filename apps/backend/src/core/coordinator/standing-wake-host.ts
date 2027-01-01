@@ -8,6 +8,7 @@ import type { PersistedNativeAgentSession } from "../models.js";
 import type { NativeAgentService } from "../native-agent/service.js";
 import type {
   StandingWakeCapacity,
+  StandingWakeEnd,
   StandingWakeHost,
   StandingWakeSession,
   StandingWakeTurnEnd,
@@ -44,6 +45,8 @@ export function standingWakeHost(deps: StandingWakeHostDependencies): StandingWa
     runningSuborks: deps.runningSuborks,
     providerAllowed: deps.providerAllowed,
     turnEnd: (session) => turnEnd(deps, session),
+    requestEnd: async (session, requestId) =>
+      endOf(deps.nativeAgents, session, await deps.readSession(session), requestId),
     capacity: (session) => capacity(deps, session),
   };
 }
@@ -65,13 +68,22 @@ async function turnEnd(
   };
   const requestId = stored?.dispatchedRequestIds?.at(-1);
   if (!requestId) return { end: "ended", ...rest };
-  if (stored?.interruptedRequestIds?.includes(requestId)) return { end: "interrupted", ...rest };
+  return { end: await endOf(nativeAgents, session, stored, requestId), ...rest };
+}
+
+async function endOf(
+  nativeAgents: StandingWakeHostDependencies["nativeAgents"],
+  session: StandingWakeSession,
+  stored: PersistedNativeAgentSession | null,
+  requestId: string,
+): Promise<StandingWakeEnd> {
+  if (stored?.interruptedRequestIds?.includes(requestId)) return "interrupted";
   const outcome = await nativeAgents.sessionTurnOutcome({ ...session, requestId });
-  if (outcome.outcome === "pending") return { end: "pending", ...rest };
-  if (outcome.outcome !== "failed") return { end: "ended", ...rest };
-  if (usageLimitFailure(outcome)) return { end: "usage-limit", ...rest };
+  if (outcome.outcome === "pending") return "pending";
+  if (outcome.outcome !== "failed") return "ended";
+  if (usageLimitFailure(outcome)) return "usage-limit";
   const cause = turnFailureCause({ text: outcome.error, failureKind: outcome.failureKind });
-  return { end: cause === "authentication" ? "signed-out" : "ended", ...rest };
+  return cause === "authentication" ? "signed-out" : "ended";
 }
 
 async function capacity(

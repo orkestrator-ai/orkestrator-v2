@@ -138,6 +138,8 @@ export const StoppedCoordinatorsSchema = Schema.Array(
     reason: Schema.String,
     /** How many wakes in a row started no new work. */
     wakes: Schema.Number,
+    /** When its instruction ends by itself (ISO), and the stop with it. No event tells of that. */
+    endsAt: Schema.optional(Schema.String),
   }),
 );
 

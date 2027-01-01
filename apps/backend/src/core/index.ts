@@ -1825,8 +1825,14 @@ export class OrkestratorBackend {
           context.projectGit
             ? syncBeforeCoordinatorMessage(context.projectGit, projectId)
             : undefined,
-        beforeMailInject: (environmentId) =>
-          fastForwardBeforeCoordinatorMail({ storage, git: context.projectGit }, environmentId),
+        beforeMailInject: async (environmentId) => {
+          // Best effort: mail must not wait for, or fail over, the accounting of a wake.
+          await this.standingWakes.beforeMail(environmentId).catch(() => undefined);
+          await fastForwardBeforeCoordinatorMail(
+            { storage, git: context.projectGit },
+            environmentId,
+          );
+        },
         coordinatorCheckoutChanges: async (projectId, from, to) =>
           context.projectGit?.checkoutChanges(projectId, from, to) ?? null,
         beginCoordinatorTurn: (projectId) => {

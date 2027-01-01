@@ -44,7 +44,11 @@
 // files, the e2e specs and the scripts import the modules directly, which
 // the patterns allow.
 export { storageActivityMetrics } from "./activity-metrics.js";
-export { AGENT_MAIL_MAX_VERIFY_ATTEMPTS, isRideAlongMessage } from "./agent-mail-injects.js";
+export {
+  AGENT_MAIL_MAX_VERIFY_ATTEMPTS,
+  AGENT_MAIL_SUPERSEDED_REASON,
+  isRideAlongMessage,
+} from "./agent-mail-injects.js";
 export type { AgentMailOutboxItem, AgentMailSender } from "./agent-mail-store.js";
 export { readTopTables, snapshotBeforeMigration, summarizeStorageSnapshots } from "./backups.js";
 export type { BugReportRecord, BugReportsStorage } from "./bug-reports.js";

@@ -6773,7 +6773,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
-      "resultDigest": "sha256:7e2d6907144f8833371be9c5a00d2ab5360534711e038d1003cb88cb5f75776d"
+      "resultDigest": "sha256:c198e522d13d30ec9e1ee667d33d936fbe20e04d8df92da15d9c8f2f597062f2"
     },
     "list_tab_actions": {
       "domain": "native-sessions",

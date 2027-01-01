@@ -9,6 +9,7 @@
  *
  * Browser-safe.
  */
+import type { AgentMailMessageSummary } from "./agent-mail.js";
 import type { CoordinatorConversation } from "./coordinator.js";
 import {
   activeStandingInstruction,
@@ -37,8 +38,16 @@ export interface CoordinatorStandingWake {
     /** The turn that was the newest when it was sent. */
     turn: string;
     requestId: string;
-    /** Its turn could not run (usage limit, sign-in), so it was taken off the count. */
+    /** Its turn could not run or never started, so it was taken off the count. */
     uncounted?: true;
+    /** It was uncounted because its mail was not delivered: the next one is spaced out. */
+    undelivered?: true;
+    /**
+     * The account read as having room when it was sent, and has not read as full
+     * or signed out since. If its turn still could not run, "has room" is no
+     * reason to try again at once.
+     */
+    hadRoom?: true;
     /** Some open work was in doubt then, so its return to "running" is not new work. */
     doubtful?: true;
   };
@@ -107,6 +116,8 @@ export function parseStandingWake(
             turn: lastTurn,
             requestId: last.requestId.slice(0, 256),
             ...(last.uncounted === true ? { uncounted: true as const } : {}),
+            ...(last.undelivered === true ? { undelivered: true as const } : {}),
+            ...(last.hadRoom === true ? { hadRoom: true as const } : {}),
             ...(last.doubtful === true ? { doubtful: true as const } : {}),
           },
         }
@@ -146,6 +157,56 @@ export function standingWakeTurn(
   return conversation.statusTurn
     ? conversation.statusTurn.previousTurnStartedAt
     : conversation.lastTurnStartedAt;
+}
+
+const STANDING_WAKE_REQUEST_PREFIX = "standing-wake-";
+
+/** The request id of one wake's mail, which also ties that mail to the stored record. */
+export function standingWakeRequestId(unique: string): string {
+  return `${STANDING_WAKE_REQUEST_PREFIX}${unique}`;
+}
+
+type WakeMail = Pick<
+  AgentMailMessageSummary,
+  "from" | "requestId" | "placementReason" | "userReleasedAt"
+>;
+
+/** Whether this mail is a standing wake. Only the backend sends as `system`. */
+export function isStandingWakeMail(mail: Pick<WakeMail, "from" | "requestId">): boolean {
+  return mail.from.kind === "system" && mail.requestId.startsWith(STANDING_WAKE_REQUEST_PREFIX);
+}
+
+/**
+ * Why a wake still waits after a dispatch of its own. That attempt may have
+ * recorded a turn on the conversation, so a newer turn says nothing then.
+ */
+const ATTEMPTED_REASONS: ReadonlySet<string | undefined> = new Set([
+  "retrying",
+  "verifying",
+  "parked",
+]);
+
+/**
+ * Whether a wake still waiting for delivery must not start a turn any more: its
+ * instruction ended or was replaced, the count started again, the user wrote,
+ * or another turn ran since it was sent. Mail can wait for an hour (the hourly
+ * limit), and the user's words in it must not outlive what they said since.
+ */
+export function standingWakeMailObsolete(
+  conversation: WakeFields,
+  mail: WakeMail,
+  now: number,
+): boolean {
+  const instruction = activeStandingInstruction(conversation.standingInstruction, now);
+  const last =
+    instruction && parseStandingWake(conversation.standingWake, instruction.id)?.lastWake;
+  if (!last || last.requestId !== mail.requestId) return true;
+  if (Date.parse(conversation.lastUserTurnStartedAt ?? "") > Date.parse(last.at)) return true;
+  return (
+    !mail.userReleasedAt &&
+    !ATTEMPTED_REASONS.has(mail.placementReason) &&
+    standingWakeTurn(conversation) !== last.turn
+  );
 }
 
 /** What the user is shown about an active instruction nobody is working on. */

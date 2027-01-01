@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
@@ -45,6 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   cleanup();
   uninstallDesktopFake();
   useAlertsStore.setState(useAlertsStore.getInitialState(), true);
@@ -93,6 +94,28 @@ test("one dismissed stays dismissed until it stops again, and one that goes on s
   stopped = [];
   await changed();
   await waitFor(() => expect(alerts().counts.failures).toBe(0));
+});
+
+test("one whose instruction reaches its end time stops asking, without an event", async () => {
+  jest.useFakeTimers();
+  const advance = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+  /** Lets a read and what follows it finish: each needs its own turn. */
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await advance(1);
+  };
+  const endsAt = Date.now() + 3_600_000;
+  stopped = [stop({ endsAt: new Date(endsAt).toISOString() })];
+  show();
+  await settle();
+  expect(alerts().counts.failures).toBe(1);
+  await advance(3_500_000);
+  expect(alerts().counts.failures).toBe(1);
+
+  // Its machine leaves it out once the time passed, and says nothing about it.
+  stopped = [];
+  await advance(100_100);
+  await settle();
+  expect(alerts().counts.failures).toBe(0);
 });
 
 test("a reason this window does not know still shows the stop", async () => {

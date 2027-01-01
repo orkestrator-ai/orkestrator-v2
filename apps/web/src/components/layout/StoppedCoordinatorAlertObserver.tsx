@@ -11,6 +11,23 @@ import type { StoppedCoordinator } from "@/lib/backend";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useAlertsStore, type AlertSource } from "@/stores/alertsStore";
 
+/** `setTimeout` keeps a delay in 32 bits. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** How soon to ask again about an end that passed here but not yet on its machine. */
+const CLOCK_SKEW_RETRY_MS = 60_000;
+
+/**
+ * How long until the first of these stops ends with its instruction, or
+ * undefined when none has an end time. That end changes no record, so no event
+ * tells of it.
+ */
+function nextEndIn(stops: readonly StoppedCoordinator[], now: number): number | undefined {
+  const ends = stops.map(({ endsAt }) => Date.parse(endsAt ?? "")).filter(Number.isFinite);
+  if (ends.length === 0) return undefined;
+  const left = Math.min(...ends) - now;
+  return left > 0 ? Math.min(left + 50, MAX_TIMER_MS) : CLOCK_SKEW_RETRY_MS;
+}
+
 /** null once nobody reads the machine any more. */
 export type OnStoppedCoordinatorRead = (
   nodeId: BackendId | null,
@@ -20,8 +37,9 @@ export type OnStoppedCoordinatorRead = (
 /**
  * One machine's coordinators that were told to keep going and are no longer
  * woken. The conversation's own record is the source: read at the start, after
- * a gap and whenever a coordinator changes. A busy coordinator changes often,
- * so changes during a read cost one more read, not one each.
+ * a gap, whenever a coordinator changes and when a stop's instruction reaches
+ * its end time. A busy coordinator changes often, so changes during a read cost
+ * one more read, not one each.
  */
 export function StoppedCoordinatorObserver({
   nodeId,
@@ -38,6 +56,7 @@ export function StoppedCoordinatorObserver({
     let stopped = false;
     let reading = false;
     let again = false;
+    let endTimer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       if (reading) {
         again = true;
@@ -50,10 +69,14 @@ export function StoppedCoordinatorObserver({
           const found = await backend.listStoppedCoordinators(nodeId);
           if (stopped) return;
           // Another machine's answer: an unknown shape holds nothing to show.
+          const stops: readonly StoppedCoordinator[] = Array.isArray(found) ? found : [];
           reconcile(
             nodeId,
-            Array.isArray(found) ? found.map((item) => source(item, nodeId, machine)) : [],
+            stops.map((item) => source(item, nodeId, machine)),
           );
+          clearTimeout(endTimer);
+          const endsIn = nextEndIn(stops, Date.now());
+          endTimer = endsIn === undefined ? undefined : setTimeout(() => void refresh(), endsIn);
           onRead(nodeId, "read");
         } catch (error) {
           if (stopped) return;
@@ -78,6 +101,7 @@ export function StoppedCoordinatorObserver({
     void refresh();
     return () => {
       stopped = true;
+      clearTimeout(endTimer);
       stop();
     };
   }, [nodeId, machine, onRead, retry]);

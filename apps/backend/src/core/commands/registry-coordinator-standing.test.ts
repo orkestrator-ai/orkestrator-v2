@@ -382,8 +382,19 @@ describe("the coordinators that stopped", () => {
     expect(JSON.stringify(rows)).not.toContain("backlog");
 
     // A changed instruction starts again.
-    await save({ text: "Build everything, and the docs." });
+    const endsAt = new Date(Date.now() + 3_600_000).toISOString();
+    await save({ text: "Build everything, and the docs.", endsAt });
     expect(await listed()).toEqual([]);
+
+    // With an end time the row says when the stop ends too: no event will.
+    await mainConversation({
+      standingWake: {
+        instructionId: (await stored())!.id,
+        attempts: 3,
+        stopped: { at, reason: "no-new-work", wakes: 3 },
+      },
+    });
+    expect(await listed()).toMatchObject([{ endsAt: (await stored())!.endsAt! }]);
   });
 });
 

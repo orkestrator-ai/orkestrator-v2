@@ -15,6 +15,7 @@ import { COORDINATOR_DELEGATION_HOLD_REASON } from "@orkestrator/protocol/coordi
 import { ACCOUNT_AUTO_SWITCH_NOTICE_RESOURCE_PREFIX } from "@orkestrator/protocol/agent-account-auto-switch";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
+import { expireMessage, isObsoleteStandingWake } from "./agent-mail-standing-wakes.js";
 import {
   AGENT_MAIL_UNVERIFIED_HANDOVER_REASON,
   AgentMailStore,
@@ -177,7 +178,10 @@ export function expireStaleRiders(store: PersistedAgentMailStore, mailboxId?: st
   return Array.from(changed);
 }
 
-/** Why a rider a newer report of the same state replaced was never delivered. */
+/**
+ * Why a rider a newer report of the same state replaced, or a standing wake that
+ * no longer applied, was never delivered.
+ */
 export const AGENT_MAIL_SUPERSEDED_REASON = "superseded";
 
 /**
@@ -979,6 +983,19 @@ export class AgentMailInjects {
         await this.store.save(store);
         return null;
       }
+      // Confirming an earlier dispatch starts nothing, so it is never refused here.
+      if (
+        !verificationRequestId &&
+        (await isObsoleteStandingWake(this.repos.coordinators, message))
+      ) {
+        expireMessage(store, mailboxId, message, AGENT_MAIL_SUPERSEDED_REASON);
+        mailbox.revision += 1;
+        store.revision += 1;
+        await this.store.save(store);
+        this.context.changes.announce("agent-mail", mailboxId, mailbox.projectId);
+        this.context.changes.announceAgentMailSummary([mailbox.projectId]);
+        return null;
+      }
       const pendingEntry = store.pendingInject.find(
         (candidate) => candidate.mailboxId === mailboxId && candidate.messageId === messageId,
       );
@@ -1036,8 +1053,11 @@ export class AgentMailInjects {
     mailboxId: string,
     messageId: string,
     outcome:
-      /** `via: "steer"`: it landed in the recipient's running turn. */
-      | { outcome: "accepted"; via?: "steer" }
+      /**
+       * `via: "steer"`: it landed in the recipient's running turn. `requestId`:
+       * the dispatch that carried it, which for a batch is another message's.
+       */
+      | { outcome: "accepted"; via?: "steer"; requestId?: string }
       | { outcome: "held"; reason: string }
       | { outcome: "failed"; reason: "ambiguous" | "rejected" }
       /** Refused before it reached the agent: queue it again after a delay. */
@@ -1070,6 +1090,8 @@ export class AgentMailInjects {
         message.placement = "injected";
         message.injectedAt = new Date().toISOString();
         if (outcome.via === "steer") message.injectedVia = "steer";
+        // Only now: until it is delivered, each message keeps an id of its own to retry with.
+        if (outcome.requestId) message.injectRequestId = outcome.requestId;
         delete message.placementReason;
         if (pendingIndex >= 0) store.pendingInject.splice(pendingIndex, 1);
       } else if (outcome.outcome === "held") {

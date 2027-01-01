@@ -3721,8 +3721,8 @@ optional, so no migration is needed and an older backend ignores it.
 A main coordinator with an active standing instruction that ends its turn with
 nothing running is woken by the backend, so it starts the next work or says why
 it cannot (`coordinator/standing-wakes.ts`). The wake is a backend notice in the
-coordinator's mailbox. It says that it is automatic, repeats the instruction as
-the user's quoted words, lists up to 10 open items that wait for someone, and
+coordinator's mailbox. It says that it is automatic, repeats the whole instruction
+as the user's quoted words, lists up to 10 open items that wait for someone, and
 asks for one of three things: start the next work, `finish` the instruction, or
 say with `needs_user` what the user must decide. It needs nobody's approval and
 grants no permission.
@@ -3732,10 +3732,12 @@ It is sent only when all of this holds:
 - the instruction is active, the workspace is ready, and agent messaging is on
   and not paused;
 - the conversation is idle, with no draft, no mail on its way, no helper
-  (`ask_agents`) or `/goal` at work, and its mailbox is neither muted nor Off;
+  (`ask_agents`) or `/goal` at work, and its mailbox is neither muted nor Off.
+  Mail held for a person, or for a worker to finish, is not on its way;
 - the pending-work reading was complete and names nothing that is sure to wake
-  it. An unreadable one sends nothing. Work that is stopped, quiet or in doubt
-  does not hold the wake; it is listed in it;
+  it. An unreadable one sends nothing. It is read again just before the wake is
+  recorded, because work can start while the account is asked about. Work that is
+  stopped, quiet or in doubt does not hold the wake; it is listed in it;
 - the user did not stop the newest turn. Such a conversation waits for its next
   turn. Background work the session left running holds a wake for at most 30
   minutes, because a server or a watcher never reports.
@@ -3745,8 +3747,8 @@ It is sent only when all of this holds:
 | Idle time before each wake in a row | 2, 10, 30 minutes | Two minutes lets work that just started register and lets notices that are held for seconds arrive. The longer waits give a passing fault time to clear. |
 | Wakes in a row without new work | 3 | A fourth would not help, and the user hears of it within the hour. |
 | Time after a service start before the first wake | 2 minutes | Kept mail is delivered and the observers look first. |
-| Asking a full or signed-out account again | 10 minutes, or its reset if sooner | The user may switch accounts before the reset. |
-| Next try after a wake whose turn could not run | 30 minutes, then 1, 2 and 4 hours | Used only while nothing says that there is room again. |
+| Asking a full or signed-out account again, or any account while the next try is spaced out | 10 minutes, or its reset if sooner | The user may switch accounts before the reset, and each read goes to the provider. |
+| Next try after a wake whose turn could not run | 30 minutes, then 1, 2 and 4 hours | Used only while nothing says that there is room again. "Has room" does not count if the failed wake was sent on that same reading. |
 
 - The sweep is the coordinator repair job's, once a minute; there is no timer of
   its own. So a wake comes up to two sweeps after its wait.
@@ -3764,18 +3766,27 @@ It is sent only when all of this holds:
   it was said takes it back.
 - A used-up account (one whose next turn would be paid as extra usage included)
   or a signed-out one holds the wake. A wake whose turn failed for that reason,
-  or that was never delivered, is taken off the count.
+  or that was never delivered, is taken off the count. Only the wake's own turn
+  decides: delivered mail keeps the request id of the dispatch that carried it
+  (`injectRequestId`), and that turn's end is read before other mail starts the
+  next one (`beforeMail`), because most providers tell it only until then.
+- A wake can wait in the mail queue, for the hourly limit or a retry. The queue
+  asks again before it starts a turn, and drops the wake (`expired`,
+  `superseded`) if the instruction ended or changed, the user wrote, or another
+  turn ran meanwhile (`standingWakeMailObsolete`). A wake dropped this way is not
+  counted.
 - The wakes share one status budget key per coordinator, so the unattended wake
   budget and the hourly limit apply. A wake held over the unattended budget ends
   the waking, with the reason `wake-budget`.
 
 After the last wake the record is marked `stopped`. The owner answers
-`list_stopped_coordinators` with the project, the time and the reason, never the
-user's words, and each window shows one alert per stop
+`list_stopped_coordinators` with the project, the time, the reason and the
+instruction's end time if it has one, never the user's words, and each window shows one alert per stop
 (`StoppedCoordinatorAlertObserver.tsx`) that opens the coordinator. The strip
 with the instruction says the same, or what the coordinator said the user must
 decide; that case is no alert, because the coordinator's own reply said it. A
-user message ends both at once.
+user message ends both at once, and so does the end time: no event tells of that,
+so the window reads again when it passes.
 
 #### How the other texts agree
 

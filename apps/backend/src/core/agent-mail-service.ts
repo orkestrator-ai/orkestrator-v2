@@ -627,7 +627,7 @@ export class AgentMailService {
       status === "dispatched"
         ? steer
           ? ({ outcome: "accepted", via: "steer" } as const)
-          : ({ outcome: "accepted" } as const)
+          : ({ outcome: "accepted", requestId } as const)
         : status === "not-dispatched"
           ? // The journal may still hold the refused row; "parked" lets presence
             // reconciliation clear it before the next attempt, as on startup.
@@ -1256,7 +1256,7 @@ export class AgentMailService {
           : ({ outcome: "failed", reason: "ambiguous" } as const);
       const settle = async (
         result:
-          | { outcome: "accepted"; via?: "steer" }
+          | { outcome: "accepted"; via?: "steer"; requestId?: string }
           | { outcome: "held"; reason: string }
           | { outcome: "failed"; reason: "ambiguous" | "rejected" }
           | { outcome: "retry"; reason: string }
@@ -1380,7 +1380,7 @@ export class AgentMailService {
         continue;
       }
       if (outcome.outcome === "accepted") {
-        await settle({ outcome: "accepted" });
+        await settle({ outcome: "accepted", requestId });
       } else if (outcome.outcome === "held") {
         // Presence said it would take this and the session said busy: until
         // presence changes, its idle is no reason to cut the backoff short.

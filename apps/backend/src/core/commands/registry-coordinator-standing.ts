@@ -311,7 +311,8 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
     const now = Date.now();
     return workspaces.flatMap((workspace) => {
       const main = coordinatorMainConversation(workspace);
-      const notice = main && standingWakeNotice(main, now)?.notice;
+      const stopped = main && standingWakeNotice(main, now);
+      const notice = stopped?.notice;
       const projectName = names.get(workspace.projectId);
       if (!main || projectName === undefined || notice?.kind !== "stopped") return [];
       return [
@@ -322,6 +323,7 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
           stoppedAt: notice.at,
           reason: notice.reason,
           wakes: notice.wakes,
+          ...(stopped?.instruction.endsAt ? { endsAt: stopped.instruction.endsAt } : {}),
         },
       ];
     });

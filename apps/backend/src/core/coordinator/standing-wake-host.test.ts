@@ -68,6 +68,19 @@ describe("how the newest turn ended", () => {
     expect(await failed({ error: "The tool crashed" })).toBe("ended");
   });
 
+  test("one request's own end is read, whatever was dispatched after it", async () => {
+    const read = host({
+      stored: { ...stored, interruptedRequestIds: ["r2"] },
+      outcome: { outcome: "failed", failureKind: "usage-limit", error: "limit" },
+    });
+    expect(await read.host.requestEnd(session, "r1")).toBe("usage-limit");
+    expect(read.asked).toEqual([{ ...session, requestId: "r1" }]);
+    expect(await read.host.requestEnd(session, "r2")).toBe("interrupted");
+    expect(await host({ outcome: { outcome: "unknown" } }).host.requestEnd(session, "r0")).toBe(
+      "ended",
+    );
+  });
+
   test("background work is a session at work whose turn is over", async () => {
     const background = async (turn: string, activity: string) =>
       (await host({ turn, activity }).host.turnEnd(session)).backgroundWork;

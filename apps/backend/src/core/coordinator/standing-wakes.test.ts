@@ -20,6 +20,7 @@ import {
   STANDING_WAKE_WAITS_MS,
   standingWakeOpenLines,
   type StandingWakeCapacity,
+  type StandingWakeEnd,
   type StandingWakeHost,
   type StandingWakeTurnEnd,
 } from "./standing-wakes.js";
@@ -40,6 +41,10 @@ let ended: StandingWakeTurnEnd;
 let account: StandingWakeCapacity;
 let accountReads: number;
 let suborks: number;
+let allowed: boolean;
+/** How single dispatches ended, by request id; any other one ended as `ended` says. */
+let ends: Map<string, StandingWakeEnd>;
+let asked: string[];
 /** The turns mail started that the scripted agent has had. */
 let turns: number;
 
@@ -48,8 +53,12 @@ const ENDED: StandingWakeTurnEnd = { end: "ended", backgroundWork: false, goalRu
 const host: StandingWakeHost = {
   presence: async () => presence,
   turnEnd: async () => ended,
+  requestEnd: async (_session, requestId) => {
+    asked.push(requestId);
+    return ends.get(requestId) ?? ended.end;
+  },
   runningSuborks: () => suborks,
-  providerAllowed: async () => true,
+  providerAllowed: async () => allowed,
   capacity: async () => {
     accountReads += 1;
     return account;
@@ -74,11 +83,11 @@ async function change(fields: Partial<CoordinatorConversation>): Promise<void> {
     ),
   }));
 }
-const instruct = (id = "instruction-1") =>
+const instruct = (id = "instruction-1", text = WORDS) =>
   change({
     standingInstruction: {
       id,
-      text: WORDS,
+      text,
       summary: "The backlog",
       savedAt: iso(),
       sourceTurnStartedAt: iso(),
@@ -99,6 +108,18 @@ const needsUser = async () => {
 const stoppedNotice = async () => standingWakeNotice(await conversation(), clock)?.notice;
 /** The wakes this feature sent. */
 const sent = () => world.received(main).filter((body) => body.includes("automatic check"));
+
+const clear = async () => {
+  const { standingInstruction } = await conversation();
+  await change({
+    standingInstruction: { ...standingInstruction!, endedAt: iso(), endedBy: "user" },
+  });
+};
+/** The mail of the wakes this feature sent, oldest first. */
+const wakeMail = async () =>
+  (await world.storage.getAgentMailMailbox(main.environmentId, main.tabId)).messages
+    .filter(({ requestId }) => requestId.startsWith("standing-wake-"))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
 /** One minute of the backend: its sweep, the delivery, and any turn that starts. */
 async function minute(): Promise<void> {
@@ -135,6 +156,9 @@ beforeEach(async () => {
   account = { state: "ready" };
   accountReads = 0;
   suborks = 0;
+  allowed = true;
+  ends = new Map();
+  asked = [];
   turns = 0;
   world = await MailWorld.create();
   await messaging({ enabled: true });
@@ -238,6 +262,80 @@ describe("when it wakes", () => {
     suborks = 1;
     await minutes(10);
     expect(sent()).toHaveLength(0);
+  });
+
+  test("a timer alone holds it, and is no new work once it has fired", async () => {
+    const config = await world.storage.loadConfig();
+    await world.storage.updateGlobalConfig({ ...config.global, experimentalScheduling: true });
+    let timers: string[] = [];
+    world.storage.scheduledJobStore = () => ({ selfWakes: () => ({ timers, others: 0 }) }) as never;
+    await instruct();
+    onTurn = async () => {
+      timers = [new Date(clock + 60 * MINUTE).toISOString()];
+    };
+    await minutes(3);
+    expect(sent()).toHaveLength(1);
+    await minutes(40);
+    expect(sent()).toHaveLength(1);
+    expect((await conversation()).standingWake).toMatchObject({ attempts: 1 });
+
+    onTurn = async () => undefined;
+    timers = [];
+    // The second wait, not the first one again.
+    await minutes(9);
+    expect(sent()).toHaveLength(1);
+    await minutes(3);
+    expect(sent()).toHaveLength(2);
+    expect((await conversation()).standingWake).toMatchObject({ attempts: 2 });
+  });
+
+  test("not when work starts while the account is being asked about", async () => {
+    await instruct();
+    const read = host.capacity;
+    let started = 0;
+    host.capacity = async (session) => {
+      started += 1;
+      await world.addEnvironment(`late-${started}`, { launched: true });
+      return read(session);
+    };
+    try {
+      await minutes(5);
+    } finally {
+      host.capacity = read;
+    }
+    expect(started).toBe(1);
+    expect(await wakeMail()).toHaveLength(0);
+    expect((await conversation()).standingWake).toMatchObject({ attempts: 0 });
+  });
+
+  test("a worker's report held while it waits for an answer does not hold it", async () => {
+    await instruct();
+    const worker = await world.addEnvironment("ticket-1", { launched: true });
+    const report = await world.send(worker, main, "Half way there.");
+    expect(report.placement).toBe("inject-held");
+    await minutes(5);
+    expect(sent()).toHaveLength(0);
+    // Its question was reported, and nobody is woken for it again.
+    await world.storage.coordinators.updateCoordinatorWorkflowAssociation(
+      `launch-${worker.environmentId}`,
+      (association) => {
+        association.delegation!.waiting = { since: iso(), notifiedAt: iso() };
+        return true;
+      },
+    );
+    await minutes(4);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toContain("stopped until someone acts");
+  });
+
+  test("a held report the user discarded does not hold it", async () => {
+    await instruct();
+    const worker = await world.addEnvironment("ticket-1", { launched: true });
+    const report = await world.send(worker, main, "Half way there.");
+    await world.storage.discardAgentMail(main.environmentId, main.tabId, report.id);
+    await world.finishTurn(worker, { deliver: false });
+    await minutes(6);
+    expect(sent().length).toBeGreaterThanOrEqual(1);
   });
 
   test("not when the pending work cannot be read", async () => {
@@ -426,6 +524,51 @@ describe("an account that cannot run a turn", () => {
     expect(sent()).toHaveLength(1);
   });
 
+  test("one that reads as having room again is tried at once, whatever failed before", async () => {
+    await instruct();
+    account = { state: "unknown" };
+    ended = { ...ENDED, end: "usage-limit" };
+    // Well before the next try is due by itself, two hours after the last one.
+    await minutes(200);
+    const tried = sent().length;
+    expect((await conversation()).standingWake?.blocked).toBeGreaterThanOrEqual(2);
+    account = { state: "ready" };
+    // The next question about the account, not the hours of the next wait.
+    await minutes(12);
+    expect(sent()).toHaveLength(tried + 1);
+  }, 30_000);
+
+  test("one that reads as having room while its turns fail is not tried in a burst", async () => {
+    await instruct();
+    ended = { ...ENDED, end: "usage-limit" };
+    await minutes(120);
+    expect(sent().length).toBeLessThanOrEqual(3);
+    // It reads as full at last: the next room is real.
+    account = { state: "limited" };
+    await minutes(12);
+    const tried = sent().length;
+    account = { state: "ready" };
+    await minutes(12);
+    expect(sent()).toHaveLength(tried + 1);
+  }, 30_000);
+
+  test("one that cannot be read is asked about every ten minutes while the wake is spaced out", async () => {
+    await instruct();
+    account = { state: "unknown" };
+    ended = { ...ENDED, end: "usage-limit" };
+    await minutes(29);
+    expect(accountReads).toBeGreaterThanOrEqual(1);
+    expect(accountReads).toBeLessThanOrEqual(3);
+  });
+
+  test("one of a platform that is not allowed is not asked about", async () => {
+    await instruct();
+    allowed = false;
+    await minutes(60);
+    expect(sent()).toHaveLength(0);
+    expect(accountReads).toBe(0);
+  });
+
   test("a wake whose turn hit the limit is taken off the count, and the next ones are spaced out", async () => {
     await instruct();
     account = { state: "unknown" };
@@ -443,6 +586,139 @@ describe("an account that cannot run a turn", () => {
     expect(sent().length).toBeGreaterThanOrEqual(3);
     expect(await stoppedNotice()).toBeUndefined();
   }, 30_000);
+});
+
+describe("a wake is judged by its own turn", () => {
+  const first = async () => {
+    await instruct();
+    await minutes(3);
+    expect(sent()).toHaveLength(1);
+    return (await wakeMail())[0]!.injectRequestId!;
+  };
+  /** Another notice starts a turn before the next look at the wake. */
+  const mailTurn = () => change({ lastTurnOrigin: "mail", lastTurnStartedAt: iso() });
+
+  test("one that hit the limit is taken off the count although a later turn succeeded", async () => {
+    ends.set(await first(), "usage-limit");
+    clock += 1_000;
+    setSystemTime(new Date(clock));
+    await mailTurn();
+    await minutes(11);
+    expect((await conversation()).standingWake).toMatchObject({
+      attempts: 0,
+      lastWake: { uncounted: true },
+    });
+  });
+
+  test("one that ran stays counted although a later turn was signed out", async () => {
+    ends.set(await first(), "ended");
+    clock += 1_000;
+    setSystemTime(new Date(clock));
+    await mailTurn();
+    ended = { ...ENDED, end: "signed-out" };
+    account = { state: "signed-out" };
+    await minutes(20);
+    const { standingWake } = await conversation();
+    expect(standingWake).toMatchObject({ attempts: 1 });
+    expect(standingWake?.lastWake?.uncounted).toBeUndefined();
+  });
+
+  test("its turn is the one of the batch that carried it", async () => {
+    const worker = await world.addEnvironment("chatty");
+    const read = host.capacity;
+    let carrier = "";
+    host.capacity = async (session) => {
+      carrier ||= (await world.send(worker, main, "By the way.")).id;
+      return read(session);
+    };
+    try {
+      expect(await first()).toBe(`mail-inject-${carrier}`);
+    } finally {
+      host.capacity = read;
+    }
+    await minutes(11);
+    expect(asked).toContain(`mail-inject-${carrier}`);
+  });
+
+  test("its end is read before other mail starts the next turn", async () => {
+    await wakes.beforeMail(main.environmentId);
+    expect(asked).toEqual([]);
+    const requestId = await first();
+    await wakes.beforeMail("env-other");
+    expect(asked).toEqual([]);
+    await wakes.beforeMail(main.environmentId);
+    expect(asked).toEqual([requestId]);
+  });
+});
+
+describe("a wake that waits for delivery", () => {
+  const heldByTheHour = async () => {
+    await messaging({ hourlyWakeLimit: 1 });
+    await instruct();
+    await minutes(16);
+    expect(sent()).toHaveLength(1);
+    expect((await wakeMail()).at(-1)).toMatchObject({
+      placement: "inject-held",
+      placementReason: "hourly-limit",
+    });
+  };
+
+  test("goes out when the hour has room", async () => {
+    await heldByTheHour();
+    await minutes(60);
+    expect(sent()).toHaveLength(2);
+  }, 30_000);
+
+  test("is dropped once the user cleared the instruction", async () => {
+    await heldByTheHour();
+    await clear();
+    await minutes(70);
+    expect(sent()).toHaveLength(1);
+    expect((await wakeMail()).at(-1)).toMatchObject({
+      placement: "expired",
+      placementReason: "superseded",
+    });
+  }, 30_000);
+
+  test("is dropped for a new instruction, which gets a wake with its own words", async () => {
+    await heldByTheHour();
+    await instruct("instruction-2", "Only fix the docs.");
+    await minutes(70);
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1]).toContain("Only fix the docs.");
+    expect(sent()[1]).not.toContain(WORDS);
+  }, 30_000);
+
+  test("is dropped, and not counted, once another turn ran", async () => {
+    await heldByTheHour();
+    await change({ lastTurnOrigin: "mail", lastTurnStartedAt: iso() });
+    const old = (await wakeMail()).at(-1)!.id;
+    await minutes(70);
+    expect((await wakeMail()).find(({ id }) => id === old)).toMatchObject({
+      placement: "expired",
+    });
+    expect(await stoppedNotice()).toBeUndefined();
+  }, 30_000);
+
+  test("a refused one is tried again, but not after the instruction ended", async () => {
+    await instruct();
+    await minutes(2);
+    world.refuseNext.add(world.key(main));
+    await minute();
+    expect((await wakeMail())[0]).toMatchObject({ placementReason: "retrying" });
+    // The refused attempt may have recorded its turn, as the dispatch does.
+    await change({ lastTurnOrigin: "mail", lastTurnStartedAt: iso() });
+    await minute();
+    expect(sent()).toHaveLength(1);
+
+    await userTurn();
+    await minutes(2);
+    world.refuseNext.add(world.key(main));
+    await minute();
+    await clear();
+    await minutes(5);
+    expect(sent()).toHaveLength(1);
+  });
 });
 
 describe("the wake budgets", () => {
@@ -573,6 +849,27 @@ describe("the text", () => {
     expect(lines).toHaveLength(STANDING_WAKE_OPEN_ITEMS + 1);
     expect(lines.at(-1)).toContain("and 2 more");
     for (const line of lines) expect(line).not.toContain("\n");
+  });
+
+  test("repeats the longest instruction whole, to its last condition", () => {
+    const last = " Never touch the release branch.";
+    const words =
+      "Build every ticket. "
+        .repeat(200)
+        .slice(0, 2_000 - last.length)
+        .trimEnd() + last;
+    const text = renderStandingWake(
+      {
+        id: "i",
+        text: words,
+        summary: "s",
+        savedAt: "2027-01-01T00:00:00.000Z",
+        sourceTurnStartedAt: "2027-01-01T00:00:00.000Z",
+      },
+      [],
+      1,
+    );
+    expect(text).toContain(JSON.stringify(words));
   });
 
   test("says what it is, asks for one of three things and grants nothing", () => {

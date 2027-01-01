@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isStandingWakeMail,
   parseStandingWake,
+  standingWakeMailObsolete,
   standingWakeNotice,
+  standingWakeRequestId,
   standingWakeStopText,
   standingWakeTurn,
   type CoordinatorStandingWake,
@@ -13,7 +16,15 @@ const full: CoordinatorStandingWake = {
   instructionId: "i1",
   attempts: 2,
   idle: { turn: at(1), since: at(2) },
-  lastWake: { at: at(3), turn: at(1), requestId: "r1", uncounted: true, doubtful: true },
+  lastWake: {
+    at: at(3),
+    turn: at(1),
+    requestId: "r1",
+    uncounted: true,
+    undelivered: true,
+    hadRoom: true,
+    doubtful: true,
+  },
   blocked: 1,
   stopped: { at: at(4), reason: "no-new-work", wakes: 3 },
   needsUser: { turn: at(1), at: at(5), text: "Merge them." },
@@ -106,6 +117,36 @@ describe("what the user is shown", () => {
         NOW,
       ),
     ).toBeUndefined();
+  });
+
+  test("its waiting mail counts only for this wake, this instruction and this turn", () => {
+    const requestId = standingWakeRequestId("x");
+    const from = {
+      kind: "system" as const,
+      projectId: "p",
+      source: "workflow" as const,
+      resourceId: "m",
+    };
+    const mail = { from, requestId };
+    expect(isStandingWakeMail(mail)).toBe(true);
+    expect(isStandingWakeMail({ ...mail, requestId: "status-x" })).toBe(false);
+    expect(isStandingWakeMail({ ...mail, from: { kind: "user" } })).toBe(false);
+
+    const lastWake = { at: at(3), turn: at(1), requestId };
+    const obsolete = (
+      fields = {},
+      changed: Partial<Parameters<typeof standingWakeMailObsolete>[1]> = {},
+    ) => standingWakeMailObsolete(conversation({ lastWake }, fields), { ...mail, ...changed }, NOW);
+    const { standingInstruction } = conversation({});
+    expect(obsolete()).toBe(false);
+    expect(obsolete({}, { requestId: standingWakeRequestId("older") })).toBe(true);
+    expect(obsolete({ standingInstruction: { ...standingInstruction, id: "i2" } })).toBe(true);
+    expect(obsolete({ standingInstruction: { ...standingInstruction, endsAt: at(5) } })).toBe(true);
+    expect(obsolete({ lastUserTurnStartedAt: at(4) })).toBe(true);
+    expect(obsolete({ lastTurnStartedAt: at(4) })).toBe(true);
+    // That turn may be its own refused attempt, or a person asked for it now.
+    expect(obsolete({ lastTurnStartedAt: at(4) }, { placementReason: "retrying" })).toBe(false);
+    expect(obsolete({ lastTurnStartedAt: at(4) }, { userReleasedAt: at(5) })).toBe(false);
   });
 
   test("the reason as a sentence", () => {

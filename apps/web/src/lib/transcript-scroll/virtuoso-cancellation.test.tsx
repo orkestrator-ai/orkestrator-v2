@@ -461,6 +461,27 @@ async function elapsePastEveryDeadline(ms: number) {
   expect(pageTimers!.describePending()).toEqual([]);
 }
 
+/**
+ * Queues animation frames, for a test that needs an exact number of them: the
+ * page can run two during one `animationFrame()`, because `act` yields before
+ * it returns. Restore it before using `elapseFakeTime`, which waits for one.
+ */
+function holdAnimationFrames() {
+  const queued: FrameRequestCallback[] = [];
+  const request = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) =>
+    queued.push(callback),
+  );
+  return {
+    /** Runs the frame that is due, then 10 ms with every timer that ends in them. */
+    runNext: () =>
+      act(() => {
+        for (const callback of queued.splice(0)) callback(0);
+        jest.advanceTimersByTime(10);
+      }),
+    restore: () => request.mockRestore(),
+  };
+}
+
 const LOST = 20;
 
 interface Turn {
@@ -470,9 +491,10 @@ interface Turn {
   from?: number;
   footer?: number;
   moves: readonly number[];
-  /** Time that passes before the moves, and after each of them. */
+  /** Time that passes before the moves. */
   pause?: number;
-  gap?: number;
+  /** Animation frames that run after the scroll up, then after each move. */
+  frames?: readonly number[];
   /** Rows prepended after the moves. */
   added?: number;
   resized: readonly number[];
@@ -489,7 +511,7 @@ async function expectOwedAfterTurn(
     footer = 0,
     moves,
     pause,
-    gap = 0,
+    frames,
     added = 0,
     resized,
     lost = LOST,
@@ -498,6 +520,7 @@ async function expectOwedAfterTurn(
 ) {
   installFakeClock();
   const observer = installManualResizeObserver();
+  let heldFrames: ReturnType<typeof holdAnimationFrames> | null = null;
   let height = 80 * ITEM + footer;
   const corrections: number[] = [];
   // Stable across renders: a new ref callback would reset the scroller.
@@ -550,6 +573,10 @@ async function expectOwedAfterTurn(
     };
     move(from);
     await elapseFakeTime(300);
+    if (frames) heldFrames = holdAnimationFrames();
+    const runFrames = (count = 0) => {
+      for (let frame = 0; frame < count; frame += 1) heldFrames!.runNext();
+    };
     // An upward scroll mounts rows above; one of them measures shorter.
     move(-100);
     if (corrected) {
@@ -561,9 +588,10 @@ async function expectOwedAfterTurn(
       move(0);
       await elapseFakeTime(pause);
     }
-    for (const by of moves) {
+    runFrames(frames?.[0]);
+    for (const [index, by] of moves.entries()) {
       move(by);
-      if (gap > 0) await elapseFakeTime(gap);
+      runFrames(frames?.[index + 1]);
     }
     if (added > 0) {
       height += added * ITEM;
@@ -578,6 +606,7 @@ async function expectOwedAfterTurn(
     resize(resized, lost);
     expect(corrections).toEqual(owed === 0 ? [] : [owed]);
   } finally {
+    heldFrames?.restore();
     view.unmount();
     observer.restore();
   }
@@ -692,18 +721,75 @@ describe.each(builds)(
       },
       // The two frames are over: what changes now was measured before.
       { what: "a row above does, later", moves: [60], pause: 250, resized: [9], owed: 0 },
-      // Scrolling on does not extend them.
+      // Scrolling on does not extend them: they end between these two moves,
+      // one frame before they would if the first had started them again.
       {
         what: "a row above does, still on the way down",
-        moves: [30, 30, 30, 30],
-        gap: 20,
-        resized: [12],
+        moves: [30, 30],
+        frames: [1, 1],
+        resized: [9],
         owed: 0,
+      },
+      // A second scroll up starts two frames of its own. The first two end
+      // before the turn, and must not end the later ones with them. Row 4 is
+      // mounted by the second scroll.
+      {
+        what: "the row above does, two scrolls up in successive frames",
+        moves: [-100, 30],
+        frames: [1, 1],
+        resized: [4],
+        owed: -LOST,
+      },
+      // Up, down and up again, then down: the second turn is noted afresh, so row
+      // 25, below it (row 23) and above the first (row 26), is not counted.
+      {
+        what: "the row above does, and one between two turns",
+        moves: [30, -130, 30],
+        frames: [0, 1, 1],
+        resized: [4, 25],
+        owed: -LOST,
+      },
+      // The same, with the first two frames over before the second scroll up.
+      {
+        what: "the row above does, and the first frames are over",
+        moves: [30, -130, 30],
+        frames: [1, 1, 1],
+        resized: [4, 25],
+        owed: -LOST,
+      },
+      // Having left the end again they have a place to keep.
+      {
+        what: "a row above measures shorter, up again from the end",
+        from: 80 * ITEM - VIEWPORT,
+        moves: [100, -40],
+        resized: [58],
+        owed: -LOST,
       },
     ])(
       "a reader who scrolls up, then moves by $moves px is moved $owed px when $what",
       async (turn) => {
         await expectOwedAfterTurn(List, { ...turn, corrected: false });
+      },
+    );
+
+    // A slow trackpad or a dragged scrollbar: each pixel up starts two new
+    // frames, so the turn at the end must be over with the first of them. Row 58
+    // is out of reach at the end and mounts on the way up.
+    test.each([
+      { after: "a scroll up", corrected: false },
+      { after: "a correction", corrected: true },
+    ])(
+      "a reader back at the end after $after, who then moves up pixel by pixel, keeps their place",
+      async ({ corrected }) => {
+        const pixels = Array.from({ length: 32 }, () => -1);
+        await expectOwedAfterTurn(List, {
+          corrected,
+          from: 80 * ITEM - VIEWPORT,
+          moves: [100, ...pixels],
+          frames: [0, 0, ...pixels.map(() => 1)],
+          resized: [58],
+          owed: -LOST,
+        });
       },
     );
   },

@@ -28,3 +28,62 @@ export async function scrollQuiet(scroller: Locator) {
       }),
   );
 }
+
+/**
+ * Resolves once the list has shown its latest row at an unchanged size for
+ * eight consecutive frames. A list being opened first shows estimated rows and
+ * shrinks as it measures them: a release given then is taken back when the
+ * browser clamps the offset to the shorter list (flakes 0207 and 0631). Eight
+ * frames alone did not say whether that was over.
+ */
+export async function tailSettled(scroller: Locator) {
+  await scroller.evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let height = -1;
+        let quietFrames = 0;
+        const frame = () => {
+          const end = element.scrollHeight - element.clientHeight;
+          const atTail =
+            element.querySelector("[data-chat-message-index]") !== null &&
+            end - element.scrollTop < 2;
+          quietFrames = atTail && element.scrollHeight === height ? quietFrames + 1 : 0;
+          height = element.scrollHeight;
+          if (quietFrames >= 8) resolve();
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }),
+  );
+}
+
+/** Longer than the 200 ms for which Virtuoso holds its scroll direction. */
+const DIRECTION_HOLD_MS = 250;
+
+/**
+ * Resolves once `scroller` has not scrolled for longer than Virtuoso holds its
+ * scroll direction. For 200 ms after a `scrollBy` of its own, Virtuoso keeps the
+ * direction it had: after an upward scroll it takes a downward one for upward
+ * too, and moves the list by what the newly measured rows differ from their
+ * estimate (flake 10971). Every scroll starts the wait again. It is a timer, as
+ * Virtuoso's is, set after it and for longer, so on a slow page it also ends
+ * after it.
+ */
+export async function correctionsOver(scroller: Locator) {
+  await scroller.evaluate(
+    (element, holdMs) =>
+      new Promise<void>((resolve) => {
+        const done = () => {
+          element.removeEventListener("scroll", restart);
+          resolve();
+        };
+        let timer = setTimeout(done, holdMs);
+        const restart = () => {
+          clearTimeout(timer);
+          timer = setTimeout(done, holdMs);
+        };
+        element.addEventListener("scroll", restart);
+      }),
+    DIRECTION_HOLD_MS,
+  );
+}

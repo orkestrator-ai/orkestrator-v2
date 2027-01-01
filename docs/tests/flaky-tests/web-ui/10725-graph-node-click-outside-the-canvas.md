@@ -117,3 +117,10 @@ shows it. Both stay open until they are repeated under load with the new route.
   the app was still loading behind it.
 - [10848](10848-file-save-conflicts-exceeds-test-budget.md): the file save conflict
   journey ran past its 120 s limit.
+
+## Traces are kept (2027-01-01)
+
+The trace deleted on 2026-12-31 was too large because Playwright records the body of every
+module the suite's route serves. The sanitizer now leaves those bodies out, so a failing
+run keeps its steps and requests. Measurements are in
+[1311](1311-graph-designer-keyboard-undo-edge.md).

@@ -161,6 +161,7 @@ describe("monorepo orchestration scripts", () => {
     const bundle = read("apps/desktop/scripts/electron-bundle.ts");
     const dev = read("apps/desktop/scripts/dev.ts");
     const lifecycle = read("apps/desktop/scripts/dev/lifecycle.ts");
+    const ownership = read("apps/desktop/scripts/dev/profile-ownership.ts");
     // The type gate is Turbo's `build` → `typecheck` edge, not a second
     // `bun check` inside the build (see the test below).
     expect(build).not.toContain('"check"');
@@ -182,7 +183,10 @@ describe("monorepo orchestration scripts", () => {
     expect(dev).toContain("process.exitCode = 1");
     expect(lifecycle).toContain("killOwnedChild(electron");
     expect(lifecycle).toContain("killOwnedChild(vite");
-    expect(lifecycle).toContain('process.once("SIGINT"');
+    // Not `once`: the launcher gets each signal twice (see `onStopSignals`).
+    expect(lifecycle).toContain("onStopSignals((signal) =>");
+    expect(ownership).toContain('target.on("SIGINT"');
+    expect(ownership).toContain('target.on("SIGTERM"');
     expect(lifecycle).toContain("Timed out waiting for");
     expect(lifecycle).toContain('electron!.once("exit"');
     expect(lifecycle).toContain("exited unexpectedly");

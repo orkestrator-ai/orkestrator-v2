@@ -64,6 +64,8 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
+  // Checks an answer that only a machine's settings dialog asks for.
+  "../../../packages/protocol/src/contract/domains/nodes/diagnostics-bounds.ts",
   // The action request watcher and its row parsers (the worker question and
   // project-home message checks) load just after first paint; the dialog
   // still parses every pending row before offering it.

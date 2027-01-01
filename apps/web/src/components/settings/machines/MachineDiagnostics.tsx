@@ -3,10 +3,10 @@ import { Copy, FileText, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Schema } from "effect";
 import {
-  assertNodeDiagnosticsBounds,
   nodeDiagnosticsSchema,
   type NodeDiagnostics,
 } from "@orkestrator/protocol/contract/domains/nodes";
+import { assertNodeDiagnosticsBounds } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";

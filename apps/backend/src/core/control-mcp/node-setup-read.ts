@@ -1,10 +1,10 @@
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
-  clipNodeSetup,
   nodeSetupSchema,
   type NodeSetup,
   type NodeSetupSignIn,
 } from "@orkestrator/protocol/contract/domains/nodes";
+import { clipNodeSetup } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import type { HostMaintenanceSnapshot } from "@orkestrator/protocol/host-maintenance";
 import { Schema } from "effect";
 

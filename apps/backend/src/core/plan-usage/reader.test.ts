@@ -1821,7 +1821,7 @@ describe("the sign-in verdict of a usage read", () => {
       JSON.stringify({ tokens: { access_token: tokenExpiringAt(4_000_000_000, { credential }) } });
     const read = createPlanUsageReader({
       fetchImpl: async (input, init) => {
-        const sent = (init?.headers as Record<string, string>).Authorization!;
+        const sent = new Headers(init?.headers).get("authorization")!;
         if (String(input).includes("GetCurrentPeriodUsage")) return jsonResponse({});
         const first = [
           "Bearer first",

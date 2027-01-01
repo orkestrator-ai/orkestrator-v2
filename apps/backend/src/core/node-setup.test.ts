@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  nodeSetupSchema,
-  nodeSetupWithinBounds,
-} from "@orkestrator/protocol/contract/domains/nodes";
+import { nodeSetupSchema } from "@orkestrator/protocol/contract/domains/nodes";
+import { nodeSetupWithinBounds } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import type { HostTask, HostUpdateJob } from "@orkestrator/protocol/host-maintenance";
 import type { NativeAgentAuthState } from "@orkestrator/protocol/native-agent";
 import { Schema } from "effect";
@@ -12,6 +10,7 @@ import { BackendRuntime } from "./backend-runtime.js";
 import { readNodeSetup, type NodeSetupSources } from "./node-setup.js";
 import { createPlanUsageReader, type PlanUsageReader } from "./plan-usage/index.js";
 import { leavePortableWorker } from "./portable-worker-test-support.js";
+import { flushMicrotasks } from "./recurring/test-support.js";
 
 const NOW = Date.parse("2026-12-18T12:00:00.000Z");
 const AT = new Date(NOW).toISOString();
@@ -264,11 +263,21 @@ describe("providers", () => {
           asked.resolve();
         }),
     });
+    const bothChecking = Promise.withResolvers<void>();
+    const { checkSignIn } = reader;
+    let checks = 0;
+    reader.checkSignIn = (context, platform) => {
+      const checking = checkSignIn(context, platform);
+      checks += 1;
+      if (checks === 2) bothChecking.resolve();
+      return checking;
+    };
     const { signInOf } = fixture({ reader });
     const both = Promise.all([signInOf("claude"), signInOf("claude")]);
-    await asked.promise;
-    // Time for a second request, if the other read were to make its own.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.all([asked.promise, bothChecking.promise]);
+    // The later check only has its stored login left to read, which settles in
+    // microtasks; a request of its own would have been made by then.
+    await flushMicrotasks();
     expect(answers).toHaveLength(1);
     answers[0]!(Response.json({ five_hour: { utilization: 1 } }));
     const working = { state: "working", checkedAt: AT };
@@ -282,7 +291,7 @@ describe("providers", () => {
       now: () => NOW,
       credentials: { claude: async () => token },
       fetchImpl: async (_url, init) => {
-        const sent = (init?.headers as Record<string, string>).Authorization!;
+        const sent = new Headers(init?.headers).get("authorization")!;
         asked.push(sent);
         return sent === "Bearer first"
           ? Response.json({ five_hour: { utilization: 1 } })

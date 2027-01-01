@@ -15,11 +15,13 @@ import { DOMAIN_CLIENTS } from "../../client-adapters.js";
 import { decodeCommandArgs, decodeCommandResult, type AnyCommandDef } from "../../command.js";
 import { canonicalJsonSchema } from "../../json-schema.js";
 import {
-  NODES_COMMANDS,
-  RoutedResultSchema,
   assertNodeDiagnosticsBounds,
   clipNodeDiagnostics,
   isHeartbeatLine,
+} from "./diagnostics-bounds.js";
+import {
+  NODES_COMMANDS,
+  RoutedResultSchema,
   forgetNodeCommand,
   invokeOnNodeCommand,
   listNodesCommand,

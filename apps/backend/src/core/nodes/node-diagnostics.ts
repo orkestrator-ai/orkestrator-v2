@@ -3,11 +3,11 @@ import { freemem } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { parseContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import {
-  isHeartbeatLine,
   NODE_LOG_LIMITS,
   type NodeDiagnostics,
   type NodeDiagnosticsOptions,
 } from "@orkestrator/protocol/contract/domains/nodes";
+import { isHeartbeatLine } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import {
   setupTerminalSessionId,
   type CommandContext,

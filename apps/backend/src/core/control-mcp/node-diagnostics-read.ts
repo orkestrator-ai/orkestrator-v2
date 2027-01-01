@@ -1,11 +1,13 @@
 import {
-  clipNodeDiagnostics,
-  isHeartbeatLine,
   NODE_LOG_LIMITS,
   nodeDiagnosticsSchema,
   type NodeDiagnostics,
   type NodeDiagnosticsOptions,
 } from "@orkestrator/protocol/contract/domains/nodes";
+import {
+  clipNodeDiagnostics,
+  isHeartbeatLine,
+} from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { Schema } from "effect";
 
@@ -169,7 +171,13 @@ function withoutHeartbeats(snapshot: NodeDiagnostics): NodeDiagnostics {
 }
 
 function withoutOutput({ failures, ...rest }: Omit<NodeDiagnostics, "withheld">) {
-  return { ...rest, failures: failures.map(({ output: _, ...failure }) => failure) };
+  return {
+    ...rest,
+    failures: failures.map((failure) => {
+      const { output: _output, ...kept } = failure;
+      return kept;
+    }),
+  };
 }
 
 /**

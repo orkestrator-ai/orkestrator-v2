@@ -1,4 +1,4 @@
-import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
+import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import {
   BRIDGE_AUTHORITY_HEADER,
   signBridgeRequest,

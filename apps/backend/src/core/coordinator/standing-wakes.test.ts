@@ -627,16 +627,29 @@ describe("a wake is judged by its own turn", () => {
     const worker = await world.addEnvironment("chatty");
     const read = host.capacity;
     let carrier = "";
+    // The queue delivers mail as it arrives. A busy agent keeps the worker's
+    // message back until the wake is queued behind it, so that one turn carries both.
     host.capacity = async (session) => {
-      carrier ||= (await world.send(worker, main, "By the way.")).id;
+      if (!carrier) {
+        world.startTurn(main);
+        carrier = (await world.send(worker, main, "By the way.")).id;
+      }
       return read(session);
     };
     try {
-      expect(await first()).toBe(`mail-inject-${carrier}`);
+      await instruct();
+      await minutes(3);
     } finally {
       host.capacity = read;
     }
-    await minutes(11);
+    expect(carrier).not.toBe("");
+    expect(world.carriers(main)).toEqual([]);
+    await world.finishTurn(main);
+    expect(world.carriers(main)).toHaveLength(1);
+    expect(world.carriers(main)[0]).toHaveLength(2);
+    expect(sent()).toHaveLength(1);
+    expect((await wakeMail())[0]!.injectRequestId).toBe(`mail-inject-${carrier}`);
+    await minutes(12);
     expect(asked).toContain(`mail-inject-${carrier}`);
   });
 

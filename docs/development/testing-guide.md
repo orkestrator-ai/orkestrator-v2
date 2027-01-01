@@ -1000,6 +1000,10 @@ says whether one is armed, and `restore()` reports any it drops. The
 `GlobalSettings`, `PersistentTerminal`, `AddProjectDialog` and desktop
 `BackendProcess` suites use it.
 
+- Never use a fixed date as "the future" or "just now" against the real clock:
+  the test fails on every branch once the date passes. Use fixed dates in a known
+  order, an injected `now`, or dates made from one base time
+  ([case 11051](../tests/flaky-tests/web-ui/11051-fixed-date-used-as-the-future.md)).
 - A negative assertion needs evidence that its deadline has passed or cannot
   arrive: advance the captured timer, or show that none is armed. Do not
   shorten a sleep without that.

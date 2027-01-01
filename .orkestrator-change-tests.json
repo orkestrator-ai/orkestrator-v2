@@ -406,10 +406,11 @@
         "e2e/*.ts",
         "e2e/{fixture,fixtures}/**",
         "apps/web/{vite.fixture.config,react-compiler-experiment}.ts",
+        "scripts/build-component-fixture.sh",
         "tests/playwright-*.ts"
       ],
       "files": ["tests/unit/component-fixture-server.test.ts"],
-      "reason": "It searches the component fixtures and specs and loads their server's settings"
+      "reason": "It searches the component fixtures and specs, loads their server's settings and runs the CI build script"
     },
     {
       "when": [

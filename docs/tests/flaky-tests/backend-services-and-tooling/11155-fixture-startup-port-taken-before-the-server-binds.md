@@ -47,9 +47,11 @@ it was an HTTP server.
   copies at once of
   `bun test tests/unit/playwright-fixture-server-startup.integration.test.ts --rerun-each=3`,
   limited to five of its seven tests, passed 60 of 60. The other two passed 6 of 6 in
-  one copy afterwards. They cannot run twice at once in one checkout: Vite refuses a
-  second build or preview of the same project without `--bypass-lock`. That is not
-  about ports, and separate checkouts are not affected.
+  one copy afterwards. They could not run twice at once in one checkout then: Vite
+  refused a second build or preview of the same project. That was not about ports, and
+  separate checkouts were not affected. Since then each run gives Vite a cache
+  directory of its own (`ORKESTRATOR_VITE_CACHE_DIR`), where Vite keeps that lock, so
+  whole copies of the file can run at once.
 - **Not tested:** macOS itself, and a host whose administrator has widened the system's port
   range to start below 32768. There the system can hand out these ports too. macOS
   lets a port be bound beside a listener on every address; `ports.test.ts` acts that

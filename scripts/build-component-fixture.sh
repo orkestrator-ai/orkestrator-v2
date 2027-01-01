@@ -16,8 +16,13 @@ set -euo pipefail
 repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dir=$(mktemp -d "$RUNNER_TEMP/component-fixture.XXXXXXXX")
 export ORKESTRATOR_E2E_FIXTURE_OUT_DIR="$dir"
+# Vite keeps its lock against a second build of one project in its cache
+# directory, which a checkout's builds otherwise share. A private one lets two
+# builds run at once. It stays out of $dir, which is served.
+cache=$(mktemp -d "$RUNNER_TEMP/component-fixture-cache.XXXXXXXX")
+trap 'rm -rf "$cache"' EXIT
 # React's development build, which the fixtures' retry paths need.
-NODE_ENV=development bun run --cwd "$repository/apps/web" \
+ORKESTRATOR_VITE_CACHE_DIR="$cache" NODE_ENV=development bun run --cwd "$repository/apps/web" \
   vite build ../../e2e/fixture --config vite.fixture.config.ts
 test -s "$dir/index.html"
 # Distinguish even two byte-identical builds of the same revision.

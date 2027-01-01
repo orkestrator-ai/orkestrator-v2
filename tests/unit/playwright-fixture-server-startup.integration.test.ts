@@ -250,7 +250,11 @@ describe.skipIf(process.platform === "win32")("component fixture startup", () =>
       webServer: `[{
         ...actual.webServer,
         command: "bunx vite preview --config vite.fixture.config.ts --host 127.0.0.1 --port ${port} --strictPort",
-        env: { ${FIXTURE_OUT_DIR_ENV}: ${JSON.stringify(dist)} },
+        env: {
+          ${FIXTURE_OUT_DIR_ENV}: ${JSON.stringify(dist)},
+          // Vite's lock lives here, so another run of this file cannot refuse it.
+          ORKESTRATOR_VITE_CACHE_DIR: ${JSON.stringify(path.join(root, "vite-cache"))},
+        },
         reuseExistingServer: false,
       }, actual.webServer]`,
     });

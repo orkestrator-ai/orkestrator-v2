@@ -68,6 +68,15 @@ function commandOf(request: Request): { command?: string; args?: Record<string, 
   }
 }
 
+/**
+ * A whole line of output, as `echo <text>` prints it. The prompt's echo of the
+ * typed command ends in the same text, so matching the text alone also passes
+ * when the shell got a mangled command such as `cho <text>` (flake 11144).
+ */
+function outputLine(text: string): RegExp {
+  return new RegExp(`^${text}$`, "m");
+}
+
 test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 
 test("a lost terminal write stays fenced until the user resumes, and the shell survives", async ({
@@ -153,8 +162,10 @@ test("a lost terminal write stays fenced until the user resumes, and the shell s
       const entry = sidebarEnvironmentRow(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
+      // Moving the pointer closes a sidebar tooltip. Never press Escape here:
+      // the terminal being left has the focus, so its shell gets the key and
+      // swallows the next character (flake 11144).
       await page.mouse.move(0, 0);
-      await page.keyboard.press("Escape");
       await entry.click();
     };
     const focusTerminal = async () => {
@@ -298,7 +309,7 @@ test("a lost terminal write stays fenced until the user resumes, and the shell s
     await focusTerminal();
     await page.keyboard.type("-resumed");
     await page.keyboard.press("Enter");
-    await expect.poll(output).toMatch(/lost-resumed\r?\n/);
+    await expect.poll(output).toMatch(outputLine("lost-resumed"));
     expect(await output()).not.toContain("-fenced");
     await page.keyboard.type("echo PID=$$");
     await page.keyboard.press("Enter");
@@ -324,6 +335,9 @@ declare global {
     };
   }
 }
+
+/** How often the recovered terminal is typed into in a row. */
+const TYPED_COMMANDS = 10;
 
 for (const transport of ["http-sse", "websocket"] as const) {
   test(`a stopped shell is automatically replaced after terminal-only ${transport} recovery`, async ({
@@ -479,8 +493,10 @@ for (const transport of ["http-sse", "websocket"] as const) {
         const entry = sidebarEnvironmentRow(page, name);
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
         await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
+        // Moving the pointer closes a sidebar tooltip. Never press Escape here:
+        // the terminal being left has the focus, so its shell gets the key and
+        // swallows the next character (flake 11144).
         await page.mouse.move(0, 0);
-        await page.keyboard.press("Escape");
         await entry.click();
         await expect(page.locator(".xterm:visible").first()).toBeVisible({ timeout: 60_000 });
       };
@@ -546,6 +562,12 @@ for (const transport of ["http-sse", "websocket"] as const) {
       await page.keyboard.press("Enter");
       await expect.poll(() => output(replacement)).toMatch(/RECOVERY_PID=\d+/);
       expect((await output(replacement)).match(/RECOVERY_PID=(\d+)/)![1]).not.toBe(pidBefore);
+      // Every character of each further command arrives, in order.
+      for (let index = 1; index <= TYPED_COMMANDS; index += 1) {
+        await page.keyboard.type(`echo typed-${index}`);
+        await page.keyboard.press("Enter");
+        await expect.poll(() => output(replacement)).toMatch(outputLine(`typed-${index}`));
+      }
       const after = await page.evaluate(() => window.terminalRecoveryTest.stats());
       expect(after.mainOpens).toBe(before.mainOpens);
       if (transport === "http-sse")
@@ -571,18 +593,22 @@ for (const transport of ["http-sse", "websocket"] as const) {
       // Background output and a reload both rehydrate the surviving replacement.
       await openEnvironment(other.name);
       await invoke(TERMINAL_WRITE, { sessionId: replacement, data: "echo recovered-background\n" });
-      await expect.poll(() => output(replacement!)).toMatch(/recovered-background\r?\n/);
+      await expect.poll(() => output(replacement)).toMatch(outputLine("recovered-background"));
       // Hang watchdogs on the rendered terminal buffer receiving output the
       // backend already holds; the 5 s default failed here on a loaded host.
       await openEnvironment(target.name);
-      await expect.poll(renderedOutput, { timeout: 30_000 }).toContain("recovered-background");
+      await expect
+        .poll(renderedOutput, { timeout: 30_000 })
+        .toMatch(outputLine("recovered-background"));
       await page.reload();
       await openEnvironment(target.name);
-      await expect.poll(renderedOutput, { timeout: 30_000 }).toContain("recovered-background");
+      await expect
+        .poll(renderedOutput, { timeout: 30_000 })
+        .toMatch(outputLine("recovered-background"));
       await terminal.click();
       await page.keyboard.type("echo after-reload");
       await page.keyboard.press("Enter");
-      await expect.poll(() => output(replacement)).toMatch(/after-reload\r?\n/);
+      await expect.poll(() => output(replacement)).toMatch(outputLine("after-reload"));
       expect(new Set(targetSessions)).toEqual(new Set([oldSession, replacement]));
     } finally {
       for (const environment of created) {

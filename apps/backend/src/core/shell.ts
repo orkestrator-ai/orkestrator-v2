@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runCommand } from "./command-capture.js";
+import { CommandFailedError, runCommand } from "./command-capture.js";
 import {
   MAX_TEXT_FILE_BYTES,
   MAX_TEXT_FILE_SIZE_LABEL,
@@ -156,14 +156,86 @@ export function spawnParentBoundCommand(
   ]);
 }
 
-export async function commandExists(command: string): Promise<boolean> {
-  const lookupCommand = process.platform === "win32" ? "where" : "which";
-  try {
-    await runCommand(lookupCommand, [command], { timeoutMs: 5_000 });
+/** `stalled`: a directory on PATH did not answer in time, and no other has it. */
+export type CommandLookup = "found" | "missing" | "stalled";
+
+/** How long a lookup waits for PATH's directories, a hung network mount included. */
+const COMMAND_LOOKUP_TIMEOUT_MS = 5_000;
+
+/**
+ * File checks that have not answered yet. A check on a hung mount cannot be
+ * cancelled and holds a thread until the mount answers, so later lookups wait
+ * for that one instead of starting another.
+ */
+const pendingFileChecks = new Map<string, Promise<boolean>>();
+
+function sharedFileCheck(key: string, check: () => Promise<boolean>): Promise<boolean> {
+  const pending = pendingFileChecks.get(key);
+  if (pending) return pending;
+  const started = check()
+    .catch(() => false)
+    .finally(() => pendingFileChecks.delete(key));
+  pendingFileChecks.set(key, started);
+  return started;
+}
+
+async function directoryHasCommand(directory: string, command: string): Promise<boolean> {
+  // The directory first: on a hung mount every command then shares one check.
+  const readable = await sharedFileCheck(`directory:${directory}`, async () =>
+    (await fs.stat(directory)).isDirectory(),
+  );
+  if (!readable) return false;
+  const candidate = path.join(directory, command);
+  return sharedFileCheck(`file:${candidate}`, async () => {
+    // A directory passes the access check too, and cannot be run.
+    if (!(await fs.stat(candidate)).isFile()) return false;
+    await fs.access(candidate, fsConstants.X_OK);
     return true;
-  } catch {
-    return false;
+  });
+}
+
+/**
+ * Whether `command` is an executable file in one of `PATH`'s directories now.
+ *
+ * Looked up in this process rather than by running `which`: that reports a
+ * host where nothing can be started (no temporary directory for the capture, a
+ * spawn that fails, a lookup that times out under load, no `which` at all) as
+ * a missing program, and its caller then tells the user to install something
+ * they have.
+ *
+ * The directories are read side by side, so one that hangs does not hide a
+ * program in a later one.
+ */
+export async function lookUpCommand(
+  command: string,
+  { timeoutMs = COMMAND_LOOKUP_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<CommandLookup> {
+  if (process.platform === "win32") {
+    try {
+      await runCommand("where", [command], { timeoutMs });
+      return "found";
+    } catch (error) {
+      return error instanceof CommandFailedError && error.timedOut ? "stalled" : "missing";
+    }
   }
+  const directories = new Set((process.env.PATH ?? "").split(path.delimiter).filter(Boolean));
+  const { promise, resolve } = Promise.withResolvers<CommandLookup>();
+  const deadline = setTimeout(() => resolve("stalled"), timeoutMs);
+  void Promise.all(
+    Array.from(directories, async (directory) => {
+      if (await directoryHasCommand(directory, command)) resolve("found");
+    }),
+  ).then(() => resolve("missing"));
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+/** `lookUpCommand` for a caller that only asks whether it can use the command. */
+export async function commandExists(command: string): Promise<boolean> {
+  return (await lookUpCommand(command)) === "found";
 }
 
 export function homePath(...segments: string[]): string {

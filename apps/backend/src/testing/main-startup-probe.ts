@@ -77,6 +77,7 @@ stub("../shutdown.ts", {
 // Hold PATH until preflight has reached the gateway port diagnostics.
 let settlePath: () => void = () => {};
 stub("../core/fix-path.ts", {
+  refreshPathForMissingTool: async () => {},
   fixPath: ({ signal }: { signal: AbortSignal }) => {
     event("path:started");
     return new Promise<void>((resolve) => {

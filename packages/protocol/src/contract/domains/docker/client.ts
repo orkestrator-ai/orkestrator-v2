@@ -49,7 +49,9 @@ type Call<C extends AnyCommandDef> = (args: ArgsOf<C>) => Promise<ResultOf<C>>;
 type NoArgsCall<C extends AnyCommandDef> = () => Promise<ResultOf<C>>;
 
 export interface DockerApi {
-  checkDocker: NoArgsCall<typeof checkDockerCommand>;
+  checkDocker: (
+    args?: ArgsOf<typeof checkDockerCommand>,
+  ) => Promise<ResultOf<typeof checkDockerCommand>>;
   imageStatus: NoArgsCall<typeof getDockerImageStatusCommand>;
   hostReachability: NoArgsCall<typeof getContainerHostReachabilityCommand>;
   checkHostReachability: NoArgsCall<typeof checkContainerHostReachabilityCommand>;
@@ -78,7 +80,7 @@ export interface DockerApi {
 /** The API over any command call: the adapter, and a node's own local commands. */
 export function dockerApi(call: CommandCall): DockerApi {
   return {
-    checkDocker: () => call(checkDockerCommand, {}),
+    checkDocker: (args = {}) => call(checkDockerCommand, args),
     imageStatus: () => call(getDockerImageStatusCommand, {}),
     hostReachability: () => call(getContainerHostReachabilityCommand, {}),
     checkHostReachability: () => call(checkContainerHostReachabilityCommand, {}),

@@ -130,6 +130,20 @@ describe("docker commands", () => {
     expect(sent).toEqual([{}, { recheckPath: true }]);
   });
 
+  it("accepts for check_docker what it accepted before it had an argument", () => {
+    const check = DOCKER_COMMANDS.find((def) => def.name === "check_docker")!;
+    const decode = (raw: unknown) => {
+      const decoded = decodeCommandArgs(check, raw);
+      return decoded._tag === "Success" ? decoded.success : decoded.failure;
+    };
+    for (const raw of ["0", 7, false, ["x"], { recheckPath: "yes" }]) {
+      expect(decode(raw)).toEqual(raw as never);
+    }
+    expect(decode(undefined)).toEqual({});
+    expect(decode({ other: 1 })).toEqual({});
+    expect(decode({ recheckPath: true, other: 1 })).toEqual({ recheckPath: true });
+  });
+
   it("exports every schema as JSON Schema", () => {
     for (const def of DOCKER_COMMANDS) {
       expect(() => Schema.toJsonSchemaDocument(def.args)).not.toThrow();

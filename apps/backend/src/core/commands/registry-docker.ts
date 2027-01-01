@@ -214,8 +214,8 @@ export function registerDockerCommands(
   dependencies: RegistryDependencies,
 ): void {
   void dependencies;
-  register(checkDockerCommand, async ({ recheckPath }, context) => {
-    const availability = await checkDockerAvailability({}, { recheckPath });
+  register(checkDockerCommand, async ({ recheckPath }: { recheckPath?: unknown }, context) => {
+    const availability = await checkDockerAvailability({}, { recheckPath: recheckPath === true });
     // Node summaries relay the answer this machine's own window last saw.
     context.runtime.dockerAvailability.record(availability);
     return availability;

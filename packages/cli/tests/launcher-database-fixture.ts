@@ -164,7 +164,14 @@ process.on("SIGTERM", () => {
 setInterval(() => {}, 1000);
 `;
 
+/** What a test gets from the runner, unless it passes its own to `updatedHost`. */
+const TEST_BUDGET_MS = 60_000;
+/** Kept back from a test's budget, so `until` can still report the service log. */
+const REPORT_MS = 5_000;
+
 let dataDir = "";
+/** When the waits of the current test end, whatever is still happening. */
+let deadline = 0;
 const running = new Set<ChildProcess>();
 
 export async function cleanUp(): Promise<void> {
@@ -182,7 +189,8 @@ export const serviceLog = () => readFileSync(inData("service.log"), "utf8");
 export const boots = () =>
   existsSync(inData("boots")) ? readFileSync(inData("boots"), "utf8").trim().split("\n") : [];
 
-export function createDataDir(): void {
+export function createDataDir(budgetMs = TEST_BUDGET_MS): void {
+  deadline = Date.now() + budgetMs - REPORT_MS;
   dataDir = mkdtempSync(path.join(tmpdir(), "ork-launcher-db-"));
   writeFileSync(inData("launcher-clock"), "0");
   writeFileSync(inData("launcher-clock-seen"), "0");
@@ -249,10 +257,11 @@ export async function stop(child: ChildProcess): Promise<void> {
 
 /**
  * Gives up once nothing has happened for 20 seconds: no line in the service log
- * (slow database operations write one too) and no boot. A limit on the whole wait
- * would be one more for a slow disk to use up; the test's own is the last. Time
- * passing on the launcher's clock does not count: it does so in a launcher that
- * never gives up, too.
+ * (slow database operations write one too) and no boot. Time passing on the
+ * launcher's clock does not count: it does so in a launcher that never gives up,
+ * too. A launcher that keeps retrying always has something happening, so all waits
+ * of a test also end together just before its own budget does. The runner's timeout
+ * would not show the service log.
  */
 export async function until(predicate: () => boolean): Promise<void> {
   const progress = () => `${serviceLog().length} ${boots().length}`;
@@ -261,9 +270,13 @@ export async function until(predicate: () => boolean): Promise<void> {
   while (!predicate()) {
     const now = progress();
     if (now !== last) [last, since] = [now, Date.now()];
-    if (Date.now() - since > 20_000) {
-      throw new Error(`nothing happened for 20 seconds; the service log is:\n${serviceLog()}`);
-    }
+    const problem =
+      Date.now() - since > 20_000
+        ? "nothing happened for 20 seconds"
+        : Date.now() > deadline
+          ? "the test is almost out of time"
+          : null;
+    if (problem) throw new Error(`${problem}; the service log is:\n${serviceLog()}`);
     await Bun.sleep(20);
   }
 }
@@ -311,10 +324,15 @@ export const snapshots = () =>
 
 /**
  * A host that ran 1.0.0, stopped it, and had 2.0.0 activated by an update:
- * the real first boot of 1.0.0 creates the databases.
+ * the real first boot of 1.0.0 creates the databases. A test whose timeout is not
+ * 60 seconds passes it as `budgetMs`.
  */
-export async function updatedHost(previous: Release, next: Release): Promise<void> {
-  createDataDir();
+export async function updatedHost(
+  previous: Release,
+  next: Release,
+  budgetMs?: number,
+): Promise<void> {
+  createDataDir(budgetMs);
   release("1.0.0", previous);
   release("2.0.0", next);
   writeService();

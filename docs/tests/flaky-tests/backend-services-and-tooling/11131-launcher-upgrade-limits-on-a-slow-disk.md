@@ -35,9 +35,11 @@ describes. The base commit and the worker configuration were not recorded.
   the length of its slow migration, or without end when it hangs. The release
   waits until the launcher has seen each step. The launcher and its limits are
   unchanged. The wait for the result now ends after 20 seconds in which nothing
-  happens. The tests of a release that hangs also check that both its boots got
-  the whole limit and no more. This covers every test that uses the fixture;
-  `launcher.test.ts` still runs the launcher on the real clock.
+  happens, or 5 seconds before the test's own budget when something still does,
+  and shows the service log either way. The tests of a release that hangs or is
+  stuck in its upgrade also check that both its boots got the whole limit and no
+  more. This covers every test that uses the fixture; `launcher.test.ts` still
+  runs the launcher on the real clock.
 - **Reproduced:** yes — with a preloaded library that delays every `fsync` and
   `fdatasync`, each test in its own process:
 
@@ -48,10 +50,13 @@ describes. The base commit and the worker configuration were not recorded.
   | 300 ms, everywhere | both fail: the set-up boot missed its limit | both pass (14 and 22 s) |
   | 150 ms, everywhere | both pass | not run |
 
-  The tests keep their own budget of 60 seconds, so a disk much slower than
-  500 ms for every sync can still run them out of it.
+  The times are from before the wait kept back 5 of a test's 60 seconds. The
+  tests keep that budget, so a disk much slower than 500 ms for every sync can still
+  run them out of it.
 - **The checks still work:** with a launcher changed to count the upgrade towards
   the readiness limit, to give up after half the limit, or never to give up on a
-  release or on an upgrade, the tests for it failed.
+  release or on an upgrade, the tests for it failed. "Half the limit" was the
+  readiness limit; the check on the length of the upgrade limit was added later
+  and has not been tried against a changed launcher.
 - **Stress:** `bun scripts/test-under-contention.ts --burners 6 -- bun test ./packages/cli/tests/launcher-upgrade.test.ts --isolate -t "takes longer than the readiness limit|stops an upgrade at its own limit" --rerun-each=10`
   passed 20 of 20.

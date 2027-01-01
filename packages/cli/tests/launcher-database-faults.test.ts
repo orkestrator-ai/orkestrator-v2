@@ -241,6 +241,8 @@ interface Interrupted {
   keptLedger: number[];
 }
 
+const INTERRUPTED_BUDGET_MS = 180_000;
+
 test.each<[string, Interrupted]>([
   [
     "a restore of both databases",
@@ -272,7 +274,7 @@ test.each<[string, Interrupted]>([
   async (_name, scenario) => {
     // A host whose update has used up its boots, so a start goes straight to the
     // rollback. Reused for every interruption point.
-    await updatedHost(scenario.previous, scenario.failing);
+    await updatedHost(scenario.previous, scenario.failing, INTERRUPTED_BUDGET_MS);
     await useUpBoots();
     expect(currentVersion()).toBe("2.0.0");
     if (scenario.restored) release("1.0.0", scenario.restored);
@@ -356,5 +358,5 @@ test.each<[string, Interrupted]>([
     // Both databases, the release link, the state and the decision itself.
     expect(stopAt).toBeGreaterThan(20);
   },
-  180_000,
+  INTERRUPTED_BUDGET_MS,
 );

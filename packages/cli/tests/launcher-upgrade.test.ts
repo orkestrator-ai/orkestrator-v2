@@ -31,16 +31,18 @@ const READY_DEFAULT = /(?<="ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS", )120_000/;
 const UPGRADE_DEFAULT = /(?<="ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS",\s+)(\d+) \* 60_000/;
 /** On the launcher's clock; see the fixture. */
 const READY_LIMIT_MS = 3_000;
+const UPGRADE_LIMIT_MS = 600;
 const OLD = { main: 3, outcome: "ready" } as const;
 
 /**
- * Both boots of a release that hangs got the whole readiness limit and no more.
+ * Both boots of a release that never got ready had the whole limit and no more.
  * At the start and the end of each, the release can be a step ahead of the launcher.
+ * `upgradeMs` is what an upgrade that did finish took in all, outside the limit.
  */
-function expectBothBootsHeldToTheLimit(upgradeMs = 0): void {
+function expectBothBootsHeldTo(limitMs: number, upgradeMs = 0): void {
   // A step right as an upgrade starts or ends can count towards either limit.
   const either = upgradeMs > 0 ? CLOCK_STEP_MS : 0;
-  const expected = 2 * READY_LIMIT_MS + upgradeMs;
+  const expected = 2 * limitMs + upgradeMs;
   expect(launcherTime()).toBeGreaterThanOrEqual(expected - either);
   expect(launcherTime()).toBeLessThanOrEqual(expected + 4 * CLOCK_STEP_MS + either);
 }
@@ -72,12 +74,15 @@ test("a release that stalls after its upgrade is still held to the readiness lim
   expect(serviceLog()).toContain("2.0.0 missed its readiness deadline");
   expect(launcherState()?.rollback).toMatchObject({ failedVersion: "2.0.0" });
   expect(launcherState()?.rollback).not.toHaveProperty("reason");
-  expectBothBootsHeldToTheLimit(1_500);
+  expectBothBootsHeldTo(READY_LIMIT_MS, 1_500);
 }, 60_000);
 
 test("stops an upgrade at its own limit, says so, and restores the database", async () => {
   await updatedHost(OLD, { main: 5, outcome: "ready", slowMs: 30_000 });
-  start(undefined, { ...READY_LIMIT, ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS: "600" });
+  start(undefined, {
+    ...READY_LIMIT,
+    ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS: String(UPGRADE_LIMIT_MS),
+  });
   await until(settledOn("1.0.0"));
   expect(boots()).toEqual(["2.0.0", "2.0.0", "1.0.0"]);
   expect(serviceLog()).toMatch(
@@ -91,6 +96,7 @@ test("stops an upgrade at its own limit, says so, and restores the database", as
   // Killed inside the transaction, so nothing of the upgrade was kept.
   expect(inspect(MAIN).version).toBe(3);
   expect(upgradeMarker()).toBeNull();
+  expectBothBootsHeldTo(UPGRADE_LIMIT_MS);
 }, 60_000);
 
 test("stopping the service during an upgrade does not count as a failed boot", async () => {
@@ -117,8 +123,8 @@ test("stopping the service during an upgrade does not count as a failed boot", a
 function shortLauncher(): string {
   let source = readFileSync(LAUNCHER, "utf8");
   for (const [limit, ms] of [
-    [READY_DEFAULT, "3_000"],
-    [UPGRADE_DEFAULT, "600"],
+    [READY_DEFAULT, String(READY_LIMIT_MS)],
+    [UPGRADE_DEFAULT, String(UPGRADE_LIMIT_MS)],
   ] as const) {
     expect(source).toMatch(limit);
     source = source.replace(limit, ms);
@@ -138,6 +144,7 @@ test.each(["30m", "", "Infinity"])(
     expect(serviceLog()).toContain(
       `ignoring ORKESTRATOR_LAUNCHER_UPGRADE_TIMEOUT_MS=${JSON.stringify(value)}`,
     );
+    expectBothBootsHeldTo(UPGRADE_LIMIT_MS);
   },
   60_000,
 );
@@ -152,7 +159,7 @@ test.each(["30m", "", "Infinity"])(
     expect(serviceLog()).toContain(
       `ignoring ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS=${JSON.stringify(value)}`,
     );
-    expectBothBootsHeldToTheLimit();
+    expectBothBootsHeldTo(READY_LIMIT_MS);
   },
   60_000,
 );
@@ -170,7 +177,7 @@ test.each([
     expect(serviceLog()).toContain("2.0.0 missed its readiness deadline");
     expect(serviceLog()).not.toContain("is upgrading its database");
     expect(launcherState()?.rollback).not.toHaveProperty("reason");
-    expectBothBootsHeldToTheLimit();
+    expectBothBootsHeldTo(READY_LIMIT_MS);
   },
   60_000,
 );

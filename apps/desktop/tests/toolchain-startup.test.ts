@@ -361,7 +361,7 @@ describe("toolchain startup orchestration", () => {
     });
 
     test("follows an install the running backend switched to", async () => {
-      const set = trackToolchainSetInUse(initial, launched);
+      const set = trackToolchainSetInUse(initial, { since: launched });
       set.handleEvent("host-maintenance-updated", snapshot({}));
       expect(set.current().binDir).toBe(`/data/toolchains/bin/${added}`);
       expect(
@@ -385,6 +385,35 @@ describe("toolchain startup orchestration", () => {
       expect(ensure.mock.calls[0]?.[0].auditActivatedBinDir).toBe(`/data/toolchains/bin/${added}`);
     });
 
+    test("keeps leaving out the support tool an agent-test profile omitted", async () => {
+      const select = (artifacts: typeof initial.artifacts) =>
+        withoutOmittedSupportTools(artifacts, "agent-test", {
+          ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS: "gh",
+        });
+      const set = trackToolchainSetInUse(
+        { ...initial, artifacts: select(initial.artifacts) },
+        { since: launched, select },
+      );
+      set.handleEvent("host-maintenance-updated", snapshot({}));
+      const ensure = mock(async (_options: EnsurePinnedToolchainsOptions) => ({
+        rootDir: "/data/toolchains",
+        binDir: set.current().binDir,
+        executables: {} as PinnedToolchainResult["executables"],
+      }));
+      await runPeriodicToolchainFullCheck({
+        dataDir: "/data",
+        ...set.current(),
+        ensure,
+        logError: mock(() => undefined),
+      });
+      const checked = ensure.mock.calls[0]?.[0];
+      expect(checked?.auditActivatedBinDir).toBe(`/data/toolchains/bin/${added}`);
+      expect(checked?.artifacts?.map((artifact) => artifact.name).sort()).toEqual([
+        "claude",
+        "grok",
+      ]);
+    });
+
     test.each([
       ["one from an earlier run", { startedAt: "2026-12-01T09:59:59.000Z" }],
       ["one still running", { state: "running", result: null }],
@@ -398,7 +427,7 @@ describe("toolchain startup orchestration", () => {
         { result: { activeSet: "../../elsewhere", versions: { grok: "1.0.0" } } },
       ],
     ])("keeps the start-up set after %s", (_case, repair) => {
-      const set = trackToolchainSetInUse(initial, launched);
+      const set = trackToolchainSetInUse(initial, { since: launched });
       set.handleEvent("host-maintenance-updated", snapshot(repair));
       set.handleEvent("another-event", snapshot({}));
       expect(set.current()).toBe(initial);

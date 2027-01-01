@@ -572,20 +572,26 @@ to it by itself (`startToolchainRepair` in
 - **It adds and never removes.** The set is the enabled platforms' tools plus
   every tool the running set has (`keep`), all at this release's pins. A
   disabled platform's tool is left out at the next start, not before.
+- **`gh` cannot stop a provider's install.** When the running set has no `gh`,
+  a `gh` that fails to download is logged and left out, as at start-up. One the
+  running set has is required, or the switch would take it away.
 - **A failure changes nothing.** The manager activates a set only once all of it
   verified; the backend then checks that no running tool is lacking before it
   moves.
 - **`restartRequired` is the exception.** It is true only when the backend did
   not move, because the new set lacked a tool it has. A backend from before this
   behaviour also reports it whenever a tool was added. Clients show it as a
-  needed restart (`toolsWaitingForRestart`) until the tool is in use; the task
-  outlives the restart, so they compare it with the tools' status.
+  needed restart (`toolsWaitingForRestart`) while the tools' status says the
+  tool is not in use; without a status they claim nothing. The task outlives the
+  restart it asked for, so a backend clears the request when it starts.
 - **The desktop app follows.** The task's `activeSet` names the set in use, by
   digest only. `trackToolchainSetInUse` reads it, so the app's later full check
   covers that set and not the one it started with.
 - **An explicit `--toolchain-bin-dir` wins again at the next start.** A backend
   given a directory outside its data directory uses the installed set until it
-  restarts.
+  restarts. Its own directory stays behind that set
+  (`CommandContext.suppliedToolchainBinDir`) for what no set has: the `bun` the
+  bridges run on, and the PATH of terminals and bridges.
 
 `orkestrator toolchain install` runs in another process, so a running backend
 does not notice it.

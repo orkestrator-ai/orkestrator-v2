@@ -64,6 +64,8 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const [polled, setPolled] = useState<HostTask | null>();
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  // Counts what an install learned itself, so an answer asked for before is dropped.
+  const installSteps = useRef(0);
 
   const tool = snapshot?.tools?.find((entry) => entry.name === toolName);
   const missing = tool?.source === "missing";
@@ -80,7 +82,9 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const reconcile = useEffectEvent(async () => {
     // Its restart changes the tools but leaves the finished task as it was.
     if (needsRestart) return void (await refresh());
+    const askedAt = installSteps.current;
     const next = repairOf(await backend.getHostMaintenance(false, machine));
+    if (askedAt !== installSteps.current) return;
     setPolled(next);
     if (next?.state !== "running" && !sameStep(next, repairOf(snapshot))) await refresh();
   });
@@ -107,6 +111,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   }, [source]);
 
   const install = async () => {
+    installSteps.current += 1;
     setStarting(true);
     setStartError(null);
     try {
@@ -117,6 +122,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
       if (current?.state === "running") setPolled(current);
       else setStartError(error instanceof Error ? error.message : String(error));
     } finally {
+      installSteps.current += 1;
       setStarting(false);
     }
   };
@@ -157,9 +163,11 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
                     ? `${label} is not installed on ${where}. Install downloads version ${tool.pinnedVersion} there and checks it. Running agents are not interrupted.`
                     : tool.source === "path"
                       ? `Uses the copy already on ${where}, which Orkestrator does not manage.`
-                      : `Version ${tool.installedVersion ?? tool.pinnedVersion}, installed and checked on ${where}.${
-                          installedHere ? " New sessions and terminals use it now." : ""
-                        }`}
+                      : `${
+                          tool.installedVersion
+                            ? `Version ${tool.installedVersion}, installed and checked on ${where}.`
+                            : `Installed on ${where}, version unavailable.`
+                        }${installedHere ? " New sessions and terminals use it now." : ""}`}
                 {missing && !needsRestart && platform === "pi"
                   ? " Native sessions work without it; terminal tabs need it."
                   : null}

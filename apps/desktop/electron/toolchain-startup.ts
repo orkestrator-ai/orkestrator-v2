@@ -124,10 +124,18 @@ export interface ToolchainSetInUse {
  *
  * The backend keeps its last repair across restarts, so one that started before
  * `since` belongs to an earlier run and says nothing about this backend.
+ * `select` narrows what the later check covers, as start-up narrowed its own
+ * artifacts ({@link withoutOmittedSupportTools}).
  */
 export function trackToolchainSetInUse(
   initial: ToolchainSetInUse,
-  since: number = Date.now(),
+  {
+    since = Date.now(),
+    select = (artifacts) => artifacts,
+  }: {
+    since?: number;
+    select?: (artifacts: readonly ToolchainArtifact[]) => readonly ToolchainArtifact[];
+  } = {},
 ): {
   current(): ToolchainSetInUse;
   handleEvent(event: string, payload: unknown): void;
@@ -147,7 +155,9 @@ export function trackToolchainSetInUse(
       const names = new Set(Object.keys(versions));
       current = {
         binDir: path.join(path.dirname(initial.binDir), activeSet),
-        artifacts: pinnedToolchainArtifacts().filter((artifact) => names.has(artifact.name)),
+        artifacts: select(
+          pinnedToolchainArtifacts().filter((artifact) => names.has(artifact.name)),
+        ),
       };
     },
   };

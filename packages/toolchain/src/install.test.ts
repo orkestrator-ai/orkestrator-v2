@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -138,6 +138,45 @@ test("lists the pinned tools a directory has, and nothing else in it", async () 
   }
   expect(await toolsInBinDir(directory)).toEqual(["codex", "gh"]);
   expect(await toolsInBinDir(path.join(directory, "absent"))).toEqual([]);
+});
+
+test("finds a tool in a directory that can be searched but not listed", async () => {
+  const directory = path.join(await dataDir(), "supplied");
+  await mkdir(directory);
+  await writeFile(path.join(directory, "codex"), "");
+  await chmod(directory, 0o311);
+  try {
+    expect(await toolsInBinDir(directory)).toEqual(["codex"]);
+  } finally {
+    await chmod(directory, 0o700);
+  }
+});
+
+test("a directory that cannot be read is an error, not an empty one", async () => {
+  // A link to itself fails for every user, root included.
+  const loop = path.join(await dataDir(), "loop");
+  await symlink(loop, loop);
+  await expect(toolsInBinDir(loop)).rejects.toThrow("ELOOP");
+});
+
+test("leaves an optional tool that failed out of the result", async () => {
+  const directory = await dataDir({ global: { enabledAgentPlatforms: ["claude"] } });
+  const { ensure, calls } = fakeEnsure();
+  const onOptionalFailure = () => undefined;
+  const result = await installPinnedToolchains({
+    dataDir: directory,
+    optionalArtifacts: ["gh"],
+    onOptionalFailure,
+    ensure: async (options) => {
+      const { onActivated, ...rest } = options;
+      const installed = { ...(await ensure(rest)), omitted: ["gh"] as const };
+      await onActivated?.(installed);
+      return installed;
+    },
+  });
+  expect(calls[0]).toMatchObject({ optionalArtifacts: ["gh"], onOptionalFailure });
+  expect(result.tools).toEqual(["claude"]);
+  expect(Object.keys(result.versions)).toEqual(["claude"]);
 });
 
 describe("planToolchainInstall", () => {

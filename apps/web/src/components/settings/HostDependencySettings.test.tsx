@@ -183,3 +183,20 @@ test("says a restart is needed only while an installed tool is not in use", () =
   rerender(<HostDependencySettings client={client} snapshot={switched} accept={() => undefined} />);
   expectDomAbsent(screen.queryByText(/Restart Orkestrator on this machine/));
 });
+
+test("claims no needed restart when the host did not report its tools", () => {
+  const { tools: _tools, ...unread } = detailed;
+  const repaired = task("toolchain-repair", {
+    state: "succeeded",
+    result: { restartRequired: true, versions: { claude: "2.1.296", codex: "0.162.1" } },
+  });
+  render(
+    <HostDependencySettings
+      client={client}
+      snapshot={{ ...unread, tasks: { "toolchain-repair": repaired } }}
+      accept={() => undefined}
+    />,
+  );
+  expect(screen.getByText("Tool status is not available.")).toBeTruthy();
+  expectDomAbsent(screen.queryByText(/Restart Orkestrator on this machine/));
+});

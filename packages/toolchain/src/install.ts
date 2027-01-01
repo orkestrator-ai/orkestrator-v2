@@ -16,7 +16,7 @@
  * two platforms does not download five.
  */
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import {
   ensurePinnedToolchains,
@@ -111,6 +111,13 @@ export interface InstallToolchainOptions {
   onProgress?: (progress: ToolchainProgress) => void;
   /** Hash every installed file, ignoring verified stamps (an explicit repair). */
   fullVerification?: boolean;
+  /**
+   * Tools that may fail without failing the install; see
+   * `EnsurePinnedToolchainsOptions.optionalArtifacts`. One that fails is left
+   * out of the set and of the result's `tools` and `versions`.
+   */
+  optionalArtifacts?: EnsurePinnedToolchainsOptions["optionalArtifacts"];
+  onOptionalFailure?: EnsurePinnedToolchainsOptions["onOptionalFailure"];
   /** Cancels the install; see `EnsurePinnedToolchainsOptions.signal`. */
   signal?: AbortSignal;
   /** Substituted by tests; production always uses the real manager. */
@@ -171,20 +178,23 @@ export async function installPinnedToolchains(
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     ...(options.fullVerification ? { fullVerification: true } : {}),
+    ...(options.optionalArtifacts ? { optionalArtifacts: options.optionalArtifacts } : {}),
+    ...(options.onOptionalFailure ? { onOptionalFailure: options.onOptionalFailure } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     onActivated: async (result) => {
       const before = await toolsInCurrent(result.rootDir);
       currentBinDir = await pointCurrentAt(result.rootDir, result.binDir);
-      const chosen = new Set<string>(plan.tools);
+      const chosen = new Set<string>(plan.tools.filter((tool) => !result.omitted?.includes(tool)));
       dropped = before.filter((tool) => !chosen.has(tool));
     },
   });
   if (currentBinDir === undefined || dropped === undefined) {
     throw new Error("Toolchain manager did not publish the activation");
   }
+  const omitted = new Set<ToolchainName>(installed.omitted);
   return {
     dropped,
-    tools: plan.tools,
+    tools: plan.tools.filter((tool) => !omitted.has(tool)),
     source: plan.source,
     dataDir: options.dataDir,
     rootDir: installed.rootDir,
@@ -192,22 +202,43 @@ export async function installPinnedToolchains(
     currentBinDir,
     executables: installed.executables,
     versions: Object.fromEntries(
-      plan.artifacts.map((artifact) => [artifact.name, artifact.version]),
+      plan.artifacts
+        .filter((artifact) => !omitted.has(artifact.name))
+        .map((artifact) => [artifact.name, artifact.version]),
     ),
   };
 }
 
-/** The pinned tools the set `bin/current` points at provides right now. */
+/**
+ * The pinned tools the set `bin/current` points at provides right now. None
+ * when it cannot be looked into: nothing could run from it, so replacing it
+ * loses nothing and repairs it.
+ */
 async function toolsInCurrent(rootDir: string): Promise<ToolchainName[]> {
-  return toolsInBinDir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK));
+  return toolsInBinDir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK)).catch(() => []);
 }
 
-/** The pinned tools `binDir` has an entry for; none when it cannot be read. */
+/**
+ * The pinned tools `binDir` has an entry for; none when it does not exist.
+ *
+ * Each is looked up by name, as a launch does, because a directory may allow
+ * that and refuse to be listed. Any other failure is thrown: callers keep the
+ * tools named here, so "cannot tell" must not read as "has none".
+ */
 export async function toolsInBinDir(binDir: string): Promise<ToolchainName[]> {
-  const entries: string[] = await readdir(binDir).catch(() => []);
-  return (Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[]).filter((tool) =>
-    entries.includes(tool),
+  const names = Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[];
+  const present = await Promise.all(
+    names.map((name) =>
+      lstat(path.join(binDir, name)).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+          throw error;
+        },
+      ),
+    ),
   );
+  return names.filter((_name, index) => present[index]);
 }
 
 /**

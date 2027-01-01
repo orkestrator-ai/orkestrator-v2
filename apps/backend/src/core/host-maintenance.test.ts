@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   HOST_MAINTENANCE_EVENT,
+  toolsWaitingForRestart,
   type HostMaintenanceSnapshot,
 } from "@orkestrator/protocol/host-maintenance";
 import {
@@ -353,6 +354,33 @@ describe("HostMaintenanceService", () => {
       state: "failed",
       error: "The backend restarted before this finished; start it again",
     });
+  });
+
+  test("a start is the restart a finished repair asked for", () => {
+    const { service } = create();
+    const task = service.startTask("toolchain-repair", "Checking");
+    const versions = { claude: "2.1.296", grok: "1.0.116" };
+    service.updateTask(task.id, {
+      state: "succeeded",
+      result: { restartRequired: true, versions },
+    });
+    service.close();
+
+    const restarted = create().service;
+    expect(restarted.task(task.id)).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, versions },
+    });
+    // Missing again for another reason: clients offer Install, not a restart.
+    const tools = [
+      {
+        name: "grok",
+        pinnedVersion: "1.0.116",
+        source: "missing" as const,
+        installedVersion: null,
+      },
+    ];
+    expect(toolsWaitingForRestart({ ...restarted.snapshot(), tools })).toEqual([]);
   });
 
   test("keeps the next release's pins until that version runs", () => {

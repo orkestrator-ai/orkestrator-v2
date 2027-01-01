@@ -141,6 +141,29 @@ test("a missing tool installs with progress and is in use without a reload", asy
   expect(onInstalled).toHaveBeenCalledTimes(1);
 });
 
+test("an answer asked for before the click does not end the install on screen", async () => {
+  mount();
+  const install = await screen.findByRole("button", { name: "Install: Grok Build" });
+  const beforeClick = snapshotOf(undefined, false);
+  const answer = Promise.withResolvers<HostMaintenanceSnapshot>();
+  const read = spyOn(backend, "getHostMaintenance").mockImplementation(() => answer.promise);
+  read.mockClear();
+  const stalePolls = polls.map((poll) => poll());
+  expect(read).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(install);
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toContain("Downloading grok 1.0.116"),
+  );
+  await act(async () => {
+    answer.resolve(beforeClick);
+    await Promise.all(stalePolls);
+  });
+  const busy = screen.getByRole("button", { name: "Installing Grok Build" });
+  expect((busy as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toContain("Downloading grok 1.0.116");
+});
+
 test("a failed install says why, keeps the button and can be tried again", async () => {
   const onInstalled = mount();
   fireEvent.click(await screen.findByRole("button", { name: "Install: Grok Build" }));
@@ -224,6 +247,34 @@ test("an earlier restart notice for other tools does not hide the button", async
   });
   mount();
   expect(await screen.findByRole("button", { name: "Install: Grok Build" })).toBeTruthy();
+});
+
+test("a repair from before the machine's last start does not hide the button", async () => {
+  // A backend clears the request when it starts: that was the restart.
+  hosts.set(undefined, {
+    source: "missing",
+    task: task({
+      state: "succeeded",
+      result: { restartRequired: false, versions: { grok: "1.0.116" } },
+    }),
+  });
+  mount();
+  expect(await screen.findByRole("button", { name: "Install: Grok Build" })).toBeTruthy();
+  expectDomAbsent(screen.queryByText("Restart needed"));
+});
+
+test("a managed copy of unknown version is not called checked or given the pin", async () => {
+  spyOn(backend, "getHostMaintenance").mockImplementation(async () =>
+    hostMaintenanceSnapshotFixture({
+      tools: [
+        { name: "grok", pinnedVersion: "1.0.116", source: "managed", installedVersion: null },
+      ],
+    }),
+  );
+  mount();
+  const card = await screen.findByRole("region", { name: "Grok Build tool" });
+  expect(card.textContent).toContain("Installed on this machine, version unavailable.");
+  expect(card.textContent).not.toMatch(/checked|1\.0\.116/);
 });
 
 test.each([

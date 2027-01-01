@@ -586,6 +586,7 @@ export function hasManagedAcpBinary(
 export function managedBinaryPathEntries(context: CommandContext): string[] {
   const dirs = [
     ...(context.toolchainBinDir ? [context.toolchainBinDir] : []),
+    ...(context.suppliedToolchainBinDir ? [context.suppliedToolchainBinDir] : []),
     path.join(context.resourceRoot, "bin"),
     path.join(context.appRoot, "binaries"),
     path.join(context.appRoot, "bin"),
@@ -620,6 +621,7 @@ export function resolveBunBinary(
 ): string {
   const candidates = [
     ...(context.toolchainBinDir ? [path.join(context.toolchainBinDir, "bun")] : []),
+    ...(context.suppliedToolchainBinDir ? [path.join(context.suppliedToolchainBinDir, "bun")] : []),
     path.join(context.resourceRoot, "bin", "bun"),
     path.join(context.appRoot, "binaries", "bun"),
     path.join(context.appRoot, "bin", "bun"),

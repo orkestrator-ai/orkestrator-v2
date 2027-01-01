@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ensurePinnedToolchains, type ToolchainProgress } from "@orkestrator/toolchain/manager";
 import {
@@ -9,9 +9,11 @@ import {
   toolsInBinDir,
 } from "@orkestrator/toolchain/install";
 import {
+  PINNED_SUPPORT_TOOL_VERSIONS,
   PINNED_TOOLCHAIN_VERSIONS,
   agentPlatformForToolchain,
   type AgentToolchainName,
+  type SupportToolName,
   type ToolchainName,
 } from "@orkestrator/toolchain/manifest";
 import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -133,6 +135,23 @@ function platformsWithManagedTool(context: CommandContext): Set<AgentPlatform> {
 }
 
 /**
+ * Keeps the directory this backend was started with in reach when it is not one
+ * of Orkestrator's own sets (an explicit `--toolchain-bin-dir`): it can hold
+ * programs no set has, such as the `bun` the bridges run on.
+ */
+async function keepSuppliedBinDir(context: CommandContext, binDir: string): Promise<void> {
+  const supplied = context.toolchainBinDir;
+  if (!supplied) return;
+  const parentOf = (directory: string) => {
+    const parent = path.dirname(path.resolve(directory));
+    return realpath(parent).catch(() => parent);
+  };
+  if ((await parentOf(supplied)) !== (await parentOf(binDir))) {
+    context.suppliedToolchainBinDir = supplied;
+  }
+}
+
+/**
  * Moves this running backend to the verified set in `binDir`. Everything that
  * starts an agent, a terminal or a check resolves its tool from
  * `context.toolchainBinDir` at that moment, so the next one uses the new set.
@@ -156,6 +175,7 @@ async function useToolchainSet(
     log.warn("toolchain.switch-refused", { lacking: lacking.join(",") || "all" });
     return false;
   }
+  await keepSuppliedBinDir(context, binDir);
   context.toolchainBinDir = binDir;
   log.info("toolchain.switched", { tools: installed.size });
   return true;
@@ -171,7 +191,9 @@ async function useToolchainSet(
  * otherwise in a new one, which the backend moves to ({@link useToolchainSet}).
  * A desktop-hosted backend leaves `bin/current` alone (the app passes its own
  * directory); a standalone one moves it, as `orkestrator toolchain install`
- * does. A failure changes nothing. Commands start it through
+ * does. A failure changes nothing. A support tool (`gh`) the running set does
+ * not have is optional, as at start-up: its failure is logged and does not stop
+ * a provider's install. Commands start it through
  * `repairHostToolchain` (`host-toolchain-repair.ts`).
  */
 export function startToolchainRepair(
@@ -184,6 +206,13 @@ export function startToolchainRepair(
     const onProgress = (progress: ToolchainProgress) => stage(describeProgress(progress));
     const before = platformsWithManagedTool(context);
     const keep = context.toolchainBinDir ? await toolsInBinDir(context.toolchainBinDir) : [];
+    const optional = {
+      optionalArtifacts: (Object.keys(PINNED_SUPPORT_TOOL_VERSIONS) as SupportToolName[]).filter(
+        (name) => !keep.includes(name),
+      ),
+      onOptionalFailure: (tool: ToolchainName, error: unknown) =>
+        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) }),
+    };
     let binDir: string;
     let versions: Record<string, string>;
     if (service.updaterKind === "desktop") {
@@ -195,10 +224,13 @@ export function startToolchainRepair(
         artifacts: plan.artifacts,
         onProgress,
         fullVerification: true,
+        ...optional,
       });
       binDir = installed.binDir;
       versions = Object.fromEntries(
-        plan.artifacts.map((artifact) => [artifact.name, artifact.version]),
+        plan.artifacts
+          .filter((artifact) => !installed.omitted?.includes(artifact.name))
+          .map((artifact) => [artifact.name, artifact.version]),
       );
     } else {
       const installed = await dependencies.install({
@@ -206,6 +238,7 @@ export function startToolchainRepair(
         keep,
         onProgress,
         fullVerification: true,
+        ...optional,
       });
       binDir = installed.binDir;
       versions = installed.versions as Record<string, string>;

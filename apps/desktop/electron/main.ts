@@ -1680,7 +1680,10 @@ async function startApplication(): Promise<void> {
   }
   // Before the backend starts, so its events move this on.
   const toolchainSet = toolchainBinDir
-    ? trackToolchainSetInUse({ binDir: toolchainBinDir, artifacts })
+    ? trackToolchainSetInUse(
+        { binDir: toolchainBinDir, artifacts },
+        { select: (tools) => withoutOmittedSupportTools(tools, runtimeFlavor) },
+      )
     : null;
   if (!noLocalChild)
     toolchainLog.info("prepare.ready", {

@@ -1,18 +1,35 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
   InstallToolchainOptions,
   InstallToolchainResult,
 } from "@orkestrator/toolchain/install";
-import type {
-  EnsurePinnedToolchainsOptions,
-  PinnedToolchainResult,
+import {
+  ensurePinnedToolchains,
+  leaseActivatedToolchainSet,
+  type EnsurePinnedToolchainsOptions,
+  type PinnedToolchainResult,
 } from "@orkestrator/toolchain/manager";
-import { pinnedToolchainArtifacts } from "@orkestrator/toolchain/manifest";
-import { resolveAgentBinary } from "./commands/agent-support.js";
+import { pinnedToolchainArtifacts, type ToolchainArtifact } from "@orkestrator/toolchain/manifest";
+import {
+  envWithManagedBinaries,
+  resolveAgentBinary,
+  resolveBunBinary,
+} from "./commands/agent-support.js";
 import type { CommandContext } from "./commands/context.js";
 import { gitHubCli, GitHubCliSelection } from "./git/index.js";
 import { HostMaintenanceError, HostMaintenanceService } from "./host-maintenance.js";
@@ -571,6 +588,162 @@ describe("toolchain repair", () => {
     });
     expect(await settled(retried)).toMatchObject({ state: "succeeded" });
     expect(running.toolchainBinDir).toBe(after);
+  });
+
+  test("a running directory that cannot be read fails before anything is installed", async () => {
+    const loop = path.join(dataDir, "loop");
+    await symlink(loop, loop);
+    const running = { ...context(), toolchainBinDir: loop };
+    const install = mock(unused);
+    const task = startToolchainRepair(running, { plan: unused, ensure: unused, install });
+    expect(await settled(task)).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("ELOOP"),
+    });
+    expect(install).not.toHaveBeenCalled();
+    expect(running.toolchainBinDir).toBe(loop);
+  });
+
+  test("a support tool that cannot be downloaded does not stop a provider's install", async () => {
+    desktopService();
+    const before = await toolSet("a", ["claude"]);
+    const after = await toolSet("b", ["claude", "grok"]);
+    const running = { ...context(), toolchainBinDir: before };
+    const ensure = mock(async (options: EnsurePinnedToolchainsOptions) => {
+      options.onOptionalFailure?.("gh", new Error("github.com is unreachable"));
+      return { ...(await ensureOf(after)(options)), omitted: ["gh"] as const };
+    });
+    const task = startToolchainRepair(running, {
+      plan: planOf(["claude", "gh", "grok"]),
+      ensure,
+      install: unused,
+    });
+    const result = await settled(task);
+    expect(result).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, activeSet: "b".repeat(64) },
+    });
+    expect(Object.keys(result?.result?.versions as object).sort()).toEqual(["claude", "grok"]);
+    expect(ensure.mock.calls[0]?.[0].optionalArtifacts).toEqual(["gh"]);
+    expect(running.toolchainBinDir).toBe(after);
+  });
+
+  test.each(["desktop", "standalone"])(
+    "a %s backend requires the support tool it already runs",
+    async (kind) => {
+      if (kind === "desktop") desktopService();
+      const inUse = await toolSet("a", ["claude", "gh"]);
+      const ensure = ensureOf(inUse);
+      const install = mock(
+        async (_options: InstallToolchainOptions) =>
+          ({ binDir: inUse, versions: {} }) as unknown as InstallToolchainResult,
+      );
+      const task = startToolchainRepair(
+        { ...context(), toolchainBinDir: inUse },
+        { plan: planOf(["claude", "gh"]), ensure, install },
+      );
+      expect(await settled(task)).toMatchObject({ state: "succeeded" });
+      const options = kind === "desktop" ? ensure.mock.calls[0]?.[0] : install.mock.calls[0]?.[0];
+      expect(options?.optionalArtifacts).toEqual([]);
+    },
+  );
+
+  test("keeps the Bun of an explicitly supplied directory across switches", async () => {
+    const supplied = path.join(dataDir, "supplied-bin");
+    await mkdir(supplied);
+    for (const name of ["bun", "claude"]) await writeFile(path.join(supplied, name), "");
+    const running: CommandContext = { ...context(), toolchainBinDir: supplied };
+    const repairTo = async (binDir: string) =>
+      settled(
+        startToolchainRepair(running, {
+          plan: unused,
+          ensure: unused,
+          install: async () => ({ binDir, versions: {} }) as unknown as InstallToolchainResult,
+        }),
+      );
+    for (const binDir of [
+      await toolSet("a", ["claude", "grok"]),
+      await toolSet("b", ["claude", "codex", "grok"]),
+    ]) {
+      expect(await repairTo(binDir)).toMatchObject({ state: "succeeded" });
+      // Bridges run on the supplied Bun; agents run the pinned set.
+      expect(resolveBunBinary(running)).toBe(path.join(supplied, "bun"));
+      expect(resolveAgentBinary(running, "claude")).toBe(path.join(binDir, "claude"));
+      expect(envWithManagedBinaries(running, { PATH: "/usr/bin" }).PATH).toBe(
+        [binDir, supplied, "/usr/bin"].join(path.delimiter),
+      );
+    }
+  });
+
+  test("the old and the new set both survive a later prune", async () => {
+    desktopService();
+    const script = Buffer.from("#!/bin/sh\n");
+    const work = path.join(dataDir, "fixture");
+    await mkdir(work);
+    await writeFile(path.join(work, "tool"), script);
+    await runCommand("tar", ["-czf", "tool.tar.gz", "tool"], { cwd: work, timeoutMs: 30_000 });
+    const archive = new Uint8Array(await readFile(path.join(work, "tool.tar.gz")));
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const codex = (version: string) =>
+      ({
+        name: "codex",
+        version,
+        platform: process.platform,
+        architecture: process.arch,
+        archive: {
+          format: "tar.gz",
+          url: "https://downloads.example.test/codex.tar.gz",
+          entryPath: "tool",
+          size: archive.byteLength,
+          sha256: sha256(archive),
+          allowedHosts: ["downloads.example.test"],
+        },
+        executable: { fileName: "codex", size: script.byteLength, sha256: sha256(script) },
+      }) as ToolchainArtifact;
+    // The real manager, keeping no superseded version that nothing holds.
+    const ensure = (options: EnsurePinnedToolchainsOptions) =>
+      ensurePinnedToolchains({
+        ...options,
+        fetchImpl: async () =>
+          new Response(new Blob([archive as BlobPart]), {
+            headers: { "content-length": String(archive.byteLength) },
+          }),
+        skipExecutableProbeForTests: true,
+        timingsForTests: { retainSupersededMs: 0 },
+      });
+    const versionDir = (version: string) => path.join(dataDir, "toolchains", "codex", version);
+    const age = async (version: string) => {
+      const past = new Date(Date.now() - 60_000);
+      await utimes(versionDir(version), past, past);
+    };
+    /** As another process does: it holds nothing in this one. */
+    const installElsewhere = (version: string) =>
+      ensure({ dataDir, artifacts: [codex(version)], skipVersionLeaseForTests: true });
+
+    // The app installs the first set, and the backend leases it as it starts.
+    const first = await installElsewhere("1.0.0");
+    await leaseActivatedToolchainSet(dataDir, first.binDir);
+    const running = { ...context(), toolchainBinDir: first.binDir };
+    const task = startToolchainRepair(running, {
+      plan: async () => ({ artifacts: [codex("2.0.0")], tools: ["codex"], source: "config" }),
+      ensure,
+      install: unused,
+    });
+    expect(await settled(task)).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, versions: { codex: "2.0.0" } },
+    });
+    expect(running.toolchainBinDir).not.toBe(first.binDir);
+
+    await installElsewhere("3.0.0");
+    for (const version of ["1.0.0", "2.0.0", "3.0.0"]) await age(version);
+    await installElsewhere("4.0.0");
+    // The prune ran: the version nobody held is gone.
+    await expect(stat(versionDir("3.0.0"))).rejects.toThrow("ENOENT");
+    for (const binDir of [first.binDir, running.toolchainBinDir]) {
+      const target = path.resolve(binDir, await readlink(path.join(binDir, "codex")));
+      expect(await readFile(target, "utf8")).toBe("#!/bin/sh\n");
+    }
   });
 
   test("a second install on the same machine is refused while one runs", async () => {

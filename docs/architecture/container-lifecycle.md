@@ -751,6 +751,14 @@ ledger's container step removes `retainedContainers` and its volume step every
 retained set. Mutations bind to the list's lifecycle revision (and, for a
 restore, the reviewed container), so a stale review conflicts.
 
+Container settings (`EnvironmentRecoveryCopies.tsx`) read the list first and
+ask for the sizes in a second read, because Docker walks every volume to
+measure them. A size that cannot be measured is left out, or stays as last
+measured while the copy's resources are unchanged; the copy stays listed. A
+failed list read is never shown as an empty list: the section says the copies
+could not be read, offers **Try again** and retries by itself a limited number
+of times. A list already shown stays, marked as possibly out of date.
+
 ## Reviewed cleanup
 
 `docker_cleanup_preview` lists this registry's containers and volumes with a

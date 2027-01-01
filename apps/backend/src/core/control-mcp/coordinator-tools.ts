@@ -22,6 +22,7 @@ import { registerShowImagesTool } from "./show-images.js";
 import { registerCoordinatorGraphTools } from "./graph-tools.js";
 import { registerWorkHistoryTool } from "./work-history.js";
 import { registerProjectNotesTools } from "./project-notes.js";
+import { registerStandingInstructionTool } from "./coordinator-standing.js";
 import { registerNodeFileTools } from "./node-files.js";
 import { registerNodeTools, type NodeTarget } from "./nodes.js";
 import {
@@ -140,6 +141,7 @@ export function registerCoordinatorWorkflowTools(
   registerShowImagesTool(server, invoke, coordinatorScope);
   registerCoordinatorGraphTools(server, invoke, coordinatorScope);
   registerProjectNotesTools(server, invoke, coordinatorScope);
+  registerStandingInstructionTool(server, invoke, coordinatorScope);
   registerWorkHistoryTool(server, {
     invoke,
     projectId: coordinatorScope.projectId,

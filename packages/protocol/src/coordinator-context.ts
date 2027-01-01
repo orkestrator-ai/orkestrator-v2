@@ -15,6 +15,12 @@ import { AGENT_CHART_SPEC_SHAPES } from "./agent-system-instructions.js";
 import { COORDINATOR_AGENTS_MD_RULE } from "./agents-md-orkestrator.js";
 import type { GitHubRepositoryRef } from "./github-repository.js";
 import {
+  STANDING_INSTRUCTION_LIMITS,
+  STANDING_INSTRUCTION_TOOL,
+  type CoordinatorStandingInstruction,
+  type CoordinatorStandingInstructionEnd,
+} from "./coordinator-standing-instruction.js";
+import {
   COORDINATOR_REQUEST_ID_RULE,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_CONTEXT_CLOSE_TAG,
@@ -288,6 +294,39 @@ function waitingOnLine(
   );
 }
 
+/**
+ * What the block says about the user's standing instruction: it while it
+ * counts, or once, on the turn after it stopped, that it did.
+ */
+export type CoordinatorStandingNotice =
+  | { kind: "active"; instruction: CoordinatorStandingInstruction }
+  | ({ kind: "ended" } & CoordinatorStandingInstructionEnd);
+
+/**
+ * One bounded, escaped line. It is in every turn's block, so a compaction
+ * cannot lose it, and it sits before the open-work line, which stays last.
+ * Its words are the user's, as the coordinator saved them: they are quoted, and
+ * they grant nothing.
+ */
+function standingInstructionLine(notice: CoordinatorStandingNotice | null | undefined): string {
+  if (!notice) return "";
+  if (notice.kind === "ended") {
+    return `Standing instruction ended${notice.by === "user" ? ": the user cleared it" : ": its end time passed"} (${JSON.stringify(bounded(notice.summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars))}). Stop working through it unless the user asks again.\n`;
+  }
+  const { text, summary, savedAt, endsAt, endsWhen } = notice.instruction;
+  const end = [
+    endsAt ? `until ${endsAt}` : "",
+    endsWhen ? `ends when: ${JSON.stringify(bounded(endsWhen, STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars))}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    `Standing instruction (the user's, since ${savedAt}${end ? `, ${end}` : ""}): ${JSON.stringify(bounded(summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars))}. ` +
+    `Their words: ${JSON.stringify(bounded(text, STANDING_INSTRUCTION_LIMITS.contextTextChars))}. ` +
+    `Keep working through it; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish.\n`
+  );
+}
+
 /** The delegation part of the block; a conversation is exactly one of these. */
 export type CoordinatorContextDelegation =
   /** A side agent: it reads and mails the main coordinator, and launches nothing. */
@@ -301,6 +340,8 @@ export type CoordinatorContextDelegation =
       schedulingEnabled: boolean;
       /** Null or absent when it could not be read; the line is then left out. */
       waitingOn?: CoordinatorWaitingOn | null;
+      /** The user's standing instruction, while it counts, or that it just ended. */
+      standing?: CoordinatorStandingNotice | null;
     }
   /** The main coordinator without worker controls, or with no way to be woken. */
   | { kind: "unavailable"; messagingEnabled: boolean };
@@ -477,6 +518,7 @@ export function buildCoordinatorContext(
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +
     input.checkoutUpdate +
+    (input.delegation.kind === "main" ? standingInstructionLine(input.delegation.standing) : "") +
     (input.delegation.kind === "main"
       ? waitingOnLine(input.delegation.waitingOn, input.delegation.authorizedMerge === "autonomous")
       : "") +

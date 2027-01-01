@@ -138,6 +138,16 @@ export function createCoordinatorApi(client: BackendClient) {
   ): Promise<CoordinatorSnapshot> =>
     domain().close_coordinator_conversation({ projectId, conversationId });
 
+  /**
+   * The user clears the conversation's standing instruction; an ended one is
+   * dismissed. Older backends answer "Unknown backend command".
+   */
+  const clearCoordinatorStandingInstruction = (
+    projectId: string,
+    conversationId: string,
+  ): Promise<CoordinatorSnapshot> =>
+    domain().clear_coordinator_standing_instruction({ projectId, conversationId });
+
   const pauseProjectCoordinator = (projectId: string): Promise<CoordinatorSnapshot> =>
     domain().pause_project_coordinator({ projectId });
 
@@ -252,6 +262,7 @@ export function createCoordinatorApi(client: BackendClient) {
     selectCoordinatorConversation,
     closeCoordinatorConversation,
     convertCoordinatorToSideAgent,
+    clearCoordinatorStandingInstruction,
     pauseProjectCoordinator,
     resumeProjectCoordinator,
     getProjectGitStatus,
@@ -283,6 +294,7 @@ export const {
   selectCoordinatorConversation,
   closeCoordinatorConversation,
   convertCoordinatorToSideAgent,
+  clearCoordinatorStandingInstruction,
   pauseProjectCoordinator,
   resumeProjectCoordinator,
   getProjectGitStatus,

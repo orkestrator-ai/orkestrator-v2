@@ -96,6 +96,7 @@ import {
   orkestratorHomeRules,
   pendingCheckoutUpdate,
   readCoordinatorWaitingOn,
+  readStandingInstructionNotice,
   renderCheckoutUpdate,
   resolveCoordinatorRuntime,
 } from "../coordinator/index.js";
@@ -1717,6 +1718,7 @@ export class NativeAgentService {
               baseBranch,
               authorizedMerge: repositoryConfig?.authorizedMerge,
               schedulingEnabled: await schedulingEnabled(this.storage),
+              standing: readStandingInstructionNotice(coordinator.conversation, Date.now()),
               waitingOn: await readCoordinatorWaitingOn(this.storage, {
                 coordinatorId,
                 projectId: workspace.projectId,

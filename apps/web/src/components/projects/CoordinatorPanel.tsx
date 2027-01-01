@@ -443,6 +443,16 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
       { failureMessage: "Could not close conversation" },
     );
   };
+  const clearStandingInstruction = (conversationId: string) => {
+    void runAction(
+      "conversation",
+      async () =>
+        setSnapshot(
+          await nodeBackend.clearCoordinatorStandingInstruction(projectId, conversationId),
+        ),
+      { failureMessage: "Could not clear the standing instruction" },
+    );
+  };
   const retryConversation = (conversationId: string) => {
     void runAction(
       "conversation",
@@ -643,6 +653,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                       onCreateConversation={() => createConversation()}
                       onRetry={() => void load()}
                       onRetryConversation={retryConversation}
+                      onClearStandingInstruction={clearStandingInstruction}
                       onCloseConversation={(id) => {
                         const item = conversationById.get(id);
                         if (item?.role === "main") {

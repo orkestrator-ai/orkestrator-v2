@@ -100,7 +100,7 @@ function seedScrollState(key: string): void {
   });
 }
 
-function pane(conversation: CoordinatorConversation) {
+function pane(conversation: CoordinatorConversation, onClearStandingInstruction = () => {}) {
   return (
     <CoordinatorConversationPane
       conversation={conversation}
@@ -123,6 +123,7 @@ function pane(conversation: CoordinatorConversation) {
       onRetry={() => {}}
       onRetryConversation={() => {}}
       onCloseConversation={() => {}}
+      onClearStandingInstruction={onClearStandingInstruction}
     />
   );
 }
@@ -186,4 +187,27 @@ test("switching conversations during a failed recovery starts the next one clean
     expect(timer.advance()).toBe(1);
   });
   expect(await screen.findByText("Live tab-a")).toBeTruthy();
+});
+
+const standingInstruction = {
+  text: "Build every ticket.",
+  summary: "Build all tickets",
+  savedAt: "2027-01-01T00:10:00.000Z",
+  sourceTurnStartedAt: "2027-01-01T00:10:00.000Z",
+};
+
+test("the main coordinator's view shows its standing instruction with a Clear button; a side agent's does not", async () => {
+  const cleared: string[] = [];
+  const { rerender } = renderInAppCommandScope(
+    pane({ ...conversationA, standingInstruction }, (id) => cleared.push(id)),
+  );
+  expect(await screen.findByText("Live tab-a")).toBeTruthy();
+  expect(screen.getByText("Build all tickets")).toBeTruthy();
+  act(() => {
+    screen.getByRole("button", { name: "Clear" }).click();
+  });
+  expect(cleared).toEqual(["conversation-a"]);
+  rerender(pane({ ...conversationB, standingInstruction }));
+  expect(await screen.findByText("Live tab-b")).toBeTruthy();
+  expect(screen.queryByText("Build all tickets")).toBeNull();
 });

@@ -187,7 +187,6 @@ test("comments a person sent go out as their turn, free to plan", () =>
     });
     try {
       await service.drainPromptQueueForSession({
-        environmentId: id,
         agent: "claude",
         logicalSessionKey: queue.slice("claude\0".length),
       });

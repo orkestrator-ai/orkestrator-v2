@@ -1404,12 +1404,16 @@ test("deletion during local setup clears worktree, bridge state, branch and ledg
   // Not a substring of the worktree path, so it matches only the setup shell.
   const marker = `${name}-loop`;
   const index = path.join(runtime.profileRoot, `setup-index-${name}`);
+  // Each turn sleeps 0.2 s, so 900 take at least three minutes, and longer on a
+  // busy host: more than this test's two-minute limit, so only the deletion can
+  // stop the setup while the test runs. They end the loop of a killed run.
+  const setupTurns = 900;
   const setupConfig = git(
     ["hash-object", "-w", "--stdin"],
     {},
     `${JSON.stringify({
       // `: <marker>` lets cleanup find a survivor by its command line.
-      setupLocal: `: ${marker}; while :; do mkdir -p "$PWD/.turbo" && date >> "$PWD/.turbo/turbo-setup.log"; sleep 0.2; done`,
+      setupLocal: `: ${marker}; turns=0; while [ "$turns" -lt ${setupTurns} ]; do mkdir -p "$PWD/.turbo" && date >> "$PWD/.turbo/turbo-setup.log"; turns=$((turns + 1)); sleep 0.2; done`,
     })}\n`,
   );
   git(["read-tree", baseBranch], { GIT_INDEX_FILE: index });
@@ -2498,7 +2502,9 @@ test("review validation queues across worktrees and runs while its environment i
       commands: [
         {
           id: "host-capacity",
-          command: `while [ -d ${shellQuote(holdDirectory)} ]; do sleep 0.1; done`,
+          // 1800 looks with a sleep of 0.1 s take at least three minutes, longer
+          // than the limit below. They end it when nothing is left to apply that.
+          command: `looks=0; while [ -d ${shellQuote(holdDirectory)} ] && [ "$looks" -lt 1800 ]; do looks=$((looks + 1)); sleep 0.1; done`,
           cwd: ".",
           dependsOn: [],
           resources: [],

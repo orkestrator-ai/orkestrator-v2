@@ -19,7 +19,7 @@
  *   with a fresh port instead of a failed test.
  */
 import { createSocket } from "node:dgram";
-import { connect, createServer, type Server } from "node:net";
+import { connect, createServer, type Server, type Socket } from "node:net";
 
 const ADDRESS_IN_USE_MESSAGES = [
   /\bEADDRINUSE\b/,
@@ -166,37 +166,62 @@ function canBind(port: number): Promise<boolean> {
   });
 }
 
-/** macOS lets 127.0.0.1 be bound beside a listener on every address, so a bind alone misses one. */
-function answers(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ port, host: "127.0.0.1" });
+/**
+ * macOS lets 127.0.0.1 be bound beside a listener on every address, so a bind
+ * alone misses one. Only a refused connection shows that nothing listens; any
+ * other error says nothing about the port, so it rejects.
+ */
+function answers(port: number, open: LoopbackPortChecks["connect"]): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = open(port);
     const settle = (answered: boolean) => {
       socket.destroy();
       resolve(answered);
     };
     socket.once("connect", () => settle(true));
-    socket.once("error", () => settle(false));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED") return settle(false);
+      socket.destroy();
+      reject(error);
+    });
     // Neither accepted nor refused: something holds the port.
     socket.setTimeout(1_000, () => settle(true));
   });
+}
+
+/** The system calls behind a claim. A test replaces one to act out another platform or a failure. */
+export interface LoopbackPortChecks {
+  claimUdp(port: number): Promise<ReleaseClaim | null>;
+  canBind(port: number): Promise<boolean>;
+  connect(port: number): Socket;
+}
+
+/**
+ * Claims `port` when nothing holds it, else resolves null. A check that fails
+ * for any other reason rejects, and leaves no claim behind.
+ */
+export async function claimLoopbackPort(
+  port: number,
+  checks: Partial<LoopbackPortChecks> = {},
+): Promise<ReleaseClaim | null> {
+  const release = await (checks.claimUdp ?? claimUdpPort)(port);
+  if (!release) return null;
+  const open = checks.connect ?? ((target) => connect({ port: target, host: "127.0.0.1" }));
+  try {
+    if ((await (checks.canBind ?? canBind)(port)) && !(await answers(port, open))) return release;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  await release();
+  return null;
 }
 
 export const loopbackPortProbe: LoopbackPortProbe = {
   candidate: () =>
     LOOPBACK_PORT_RANGE.first +
     Math.floor(Math.random() * (LOOPBACK_PORT_RANGE.last - LOOPBACK_PORT_RANGE.first + 1)),
-  async claim(port) {
-    const release = await claimUdpPort(port);
-    if (!release) return null;
-    try {
-      if ((await canBind(port)) && !(await answers(port))) return release;
-    } catch (error) {
-      await release();
-      throw error;
-    }
-    await release();
-    return null;
-  },
+  claim: (port) => claimLoopbackPort(port),
 };
 
 const claims = new Map<number, ReleaseClaim>();
@@ -240,11 +265,21 @@ export async function freeLoopbackPort(): Promise<number> {
   return port!;
 }
 
-/** Ends this process's claims on `ports`, or on every port it claimed. Call it from `afterEach`. */
+/**
+ * Ends this process's claims on `ports`, or on every port it claimed. Call it
+ * once the server using them has stopped: from `afterEach`, or from whatever
+ * stops that server. A port this process does not hold is ignored.
+ */
 export async function releaseLoopbackPorts(
   ports: readonly number[] = [...claims.keys()],
 ): Promise<void> {
-  const releases = ports.flatMap((port) => claims.get(port) ?? []);
-  for (const port of ports) claims.delete(port);
+  const releases: ReleaseClaim[] = [];
+  for (const port of ports) {
+    const release = claims.get(port);
+    if (!release) continue;
+    // Taken out at once, so a port named twice is not released twice.
+    claims.delete(port);
+    releases.push(release);
+  }
   await Promise.all(releases.map((release) => release()));
 }

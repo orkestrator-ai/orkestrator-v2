@@ -50,5 +50,7 @@ it was an HTTP server.
   one copy afterwards. They cannot run twice at once in one checkout: Vite refuses a
   second build or preview of the same project without `--bypass-lock`. That is not
   about ports, and separate checkouts are not affected.
-- **Not tested:** macOS, and a host whose administrator has widened the system's port
-  range to start below 32768. There the system can hand out these ports too.
+- **Not tested:** macOS itself, and a host whose administrator has widened the system's port
+  range to start below 32768. There the system can hand out these ports too. macOS
+  lets a port be bound beside a listener on every address; `ports.test.ts` acts that
+  out with a bind check that always passes.

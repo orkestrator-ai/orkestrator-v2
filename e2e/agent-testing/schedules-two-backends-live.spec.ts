@@ -46,7 +46,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schedulerPausedMessage } from "@orkestrator/protocol/scheduled-jobs";
-import { freeLoopbackPort } from "@orkestrator/protocol/testing/ports";
+import { freeLoopbackPort, releaseLoopbackPorts } from "@orkestrator/protocol/testing/ports";
 import {
   authenticatedInvoke,
   profileStatus,
@@ -149,6 +149,7 @@ test.describe("the Schedules notice with two backends on one data directory", ()
     let scheduleId: string | undefined;
     let targetId: string | undefined;
     let second: ChildProcess | undefined;
+    let secondPort: number | undefined;
     let secondContext: BrowserContext | undefined;
     let takeoverToken: string | undefined;
     try {
@@ -195,6 +196,7 @@ test.describe("the Schedules notice with two backends on one data directory", ()
       expect(firstArgs).toContain(dataDir);
       // A free port, never the installed app's.
       const port = await freeLoopbackPort();
+      secondPort = port;
       const token = randomBytes(32).toString("base64url");
       const scratch = path.join(path.dirname(dataDir), "second-backend");
       for (const directory of ["home", "tmp"]) {
@@ -318,6 +320,7 @@ test.describe("the Schedules notice with two backends on one data directory", ()
     } finally {
       await secondContext?.close().catch(() => undefined);
       if (second) await stopGroup(second);
+      if (secondPort !== undefined) await releaseLoopbackPorts([secondPort]);
       if (takeoverToken) {
         const leasePath = path.join(dataDir, LEASE_FILE);
         try {

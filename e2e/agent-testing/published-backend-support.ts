@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { freeLoopbackPorts } from "@orkestrator/protocol/testing/ports";
+import { freeLoopbackPorts, releaseLoopbackPorts } from "@orkestrator/protocol/testing/ports";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 
 /** Inherited variables a backend may see; everything else is dropped. */
@@ -116,6 +116,7 @@ export interface PublishedBackend {
   readonly version: string;
   /** The gateway token; never print it. */
   readonly token: string;
+  /** Stops the backend, then gives up its ports. */
   stop(): Promise<void>;
 }
 
@@ -170,7 +171,11 @@ export async function startPublishedBackend(
     stderr = (stderr + chunk.toString()).slice(-16 * 1024);
   });
   const origin = `http://127.0.0.1:${port}`;
-  const stop = () => stopProcessGroup(child, 15_000);
+  const stop = async () => {
+    await stopProcessGroup(child, 15_000);
+    // Not before: a backend that could not be stopped still holds its ports.
+    await releaseLoopbackPorts([port, controlPort]);
+  };
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {

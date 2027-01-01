@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createServer, type Server } from "node:net";
+import { createServer, Socket, type Server } from "node:net";
 import path from "node:path";
 import {
+  claimLoopbackPort,
   FORBIDDEN_PORTS,
   freeLoopbackPort,
   freeLoopbackPorts,
@@ -160,7 +161,14 @@ describe("freeLoopbackPorts", () => {
     expect(claimed).toEqual([21000, 21001, 21002]);
     // Chosen ports stay claimed until the caller is done with them.
     expect(released).toEqual([]);
+    await releaseLoopbackPorts([21002, 21002]);
+    expect(released).toEqual([21002]);
+    // Only the released one can be handed out again.
+    const again = scriptedProbe([21000, 21002]);
+    expect(await freeLoopbackPorts(1, again.probe)).toEqual([21002]);
+    expect(again.claimed).toEqual([21002]);
     await releaseLoopbackPorts([21002]);
+    expect(again.released).toEqual([21002]);
     expect(released).toEqual([21002]);
     await releaseLoopbackPorts();
     expect(released).toEqual([21002, 21000]);
@@ -190,15 +198,21 @@ describe("freeLoopbackPorts", () => {
     }
   });
 
-  test("a claimed port can be bound by its server, but not claimed again until released", async () => {
+  test("a claimed port can be bound by its server, but not claimed again", async () => {
     const port = await freeLoopbackPort();
     expect(await loopbackPortProbe.claim(port)).toBeNull();
     expect(await bindNet(port)).toBe(port);
-    await held.pop()!.close();
-    await releaseLoopbackPorts([port]);
-    const release = await loopbackPortProbe.claim(port);
-    expect(release).not.toBeNull();
-    await release!();
+  });
+
+  // Another run may claim a released port before this test does, so it asks for
+  // any one of 16: all of them taken at once means the sockets were not closed.
+  test("releasing closes the sockets that held the claims", async () => {
+    const ports = await freeLoopbackPorts(16);
+    await releaseLoopbackPorts(ports);
+    const claimedAgain = await Promise.all(ports.map((port) => loopbackPortProbe.claim(port)));
+    const releases = claimedAgain.filter((release) => release !== null);
+    await Promise.all(releases.map((release) => release()));
+    expect(releases.length).toBeGreaterThan(0);
   });
 
   test.each(["127.0.0.1", "0.0.0.0"])("refuses a port a server on %s holds", async (host) => {
@@ -211,6 +225,65 @@ describe("freeLoopbackPorts", () => {
     });
     await releaseLoopbackPorts([port]);
     expect(await loopbackPortProbe.claim(port)).toBeNull();
+  });
+
+  describe("when 127.0.0.1 can be bound beside another listener, as on macOS", () => {
+    /** Claims `port` with a bind check that always passes and a recorded stand-in for the UDP claim. */
+    async function claimBesideListener(port: number, open?: (port: number) => Socket) {
+      const released: number[] = [];
+      const outcome = await claimLoopbackPort(port, {
+        claimUdp: async () => async () => {
+          released.push(port);
+        },
+        canBind: async () => true,
+        ...(open ? { connect: open } : {}),
+      }).then(
+        (release) => (release ? "claimed" : "taken"),
+        (error: unknown) => error,
+      );
+      return { outcome, released };
+    }
+
+    /** A connection attempt that ends in `event` and never reaches the network. */
+    const endsIn =
+      (event: "error" | "timeout", ...args: unknown[]) =>
+      () => {
+        const socket = new Socket();
+        queueMicrotask(() => socket.emit(event, ...args));
+        return socket;
+      };
+
+    test("refuses a port that a server on every address answers on", async () => {
+      const listener = await listenEphemeral(createServer(), "0.0.0.0");
+      held.push(listener);
+      expect(await claimBesideListener(listener.port)).toEqual({
+        outcome: "taken",
+        released: [listener.port],
+      });
+    });
+
+    test("claims a port that refuses the connection", async () => {
+      // Claimed for real, so that nothing else starts listening on it.
+      const port = await freeLoopbackPort();
+      expect(await claimBesideListener(port)).toEqual({ outcome: "claimed", released: [] });
+    });
+
+    test("refuses a port that neither accepts nor refuses in time", async () => {
+      expect(await claimBesideListener(21_000, endsIn("timeout"))).toEqual({
+        outcome: "taken",
+        released: [21_000],
+      });
+    });
+
+    test.each(["EADDRNOTAVAIL", "EACCES"])(
+      "passes on %s, which does not show the port is free",
+      async (code) => {
+        const failure = Object.assign(new Error(`connect ${code}`), { code });
+        const { outcome, released } = await claimBesideListener(21_000, endsIn("error", failure));
+        expect(outcome).toBe(failure);
+        expect(released).toEqual([21_000]);
+      },
+    );
   });
 
   // 96 unclaimed random picks out of 768 would repeat about six times. Each

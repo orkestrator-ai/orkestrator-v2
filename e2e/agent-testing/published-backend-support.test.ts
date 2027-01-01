@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { publishedBackendEnvironment } from "./published-backend-support";
+import { freeLoopbackPorts, releaseLoopbackPorts } from "@orkestrator/protocol/testing/ports";
+import { publishedBackendEnvironment, startPublishedBackend } from "./published-backend-support";
 
 describe("published backend environment", () => {
   const home = "/run/root/backend/home";
@@ -71,5 +74,73 @@ describe("published backend environment", () => {
       ]),
     );
     expect(settings).toEqual({ "core.fsmonitor": "false" });
+  });
+});
+
+describe("published backend ports", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+    await releaseLoopbackPorts();
+  });
+
+  /** A package whose backend writes down its two ports, then answers or exits. */
+  async function fakePackage(behaviour: "answers" | "exits") {
+    const root = await mkdtemp(path.join(tmpdir(), "ork-published-backend-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const portsFile = path.join(root, "ports.json");
+    await mkdir(path.join(root, "bin"));
+    await writeFile(
+      path.join(root, "bin", "orkestrator.js"),
+      `
+        const { writeFileSync } = require("node:fs");
+        const flag = (name) => Number(process.argv[process.argv.indexOf(name) + 1]);
+        const port = flag("--port");
+        writeFileSync(${JSON.stringify(portsFile)}, JSON.stringify([port, flag("--control-port")]));
+        if (${JSON.stringify(behaviour)} === "exits") process.exit(1);
+        require("node:http")
+          .createServer((_request, response) => response.end('{"result":"0.0.0"}'))
+          .listen(port, "127.0.0.1");
+      `,
+    );
+    return {
+      root,
+      ports: async () => JSON.parse(await readFile(portsFile, "utf8")) as [number, number],
+    };
+  }
+
+  /** Whether this process still claims `port`: the helper skips such a port before it probes it. */
+  async function isClaimed(port: number): Promise<boolean> {
+    let probed = false;
+    const probe = {
+      candidate: () => port,
+      claim: async () => {
+        probed = true;
+        return null;
+      },
+    };
+    await freeLoopbackPorts(1, probe, 1).catch(() => undefined);
+    return !probed;
+  }
+
+  test("keeps both ports claimed while the backend runs and releases them on stop", async () => {
+    const { root, ports } = await fakePackage("answers");
+    const backend = await startPublishedBackend(root, path.join(root, "run"));
+    cleanups.push(() => backend.stop());
+    const [port, controlPort] = await ports();
+    expect(backend.origin).toBe(`http://127.0.0.1:${port}`);
+    expect(await isClaimed(port)).toBe(true);
+    expect(await isClaimed(controlPort)).toBe(true);
+    await backend.stop();
+    expect(await isClaimed(port)).toBe(false);
+    expect(await isClaimed(controlPort)).toBe(false);
+  });
+
+  test("releases both ports when the backend exits before it answers", async () => {
+    const { root, ports } = await fakePackage("exits");
+    await expect(startPublishedBackend(root, path.join(root, "run"))).rejects.toThrow(
+      "the published backend exited early",
+    );
+    for (const port of await ports()) expect(await isClaimed(port)).toBe(false);
   });
 });

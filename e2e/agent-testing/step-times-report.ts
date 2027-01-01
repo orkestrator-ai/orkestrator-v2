@@ -1,0 +1,73 @@
+import path from "node:path";
+import type { TestCase, TestResult, TestStep } from "@playwright/test/reporter";
+
+type Step = Pick<TestStep, "title" | "category" | "startTime" | "duration" | "location" | "steps">;
+type Result = Pick<TestResult, "status" | "startTime" | "duration"> & { steps: readonly Step[] };
+
+const LONGEST_STEPS = 5;
+/** The case is said to have waited outside Playwright once no step covers this long. */
+const SILENT_MS = 5_000;
+/** The suite's own answers to the page's requests, which run beside the case's steps. */
+const ROUTE_ANSWER = /^(?:fulfill|continue|abort|fallback)\b.*request/i;
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/**
+ * The step's action without its arguments: a title can hold a one-shot login
+ * link or text a case typed, and this report goes to the log unredacted.
+ */
+function action(step: Step): string {
+  const words = /^[^"'`(/:=]*/.exec(step.title)?.[0].trim();
+  return (words || step.category).slice(0, 60);
+}
+
+function describe(step: Step): string {
+  const { location } = step;
+  return location
+    ? `${action(step)} (${path.basename(location.file)}:${location.line})`
+    : action(step);
+}
+
+/**
+ * Where a failed case spent its time: the step it was in, its longest steps and
+ * what the suite's routes cost. Playwright's "Test timeout exceeded" names the
+ * step that happened to be running, not the ones that used the time up, and
+ * names none when the case waited for a promise of its own (flake 10848). This
+ * needs no trace, so it is there when the trace was too large to keep.
+ */
+export function stepTimesReport(test: Pick<TestCase, "title">, result: Result): string | null {
+  if (result.status === "passed" || result.status === "skipped") return null;
+  const began = result.startTime.getTime();
+  const at = (step: Step) => step.startTime.getTime() - began;
+  const hooks = result.steps.filter((step) => step.category === "hook");
+  const after = hooks.find((step) => step.title === "After Hooks");
+  const bodyEnd = after ? at(after) : result.duration;
+  const lasted = (step: Step) =>
+    step.duration < 0 ? Math.max(0, bodyEnd - at(step)) : step.duration;
+  const all = result.steps.filter((step) => step.category !== "hook");
+  const answers = all.filter((step) => ROUTE_ANSWER.test(step.title));
+  const body = all.filter((step) => !ROUTE_ANSWER.test(step.title));
+
+  const lines = [
+    `Where the time went in "${test.title}" (${result.status} after ${seconds(result.duration)}):`,
+  ];
+  const last = body.toSorted((a, b) => at(a) + lasted(a) - (at(b) + lasted(b))).at(-1);
+  const silent = bodyEnd - (last ? at(last) + lasted(last) : 0);
+  if (silent >= SILENT_MS) {
+    lines.push(
+      `  no step ran for the last ${seconds(silent)}: the case waited for something Playwright does not record${last ? `, after ${describe(last)}` : ""}`,
+    );
+  } else if (last) {
+    lines.push(
+      `  last step: ${describe(last)}, from ${seconds(at(last))} for ${seconds(lasted(last))}`,
+    );
+  }
+  for (const step of body.toSorted((a, b) => lasted(b) - lasted(a)).slice(0, LONGEST_STEPS))
+    lines.push(`  ${seconds(lasted(step))}: ${describe(step)}`);
+  if (answers.length > 0)
+    lines.push(
+      `  ${answers.length} requests answered by the suite's routes, ${seconds(answers.reduce((sum, step) => sum + lasted(step), 0))} in total`,
+    );
+  if (after) lines.push(`  ${seconds(lasted(after))}: clean-up after the case`);
+  return lines.join("\n");
+}

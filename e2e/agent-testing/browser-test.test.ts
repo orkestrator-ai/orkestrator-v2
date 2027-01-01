@@ -29,6 +29,7 @@ import {
   isNetworkChangedNavigation,
   moduleStatusFailure,
   retryNavigationsOnNetworkChange,
+  runCleanup,
 } from "./browser-test";
 
 const directory = import.meta.dirname;
@@ -618,6 +619,25 @@ function dockerDialogPage() {
   };
   return { page, buttons };
 }
+
+describe("clean-up after a case", () => {
+  test("runs every task, the latest first, and reports each that failed", async () => {
+    const ran: string[] = [];
+    const task =
+      (name: string, fails = false) =>
+      async () => {
+        ran.push(name);
+        if (fails) throw new Error(`${name} failed`);
+      };
+    await runCleanup([task("first"), task("second")]);
+    expect(ran).toEqual(["second", "first"]);
+    await expect(runCleanup([task("one"), task("two", true)])).rejects.toThrow("two failed");
+    expect(ran.slice(2)).toEqual(["two", "one"]);
+    await expect(runCleanup([task("a", true), task("b", true)])).rejects.toThrow(
+      "Error: b failed\nError: a failed",
+    );
+  });
+});
 
 describe("the Docker startup dialog", () => {
   for (const [name, install] of [

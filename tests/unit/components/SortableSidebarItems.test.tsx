@@ -227,6 +227,7 @@ describe("sortable sidebar items", () => {
     renderInAppCommandScope(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={false}
@@ -247,7 +248,7 @@ describe("sortable sidebar items", () => {
     const projectButton = screen.getByRole("button", { name: /^Project One/i });
     const projectHeader = getProjectHeader(projectButton);
     expect(projectHeader.className).toContain("hover:bg-hover");
-    expect(screen.getByText("1").className).toContain("bg-white/[0.07]");
+    expect(screen.getByText("0/1").className).toContain("bg-white/[0.07]");
     expect(screen.getByTestId("sortable-context")).toBeTruthy();
 
     // Visible on compact layouts; on desktop the header's hover (or focus)
@@ -270,6 +271,7 @@ describe("sortable sidebar items", () => {
     const emptyProject = { ...project, id: "project-2", name: "Project Two", order: 1 };
     const nestedProject = { ...project, id: "project-3", name: "Project Three", order: 2 };
     const sharedProps = {
+      workingIds: new Set<string>(),
       isCollapsed: false,
       isSelected: false,
       onToggleCollapse: () => {},
@@ -350,6 +352,7 @@ describe("sortable sidebar items", () => {
     renderInAppCommandScope(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={false}
@@ -375,6 +378,7 @@ describe("sortable sidebar items", () => {
     const { rerender } = renderInAppCommandScope(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={true}
@@ -401,6 +405,7 @@ describe("sortable sidebar items", () => {
     rerender(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={false}
@@ -443,6 +448,7 @@ describe("sortable sidebar items", () => {
     return renderInAppCommandScope(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={false}
@@ -544,7 +550,7 @@ describe("sortable sidebar items", () => {
 
     fireEvent.mouseEnter(screen.getByRole("button", { name: /^Project One/i }));
 
-    expect(await screen.findByText("2 environments (1 running)")).toBeTruthy();
+    expect(await screen.findByText("0 of 2 environments active (1 running)")).toBeTruthy();
   });
 
   test("SortableProjectGroup tooltip omits the running summary when every environment is stopped", async () => {
@@ -556,7 +562,7 @@ describe("sortable sidebar items", () => {
 
     fireEvent.mouseEnter(screen.getByRole("button", { name: /^Project One/i }));
 
-    expect(await screen.findByText("2 environments")).toBeTruthy();
+    expect(await screen.findByText("0 of 2 environments active", { selector: "p" })).toBeTruthy();
     expect(screen.queryByText(/running/) === null).toBe(true);
   });
 
@@ -606,6 +612,7 @@ describe("sortable sidebar items", () => {
     rerender(
       <SortableProjectGroup
         project={project}
+        workingIds={new Set()}
         environments={[environment]}
         isCollapsed={false}
         isSelected={false}

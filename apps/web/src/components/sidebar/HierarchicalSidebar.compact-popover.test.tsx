@@ -336,6 +336,7 @@ describe("hovering an icon", () => {
             bound: {
               renderEnvironment: (id) => <button>{id}</button>,
               selectedEnvironmentId: null,
+              workingIds: new Set(),
               onDragEnd: () => {},
               onCreate: () => {},
             },

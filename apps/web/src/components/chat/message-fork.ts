@@ -153,14 +153,21 @@ function referencesToForkAnnotations(
 ): TranscriptAnnotation[] {
   return references
     .slice(0, MAX_TRANSCRIPT_ANNOTATIONS)
-    .map((reference, index) => ({
-      id: `fork-reference-${index + 1}`,
-      text: normalizeTranscriptAnnotationText(reference.selectedText),
-      comment: normalizeTranscriptAnnotationComment(reference.userComment ?? ""),
-      ...(reference.source === "browser" || reference.source === "design"
-        ? { source: reference.source }
-        : {}),
-    }))
+    .map((reference, index): TranscriptAnnotation => {
+      const id = `fork-reference-${index + 1}`;
+      const text = normalizeTranscriptAnnotationText(reference.selectedText);
+      const note = normalizeTranscriptAnnotationComment(reference.userComment ?? "");
+      // A draft hands a browser note to a web annotation thread and stops
+      // sending it. This one was sent already, so it stays a fixed quote of the
+      // page, as in `transferredComposerDraft`.
+      if (reference.source === "browser") return { id, text, comment: "", pageNote: note };
+      return {
+        id,
+        text,
+        comment: note,
+        ...(reference.source ? { source: reference.source } : {}),
+      };
+    })
     .filter((annotation) => annotation.text.length > 0);
 }
 
@@ -174,10 +181,11 @@ export function getForkPromptDraft(message: NativeMessage): {
     .join("\n\n");
   const references = message.parts
     .filter((part) => part.type === "transcript-reference")
-    .map((part) => ({
+    .map((part): PromptTranscriptReference => ({
       reference: part.reference,
       selectedText: part.content,
       userComment: part.comment ?? null,
+      ...(part.source === "browser" || part.source === "design" ? { source: part.source } : {}),
     }));
   return {
     text: text || message.content,

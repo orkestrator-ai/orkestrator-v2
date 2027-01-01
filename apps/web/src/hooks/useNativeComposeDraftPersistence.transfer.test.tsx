@@ -13,9 +13,16 @@ import {
   awaitComposeDraftWrites,
   composeDraftKey,
 } from "@/lib/compose-draft-persistence";
+import { buildPromptWithTranscriptAnnotations } from "@/lib/chat/transcript-annotations";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { setTransportDisconnected } from "@/lib/transport-connectivity";
 import { WindowScope } from "@/lib/node-scope/window-scope";
+import { createSessionKey } from "@/lib/utils";
+import {
+  nativeComposeDraft,
+  nativeComposePersistence,
+  nativeComposeStore,
+} from "@/stores/nativeComposeStore";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import {
   installControlledTimeout,
@@ -123,14 +130,14 @@ function owningBackend(KEY: string, queueKey: string) {
     deletes,
     current: () => draft,
     /** The owner commits a transfer: the queue item becomes the saved draft. */
-    transfer(text: string) {
+    transfer(text: string, extra: Record<string, unknown> = {}) {
       operation = "op-1";
       revision += 1;
       draft = {
         draftKey: KEY,
         ownerType: "environment",
         ownerId: ENV,
-        value: { operationId: operation, text, mentions: [], attachments: [] },
+        value: { operationId: operation, text, mentions: [], attachments: [], ...extra },
         revision,
         updatedAt: "2026-12-13T00:00:00.000Z",
         sourcePromptQueue: { queueKey, messageId: "m" },
@@ -278,5 +285,102 @@ describe.each([
     expect(backend.current()).toBeNull();
     expect(backend.deletes).toHaveLength(1);
     expect(store.getState().draftText.get(SESSION)).toBe("");
+  });
+});
+
+// The transfer saves the whole prompt, and the client that started it may be
+// gone before it adopts it. Whoever recovers the draft takes it apart.
+describe("a transferred prompt with quotes, recovered by a native composer", () => {
+  const SESSION = createSessionKey(ENV, "tab-1");
+  const KEY = composeDraftKey("codex", ENV, SESSION);
+  const quotes = [{ id: "a", text: "Tests passed", comment: "Which ones?" }];
+  const commands = "<orkestrator-user-commands>\n{}\n</orkestrator-user-commands>\n\n";
+  const quoted = buildPromptWithTranscriptAnnotations("Fix this", quotes);
+  let view: WindowScope;
+  let scope: NodeScope;
+  let debounce: ControlledTimeout;
+  let backend: ReturnType<typeof owningBackend>;
+
+  beforeEach(() => {
+    backend = owningBackend(KEY, `codex\0${SESSION}`);
+    debounce = installControlledTimeout(NATIVE_COMPOSE_DRAFT_SAVE_DEBOUNCE_MS, {
+      label: "draft save debounce",
+      maxPending: 4,
+    });
+    view = new WindowScope();
+    const client = new FakeNodeClient({ nodeId: "bk_owner" as BackendId });
+    backend.wire(client);
+    scope = view.open({ role: "leaf", client });
+  });
+
+  afterEach(() => {
+    cleanup();
+    debounce.advance();
+    debounce.restore();
+    view.dispose();
+  });
+
+  const drafts = () => scope.store(nativeComposeStore);
+  const draft = () => nativeComposeDraft(drafts().getState(), SESSION);
+  const mount = () => {
+    const store = nativeComposePersistence(drafts());
+    return renderHook(() =>
+      useNativeComposeDraftPersistence("codex", ENV, SESSION, store, undefined, scope),
+    );
+  };
+  const reconnect = () =>
+    act(async () => {
+      setTransportDisconnected("gateway-event-stream", true, scope);
+      setTransportDisconnected("gateway-event-stream", false, scope);
+      await awaitComposeDraftWrites(KEY, scope);
+    });
+  const save = () =>
+    act(async () => {
+      debounce.advance();
+      await awaitComposeDraftWrites(KEY, scope);
+    });
+
+  test("a reload shows the words and one quote, also after a reconnect", async () => {
+    backend.transfer(quoted, { annotations: [], metadata: { platform: "codex" } });
+    mount();
+    await waitFor(() => expect(draft().text).toBe("Fix this"));
+    expect(draft().annotations).toMatchObject([{ text: "Tests passed", comment: "Which ones?" }]);
+    await reconnect();
+    expect(draft().text).toBe("Fix this");
+    expect(draft().annotations).toHaveLength(1);
+  });
+
+  test("a mounted composer adopts it with the guidance, and its autosave keeps both", async () => {
+    mount();
+    await waitFor(() => expect(debounce.pendingCount()).toBe(1));
+    await save();
+    backend.transfer(`${commands}${quoted}`, { annotations: [] });
+    await reconnect();
+    await waitFor(() => expect(draft().text).toBe("Fix this"));
+    expect(draft().guidance).toEqual({ before: commands, after: "" });
+
+    // A changed comment is saved while the text still names the transfer.
+    act(() =>
+      drafts()
+        .getState()
+        .updateDraft(SESSION, {
+          annotations: draft().annotations.map((quote) => ({ ...quote, comment: "All?" })),
+        }),
+    );
+    await waitFor(() => expect(debounce.pendingCount()).toBe(1));
+    await save();
+    expect(backend.current()?.value).toMatchObject({
+      operationId: "op-1",
+      text: "Fix this",
+      annotations: [{ text: "Tests passed", comment: "All?" }],
+      metadata: { guidance: { before: commands, after: "" } },
+    });
+  });
+
+  test("a draft that no transfer saved keeps its text as typed", async () => {
+    backend.transfer(quoted, { operationId: undefined });
+    mount();
+    await waitFor(() => expect(draft().text).toBe(quoted));
+    expect(draft().annotations).toEqual([]);
   });
 });

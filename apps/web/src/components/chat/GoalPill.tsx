@@ -6,7 +6,7 @@ import {
   type NativeAgentGoalView,
 } from "@orkestrator/protocol/native-agent-goal";
 import { useElapsedTimer } from "@/hooks/useElapsedTimer";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { GOAL_STATUS_LABELS, goalClock } from "@/lib/chat/goal-presentation";
 import { cn } from "@/lib/utils";
 
@@ -52,7 +52,7 @@ export function GoalElapsed({
   );
   const seconds = clock?.running === false ? clock.seconds : elapsedSeconds;
   if (seconds === null || seconds === undefined) return null;
-  return <span className={className}>{formatElapsedWithHours(seconds)}</span>;
+  return <span className={className}>{formatElapsed(seconds)}</span>;
 }
 
 /**

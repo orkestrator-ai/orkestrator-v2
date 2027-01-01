@@ -13,16 +13,17 @@ import {
   mergeIntoEngineReport,
   type EngineReport,
 } from "./content-server.engines-report-test-support.js";
+import { waitForFileSource } from "../../../../../tests/helpers/fake-script-wait.js";
 
 const MODULE = path.join(import.meta.dir, "content-server.engines-report-test-support.ts");
 
 /** One writer: signals it is ready, waits for the shared go file, then merges its part. */
 const WRITER = `
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { mergeIntoEngineReport } from ${JSON.stringify(MODULE)};
 const [reportFile, readyFile, goFile, additions] = process.argv.slice(2);
 writeFileSync(readyFile, "");
-while (!existsSync(goFile)) await Bun.sleep(1);
+${waitForFileSource("goFile")}
 await mergeIntoEngineReport(reportFile, JSON.parse(additions));
 `;
 

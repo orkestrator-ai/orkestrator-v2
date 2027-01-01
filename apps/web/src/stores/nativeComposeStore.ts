@@ -10,6 +10,7 @@ import {
   isTranscriptAnnotation,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
+import type { PromptGuidance } from "@/lib/chat/prompt-guidance";
 import { getEnvironmentIdFromSessionKey } from "@/lib/utils";
 import { persistableDraftAttachments } from "@/lib/native-draft-attachments";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -110,6 +111,12 @@ export interface NativeComposeDraft {
   /** Launcher-only: the approval mode the first prompt creates its session with. */
   approvalMode?: string;
   queuedLiteral?: boolean;
+  /**
+   * What Orkestrator had wrapped around a queued prompt that came back here to
+   * be edited (`transferredComposerDraft`). Sending puts it back. It leaves with
+   * that prompt: once the composer is emptied, the next text does not get it.
+   */
+  guidance?: PromptGuidance;
   promptSuggestions?: boolean;
   includeLocalSettings?: boolean;
   commandSelection?: NativeCommandSelection;
@@ -284,6 +291,7 @@ function persistedDraftMetadata(draft: NativeComposeDraft): Readonly<Record<stri
       ? { includeLocalSettings: draft.includeLocalSettings }
       : {}),
     ...(draft.queuedLiteral ? { queuedLiteral: true } : {}),
+    ...(draft.guidance && !composerContentIsEmpty(draft) ? { guidance: draft.guidance } : {}),
     ...(draft.commandSelection ? { commandSelection: draft.commandSelection } : {}),
     ...(draft.followUp ? { followUp: draft.followUp } : {}),
   });
@@ -303,6 +311,7 @@ function hasPersistableDraftMetadata(draft: NativeComposeDraft): boolean {
     draft.promptSuggestions !== undefined ||
     draft.includeLocalSettings !== undefined ||
     draft.queuedLiteral ||
+    draft.guidance ||
     draft.commandSelection ||
     draft.followUp,
   );
@@ -326,6 +335,17 @@ export function nativeComposeDraftPersistValue(
     annotations: draft.annotations,
     metadata: persistedDraftMetadata(draft),
   };
+}
+
+/** Bounds a restored guidance part; the largest known block is 24 KiB of command output. */
+const MAX_GUIDANCE_LENGTH = 100_000;
+
+function restoreGuidance(value: unknown): PromptGuidance | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { before, after } = value as Record<string, unknown>;
+  if (typeof before !== "string" || typeof after !== "string") return undefined;
+  if (before.length > MAX_GUIDANCE_LENGTH || after.length > MAX_GUIDANCE_LENGTH) return undefined;
+  return before || after ? { before, after } : undefined;
 }
 
 function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | undefined {
@@ -367,6 +387,7 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
   );
   const commandSelection = restoreCommandSelection(metadata.commandSelection);
   const followUp = restoreFollowUp(metadata.followUp);
+  const guidance = restoreGuidance(metadata.guidance);
   if (
     !platform &&
     !modelId &&
@@ -380,7 +401,8 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     !executionProfileId &&
     !approvalMode &&
     !commandSelection &&
-    !followUp
+    !followUp &&
+    !guidance
   )
     return undefined;
   return {
@@ -400,6 +422,7 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
       ? { includeLocalSettings: metadata.includeLocalSettings }
       : {}),
     ...(metadata.queuedLiteral === true ? { queuedLiteral: true } : {}),
+    ...(guidance ? { guidance } : {}),
     ...(commandSelection ? { commandSelection } : {}),
     ...(followUp ? { followUp } : {}),
   };
@@ -527,6 +550,18 @@ function applyDraftUpdate(
     delete next.pendingTranscriptConfirmation;
   }
   if (update.commandSelection || update.text === "") delete next.queuedLiteral;
+  // Guidance belongs to the prompt it came with. Attachments alone do not end
+  // that prompt: rebuilding their previews takes them all out for a moment.
+  if (
+    next.guidance &&
+    !update.guidance &&
+    (update.text !== undefined ||
+      update.mentions !== undefined ||
+      update.annotations !== undefined) &&
+    (!existing || composerContentIsEmpty(existing) || composerContentIsEmpty(next))
+  ) {
+    delete next.guidance;
+  }
   // A selection lasts exactly as long as its token: argument edits keep
   // it, any edit to the token itself makes the text a different command.
   if (
@@ -547,6 +582,7 @@ function applyDraftUpdate(
   ) {
     const { followUp } = next;
     delete next.followUp;
+    delete next.guidance;
     delete next.requestId;
     delete next.pendingTranscriptConfirmation;
     delete next.commandSelection;

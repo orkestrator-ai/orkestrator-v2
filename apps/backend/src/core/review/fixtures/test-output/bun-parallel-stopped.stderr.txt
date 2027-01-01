@@ -1,0 +1,18 @@
+
+a.test.ts:
+(pass) a 1 [50.46ms]
+(pass) a 2 [50.56ms]
+(pass) a 3 [50.53ms]
+
+c.test.ts:
+(pass) c 1 [50.63ms]
+(pass) c 2 [50.21ms]
+(pass) c 3 [50.27ms]
+
+b.test.ts:
+(pass) b 1 [502.70ms]
+(pass) b 2 [500.74ms]
+(pass) b 3 [502.32ms]
+
+Interrupted while still running:
+  b.test.ts (1s)

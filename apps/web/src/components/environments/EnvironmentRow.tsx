@@ -61,6 +61,8 @@ import {
   formatLineCount,
   projectionTitle,
 } from "@/lib/changes/labels";
+import { useElapsedTimer } from "@/hooks/useElapsedTimer";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { writeText } from "@/lib/native/clipboard";
 import { useSidebarActionStore } from "@/stores/sidebarActionStore";
 import {
@@ -326,7 +328,6 @@ function copyEnvironmentId(environmentId: string) {
 
 /** How long a delete runs before its row says so. */
 export const SLOW_DELETE_NOTICE_MS = 2 * 60_000;
-const SLOW_DELETE_TICK_MS = 15_000;
 
 /** Tells apart a delete that is slow from a spinner that may never stop. */
 function SlowDeleteNotice({
@@ -336,15 +337,10 @@ function SlowDeleteNotice({
   since: string;
   step: EnvironmentDeletionStep | null;
 }) {
-  const startedAt = Date.parse(since);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), SLOW_DELETE_TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
-  const elapsedMs = now - startedAt;
-  if (!Number.isFinite(elapsedMs) || elapsedMs < SLOW_DELETE_NOTICE_MS) return null;
-  const text = `Still deleting after ${Math.floor(elapsedMs / 60_000)} min${
+  const { elapsedSeconds } = useElapsedTimer(true, undefined, Date.parse(since));
+  // An unreadable start time gives NaN, which must hide the notice too.
+  if (elapsedSeconds === null || !(elapsedSeconds * 1000 >= SLOW_DELETE_NOTICE_MS)) return null;
+  const text = `Still deleting after ${formatElapsed(elapsedSeconds)}${
     step ? `: ${environmentDeletionStepLabel(step)}` : ""
   }`;
   return (

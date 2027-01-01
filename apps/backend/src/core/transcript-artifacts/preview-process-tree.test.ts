@@ -141,8 +141,11 @@ os.waitpid(pid, os.WUNTRACED)
 with open('child.pid.tmp', 'w') as output:
     output.write(str(pid))
 os.rename('child.pid.tmp', 'child.pid')
-while True:
+for _ in range(180):
     time.sleep(1)
+# Nothing ended this process, so the test is gone, and a stopped child cannot end itself.
+os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
 `,
           ],
         },

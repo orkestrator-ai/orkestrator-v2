@@ -10,6 +10,7 @@ import { buildRestrictContainerClaudeCredentialCommand } from "../src/core/agent
 
 import { DOCKER_LABEL_APP_VALUE } from "../src/core/constants";
 import { createCommandFixtures } from "./command-fixtures";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 const {
   ASYNC_TEST_BUDGET_MS,
@@ -1066,7 +1067,7 @@ case "$1" in
       *"/home/node/.pi/agent/auth.json"*)
         cat > /dev/null
         : > "$FAKE_PI_SYNC_STARTED"
-        while [ ! -f "$FAKE_PI_SYNC_RELEASE" ]; do sleep 0.02; done
+        ${waitForFileScript('"$FAKE_PI_SYNC_RELEASE"')}
         printf 'sync\\n' >> "$FAKE_PI_ORDER"
         exit 0 ;;
       *"cat /tmp/pi-bridge-token"*)

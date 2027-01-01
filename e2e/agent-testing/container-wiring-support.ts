@@ -43,7 +43,10 @@ export function profileStatus(limit: CallLimit = {}): Status {
   });
 }
 
-/** Calls a backend command with the owner token; keep traces off in callers. */
+/**
+ * Calls a backend command with the owner token; keep traces off in callers.
+ * `limit.timeoutMs` bounds finding the profile and the request together.
+ */
 export async function invoke<T>(
   command: string,
   args: Record<string, unknown> = {},

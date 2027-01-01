@@ -120,3 +120,7 @@ agent tab never mounted and never dispatched.
     because another node or the canvas pane took the pointer) failed that
     one test once more, then passed 2 of 2 twice. Without the fix it passed
     2 of 2 once. It is not a module failure and is not recorded here.
+    Seen again on 2026-12-31 on branch `test-process-cleanup-da2de7ceb3c5-r1`,
+    which changes no graph or `e2e/` code: in the isolated browser suite the same
+    click timed out at `24846cacc` and `5c7782f5a` and passed at `5ab8a5cd8`.
+    The last two commits differ only in a Cursor bridge unit test.

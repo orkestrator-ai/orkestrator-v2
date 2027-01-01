@@ -18,7 +18,7 @@ afterEach(() => {
   invokeMock.mockReset();
 });
 
-test("project header highlights Home selection, counts worker rows, and opens the board", () => {
+test("project header highlights Home selection, counts worker rows, and opens the board", async () => {
   const project = { id: "project", name: "Checkout", gitUrl: "", order: 0 } as Project;
   const home = {
     id: "home",
@@ -36,6 +36,7 @@ test("project header highlights Home selection, counts worker rows, and opens th
     <SortableProjectGroup
       project={project}
       home={home}
+      workingIds={new Set()}
       environments={[]}
       isCollapsed
       isSelected
@@ -70,7 +71,14 @@ test("project header highlights Home selection, counts worker rows, and opens th
   view.rerender(
     <SortableProjectGroup
       project={project}
-      environments={[{ id: "worker", status: "running" } as Environment]}
+      workingIds={new Set(["worker"])}
+      environments={
+        [
+          { id: "worker", status: "running" },
+          { id: "idle", status: "running" },
+          { id: "stopped", status: "stopped" },
+        ] as Environment[]
+      }
       isCollapsed
       isSelected={false}
       selectedEnvironmentId="worker"
@@ -86,9 +94,16 @@ test("project header highlights Home selection, counts worker rows, and opens th
       onCreateEnvironment={noop}
     />,
   );
-  expect(
-    screen.getByRole("button", { name: "Checkout 1" }).getAttribute("aria-current"),
-  ).toBeNull();
+  const counted = screen.getByRole("button", { name: "Checkout" });
+  expect(counted.getAttribute("aria-current")).toBeNull();
+  // The working ones first; a screen reader hears the numbers in words.
+  expect(within(counted).getByText("1/3").getAttribute("aria-hidden")).toBe("true");
+  const described = counted.getAttribute("aria-describedby")!.split(" ");
+  expect(described.map((id) => document.getElementById(id)?.textContent)).toContain(
+    "1 of 3 environments active",
+  );
+  fireEvent.focus(counted);
+  expect(await screen.findByText("1 of 3 environments active (2 running)")).toBeTruthy();
 });
 
 test.each(["This computer", "This computer · Checkout"])(
@@ -103,6 +118,7 @@ test.each(["This computer", "This computer · Checkout"])(
       label,
       machineIcon: <MachineHomeIcon colorToken="violet" machineName="This computer" />,
       environments: [],
+      workingIds: new Set<string>(),
       isSelected: true,
       selectedEnvironmentId: null,
       onToggleCollapse,
@@ -154,6 +170,7 @@ test("a working coordinator rings the project's icon, and shows its own icon whe
   const props = {
     project,
     environments: [],
+    workingIds: new Set<string>(),
     isCollapsed: true,
     isSelected: false,
     selectedEnvironmentId: null,
@@ -214,6 +231,7 @@ test("a waiting coordinator's halo stays on the project's icon", async () => {
   renderInAppCommandScope(
     <SortableProjectGroup
       project={project}
+      workingIds={new Set()}
       environments={[]}
       isCollapsed
       isSelected={false}

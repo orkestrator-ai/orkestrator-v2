@@ -13,6 +13,8 @@ import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-f
 
 const FETCH_LINE = /^FETCH (\S+)$/m;
 const FETCH_TIMEOUT_MS = 10_000;
+/** Longer than any spec holds the gate, and an end for one that never releases it. */
+const CREATE_GATE_LIMIT_MS = 600_000;
 
 /** The parts of `Agent.create`'s options a spec reads back. */
 interface AgentCreateOptions {
@@ -58,10 +60,12 @@ export function createFakeCursorAgentApi({
   storePath,
   logPath,
   createGate,
+  createGateLimitMs = CREATE_GATE_LIMIT_MS,
 }: {
   storePath: string;
   logPath?: string;
   createGate?: string;
+  createGateLimitMs?: number;
 }) {
   type TurnStatus = "running" | "finished" | "cancelled";
   interface StoredTurn {
@@ -94,7 +98,11 @@ export function createFakeCursorAgentApi({
   }
 
   async function gateOpen(): Promise<void> {
-    while (createGate && existsSync(createGate)) await Bun.sleep(20);
+    const giveUpAt = performance.now() + createGateLimitMs;
+    while (createGate && existsSync(createGate)) {
+      if (performance.now() >= giveUpAt) throw new Error("The create gate was never released");
+      await Bun.sleep(20);
+    }
   }
 
   function load(): Store {

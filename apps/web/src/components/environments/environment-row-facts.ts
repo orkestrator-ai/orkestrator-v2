@@ -20,7 +20,11 @@ import type { MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
 import { nodeEnvironmentPrMergeState, type PrMergeState } from "@/lib/pr-merge-readiness";
 import type { Environment } from "@/types";
-import type { EnvironmentRowFacts } from "./environment-row-model";
+import {
+  isEnvironmentRowWorking,
+  type EnvironmentRowFacts,
+  type EnvironmentRowMarkerFacts,
+} from "./environment-row-model";
 import type { EnvironmentTooltipDetails } from "./EnvironmentTooltipBody";
 
 /** What this window's stores add to its own `Environment` record. */
@@ -42,20 +46,75 @@ export interface LocalEnvironmentRowInputs {
   localCheckoutAvailable: boolean;
 }
 
+/**
+ * What decides the marker of one of this window's rows; also read to count the
+ * working ones. `EnvironmentRow` adds the actions in flight to its facts
+ * itself; a count passes them as `busy`.
+ */
+export function localEnvironmentMarkerFacts(
+  environment: Environment,
+  inputs: Pick<
+    LocalEnvironmentRowInputs,
+    "deleting" | "deletingStartedAt" | "activity" | "running"
+  > & { busy?: boolean },
+): EnvironmentRowMarkerFacts {
+  return {
+    environmentType: environment.environmentType,
+    status: environment.status,
+    deleting:
+      inputs.deleting &&
+      (Boolean(inputs.deletingStartedAt) || !environmentDeletionFailure(environment)),
+    busy: inputs.busy ?? false,
+    activity: inputs.activity,
+    running: inputs.running,
+    live: true,
+  };
+}
+
+/** What decides the marker of another machine's row; also read to count the working ones. */
+export function nodeEnvironmentMarkerFacts(
+  machine: Pick<MachineView, "transport">,
+  environment: FederatedEnvironment,
+  busy: boolean,
+): EnvironmentRowMarkerFacts {
+  return {
+    environmentType: environment.environmentType,
+    status: environment.status,
+    deleting: environment.deleting && !environment.deleteFailure,
+    busy,
+    // Pipeline sessions need not project agent activity onto their environment.
+    activity: environment.buildActive ? "working" : environment.activity,
+    // As `useEnvironmentDisplayActivity` decides it on the machine itself. One
+    // that predates `dockerAvailable` is treated as having Docker.
+    running:
+      environment.environmentType === "local" ||
+      (environment.dockerAvailable !== false && environment.status === "running"),
+    live: machine.transport === "connected",
+  };
+}
+
+/** Whether another machine's row shows the turning ring. */
+export function isNodeEnvironmentWorking(
+  machine: Pick<MachineView, "transport">,
+  environment: FederatedEnvironment,
+  busy: boolean,
+): boolean {
+  return isEnvironmentRowWorking(nodeEnvironmentMarkerFacts(machine, environment, busy));
+}
+
 export function localEnvironmentRowFacts(
   environment: Environment,
   inputs: LocalEnvironmentRowInputs,
 ): EnvironmentRowFacts {
   const failure = environmentDeletionFailure(environment);
-  const deleting = inputs.deleting && (Boolean(inputs.deletingStartedAt) || !failure);
+  const marker = localEnvironmentMarkerFacts(environment, inputs);
+  const { deleting } = marker;
   return {
+    ...marker,
     environmentId: environment.id,
     name: environment.name,
     projectHome: environment.projectHome === true,
-    environmentType: environment.environmentType,
-    status: environment.status,
     deletionPending: inputs.deleting || environmentHasDeletionTombstone(environment),
-    deleting,
     deleteFailure: deleting ? null : failure,
     deletingSince: deleting
       ? (inputs.deletingStartedAt ?? environment.lifecycleOperationStartedAt ?? null)
@@ -65,11 +124,7 @@ export function localEnvironmentRowFacts(
     buildPipeline: inputs.buildPipeline,
     prState: environment.prState ?? null,
     autoMerge: environment.autoMerge === true,
-    activity: inputs.activity,
     hasWaitingNativeTab: environment.hasWaitingNativeTab === true,
-    running: inputs.running,
-    live: true,
-    busy: false,
     hasUnreadWork: environment.hasUnreadWork === true,
     unreadReason:
       environment.hasUnreadWork === true && isNodeUnreadReason(environment.unreadReason)
@@ -102,15 +157,11 @@ export function nodeEnvironmentRowFacts(
   const project = machine.projects.find(
     (candidate) => candidate.ref.projectId === environment.projectId,
   );
-  // Relayed by the machine; one that predates the field is treated as having Docker.
-  const dockerAvailable = environment.dockerAvailable !== false;
   return {
+    ...nodeEnvironmentMarkerFacts(machine, environment, actions.busy),
     environmentId: environment.ref.environmentId,
     name: environment.name,
     projectHome: environment.isProjectHome,
-    environmentType: environment.environmentType,
-    status: environment.status,
-    deleting: environment.deleting && !environment.deleteFailure,
     deletionPending: environment.deleting,
     deleteFailure: environment.deleteFailure,
     deletingSince:
@@ -126,15 +177,7 @@ export function nodeEnvironmentRowFacts(
     buildPipeline: environment.buildPipeline === true,
     prState: environment.prState ?? null,
     autoMerge: environment.autoMerge === true,
-    // Pipeline sessions need not project agent activity onto their environment.
-    activity: environment.buildActive ? "working" : environment.activity,
     hasWaitingNativeTab: environment.hasWaitingNativeTab === true,
-    // As `useEnvironmentDisplayActivity` decides it on the machine itself.
-    running:
-      environment.environmentType === "local" ||
-      (dockerAvailable && environment.status === "running"),
-    live: machine.transport === "connected",
-    busy: actions.busy,
     hasUnreadWork: environment.hasUnreadWork,
     unreadReason: environment.unreadReason ?? null,
     failures: environment.hasUnreadWork ? unreadFailures(environment) : [],
@@ -152,7 +195,8 @@ export function nodeEnvironmentRowFacts(
       }),
     },
     writable: actions.writable,
-    dockerAvailable,
+    // Relayed by the machine; one that predates the field is treated as having Docker.
+    dockerAvailable: environment.dockerAvailable !== false,
     // A project summary names its checkout; one without has none to own a worktree.
     localCheckoutAvailable: project ? Boolean(project.pathName) : true,
   };

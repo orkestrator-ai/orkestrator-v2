@@ -157,3 +157,23 @@ test("invoke_on_node routes the call unchanged and never sets the envelope itsel
   );
   expect(calls).toEqual([args]);
 });
+
+test("repair_node_link hands over the machine and what the user agreed to end", async () => {
+  const input = await received(
+    "repair_node_link",
+    { nodeId: "bk_a", accepted: ["remote-access-key"] },
+    (repair) => ({ nodeCoordination: { linkRepair: { repair } } }),
+    { outcome: "repaired", ends: ["remote-access-key"] },
+  );
+  expect(input).toEqual(["bk_a", ["remote-access-key"]]);
+});
+
+test("detach_controller with linkOnly releases the link and detaches nothing", async () => {
+  const input = await received(
+    "detach_controller",
+    { controllerId: "bk_a", linkOnly: true, linkDigest: "d", endTrustedKey: "yes" },
+    (releaseControllerLink) => ({ nodes: { releaseControllerLink } }),
+    { detached: false, keyTrusted: true },
+  );
+  expect(input).toEqual([{ controllerId: "bk_a", linkDigest: "d", endTrustedKey: false }]);
+});

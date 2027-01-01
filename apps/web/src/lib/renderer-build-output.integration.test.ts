@@ -92,6 +92,9 @@ describe("on-demand chunks (ticket 2022)", () => {
    * three small workspace modules load with the workspace: 169 and 47.
    * The workspace and the renderer entry in one chunk each, and the Settings
    * libraries back in its page: 165 and 45.
+   * Features, the last of them the MCP contract leaving startup, took that to
+   * 170 and 49; the small domain contracts now share one chunk
+   * (`smallContractModules`): 167 and 45.
    */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;
@@ -103,7 +106,12 @@ describe("on-demand chunks (ticket 2022)", () => {
     expect(counts.chunks).toBeLessThan(CHUNK_BUDGET);
     expect(counts.under10k).toBeLessThan(SMALL_CHUNK_BUDGET);
     const names = Object.values(manifest).map((chunk) => chunk.name);
-    for (const group of ["monaco-languages", "lazy-small-vendor", "lazy-small-app"]) {
+    for (const group of [
+      "monaco-languages",
+      "lazy-small-vendor",
+      "lazy-small-app",
+      "domain-contracts",
+    ]) {
       expect(names).toContain(group);
     }
     for (const key of Object.keys(manifest).filter((k) => manifest[k]?.isDynamicEntry)) {

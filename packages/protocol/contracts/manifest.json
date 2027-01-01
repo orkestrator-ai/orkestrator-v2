@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1248,
-    "defined": 1248,
+    "commands": 1249,
+    "defined": 1249,
     "untyped": 0,
     "events": 51
   },
@@ -2693,8 +2693,8 @@
       "access": "internal",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
-      "resultDigest": "sha256:aa7139c89bb947adfc43947339dd7904a40cf06ee2741871c7e9bea859f42573"
+      "argsDigest": "sha256:301c3b508ec448b7d3693378b984131c2902c0b87a7c9aba497aa322bb1c5938",
+      "resultDigest": "sha256:41d1b622228ecf6d4ab06c8c5bf3a30d60e54824b2fba6377262906251bf1325"
     },
     "detach_controller_here": {
       "domain": "nodes",
@@ -8186,6 +8186,15 @@
       "critical": [],
       "argsDigest": "sha256:4afba85612da7b703ea1ded572331d2cc58e862a5520d10c6a78c4914d78eca9",
       "resultDigest": "sha256:3e03db3640f4a15dabb47a1aa8d4d5f8bfda3059fee96c9fe5799299f2b85ef1"
+    },
+    "repair_node_link": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:dcac45f60a617643f1fcb098dfc7ac98c06c61964fbb1c30fb94e10708a87331",
+      "resultDigest": "sha256:2c96fa3118d0f9f077d0557e0a8b8cc14795a387ded19d47bbe51d13b229f354"
     },
     "replace_credential_connection_value": {
       "domain": "config",

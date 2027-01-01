@@ -132,6 +132,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
+  "../../../packages/protocol/src/contract/domains/mcp/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
@@ -333,6 +334,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * environment with unread work, and the tab naming it reads (about 13 KB),
  * with the first such message left 801 modules and 6,941,842 bytes, under the
  * unchanged budget.
+ * The machine link repair branch measured 804 modules and 6,950,992 bytes,
+ * over the bytes: its command joins the nodes domain, which the portal reads
+ * from the start. Loading the MCP management contract domain (17 KB), which
+ * only Settings and the graph designer call, with its first call left 799
+ * modules and 6,934,333 bytes, under the unchanged budget.
  * Merged with main at 0e5b1300b, which measures 804 modules and 6,943,082
  * bytes, the stop reasons branch measured 802 modules and 6,952,373 bytes,
  * over the bytes. Its own additions stay: they word the sidebar's first rows

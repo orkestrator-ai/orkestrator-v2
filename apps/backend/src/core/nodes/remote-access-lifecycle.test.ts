@@ -486,3 +486,17 @@ test("shutdown stops every shell and tries an unconfirmed one again", async () =
   await target.dispose();
   expect(shell.stops).toBe(2);
 });
+
+test("releasing a controller's link ends its shells there and keeps it attached", async () => {
+  const { open, leaf, remote } = await shells();
+  const { shell } = await open();
+  const release = (endTrustedKey: boolean) =>
+    leaf.releaseControllerLink({ controllerId: "bk_desk", endTrustedKey });
+  expect(await release(false)).toEqual({ detached: false, keyTrusted: true });
+  expect(shell.stops).toBe(0);
+  expect(await release(true)).toEqual({ detached: false });
+  expect(shell.stops).toBe(1);
+  expect(outcomes(remote)).toContain("detached");
+  expect(leaf.listControllers().map((entry) => String(entry.controllerId))).toEqual(["bk_desk"]);
+  expect(leaf.shellController("bk_desk")).toBeUndefined();
+});

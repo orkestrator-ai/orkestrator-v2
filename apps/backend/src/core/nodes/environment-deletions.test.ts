@@ -921,7 +921,8 @@ test("two requests for one environment delete it once, and both are settled", as
 });
 
 test("each deletion marks the asking coordinator's watch, unless it failed", async () => {
-  const h = await setup({ ...QUICK, limitMs: 60 });
+  // "slow" runs into the limit. "lost" must fail on its first answer, not race that limit.
+  const h = await setup({ ...QUICK, limitMs: 60, notStartedMs: 0 });
   const { coordinators } = h.world.storage;
   const main = await h.world.main();
   const watch = (environmentId: string, nodeId?: string) =>

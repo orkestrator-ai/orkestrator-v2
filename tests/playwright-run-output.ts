@@ -13,12 +13,14 @@ import path from "node:path";
 // Playwright empties a config's `outputDir` when a run starts. With one fixed
 // folder per config, a second run started in the same checkout deleted the
 // traces the first was still writing, and its tests failed on
-// `browserContext.close: ENOENT` (flake 10430). So a person's run of the
-// component, public-site or preview suite writes to a folder of its own,
-// `output/playwright/runs/<suite>/<UTC start time>-<runner pid>-<random>`. The
-// names sort by start time, so the newest is last. Review validation keeps the
-// folder it had (`reviewValidationOutputDir` gives each of its commands one),
-// and an explicit `--output` still wins over the config.
+// `browserContext.close: ENOENT` (flake 10430). So each run of the component,
+// public-site or preview suite writes to a folder of its own,
+// `<runs root>/<UTC start time>-<runner pid>-<random>`. The names sort by start
+// time, so the newest is last. A person's runs root is
+// `output/playwright/runs/<suite>`. In review validation it is the folder the
+// config had before: that step runs commands of one suite side by side, and one
+// command can start two runs, so that folder alone did not keep runs apart. An
+// explicit `--output` still wins over the config.
 //
 // Containers can share the checkout, and each has PIDs of its own: the same PID
 // can belong to two runs at once, or to every run a container ever starts, and
@@ -143,22 +145,23 @@ function removeQuietly(target: string): void {
 }
 
 /**
- * The `outputDir` for a browser config. `reviewDirectory` is what the config
- * used before runs had folders of their own; review validation keeps it.
- * Any other run gets a new folder under `runsRoot`, recorded in
- * {@link RUN_OUTPUT_ENV} for its workers. Unless the command line names its
- * own `--output` (or the caller a last-run file), Playwright writes the run's
+ * The `outputDir` for a browser config: a new folder for this run, recorded in
+ * {@link RUN_OUTPUT_ENV} for its workers. It is under `personRunsRoot`, or in
+ * review validation under `reviewDirectory`, the folder the config used before
+ * runs had folders of their own. Unless the command line names its own
+ * `--output` (or the caller a last-run file), Playwright writes the run's
  * last-run file to {@link privateLastRunFile}, and the global setup publishes
- * it as `runsRoot/last-run.json` when the runner exits. Playwright reads the
- * file it writes, so `--last-failed` starts from a copy of the published one.
+ * it as `last-run.json` beside the run folders when the runner exits.
+ * Playwright reads the file it writes, so `--last-failed` starts from a copy
+ * of the published one.
  */
 export function browserRunOutputDir(
-  runsRoot: string,
+  personRunsRoot: string,
   reviewDirectory: string,
   options: BrowserRunOutputOptions = {},
 ): string {
   const env = options.env ?? process.env;
-  if (env.ORKESTRATOR_REVIEW_VALIDATION === "1") return reviewDirectory;
+  const runsRoot = env.ORKESTRATOR_REVIEW_VALIDATION === "1" ? reviewDirectory : personRunsRoot;
   const pid = options.pid ?? process.pid;
   const inherited = inheritedRunOutputDir(runsRoot, env, pid, options.ppid ?? process.ppid);
   if (inherited) return inherited;

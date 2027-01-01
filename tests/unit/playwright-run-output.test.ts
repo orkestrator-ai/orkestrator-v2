@@ -130,12 +130,24 @@ describe("browserRunOutputDir", () => {
     ).toBeUndefined();
   });
 
-  test("review validation keeps the folder it had and sets nothing", () => {
-    const env: NodeJS.ProcessEnv = { ORKESTRATOR_REVIEW_VALIDATION: "1" };
-    expect(browserRunOutputDir(runsRoot, reviewDirectory, { env, pid: RUNNER, now: START })).toBe(
-      reviewDirectory,
-    );
-    expect(env).toEqual({ ORKESTRATOR_REVIEW_VALIDATION: "1" });
+  test("review validation keeps its folder, and each run in it has a subfolder", () => {
+    // One validation command can start two runs, which then share its folder.
+    const start = (pid: number) => {
+      const env: NodeJS.ProcessEnv = { ORKESTRATOR_REVIEW_VALIDATION: "1" };
+      const options = { env, argv: [], now: START };
+      const directory = browserRunOutputDir(runsRoot, reviewDirectory, {
+        ...options,
+        pid,
+        ppid: 1,
+      });
+      expect(path.dirname(directory)).toBe(reviewDirectory);
+      // Its workers find the same folder.
+      expect(
+        browserRunOutputDir(runsRoot, reviewDirectory, { ...options, pid: pid + 10, ppid: pid }),
+      ).toBe(directory);
+      return directory;
+    };
+    expect(start(RUNNER)).not.toBe(start(OTHER));
   });
 
   test("an explicit --output or last-run file keeps Playwright's own last-run file", () => {
@@ -431,7 +443,7 @@ describe("the browser configs", () => {
     ["e2e/public-site/playwright.config.ts", "public-site", "output/playwright/public-site"],
     ["e2e/preview/playwright.preview.config.ts", "preview", "output/playwright/preview-results"],
   ])(
-    "%s gives a person's run its own folder and keeps review validation's",
+    "%s gives each run its own folder, inside review validation's folder there",
     (config, suite, before) => {
       const person = load(config, { ORKESTRATOR_REVIEW_VALIDATION: "" });
       expect(path.dirname(person.outputDir)).toBe(
@@ -448,19 +460,22 @@ describe("the browser configs", () => {
         ORKESTRATOR_REVIEW_VALIDATION: "1",
         ORKESTRATOR_TEST_REPORT_DIR: "",
       });
-      expect(review.outputDir).toBe(path.join(repository, before));
+      expect(path.dirname(review.outputDir)).toBe(path.join(repository, before));
+      expect(path.basename(review.outputDir)).toMatch(/^\d{8}-\d{6}-\d+-[0-9a-f]{8}$/);
     },
   );
 
   test("review validation gives each component command a folder of its own", () => {
-    const outputDirFor = (reports: string) =>
-      load("e2e/playwright.config.ts", {
-        ORKESTRATOR_REVIEW_VALIDATION: "1",
-        ORKESTRATOR_TEST_REPORT_DIR: path.resolve("/reports/run-1", reports),
-      }).outputDir;
+    const commandFolderFor = (reports: string) =>
+      path.dirname(
+        load("e2e/playwright.config.ts", {
+          ORKESTRATOR_REVIEW_VALIDATION: "1",
+          ORKESTRATOR_TEST_REPORT_DIR: path.resolve("/reports/run-1", reports),
+        }).outputDir,
+      );
     const reviewRuns = path.join(repository, "output/playwright/review-validation/run-1");
-    expect(outputDirFor("validation-01.reports")).toBe(path.join(reviewRuns, "validation-01"));
-    expect(outputDirFor("validation-02.reports")).toBe(path.join(reviewRuns, "validation-02"));
+    expect(commandFolderFor("validation-01.reports")).toBe(path.join(reviewRuns, "validation-01"));
+    expect(commandFolderFor("validation-02.reports")).toBe(path.join(reviewRuns, "validation-02"));
   });
 
   test("each public-site run builds and serves a site folder of its own", () => {

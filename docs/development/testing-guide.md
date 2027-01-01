@@ -448,11 +448,13 @@ checkout can go on side by side as long as each has its own port
 ([The fixture server](#the-fixture-server)). Containers that share the
 checkout count too:
 
-| Suite | A person's run writes to |
-| --- | --- |
-| Component (`e2e/playwright.config.ts`) | `output/playwright/runs/component/<start>-<pid>-<random>` |
-| Public site (`e2e/public-site/playwright.config.ts`) | `output/playwright/runs/public-site/<start>-<pid>-<random>` |
-| Preview (`e2e/preview/playwright.preview.config.ts`) | `output/playwright/runs/preview/<start>-<pid>-<random>` |
+| Suite | A person's run folders are in | In review validation they are in |
+| --- | --- | --- |
+| Component (`e2e/playwright.config.ts`) | `output/playwright/runs/component/` | `output/playwright/review-validation/<run id>/validation-<nn>/`, one per command |
+| Public site (`e2e/public-site/playwright.config.ts`) | `output/playwright/runs/public-site/` | `output/playwright/public-site/` |
+| Preview (`e2e/preview/playwright.preview.config.ts`) | `output/playwright/runs/preview/` | `output/playwright/preview-results/` |
+
+Each run's folder there is named `<start>-<pid>-<random>`:
 
 - `<start>` is the run's UTC start time (`20261231-204148`) and `<pid>` its
   Playwright runner's process ID, so the newest folder sorts last. `<random>`
@@ -461,24 +463,24 @@ checkout count too:
   screenshots: …`) and again at the end when anything was left there. Passing
   tests leave screenshots too, so that line does not mean a test failed;
   Playwright's own report names each failure's files.
-- Each run keeps the newest ten folders of its suite and removes older ones
-  that have not changed for an hour. A running runner refreshes its folder's
+- Each run keeps the newest ten run folders in the place it writes to, and
+  removes older ones that have not changed for an hour. A running runner refreshes its folder's
   modification time every 15 seconds, so a running run's folder is never that
   old, wherever its runner is. Process IDs play no part.
-- `--last-failed` reads the suite's `last-run.json` beside the run folders. A
+- `--last-failed` reads the `last-run.json` beside the run folders. A
   run writes its result to a file of its own and moves it there when it exits,
   so the last run to finish wins and overlapping runs never mix theirs.
 - The public-site suite also builds its site into a folder of its own per run,
   in the runner's temporary directory (`e2e/public-site/public-site-dist.ts`).
 - An explicit `--output <dir>` still wins: that run writes there, and
   Playwright empties that folder at launch as before.
-- Review validation keeps its folders: each component command has its own,
-  `output/playwright/review-validation/<run id>/validation-<nn>`, and the
-  public-site suite keeps `output/playwright/public-site`.
+- Review validation keeps the folders it had, and each run writes to a
+  subfolder. It runs commands of one suite side by side, and one command can
+  start two runs, so a folder per command did not keep every run apart.
 - CI uploads `output/playwright/runs/component` when a mobile shell job fails.
-- Folders a checkout wrote before this layout (`output/playwright/test-results`,
-  `output/playwright/public-site`, `output/playwright/preview-results`) are not
-  removed for you.
+- Files a checkout wrote before this layout (directly in
+  `output/playwright/test-results`, `output/playwright/public-site` or
+  `output/playwright/preview-results`) are not removed for you.
 
 ### Component suite workers
 

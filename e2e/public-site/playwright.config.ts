@@ -40,8 +40,9 @@ export default defineConfig({
   // Review validation streams one line per test and stops the run before its
   // deadline (tests/playwright-review-validation.ts).
   ...reviewValidationRunOptions("line"),
-  // A person's run writes to a folder of its own (tests/playwright-run-output.ts),
-  // which the global setup names; review validation keeps the fixed folder.
+  // Each run writes to a folder of its own (tests/playwright-run-output.ts),
+  // which the global setup names; in review validation it is inside the second
+  // folder here.
   globalSetup: "../../tests/playwright-run-output-setup.ts",
   outputDir: browserRunOutputDir(
     path.join(repositoryRoot, "output/playwright/runs/public-site"),

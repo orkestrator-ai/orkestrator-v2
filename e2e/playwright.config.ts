@@ -135,8 +135,8 @@ export default defineConfig({
   // to stop answering.
   globalSetup: ["../tests/playwright-run-output-setup.ts", "./fixture-server-setup.ts"],
   metadata: { fixturePreviewIdentity },
-  // A person's run writes to a folder of its own, so two runs in one checkout
-  // never empty each other's; review validation keeps its per-command folder.
+  // Each run writes to a folder of its own, so two runs in one checkout never
+  // empty each other's; in review validation it is inside the command's folder.
   outputDir: browserRunOutputDir(
     path.join(repositoryRoot, "output/playwright/runs/component"),
     reviewValidationOutputDir(path.join(repositoryRoot, "output/playwright/test-results")),

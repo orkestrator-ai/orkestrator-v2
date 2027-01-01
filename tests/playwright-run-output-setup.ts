@@ -15,10 +15,10 @@ import {
 } from "./playwright-run-output";
 
 /**
- * A global setup for the browser configs whose person runs have folders of
- * their own (`tests/playwright-run-output.ts`). It runs once, in Playwright's
+ * A global setup for the browser configs whose runs have folders of their own
+ * (`tests/playwright-run-output.ts`). It runs once, in Playwright's
  * runner. When the run writes to the folder the config chose (not to an
- * explicit `--output`, and not in review validation), it says where that
+ * explicit `--output`), it says where that
  * folder is, prunes old run folders, keeps its own from being pruned while it
  * runs, and at the end says again where the files are when there are any.
  * Passing tests leave screenshots too, so that line does not speak of failures.

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { scrollQuiet } from "./scroll-quiet";
 import { scrollDiagnostics } from "./transcript-anchor-probe";
 
 test("prompt rail glides to a distant virtualized row and reader wheel cancels ownership", async ({
@@ -60,10 +61,33 @@ test("prompt rail glides to a distant virtualized row and reader wheel cancels o
   // Pointer stays over the rail after clicking; the sibling scroller never sees this wheel.
   await page.mouse.wheel(0, 90);
   await expect.poll(async () => (await scrollDiagnostics(scroller)).lastOutcome).toBe("cancelled");
-  const stopped = await scroller.evaluate((el) => el.scrollTop);
+  // The reader's place is a row's, not `scrollTop`: WebKit animates a wheel, and each
+  // step can mount rows above that measure shorter than estimated. Virtuoso then
+  // lowers `scrollTop` by that much and the rows on screen stay where they are, so
+  // the list moved under the reader while `scrollTop` went down (flake 10971).
+  await scrollQuiet(scroller);
+  const row = await scroller.evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const found = Array.from(el.querySelectorAll<HTMLElement>("[data-chat-message-key]")).find(
+      (candidate) => candidate.getBoundingClientRect().top > top + 20,
+    )!;
+    return found.dataset.chatMessageKey!;
+  });
+  const placeOf = () =>
+    scroller.evaluate((el, key) => {
+      const found = el.querySelector(`[data-chat-message-key="${key}"]`);
+      return found ? found.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+    }, row);
+  const stopped = (await placeOf())!;
   await page.mouse.wheel(0, 90);
-  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(stopped + 60);
-  const after = await scroller.evaluate((el) => el.scrollTop);
+  await expect
+    .poll(async () => {
+      const place = await placeOf();
+      return place === null ? 0 : stopped - place;
+    })
+    .toBeGreaterThan(60);
+  await scrollQuiet(scroller);
+  const after = await placeOf();
   await page.waitForTimeout(700);
-  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - after)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await placeOf())! - after!)).toBeLessThanOrEqual(1);
 });

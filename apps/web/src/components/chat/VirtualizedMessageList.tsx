@@ -175,6 +175,15 @@ const StableVirtuoso = memo(Virtuoso) as typeof Virtuoso;
 const VIRTUOSO_VIEWPORT_MARGIN = { top: 400, bottom: 200 };
 const VIRTUOSO_STYLE = { height: "100%" };
 
+/**
+ * A row's height with its fraction. Virtuoso rounds it by default, and the
+ * spacer that stands for unrendered rows then differs from them by up to half a
+ * pixel each: five rows leaving the window moved the reader 1.25 px, with no
+ * scroll to correct it (flake 10971).
+ */
+const measureRow = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") =>
+  element.getBoundingClientRect()[field === "offsetHeight" ? "height" : "width"];
+
 const EMPTY_SEARCH_TEXT = () => "";
 
 export interface FindSupplement {
@@ -1318,6 +1327,7 @@ export function VirtualizedMessageList<TMessage>({
             // below those outliers; it also bounds the cold-fill render count.
             // Measured and restored rows retain their real heights.
             defaultItemHeight={320}
+            itemSize={measureRow}
             increaseViewportBy={VIRTUOSO_VIEWPORT_MARGIN}
             style={VIRTUOSO_STYLE}
             className="py-4"

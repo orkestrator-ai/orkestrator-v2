@@ -1,5 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { scrollDiagnostics, startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
+import { scrollQuiet } from "./scroll-quiet";
+import { slowEveryFrame } from "./slow-frames";
+import {
+  LAYOUT_ANIMATIONS,
+  scrollDiagnostics,
+  startAnchorProbe,
+  stopAnchorProbe,
+  waitForAnchorSamples,
+} from "./transcript-anchor-probe";
 
 declare global {
   interface Window {
@@ -332,48 +340,90 @@ test("a real wheel after a history jump is never pulled back", async ({ page }) 
   expect(await scroller.evaluate((element) => element.scrollTop)).toBeCloseTo(afterWheel, 0);
 });
 
-test("a detached reader holds their place through a reflow in either direction", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1200, height: 900 });
+for (const slowFrames of [false, true]) {
+  test(`a detached reader holds their place through a reflow in either direction${slowFrames ? " in slow frames" : ""}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.goto("/streaming-transcript?long=1");
+    await releaseStickyScroll(page);
+    await page.getByRole("button", { name: "Scroll to tool history" }).click();
+    const scroller = page.locator(scrollerSelector);
+    await expect
+      .poll(async () => (await scrollDiagnostics(scroller)).lastOutcome)
+      .toMatch(/converged|clamped/);
+    const part = await page
+      .locator('[data-chat-message-index="40"] [data-transcript-part-id]')
+      .first()
+      .getAttribute("data-transcript-part-id");
+    // The rows above the reader, whose re-wrapping is what moves them.
+    const heightsAbove = () =>
+      scroller.evaluate((element) =>
+        Object.fromEntries(
+          Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]"))
+            .filter((row) => Number(row.dataset.chatMessageIndex) < 40)
+            .map((row) => [row.dataset.chatMessageIndex!, row.getBoundingClientRect().height]),
+        ),
+      );
+    if (slowFrames) await slowEveryFrame(page);
+    await waitForFrames(page, 12);
+    for (const width of [420, 1200]) {
+      const before = await heightsAbove();
+      await startAnchorProbe(scroller, part!, LAYOUT_ANIMATIONS);
+      await page.setViewportSize({ width, height: 900 });
+      // Frames, not time: 800 ms held fewer than ten slow ones. Not every frame is
+      // sampled, so it also waits for the samples the checks below need (flake 10971).
+      await waitForFrames(page, 40);
+      await waitForAnchorSamples(scroller, 12);
+      const probe = await stopAnchorProbe(scroller);
+      // Not vacuous: the rows above that stayed mounted really re-wrapped.
+      const after = await heightsAbove();
+      const changed = Object.keys(before)
+        .filter((index) => index in after)
+        .reduce((total, index) => total + Math.abs(after[index]! - before[index]!), 0);
+      expect(changed).toBeGreaterThan(40);
+      expect(probe.count).toBeGreaterThan(10);
+      expect(probe.missing).toBe(0);
+      expect(probe.maxError).toBeLessThanOrEqual(3);
+    }
+    await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(100);
+  });
+}
+
+// The spacer that stands for the rows above the rendered window is as tall as
+// they are. Built from rounded heights it was not, and every window change moved
+// the reader by the difference, with no scroll to correct it (flake 10971).
+test("rows that leave the rendered window take their exact height with them", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto("/streaming-transcript?long=1");
   await releaseStickyScroll(page);
-  await page.getByRole("button", { name: "Scroll to tool history" }).click();
   const scroller = page.locator(scrollerSelector);
-  await expect
-    .poll(async () => (await scrollDiagnostics(scroller)).lastOutcome)
-    .toMatch(/converged|clamped/);
-  const part = await page
-    .locator('[data-chat-message-index="40"] [data-transcript-part-id]')
-    .first()
-    .getAttribute("data-transcript-part-id");
-  // The rows above the reader, whose re-wrapping is what moves them.
-  const heightsAbove = () =>
-    scroller.evaluate((element) =>
-      Object.fromEntries(
-        Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]"))
-          .filter((row) => Number(row.dataset.chatMessageIndex) < 40)
-          .map((row) => [row.dataset.chatMessageIndex!, row.getBoundingClientRect().height]),
-      ),
-    );
-  await waitForFrames(page, 12);
-  for (const width of [420, 1200]) {
-    const before = await heightsAbove();
-    await startAnchorProbe(scroller, part!);
-    await page.setViewportSize({ width, height: 900 });
-    await page.waitForTimeout(800);
-    const probe = await stopAnchorProbe(scroller);
-    // Not vacuous: the rows above that stayed mounted really re-wrapped.
-    const after = await heightsAbove();
-    const changed = Object.keys(before)
-      .filter((index) => index in after)
-      .reduce((total, index) => total + Math.abs(after[index]! - before[index]!), 0);
-    expect(changed).toBeGreaterThan(40);
-    expect(probe.count).toBeGreaterThan(10);
-    expect(probe.missing).toBe(0);
-    expect(probe.maxError).toBeLessThanOrEqual(3);
-  }
-  await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(100);
+  const windowAbove = () =>
+    scroller.evaluate((element) => {
+      const rows = Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+      const list = rows[0]!.parentElement!;
+      return {
+        spacer: parseFloat(getComputedStyle(list).paddingTop),
+        heights: rows.map((row) => row.getBoundingClientRect().height),
+      };
+    });
+  await scroller.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
+  await expect.poll(async () => (await windowAbove()).spacer).toBe(0);
+  await scrollQuiet(scroller);
+  const { heights } = await windowAbove();
+  // Not vacuous: rounding these rows would change their total.
+  const leaving = heights.slice(0, 5);
+  const exact = leaving.reduce((total, height) => total + height, 0);
+  const rounded = leaving.reduce((total, height) => total + Math.round(height), 0);
+  expect(Math.abs(rounded - exact)).toBeGreaterThan(0.5);
+  // Past the 400 px kept rendered above the viewport, by less than a sixth row.
+  await scroller.evaluate(
+    (element, top) => element.scrollTo({ top, behavior: "instant" }),
+    exact + 400 + heights[5]! / 2,
+  );
+  await expect.poll(async () => (await windowAbove()).spacer).toBeGreaterThan(0);
+  await scrollQuiet(scroller);
+  expect(Math.abs((await windowAbove()).spacer - exact)).toBeLessThan(0.1);
 });
 
 test("a follower stays at the latest row through a reflow", async ({ page }) => {

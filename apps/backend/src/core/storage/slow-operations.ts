@@ -6,6 +6,7 @@ import type {
 } from "@orkestrator/protocol/backend-diagnostics";
 import type { EventLoopStallContext } from "@orkestrator/protocol/event-loop-stall-monitor";
 import { createLogger } from "@orkestrator/protocol/logger";
+import { RecentLongest } from "@orkestrator/protocol/recent-longest";
 import {
   readSeriesForStore,
   readSeriesForTable,
@@ -56,6 +57,8 @@ export const STORAGE_CALL_BUCKETS = 128;
  * `other`. A series is a store family, a lease family or a table, never an id.
  */
 export const MAX_STORAGE_CALL_SERIES_PER_BUCKET = 32;
+/** How far back {@link SlowStorageOperations.longestWrite} can look. */
+export const STORAGE_WRITE_HISTORY_MS = 60 * 60_000;
 /** Callers a stall line lists in `storageCallers`, busiest first. */
 export const STALL_STORAGE_CALLERS = 4;
 const OTHER_CALL_SERIES = "other";
@@ -215,6 +218,7 @@ export class SlowStorageOperations {
     STORAGE_DATABASE_NAMES.map((name) => [name, new Float64Array(STORAGE_CALL_BUCKETS)]),
   ) as Record<StorageDatabaseName, Float64Array>;
   private readonly callWrites = new Float64Array(STORAGE_CALL_BUCKETS);
+  private readonly longestWrites = new RecentLongest(STORAGE_WRITE_HISTORY_MS);
   /** Per bucket, the calls of each caller series (`database:series`). */
   private readonly callSeries = Array.from(
     { length: STORAGE_CALL_BUCKETS },
@@ -330,7 +334,10 @@ export class SlowStorageOperations {
     const ms = Math.max(0, durationMs);
     this.callCount[slot]! += 1;
     this.callMs[database][slot]! += ms;
-    if (wrote) this.callWrites[slot]! += 1;
+    if (wrote) {
+      this.callWrites[slot]! += 1;
+      this.longestWrites.record(ms, endedAtMs);
+    }
     const callers = this.callSeries[slot]!;
     let key = `${database}:${series}`;
     let entry = callers.get(key);
@@ -346,6 +353,14 @@ export class SlowStorageOperations {
     entry.calls += 1;
     entry.ms += ms;
     if (wrote) entry.writes += 1;
+  }
+
+  /**
+   * The longest call or transaction that changed a database file in the last
+   * `windowMs`, or null when none did. `nowMs` is on `performance.now()`'s clock.
+   */
+  longestWrite(windowMs: number, nowMs: number = performance.now()): number | null {
+    return this.longestWrites.within(windowMs, nowMs);
   }
 
   /** Every call that ended in `fromMs`–`toMs`, at bucket resolution. */

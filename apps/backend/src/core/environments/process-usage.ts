@@ -144,7 +144,7 @@ export function parsePsUsageLines(output: string): ListedProcess[] {
 
 export function environmentRootPids(
   environment: ProcessUsageEnvironment,
-  processes?: readonly ListedProcess[],
+  processes?: readonly Pick<ListedProcess, "pid" | "command">[],
 ): number[] {
   const pids: number[] = [];
   for (const field of ROOT_PID_FIELDS) {

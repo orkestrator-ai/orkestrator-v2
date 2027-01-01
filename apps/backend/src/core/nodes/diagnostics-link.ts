@@ -64,6 +64,12 @@ export function withholdsForLink(answer: unknown): boolean {
   return withheld?.reason === "link";
 }
 
+/** Whether it left the protected parts out only because they were not asked for. */
+export function leavesLinkUntested(answer: unknown): boolean {
+  const { withheld } = (answer ?? {}) as { withheld?: { reason?: unknown } | null };
+  return withheld?.reason === "not-asked";
+}
+
 /** Whether an answer to `get_node_diagnostics` is one Settings can show. */
 export function readableDiagnostics(answer: unknown): boolean {
   try {

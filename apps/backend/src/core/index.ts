@@ -209,6 +209,7 @@ import type { RecurringJobKind } from "@orkestrator/protocol/recurring-work";
 import { recurringWorkMetrics, recurringDiagnosticsRegistry } from "./recurring/index.js";
 import { BackendDiagnostics } from "./backend-diagnostics.js";
 import { pauseBackgroundCheckpoints } from "./storage/index.js";
+import { createMachineCondition } from "./machine-condition/from-context.js";
 import { nativeSessionInvalidationMetrics } from "./native-session-invalidation-metrics.js";
 import { WorkAdmissionPool } from "./work-admission.js";
 import {
@@ -813,6 +814,7 @@ export class OrkestratorBackend {
         load: () => storage.machineLoadHistory.loadMachineLoadHistory(),
         save: (document) => storage.machineLoadHistory.saveMachineLoadHistory(document),
       },
+      alsoSample: async () => this.context.machineCondition?.sampleDisks(),
     });
     this.compatibilityPathSink = compatibilityPathUsageDatabaseSink(options.dataDir);
     compatibilityPathUsage.attach(this.compatibilityPathSink);
@@ -1056,6 +1058,7 @@ export class OrkestratorBackend {
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
     context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
     context.readSetup = () => readNodeSetup(context);
+    context.machineCondition = createMachineCondition(context);
     this.hostMaintenance.setReaders({
       impact: () => readRestartImpact(context),
       tools: () => readToolStatus(context, this.hostMaintenance.ghChannel()),

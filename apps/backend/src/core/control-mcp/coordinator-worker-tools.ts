@@ -131,7 +131,7 @@ export function registerCoordinatorWorkerTools(
         strictObject({
           requestId: describe(
             str({ trim: true, min: 1, max: 256 }),
-            "Stable key for this action; reuse it only to retry the same call.",
+            "Key for this action; reuse it only to retry the same call.",
           ),
           environmentId: describe(environmentId, "The worker to fork."),
           nodeId: workerNodeId,

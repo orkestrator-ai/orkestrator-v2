@@ -5,6 +5,7 @@
  * (`apps/web/src/startup-closure.test.ts` keeps it out of the startup graph).
  */
 import { NODE_LOG_LIMITS, type NodeDiagnostics } from "./diagnostics.js";
+import type { BusyProcess, MachineCondition } from "./machine.js";
 import type { NodeSetup, NodeSetupSignIn, NodeSetupTool } from "./setup.js";
 
 /**
@@ -84,8 +85,72 @@ export function clipNodeSetup(value: NodeSetup): NodeSetup {
 
 /** Whether every field is within its bounds: clipping it would change nothing. */
 export function nodeSetupWithinBounds(value: NodeSetup): boolean {
-  return JSON.stringify(clipNodeSetup(value)) === JSON.stringify(value);
+  return unchanged(value, clipNodeSetup(value));
 }
+
+export const MACHINE_CONDITION_BOUNDS = {
+  label: 128,
+  timestamp: 40,
+  text: 300,
+  /** Names one read may ask for besides the built-in list. */
+  lookFor: 32,
+  canRun: 64,
+  /** Missing libraries named for one set. */
+  missing: 40,
+  disks: 4,
+  windows: 4,
+  processes: 10,
+  owners: 3,
+} as const;
+
+/** The machine part cut to its bounds, field by field. */
+export function clipMachineCondition(value: MachineCondition): MachineCondition {
+  const B = MACHINE_CONDITION_BOUNDS;
+  const label = (input: string) => input.slice(0, B.label);
+  return {
+    canRun: value.canRun.slice(0, B.canRun).map((entry) => ({
+      name: label(entry.name),
+      state: label(entry.state),
+      ...(entry.version === undefined ? {} : { version: label(entry.version) }),
+      ...(entry.missing === undefined
+        ? {}
+        : { missing: entry.missing.slice(0, B.missing).map(label) }),
+      ...(entry.note === undefined ? {} : { note: entry.note.slice(0, B.text) }),
+    })),
+    disks: value.disks.slice(0, B.disks).map((disk) => ({
+      holds: disk.holds.slice(0, B.owners).map(label),
+      sizeBytes: disk.sizeBytes,
+      freeBytes: disk.freeBytes,
+      activity: disk.activity
+        .slice(0, B.windows)
+        .map((entry) => ({ ...entry, window: label(entry.window) })),
+    })),
+    pauses: value.pauses
+      .slice(0, B.windows)
+      .map((entry) => ({ ...entry, window: label(entry.window) })),
+  };
+}
+
+export function clipBusyProcesses(value: readonly BusyProcess[]): BusyProcess[] {
+  const B = MACHINE_CONDITION_BOUNDS;
+  const label = (input: string) => input.slice(0, B.label);
+  return value.slice(0, B.processes).map((entry) => ({
+    name: label(entry.name),
+    pid: entry.pid,
+    startedAt: entry.startedAt && entry.startedAt.slice(0, B.timestamp),
+    coresUsed: entry.coresUsed,
+    memoryBytes: entry.memoryBytes,
+    belongsTo: entry.belongsTo.slice(0, B.owners).map((owner) => ({
+      kind: label(owner.kind),
+      id: owner.id && label(owner.id),
+      name: owner.name && label(owner.name),
+      state: label(owner.state),
+    })),
+  }));
+}
+
+const unchanged = (before: unknown, after: unknown) =>
+  JSON.stringify(after) === JSON.stringify(before);
 
 /**
  * What a leaf may send for one snapshot, field by field. The leaf already
@@ -140,6 +205,10 @@ export function assertNodeDiagnosticsBounds(value: NodeDiagnostics): NodeDiagnos
     for (const row of failure.output) text(row, B.outputRow, "output");
   }
   if (value.setup && !nodeSetupWithinBounds(value.setup)) fail("setup");
+  if (value.machine && !unchanged(value.machine, clipMachineCondition(value.machine)))
+    fail("machine");
+  if (value.processes && !unchanged(value.processes, clipBusyProcesses(value.processes)))
+    fail("process");
   if (value.withheld) {
     text(value.withheld.reason, B.label, "withheld");
     if (value.withheld.parts.length > B.withheldParts) fail("withheld");
@@ -178,7 +247,7 @@ export function clipNodeDiagnostics(value: NodeDiagnostics): NodeDiagnostics {
     if (bytes > NODE_LOG_LIMITS.bytes) break;
     first -= 1;
   }
-  const { portable, setup, withheld } = value;
+  const { machine, portable, processes, setup, withheld } = value;
   return {
     ...value,
     capturedAt: value.capturedAt.slice(0, B.timestamp),
@@ -197,6 +266,8 @@ export function clipNodeDiagnostics(value: NodeDiagnostics): NodeDiagnostics {
     })),
     ...(value.failures.length > B.failures ? { failuresTruncated: true } : {}),
     ...(setup ? { setup: clipNodeSetup(setup) } : {}),
+    ...(machine ? { machine: clipMachineCondition(machine) } : {}),
+    ...(processes ? { processes: clipBusyProcesses(processes) } : {}),
     ...(withheld
       ? {
           withheld: {

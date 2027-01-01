@@ -24,7 +24,7 @@ export const WORKER_TURN_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, stri
 
 const requestId = describe(
   str({ trim: true, min: 1, max: 256 }),
-  "Stable key for this action; reuse it only to retry the same call.",
+  "Key for this action; reuse it only to retry the same call.",
 );
 const environmentId = str({ trim: true, min: 1, max: 200 });
 const tabId = describe(str({ trim: true, min: 1, max: 200 }), "A native agent tab (list_tabs).");

@@ -723,6 +723,9 @@ test("the view says that the leaf refuses the link, until a read or an attachmen
   };
   await withhold("link");
   expect(link.view.linkRefused).toBe(true);
+  // An answer that was asked for nothing protected did not try the proof.
+  await withhold("not-asked");
+  expect(link.view.linkRefused).toBe(true);
   await withhold("link");
   expect(link.view.linkRefused).toBe(true);
   // It took the proof and only could not read the logs.

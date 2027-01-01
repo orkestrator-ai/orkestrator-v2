@@ -250,22 +250,25 @@ test("a leaf bound to an older command node's lost proof names the repair, and a
     // No key of this command node is trusted there, so nothing shows that the
     // new proof comes from the same one. The user has to repair the link.
     const nodeId = await nodes.attach();
-    // How it is set up needs no proof, so the answer holds that and says what is missing.
+    // How it is set up, what it can run and its disks need no proof, so the
+    // answer holds those and says what is missing.
     const refused = await answer(nodes.command(), { nodeId });
     expect(refused).toMatchObject({
       nodeId,
-      freeDiskBytes: null,
+      freeDiskBytes: expect.any(Number),
       setup: { providers: expect.any(Array), github: { signIn: { state: "not-checked" } } },
+      machine: { canRun: expect.any(Array), disks: expect.any(Array), pauses: expect.any(Array) },
       missing: [
         {
           part: "logs",
           why: expect.stringContaining("choose Repair link"),
         },
         { part: "failures" },
-        { part: "free disk" },
+        { part: "busiest processes" },
       ],
     });
     expect(refused).not.toHaveProperty("logs");
+    expect(refused).not.toHaveProperty("processes");
     const view = async () =>
       (await nodes.command().invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!;
     await nodes.command().invoke("update_node", { nodeId, fallbackName: "Shed" });

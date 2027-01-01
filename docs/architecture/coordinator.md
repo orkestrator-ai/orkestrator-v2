@@ -702,7 +702,8 @@ works across the nodes that node controls:
 - The main coordinator can [read a machine’s setup, logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
   with `get_node_diagnostics` and a connected leaf’s `nodeId`, even without a project copy.
   Without a `nodeId` it reads its own machine, in every mode. Its context tells
-  it to do so before it asks the user to run a command on a machine.
+  it to do so before it asks the user to run a command on a machine. The same
+  read says [what the machine can run and what keeps it busy](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy).
 - Every environment and workflow tool takes an optional `nodeId` and works
   on that node's copy with the same contract as here: launches, jobs,
   prompts and messages open delegations that wake this conversation once,
@@ -998,7 +999,14 @@ avoid, limits on the number of environments, work only some machines suit. Only 
 node the user names overrides them. A coordinator with no connected nodes does not
 get this text.
 
-`list_nodes` gives it what it needs, under `machine` on `self` and on each node:
+A busy disk counts as load, as the processor does. `list_nodes` has no disk
+figures, because each would need a further read of every machine. The context
+therefore tells the coordinator to read `machine` in `get_node_diagnostics` of
+the machine it is about to choose: a disk that is busy most of the time, slow
+writes or long pauses mean that it is busy, also while the processor is idle
+([what the figures mean](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy)).
+
+`list_nodes` gives the rest, under `machine` on `self` and on each node:
 
 ```json
 {

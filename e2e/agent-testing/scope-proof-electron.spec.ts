@@ -49,6 +49,7 @@ import {
 } from "./scope-proof-support";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 const packageRoot = path.join(repositoryRoot, "apps", "desktop");
 const webRoot = path.join(repositoryRoot, "apps", "web");
@@ -257,6 +258,7 @@ test("one Electron renderer holds the command scope and a leaf scope (direct, th
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
         VITE_ORKESTRATOR_PROFILE_FLAVOR: "agent-test",
       },
     });

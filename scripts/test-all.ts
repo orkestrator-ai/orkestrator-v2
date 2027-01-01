@@ -1368,6 +1368,7 @@ export const ROOT_TEST_PATHS = [
   "./e2e/agent-testing/artifact-sanitizing-reporter.test.ts",
   "./e2e/agent-testing/electron-display-setup.test.ts",
   "./e2e/agent-testing/web-annotations-native-captures.test.ts",
+  "./e2e/agent-testing/web-annotations-support.test.ts",
   "./e2e/agent-testing/electron-startup-dialogs.test.ts",
   "./e2e/agent-testing/window-focus-loss.test.ts",
   "./e2e/agent-testing/native-window-resize.test.ts",

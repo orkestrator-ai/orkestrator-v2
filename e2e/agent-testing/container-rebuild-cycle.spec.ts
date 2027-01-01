@@ -84,7 +84,9 @@ async function openDockerTab(page: Page) {
 
 async function reviewDockerCleanup(page: Page) {
   await expect(page.getByText("System resources", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /Review cleanup/ }).click();
+  // By its whole name: "Review cleanup (n)" shows beside it while the host has a
+  // container no environment claims, such as one of another profile's.
+  await page.getByRole("button", { name: "Review cleanup…", exact: true }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await expect(page.getByRole("heading", { name: /^Can be removed/ })).toBeVisible({
     timeout: 60_000,

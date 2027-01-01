@@ -237,34 +237,92 @@ export async function runDirectLoads(
   );
 }
 
+/** What a module fetch needs from the outside; tests pass their own `fetch`. */
+export interface ModuleFetchOptions {
+  /** How long one fetch may take; 0 is no limit. */
+  timeout?: number;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+const MODULE_FETCH_TIMEOUT_MS = 30_000;
+const MODULE_FETCH_ATTEMPTS = 3;
+
 /**
- * Routes a context's loopback scripts and styles through Playwright's own
- * fetch, which no host network change aborts, and retries its pages'
- * navigations that one aborted, and dismisses the Docker startup dialog on its
- * pages. The default context already has this; call it
- * for every context a case creates for a second client. Fetches inherit the
- * context's timeout unless the caller supplies an override.
+ * Fetches modules with this process's own `fetch`, which no host network change
+ * aborts. Not with `route.fetch()`: opening the graph designer loads over 600
+ * modules, and that call, reading its body and `route.fulfill()` are three
+ * recorded Playwright steps for each. That bookkeeping kept the one test process
+ * busy for most of a load, so on a busy host a view that Chromium loads in 3 s
+ * took 12 to 16 s, and in one run more than 30 s (flake 10725).
+ */
+export function moduleFetcher(
+  context: Pick<BrowserContext, "cookies">,
+  { timeout = MODULE_FETCH_TIMEOUT_MS, fetch: send = fetch }: ModuleFetchOptions = {},
+): (request: Pick<Request, "url" | "headers">) => Promise<CachedModule> {
+  // The gateway serves modules only to a signed-in browser, and Playwright leaves
+  // the cookie out of `request.headers()`. It is read once for each origin, and
+  // again when a module is refused: a case can sign in again.
+  const cookies = new Map<string, Promise<string>>();
+  const cookieFor = (url: string, renew: boolean): Promise<string> => {
+    const { origin } = new URL(url);
+    let cookie = renew ? undefined : cookies.get(origin);
+    if (!cookie) {
+      cookie = context
+        .cookies(url)
+        .then((list) => list.map(({ name, value }) => `${name}=${value}`).join("; "));
+      cookies.set(origin, cookie);
+    }
+    return cookie;
+  };
+  const load = async (request: Pick<Request, "url" | "headers">, renew: boolean) => {
+    const cookie = await cookieFor(request.url(), renew);
+    for (let attempt = 1; ; attempt += 1) {
+      const signal = timeout > 0 ? AbortSignal.timeout(timeout) : undefined;
+      try {
+        const response = await send(request.url(), {
+          headers: { ...request.headers(), ...(cookie ? { cookie } : {}) },
+          ...(signal ? { signal } : {}),
+        });
+        return {
+          status: response.status,
+          headers: decodedBodyHeaders(Object.fromEntries(response.headers)),
+          body: Buffer.from(await response.arrayBuffer()),
+        };
+      } catch (error) {
+        // A kept-alive connection the server has just closed.
+        if (attempt >= MODULE_FETCH_ATTEMPTS || signal?.aborted) throw error;
+      }
+    }
+  };
+  return async (request) => {
+    const module = await load(request, false);
+    return module.status === 401 ? load(request, true) : module;
+  };
+}
+
+/**
+ * Routes a context's loopback scripts and styles through {@link moduleFetcher},
+ * retries its pages' navigations that a network change aborted, and dismisses
+ * the Docker startup dialog on its pages. The default context already has this;
+ * call it for every context a case creates for a second client. One fetch may
+ * take 30 seconds unless the caller supplies another limit.
  */
 export async function fetchModulesOutsideChromium(
   context: BrowserContext,
-  options: { timeout?: number } = {},
+  options: ModuleFetchOptions = {},
 ): Promise<void> {
   dismissDockerDialogs(context);
   await observeCommandInvokes(context);
   context.on("page", (page) => retryNavigationsOnNetworkChange(page));
   const cache = new ModuleCache();
+  const fetchModule = moduleFetcher(context, options);
   await context.route(MODULE_ROUTE_URL, async (route) => {
     const request = route.request();
     if (!isModuleLoad(request)) return route.fallback();
     try {
       let module = cache.get(request.url());
       if (!module) {
-        const response = await route.fetch({ maxRetries: 2, ...options });
-        module = {
-          status: response.status(),
-          headers: decodedBodyHeaders(response.headers()),
-          body: await response.body(),
-        };
+        module = await fetchModule(request);
         cache.set(request.url(), module);
       }
       await route.fulfill(module);

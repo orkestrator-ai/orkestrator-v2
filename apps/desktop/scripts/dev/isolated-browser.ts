@@ -2,9 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
+import {
+  resolveRuntimeProfile,
+  type RuntimeProcessStartTimes,
+  type RuntimeToolDownload,
+} from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
-import { PROCESS_START_TOLERANCE_MS, processStartTime } from "./profile-io.js";
+import { processIdentity, processStartTime, sameProcessStart } from "./profile-io.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 
@@ -21,15 +25,25 @@ interface ProfileSnapshot {
   error?: string;
   live?: Record<string, boolean>;
   pids?: Record<string, number>;
-  processStartTimes?: Record<string, number>;
+  processStartTimes?: RuntimeProcessStartTimes;
   toolDownload?: RuntimeToolDownload;
+}
+
+/** How a process is read; injectable so tests can state what it answers. */
+interface ProcessReaders {
+  startTimeOf: typeof processStartTime;
+  identityOf: typeof processIdentity;
 }
 
 /**
  * What a check made now finds for a process the last status did not see as live.
  * It can differ from what that status found, so it states only what it sees.
  */
-function processFinding(pid: number, recorded: number, startTimeOf: typeof processStartTime) {
+function processFinding(
+  pid: number,
+  recorded: { start: number; identity: string | undefined },
+  read: ProcessReaders,
+) {
   try {
     process.kill(pid, 0);
   } catch (error) {
@@ -37,32 +51,40 @@ function processFinding(pid: number, recorded: number, startTimeOf: typeof proce
       ? "is not running"
       : "runs, but this user may not signal it";
   }
-  const started = startTimeOf(pid);
+  const matches = "runs and matches its record now, although the last status did not see it";
+  if (recorded.identity) {
+    const identity = read.identityOf(pid);
+    if (identity === null) return "runs, but its identity could not be read";
+    return identity === recorded.identity
+      ? matches
+      : "now belongs to another process than the recorded one";
+  }
+  const started = read.startTimeOf(pid);
   if (started === null) return "runs, but its start time could not be read";
-  const difference = Math.abs(started - recorded);
-  return difference < PROCESS_START_TOLERANCE_MS
-    ? "runs and matches its record now, although the last status did not see it"
-    : `runs; its start time differs from the recorded one by ${difference} ms`;
+  return sameProcessStart(started, recorded.start)
+    ? matches
+    : `runs; its start time differs from the recorded one by ${Math.abs(started - recorded.start)} ms`;
 }
 
 /**
  * Why the runner stopped waiting: the profile's last status and each process it
- * did not see as live. A process is live when its PID runs and started when the
- * status file says it did, so the reason tells an exited process from one whose
- * start time could not be read or no longer matches the recorded one.
+ * did not see as live. A process is live when its PID runs and is the process
+ * the status file recorded, so the reason tells an exited process from one that
+ * could not be read or no longer matches its record.
  */
 export function startupTimeoutMessage(
   name: string,
   last: ProfileSnapshot | undefined,
-  startTimeOf = processStartTime,
+  read: ProcessReaders = { startTimeOf: processStartTime, identityOf: processIdentity },
 ): string {
   const message = `Isolated profile startup timed out: ${name}`;
   if (!last) return `${message} never reported a status`;
   const missing = REQUIRED_PROCESSES.filter((key) => !last.live?.[key]).map((key) => {
     const pid = last.pids?.[key];
-    const recorded = last.processStartTimes?.[key];
-    if (!pid || !recorded) return `${key} (not recorded)`;
-    return `${key} (PID ${pid} ${processFinding(pid, recorded, startTimeOf)})`;
+    const start = last.processStartTimes?.[key];
+    if (!pid || !start) return `${key} (not recorded)`;
+    const identity = last.processStartTimes?.linuxIdentities?.[key];
+    return `${key} (PID ${pid} ${processFinding(pid, { start, identity }, read)})`;
   });
   return `${message} last reported ${last.status ?? "no status"}; not seen as live: ${missing.join(", ") || "none"}`;
 }
@@ -288,18 +310,15 @@ export const DOCKER_FIXTURE_SHARDS: readonly (readonly string[])[] = [
  * {@link DOCKER_FIXTURE_SHARDS}, and has the whole test limit to itself.
  *
  * Only the heavy specs are listed; one more part runs every spec that is not,
- * so a new spec is always in exactly one. The split balances measured run time
- * (2026-12-27, three profiles at once on a Mac: 421 s, 375 s and 356 s for the
- * rest). Playwright's own `--shard` divides by case count, and most cases are
- * opt-in ones that skip: it gave 554 s, 533 s and 128 s. Rebalance when a part
- * nears half of the limit.
+ * so a new spec is always in exactly one. The split balances measured run time:
+ * by the times of a passing run on a shared 16-core Linux host (2026-12-30), the
+ * parts add up to 712 s, 754 s and 741 s for the rest; the split before it took
+ * 921 s, 587 s and 701 s there. Playwright's own `--shard` divides by case
+ * count, and most cases are opt-in ones that skip. Rebalance when a part nears
+ * half of the limit.
  */
 export const BROWSER_SUITE_PARTS: readonly (readonly string[])[] = [
-  [
-    "e2e/agent-testing/browser-gateway.spec.ts",
-    "e2e/agent-testing/lazy-startup-dialogs.spec.ts",
-    "e2e/agent-testing/design-canvas.spec.ts",
-  ],
+  ["e2e/agent-testing/browser-gateway.spec.ts", "e2e/agent-testing/design-canvas.spec.ts"],
   [
     "e2e/agent-testing/native-draft-attachments.spec.ts",
     "e2e/agent-testing/renderer-error-ring-browser.spec.ts",
@@ -307,6 +326,8 @@ export const BROWSER_SUITE_PARTS: readonly (readonly string[])[] = [
     "e2e/agent-testing/graph-designer-editing.spec.ts",
     "e2e/agent-testing/graph-designer-mock.spec.ts",
     "e2e/agent-testing/graph-run-view.spec.ts",
+    "e2e/agent-testing/agent-accounts.spec.ts",
+    "e2e/agent-testing/file-save-conflicts.spec.ts",
   ],
 ];
 const BROWSER_SUITE_CONFIG = "e2e/agent-testing/playwright.browser.config.ts";
@@ -361,20 +382,33 @@ export function resolveBrowserSpecs(names: readonly string[], root = repositoryR
 }
 
 /**
- * Splits the command line into spec names and the profile's `dev:test` flags.
- * Throws for a flag the profile does not take, whose value would otherwise be
- * read as a spec name.
+ * Splits the command line into spec names, `--repeat-each <n>` and the profile's
+ * `dev:test` flags. `--spec <name>` is a bare name written as a flag. Throws for
+ * a flag the profile does not take, whose value would otherwise be read as a
+ * spec name, and for a repeat with no spec named: the whole suite is too long
+ * to repeat.
  */
 export function splitSpecArguments(args: readonly string[]): {
   specs: string[];
   profileArgs: string[];
+  repeatEach?: number;
 } {
   const specs: string[] = [];
   const profileArgs: string[] = [];
+  let repeatEach: number | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index]!;
     if (!argument.startsWith("-")) {
       specs.push(argument);
+      continue;
+    }
+    if (argument === "--spec" || argument === "--repeat-each") {
+      const value = args[++index] ?? "";
+      if (argument === "--spec") {
+        if (!value || value.startsWith("-")) throw new Error("--spec needs the name of a spec");
+        specs.push(value);
+      } else if (/^[1-9]\d{0,2}$/.test(value)) repeatEach = Number(value);
+      else throw new Error(`--repeat-each needs a whole number from 1 to 999, got "${value}"`);
       continue;
     }
     const takesValue = PROFILE_OPTIONS.has(argument);
@@ -382,7 +416,9 @@ export function splitSpecArguments(args: readonly string[]): {
     profileArgs.push(argument);
     if (takesValue && index + 1 < args.length) profileArgs.push(args[++index]!);
   }
-  return { specs, profileArgs };
+  if (repeatEach !== undefined && specs.length === 0)
+    throw new Error("--repeat-each needs the specs to repeat");
+  return { specs, profileArgs, ...(repeatEach === undefined ? {} : { repeatEach }) };
 }
 
 /** The parts of {@link BROWSER_SUITE_PARTS} that hold `specs`, each with only those. */
@@ -528,6 +564,8 @@ export interface IsolatedBrowserOptions {
    * {@link resolveBrowserSpecs}, in the parts that hold them. Empty runs all.
    */
   specs?: readonly string[];
+  /** Runs each of `specs` this many times without retries, all in one profile. */
+  repeatEach?: number;
   /**
    * The disposable profile's name; generated when absent. Further shard
    * profiles are named after it (`<profile>-2`, …).
@@ -563,6 +601,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     throw new Error("Only the browser agent suite takes spec names");
   const root = options.root ?? repositoryRoot;
   const specs = resolveBrowserSpecs(options.specs ?? [], root);
+  if (options.repeatEach && specs.length === 0) throw new Error("Only named specs are repeated");
   const isolatedArgs = isolatedProfileArguments(options.profileArgs);
   const profileArgs = options.docker ? dockerProfileArguments(isolatedArgs) : isolatedArgs;
   const profile = options.profile ?? `qa-browser-${randomUUID().slice(0, 12)}`;
@@ -576,7 +615,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   // what the other entries name. Named specs start only the parts they are in.
   // A fixed agent tools port can be bound by one backend only, so it keeps the
   // whole suite in one profile.
-  const wholeSuite = !options.docker && !options.design && !options.suite;
+  const wholeSuite = !options.docker && !options.design && !options.suite && !options.repeatEach;
   const port = agentToolsPortArgument(profileArgs);
   const split = wholeSuite && companions.length === 0 && (port === undefined || port === "auto");
   const shards: ReadonlyArray<readonly string[]> = options.docker
@@ -661,7 +700,10 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   const startupTimeout = options.startupTimeoutMs ?? (options.docker ? 300_000 : 120_000);
   // For each shard. A run cut off here reports no result for the cases it never
   // reached, so split a suite that nears it (`BROWSER_SUITE_PARTS`).
-  const testTimeout = options.testTimeoutMs ?? 1_500_000;
+  // It ends a hung run, not a slow one: a part that takes 10 to 15 minutes took
+  // more than twice as long with the host at a load average of 160 (flake 10725).
+  // Repetitions share one profile and cannot be split, so they get an hour.
+  const testTimeout = options.testTimeoutMs ?? (options.repeatEach ? 3_600_000 : 2_400_000);
   const cleanupTimeout = options.cleanupTimeoutMs ?? 45_000;
   const launcherTimeout = isolatedLauncherTimeoutMs({
     startupTimeoutMs: startupTimeout,
@@ -840,6 +882,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
           ...(options.design && !options.suite ? ["e2e/agent-testing/design-canvas.spec.ts"] : []),
           ...files,
           ...(options.docker ? ["--grep", "Docker fixture"] : []),
+          ...(options.repeatEach ? [`--repeat-each=${options.repeatEach}`, "--retries=0"] : []),
           "--workers=1",
         ],
         {

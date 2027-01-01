@@ -47,7 +47,7 @@ fix if a recurrence shows a zombie child. No code changed.
 
 ## Flaky sweep — 2026-12-08 (stays open)
 
-Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Since this observation, `a57ea8702` (2026-11-10) runs
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Since this observation, `a57ea8702` (2026-11-10) runs
 the three Git scan cache cases through one harness in `beforeAll`. The
 2026-11-15 preload change raised the default test and hook budget to 60 s.
 The harness still calls `spawnSync` without a subprocess deadline. If a child
@@ -67,3 +67,10 @@ owners passed (260/260 tests) and
 passed another 130/130 with two unpinned burners. No null status or stuck child to
 inspect. Needs the child state and elapsed time during a macOS recurrence to distinguish
 a lost exit from a slow shell. A budget change would not establish either.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The owner passed 5 of 5 with four busy processes on its core (130 checks). The null
+status was on macOS. Needs the stuck child's state from a Mac.

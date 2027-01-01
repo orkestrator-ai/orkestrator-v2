@@ -731,7 +731,12 @@ export function EnvironmentRow({
               aria-keyshortcuts={canRequestDelete ? DELETE_ROW_KEYSHORTCUTS : undefined}
               onMouseEnter={tooltip.show}
               onMouseLeave={tooltip.hide}
-              onFocus={tooltip.show}
+              onFocus={(event) => {
+                // Only keyboard focus opens it. Focus also comes back here after
+                // a mouse action elsewhere, such as dismissing a toast, and the
+                // tooltip would then cover the row below with no pointer near it.
+                if (event.target.matches(":focus-visible")) tooltip.show();
+              }}
               onBlur={tooltip.hide}
               aria-label={model.accessibleLabel}
               aria-describedby={

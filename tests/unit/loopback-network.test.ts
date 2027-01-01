@@ -12,10 +12,13 @@ import {
   loopbackNamespacePlan,
   parseLoopbackArgs,
   portsToAssign,
+  probeNetworkIsolation,
 } from "../../scripts/loopback-network";
 
 const root = path.resolve(import.meta.dir, "../..");
 const script = path.join(root, "scripts/loopback-network.ts");
+const PRIVATE_NETWORK_NOTICE =
+  "[loopback-network] running in a private loopback-only network namespace";
 const command = ["bunx", "playwright", "test", "--config", "e2e/playwright.config.ts"];
 
 describe("loopbackNamespacePlan", () => {
@@ -35,6 +38,23 @@ describe("loopbackNamespacePlan", () => {
       "-c",
       'ip link set lo up && exec "$@"',
       "sh",
+      ...command,
+    ]);
+  });
+
+  test("gives the command the caller's own ids back when asked", () => {
+    const plan = loopbackNamespacePlan(command, {
+      platform: "linux",
+      env: {},
+      probe: () => ({ ok: true }),
+      user: { uid: 1234, gid: 5678 },
+    });
+    expect(plan.args.slice(6)).toEqual([
+      "sh",
+      "unshare",
+      "--user",
+      "--map-user=1234",
+      "--map-group=5678",
       ...command,
     ]);
   });
@@ -154,9 +174,13 @@ describe("a review validation run's own port", () => {
   test("reads repeatable --free-port options ahead of the command", () => {
     expect(
       parseLoopbackArgs(["--free-port", "A_PORT", "--free-port", "B_PORT", "--", ...command]),
-    ).toEqual({ freePorts: ["A_PORT", "B_PORT"], command });
-    expect(parseLoopbackArgs(["--", ...command])).toEqual({ freePorts: [], command });
-    expect(parseLoopbackArgs(command)).toEqual({ freePorts: [], command });
+    ).toEqual({ freePorts: ["A_PORT", "B_PORT"], callerUser: false, command });
+    expect(parseLoopbackArgs(["--caller-user", "--free-port", "A_PORT", "--", ...command])).toEqual(
+      { freePorts: ["A_PORT"], callerUser: true, command },
+    );
+    const plain = { freePorts: [], callerUser: false, command };
+    expect(parseLoopbackArgs(["--", ...command])).toEqual(plain);
+    expect(parseLoopbackArgs(command)).toEqual(plain);
     expect(() => parseLoopbackArgs(["--free-port", "--", ...command])).toThrow(
       "--free-port needs an environment variable name",
     );
@@ -256,6 +280,67 @@ describe("the loopback-network script", () => {
       expect(interfaces).toBe("lo");
       expect(addresses.join("\n")).toContain("127.0.0.1");
     },
+  );
+
+  // A host can allow the first namespace and refuse the nested one, and the
+  // wrapper then uses the host network, so this asks for both.
+  test.skipIf(
+    process.platform !== "linux" ||
+      !probeNetworkIsolation({ uid: process.getuid!(), gid: process.getgid!() }).ok,
+  )("--caller-user keeps the caller's uid and gid on the private network", () => {
+    const result = spawnSync(
+      "bun",
+      [script, "--caller-user", "--", "sh", "-c", "id -u; id -g; ip -o link | wc -l"],
+      { encoding: "utf8", env: { ...process.env, [HOST_NETWORK_ENV]: "" } },
+    );
+    expect(result.status).toBe(0);
+    // One interface alone would also describe a loopback-only host.
+    expect(result.stderr).toContain(PRIVATE_NETWORK_NOTICE);
+    expect(result.stdout.trim().split("\n").map(Number)).toEqual([
+      process.getuid!(),
+      process.getgid!(),
+      1,
+    ]);
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "--caller-user runs on the host network when only the nested namespace is refused",
+    () => {
+      const bin = mkdtempSync(path.join(tmpdir(), "ork-loopback-nested-"));
+      try {
+        // Allows the outer namespace and refuses the one that restores the ids.
+        writeFileSync(
+          path.join(bin, "unshare"),
+          `#!/bin/sh
+case "$*" in
+  *--map-user=*) printf 'unshare: unshare failed: Operation not permitted\\n' >&2; exit 1 ;;
+esac
+exit 0
+`,
+          { mode: 0o700 },
+        );
+        const run = (...options: string[]) =>
+          spawnSync(
+            process.execPath,
+            [script, ...options, "--", process.execPath, "-e", "process.exit(7)"],
+            {
+              encoding: "utf8",
+              timeout: 10_000,
+              env: { ...process.env, PATH: bin, [HOST_NETWORK_ENV]: "" },
+            },
+          );
+        expect(run().stderr).toContain(PRIVATE_NETWORK_NOTICE);
+        const refused = run("--caller-user");
+        expect(refused.status).toBe(7);
+        expect(refused.stderr).not.toContain(PRIVATE_NETWORK_NOTICE);
+        expect(refused.stderr).toContain(
+          "[loopback-network] running on the host network (this host refused an unprivileged user and network namespace (unshare: unshare failed: Operation not permitted))",
+        );
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    },
+    15_000,
   );
 });
 

@@ -10,8 +10,11 @@ import path from "node:path";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 import { STORAGE_DATABASE_FILE } from "@orkestrator/protocol/node/storage-database";
 import {
+  WEB_ANNOTATION_COMMANDS,
+  WEB_ANNOTATION_CONFLICT,
   WEB_ANNOTATION_EVIDENCE_CLOSE,
   WEB_ANNOTATION_EVIDENCE_OPEN,
+  type WebAnnotationRequest,
 } from "@orkestrator/protocol/web-annotations";
 import {
   ADVERSARIAL_SENTINEL,
@@ -52,6 +55,32 @@ export async function focusAnnotationDraft(
     await report(null);
     if (failure) throw failure;
   };
+}
+
+/**
+ * Cancel a request at the revision it has now. The backend revises a held
+ * request several times a second for its own bookkeeping, so one read followed
+ * by one cancel can name a revision that has just passed. Only that typed
+ * conflict is read again; every other refusal fails the caller.
+ */
+export async function cancelAnnotationRequest(
+  invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>,
+  ids: { environmentId: string; requestId: string },
+): Promise<{ request: WebAnnotationRequest; outcome: string }> {
+  for (let attempt = 1; ; attempt += 1) {
+    const { request } = await invoke<{ request: WebAnnotationRequest }>(
+      WEB_ANNOTATION_COMMANDS.requestGet,
+      ids,
+    );
+    try {
+      return await invoke(WEB_ANNOTATION_COMMANDS.requestCancel, {
+        ...ids,
+        expectedRevision: request.revision,
+      });
+    } catch (error) {
+      if (attempt === 5 || !String(error).includes(WEB_ANNOTATION_CONFLICT)) throw error;
+    }
+  }
 }
 
 export interface FixtureServer {

@@ -20,6 +20,7 @@ import {
 } from "./electron-diagnostics";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 /**
  * The boundary docs/architecture/logging.md promises, through the real Electron
@@ -244,6 +245,7 @@ test("a real window sends its startup markers to the main process and none of it
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
@@ -319,7 +321,14 @@ test("a real window sends its startup markers to the main process and none of it
         (item) => item.label === "Help" || item.role === "help",
       )!;
       const action = help.submenu!.items.find((item) => item.label === "Open Developer Tools")!;
+      // The panel reports itself once its page has loaded, which the capture
+      // below needs. Listen before the click, so the event cannot be missed.
+      const opened = new Promise<void>((resolve) => {
+        for (const win of BrowserWindow.getAllWindows())
+          win.webContents.once("devtools-opened", () => resolve());
+      });
       action.click();
+      await opened;
       // Wait until it is gone. A window still closing stays listed, and
       // reading its `webContents` throws "Object has been destroyed".
       await new Promise<void>((resolve) => {

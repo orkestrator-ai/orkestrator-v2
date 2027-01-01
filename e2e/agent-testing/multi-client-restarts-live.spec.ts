@@ -40,6 +40,7 @@ import {
   type FakeAnthropicModel,
 } from "./fake-anthropic-model";
 import { environmentMarkerState } from "./idle-observation-live-support";
+import { devTestRestartArgs, type StoredProfileSelection } from "./profile-restart-args";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
@@ -173,7 +174,7 @@ async function restartProfile(mode: "graceful" | "crash") {
   const startedAt = Date.now();
   const stored = JSON.parse(
     await fs.readFile(path.join(runtime().profileRoot, "profile.json"), "utf8"),
-  ) as { credentialSources?: string[]; agentPlatforms?: string[] };
+  ) as StoredProfileSelection;
   if (mode === "crash") {
     const backend = profileBackendPid(readyStatus());
     process.kill(backend, "SIGKILL");
@@ -182,18 +183,7 @@ async function restartProfile(mode: "graceful" | "crash") {
   const stop = await runAsync("mise", ["run", "dev:stop", "--profile", profile], 90_000);
   expect(stop.code, `dev:stop failed: ${stop.stderr}`).toBe(0);
   const stoppedAt = Date.now();
-  const args = [
-    "apps/desktop/scripts/dev-test.ts",
-    "--profile",
-    profile,
-    "--headless",
-    ...(stored.credentialSources?.length
-      ? ["--credential-source", stored.credentialSources.join(",")]
-      : ["--no-agent-credentials"]),
-    ...(stored.agentPlatforms?.length
-      ? ["--agent-platforms", stored.agentPlatforms.join(",")]
-      : []),
-  ];
+  const args = [...devTestRestartArgs(profile, stored), "--headless"];
   const output = openSync(test.info().outputPath(`dev-test-restart-${Date.now()}.log`), "a");
   const launcher = spawn("bun", args, {
     cwd: repositoryRoot,

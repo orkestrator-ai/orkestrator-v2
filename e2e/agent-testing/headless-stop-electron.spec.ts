@@ -12,6 +12,8 @@ type Status = {
   logDir: string;
   pids: { electron?: number; backend?: number; launcher?: number };
   live: Record<string, boolean>;
+  error?: string;
+  toolDownload?: { tools: string[] };
 };
 const cores = () => readdirSync(root).filter((name) => /^core(?:\.\d+)?$/.test(name));
 function alive(pid: number): boolean {
@@ -42,7 +44,9 @@ for (const fallback of [false, true]) {
     };
     const before = cores();
     // No agent turns are needed: this tests the launcher and backend lifecycle.
-    // The profile has no credentials and never contacts a model provider.
+    // The profile has no credentials and never contacts a model provider. It asks
+    // for no agent tool: downloading one took longer than the wait below on a
+    // slow link, so the profile never became ready (flake 10715).
     const launcher = spawn(
       "bun",
       [
@@ -52,8 +56,9 @@ for (const fallback of [false, true]) {
         "--fixture",
         "--headless",
         "--no-agent-credentials",
+        "--no-host-seed",
         "--agent-platforms",
-        "pi",
+        "none",
       ],
       {
         cwd: root,
@@ -71,13 +76,17 @@ for (const fallback of [false, true]) {
             try {
               status = JSON.parse(result.stdout) as Status;
             } catch {
-              return false;
+              return "no status";
             }
-            return status.status === "ready" && status.live.electron && status.live.backend;
+            if (status.status === "ready" && status.live.electron && status.live.backend)
+              return "ready";
+            // Named in the failure, which otherwise says nothing about the start.
+            const { status: phase, live, error, toolDownload } = status;
+            return JSON.stringify({ phase, live, error, downloading: toolDownload?.tools });
           },
           { timeout: 240_000, intervals: [500, 1000] },
         )
-        .toBe(true);
+        .toBe("ready");
       expect(status!.pids.launcher).toBe(launcher.pid);
       owned = processTree(launcher.pid!);
       expect(owned).toContain(status!.pids.backend);

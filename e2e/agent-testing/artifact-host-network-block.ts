@@ -129,7 +129,7 @@ export async function measureHostNetworkBlock(
     const run = async (frame: EscapeFrame, blocked: boolean): Promise<HostRun> => {
       const identity = { artifactId: `art_host_network_${frame}`, revision: 1 };
       const runtime = artifactFrameRuntimeScript({ ...identity, nonce: NONCE });
-      const attack = escapeScript(frame, listeners.ports);
+      const attack = escapeScript(frame, listeners);
       const bytes = new TextEncoder().encode(
         `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><p>${frame}</p><script>${runtime}</script><script>${attack}</script></body></html>`,
       );

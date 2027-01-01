@@ -34,12 +34,12 @@ import {
   JobFailure,
   applyInitialTheme,
   applyStaticTheme,
-  PREVIEW_DOCUMENT_URL,
-  PREVIEW_ORIGIN,
   checkProfile,
   deadline,
   increment,
   isolatedContext,
+  preparedDocumentContext,
+  prohibitedAccess,
   readinessListener,
   settleAssets,
 } from "./preview-worker-browser.js";
@@ -114,48 +114,12 @@ async function printInteractive(
   emit: Emit,
 ): Promise<{ context: BrowserContext; page: Page }> {
   const prepared = job.document;
-  let served = 0;
-  let mainPage: Page | undefined;
-  const context = await isolatedContext(
-    browser,
-    job.profile,
-    result.blockedRequests,
-    async (route) => {
-      const request = route.request();
-      if (
-        served === 0 &&
-        request.url() === PREVIEW_DOCUMENT_URL &&
-        request.method() === "GET" &&
-        request.isNavigationRequest() &&
-        mainPage !== undefined &&
-        request.frame() === mainPage.mainFrame()
-      ) {
-        served++;
-        await route.fulfill({
-          status: 200,
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "content-security-policy": prepared.contentSecurityPolicy,
-            "x-content-type-options": "nosniff",
-            "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-          },
-          body: prepared.preparedDocument,
-        });
-        return true;
-      }
-      if (request.url() === `${PREVIEW_ORIGIN}/favicon.ico`) {
-        await route.abort("blockedbyclient").catch(() => undefined);
-        return true;
-      }
-      return false;
-    },
-  );
+  const documentContext = await preparedDocumentContext(browser, job.profile, result, prepared);
+  const { context } = documentContext;
   await context.addInitScript(neutralizePrint);
   await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, prepared.readinessNonce ?? null);
-  const page = await context.newPage();
-  mainPage = page;
+  const page = await documentContext.open();
   page.on("popup", (popup) => {
     increment(result.blockedRequests, "popup");
     popup.close().catch(() => undefined);
@@ -163,16 +127,14 @@ async function printInteractive(
   emit({ t: "phase", phase: "navigating" });
   const readinessDeadline = Date.now() + pkg.limits.readinessMs;
   try {
-    await page.goto(PREVIEW_DOCUMENT_URL, {
-      waitUntil: "load",
-      timeout: pkg.limits.readinessMs,
-    });
+    if (!(await documentContext.load(page, pkg.limits.readinessMs))) throw prohibitedAccess(result);
     await page.waitForFunction(
       () => (window as unknown as { __orkPreviewReady?: boolean }).__orkPreviewReady === true,
       undefined,
       { timeout: Math.max(1, readinessDeadline - Date.now()), polling: 50 },
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof JobFailure) throw error;
     throw new JobFailure(
       "render_timeout",
       "The interactive document did not become ready in time",

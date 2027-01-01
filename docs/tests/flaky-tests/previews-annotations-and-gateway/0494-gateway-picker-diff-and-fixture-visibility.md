@@ -77,7 +77,7 @@ Both disposable profiles were stopped and reset; no owning source or test change
 
 - **Full-suite outcome:** 28 passed, 53 opt-in skips and only the capped-tree failure (534.6 s logged including lifecycle). Teardown also rejected an oversized artifact at its sanitization byte limit; this is a separate artifact failure. The one-shot runner stopped/reset `qa-browser-bcd7c9c1-ad3`, and its profile directory was confirmed absent. Manual owner profile `update-gateway-cb5bcc4a` was also stopped and reset; no live profile or disposable state was retained.
 
-- **Recurrence 2026-10-24** (0043 known-limitations branch, node mbp3): `real browser gateway exercises an authoritative local environment` missed the fixture project (`getByText(origin)`, 30 s) in the isolated suite; the same test passed in the owning-file rerun on a fresh profile.
+- **Recurrence 2026-10-24** (0043 known-limitations branch, on a Mac): `real browser gateway exercises an authoritative local environment` missed the fixture project (`getByText(origin)`, 30 s) in the isolated suite; the same test passed in the owning-file rerun on a fresh profile.
 
 ## GitHub HTML main merge — 2026-10-24
 
@@ -139,3 +139,10 @@ Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Partially fi
 - Desktop waited for origin while module loads were still underway. The static startup frame makes the old nonempty-root readiness check true before React starts. The shared helper now waits for a replacement child.
 - Narrow retried the whole drawer action after 1 s even when Playwright reported click action done. The trace shows five click attempts. Wait for project selection or drawer closure, click Settings once, then await its dialog.
 - `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-picker mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1 --grep 'host picker creates' --repeat-each=2` passed 4/4 under contention (358.1 s, including reload on every run). The separate disabled socket selection did not recur. Keep open for that symptom. Need the submitted path, listing generation and requested-file result on a failed synthetic socket selection.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not examined. Its owner, `browser-gateway.spec.ts`, is being changed by another
+open pull request; settle this case with that change.

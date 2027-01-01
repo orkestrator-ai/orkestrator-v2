@@ -21,7 +21,9 @@
  *
  *   mise run test:preview:webkit-libs
  *   PLAYWRIGHT_BROWSERS_PATH="$(bun scripts/playwright-webkit-host-libs.ts --print-path)" \
- *     mise run test:preview:browser
+ *     bunx playwright test --config e2e/playwright.config.ts
+ *
+ * `mise run test:preview:browser` does both itself (`scripts/test-preview-browser.sh`).
  *
  * The directory lives outside the worktree on purpose: `mise run format:check`
  * scans untracked files and fails on the bundle's `protocol.json`.

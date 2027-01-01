@@ -54,6 +54,29 @@ for (const source of ["split-utf8", "malformed", "output-limit"]) {
   }, 10000);
 }
 
+test("a line up to the output limit costs the backend little of its event loop", async () => {
+  // The fake worker writes 50 MB without a newline. Copying and searching the
+  // whole line again for every chunk took about 2 s of CPU (flake 10514);
+  // reading each chunk once takes about 0.1 s. CPU time rather than elapsed
+  // time, so other work on the host does not count.
+  const before = process.cpuUsage();
+  const worker = superviseWorker(
+    { isolation: "process", command: process.execPath, args: FAKE_WORKER_ARGS },
+    { job: { kind: "mermaid", source: "output-limit", theme: "light" } } as Parameters<
+      typeof superviseWorker
+    >[1],
+    { workerWallMs: 30_000, readinessHardMs: 3000, mermaidRenderMs: 3000, cleanupGraceMs: 100 },
+  );
+  try {
+    expect(await worker.outcome).toEqual({ type: "crashed", reason: "output-limit" });
+    const { user, system } = process.cpuUsage(before);
+    expect((user + system) / 1000).toBeLessThan(1_000);
+  } finally {
+    worker.cancel();
+    await worker.exited;
+  }
+}, 40_000);
+
 test("a process worker's scratch is named for its backend and removed after a verified exit", async () => {
   const worker = superviseWorker(
     {

@@ -80,7 +80,7 @@ environment tab. The same change scoped that lookup to the `Split panes` tablist
 
 ## Recurrence (2026-11-13)
 
-Desktop `closing a OpenCode tab during a turn stops it and keeps the conversation` (`e2e/CloseRetention.spec.ts:432`) failed at line 462: within 5 s the fake OpenCode vendor had recorded only the first prompt, not the held one. `mise run test:logged -- --name browser-rerun2 -- mise run test:browser` on beelink (Linux) at load about 12 to 30, base `17d28238c098b4443d1289df5c4ed75e7cc2802e` (`mise run flaky:recurrence` answered open), branch `remove-dead-bridge-be98778b92d1-r1` at `3d8c39043` (7571 (retired) removals), which changes none of the spec's components. The component suite reported 1,726 passed, 4 failed and 154 skipped (21.2 min). The four failures were this case and its sibling cases 1012, 0252 and 6460. The unchanged owners (`ToolGroupFold.spec.ts`, `ClaudeInteractions.spec.ts`, `CloseRetention.spec.ts`) then passed together with one worker: `mise run test:logged -- --name browser-owners-alone -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts e2e/ClaudeInteractions.spec.ts e2e/CloseRetention.spec.ts --workers=1` (251.8 s). Evidence: `orkestrator-test-run.qZ6kD5/browser-rerun2.log.gz` under the host temporary directory.
+Desktop `closing a OpenCode tab during a turn stops it and keeps the conversation` (`e2e/CloseRetention.spec.ts:432`) failed at line 462: within 5 s the fake OpenCode vendor had recorded only the first prompt, not the held one. `mise run test:logged -- --name browser-rerun2 -- mise run test:browser` on a 16-core x64 Linux machine at load about 12 to 30, base `17d28238c098b4443d1289df5c4ed75e7cc2802e` (`mise run flaky:recurrence` answered open), branch `remove-dead-bridge-be98778b92d1-r1` at `3d8c39043` (7571 (retired) removals), which changes none of the spec's components. The component suite reported 1,726 passed, 4 failed and 154 skipped (21.2 min). The four failures were this case and its sibling cases 1012, 0252 and 6460. The unchanged owners (`ToolGroupFold.spec.ts`, `ClaudeInteractions.spec.ts`, `CloseRetention.spec.ts`) then passed together with one worker: `mise run test:logged -- --name browser-owners-alone -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts e2e/ClaudeInteractions.spec.ts e2e/CloseRetention.spec.ts --workers=1` (251.8 s). Evidence: `orkestrator-test-run.qZ6kD5/browser-rerun2.log.gz` under the host temporary directory.
 
 ## Recurrence — 2026-11-13 (declarative apt packages, review round 1)
 
@@ -471,7 +471,7 @@ reported this case open.
 ## Recurrence (2026-12-23) during event automations address-findings
 
 On `event-automations-f1464f267780-r1` at `ce2dd3c55`, merge base
-`0fc289553`, on omarchy-hp (12 cores, shared, load about 23), six workers and
+`0fc289553`, on a Linux machine (12 cores, shared, load about 23), six workers and
 no retries. `mise run flaky:recurrence -- 6460` reported this case open.
 
 - `mise run test:browser` ended its component suite with 2,424 passed, 183
@@ -526,6 +526,22 @@ host. `mise run flaky:recurrence -- 6460` reported this case open.
   the reload overtakes saving the closed tab is **not proven**; start there.
 - The branch changes only the Coordinator toolbar. No assertion, deadline,
   retry or skip changed.
+
+## Recurrence (2026-12-31): the row's arming expires, fixed in 10830
+
+- Mobile `remote row arming expires and child-frame focus revokes it`
+  (`e2e/SidebarCrossMachineSelect.spec.ts:160`) failed twice, the retry included, at
+  line 182 in `mise run test:browser` at `23a195d54`, merge base `e8955630f` (2,698
+  passed, 199 skipped, one failed). `mise run flaky:recurrence -- 6460` reported this case
+  open.
+- The traces support the hypothesis of the earlier recurrence. The click on the row took
+  3.0 and 3.4 s, and the chord came after it, while a click arms the row for 1.5 s.
+- **Fix:** [10830](../web-ui/10830-sidebar-remote-row-disarmed-before-shortcut.md), made
+  separately, covers this recurrence. The test stops the page's clock before the first
+  click and moves it only to check that the arming expires. That case has the
+  reproduction and the stress runs.
+- The run above did not have that fix. The branch changes no sidebar code, and the other
+  specs of this case are not affected.
 
 ## Settlement (2026-12-31)
 

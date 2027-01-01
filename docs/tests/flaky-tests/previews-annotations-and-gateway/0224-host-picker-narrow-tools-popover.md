@@ -589,7 +589,7 @@ assertion, timeout or skip changed.
   host picker (web transcript scrolling, tool groups, Markdown streaming,
   the Virtuoso patch). No assertion, timeout or skip changed.
 
-- **Recurrence 2026-10-24** (0043 known-limitations branch, node mbp3): the narrow host-picker case failed in `mise run test:agent:browser:isolated` (27 passed, 55 skipped, two failed) and again in an unchanged owning-file run on a fresh profile `qa-0043-gw` (12 passed, ten skipped, two failed); still unresolved.
+- **Recurrence 2026-10-24** (0043 known-limitations branch, on a Mac): the narrow host-picker case failed in `mise run test:agent:browser:isolated` (27 passed, 55 skipped, two failed) and again in an unchanged owning-file run on a fresh profile `qa-0043-gw` (12 passed, ten skipped, two failed); still unresolved.
 
 ## Control MCP voice main merge — 2026-10-24
 
@@ -805,7 +805,7 @@ was changed.
 base contains its fix, and to reopen it.
 
 A build pipeline's Test step ran `mise run test:agent:browser:isolated` on
-beelink2 (Linux, no access to the Docker socket): three profiles side by side,
+a 16-core machine (Linux, no access to the Docker socket): three profiles side by side,
 one worker each. This was the first case of its profile. It failed at line 266,
 `locator.click: Timeout 15000ms exceeded` on the trial click of the drawer
 toggle. The log shows the Docker dialog found and dismissed inside those 15 s.
@@ -829,3 +829,9 @@ bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts --w
 
 The branch changes transcript scrolling, and no transcript was open on this
 page. Slow startup on a busy host is likely, not proved. No test was changed.
+
+**Likely cause, found separately.** The run used the suite's old module route, which
+made three Playwright calls for each module and slowed every page load on a busy
+host. [10725](../web-ui/10725-graph-node-click-outside-the-canvas.md) measured this
+same narrow case waiting 22.7 to 26.6 s for a page to appear, and replaced the route.
+The case stays open until it is repeated under load with the new route.

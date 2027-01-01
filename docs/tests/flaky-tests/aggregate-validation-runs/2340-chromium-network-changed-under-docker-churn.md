@@ -3,7 +3,7 @@
 - **ID:** 2340
 - **Status:** environmental
 - **Date observed:** 2026-11-01
-- **Host:** beelink, Linux 7.1.8 (Arch-based), Intel Core Ultra 9 285H (16
+- **Host:** Linux 7.1.8 (Arch-based), Intel Core Ultra 9 285H (16
   logical CPUs), Docker Engine 29.9.2 (rootful), Playwright 1.64.0 with its
   Chromium 156. Other worktrees' builds were creating and removing Docker
   networks and containers throughout (load averages 3–46).
@@ -57,7 +57,7 @@
   No Chromium switch to ignore these changes was found (the binary's strings
   name the notifier but no switch for it).
 - **Also seen (2026-11-02):** `e2e/agent-testing/design-canvas-electron.spec.ts`
-  run headless on beelink (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`,
+  run headless on a 16-core x64 Linux machine (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`,
   Electron 45.0.0) failed twice in a row at `openDesignWindow`: the
   Vite-served renderer showed "Orkestrator couldn't connect", the title check
   timed out after 150 s, and the diagnostics held 138
@@ -102,7 +102,7 @@ as kept separate from Docker network churn.
 
 While validating to-do 2921 task 3 (branch
 `close-retention-cases-4142aaf8cd0b-r1`, head `08e817a45`), the desktop Cursor
-cases of `e2e/CloseRetention.spec.ts` failed twice in a row on beelink (load
+cases of `e2e/CloseRetention.spec.ts` failed twice in a row on a 16-core x64 Linux machine (load
 average 63–87, about ten builds running), 5 failed and 1 passed each time.
 Every failure except one waited for `New agent tab` after `page.reload()`, and
 each of those traces held 111–359 `net::ERR_NETWORK_CHANGED` module requests;
@@ -126,7 +126,7 @@ changed for this.
 
 ## 2026-11-04: subork review validation, component and Electron suites
 
-Branch `subork-agent-command-19d44fc3d0c3-r1` on beelink, beside other
+Branch `subork-agent-command-19d44fc3d0c3-r1` on a 16-core x64 Linux machine, beside other
 pipelines' Docker work.
 
 - `e2e/SuborkGroup.spec.ts` had intermittent blank starts in its full-file
@@ -154,7 +154,7 @@ pipelines' Docker work.
   1,886 veth and bridge lines between 03:40 and 04:05 UTC, the window of the
   Electron run.
 - The Electron suite was not rerun: those specs open windows on the host
-  display, which on beelink is the user's live desktop. Follow-up was task 5
+  display, which on that Linux host is the user's live desktop. Follow-up was task 5
   of to-do 4340 (retired; in Git history at `14d8ce8db`): on 2026-11-13 the suite
   was rerun on a Mac with no Docker network churn and no failure had an
   `ERR_NETWORK_CHANGED` line (43 passed, 4 failed for other recorded causes:
@@ -174,7 +174,7 @@ another owner created at 01:33:45 UTC, about a second after the first aborts in 
 graph-designer case; the profile's own reset removed no networks. The other two failures in that run had no such requests
 and were spec problems; see the to-do.
 
-Reproduced on beelink at load average about 1, on a `--headless --fixture` profile,
+Reproduced on a 16-core x64 Linux machine at load average about 1, on a `--headless --fixture` profile,
 with `headless-profile.spec.ts --repeat-each=3 --workers=1`:
 
 - A `docker run --rm` of a labelled container every 0.3 s (veth churn on the default
@@ -204,7 +204,7 @@ because the browser's network path is what they test. `browser-test.test.ts` hol
 both lists. `headless-profile.spec.ts` uses the shared fixture instead of its own copy.
 
 The in-memory copy matters. Routing turns Chromium's HTTP cache off, and without it
-every reload fetched about 1,100 modules through the test process again: on beelink at
+every reload fetched about 1,100 modules through the test process again: on a 16-core x64 Linux machine at
 load average 50 to 75, a median of about 450 ms each and up to 8 s, still arriving 16
 to 20 s after the reload. `design-canvas.spec.ts:16` then failed 3 of 3 at its
 check after the last reload, where it had passed 2 of 2 with the base specs. With the
@@ -222,7 +222,7 @@ though it passed 2 of 2 with the fixture on an earlier Claude-only profile), bot
 `graph-designer-editing` and `backend-owned-state` passed with the fixture.
 
 Not measured: a run under artificial network churn. That build was not allowed to
-create Docker networks on beelink, and `ip monitor link address` recorded 2 to 12
+create Docker networks on a 16-core x64 Linux machine, and `ip monitor link address` recorded 2 to 12
 events in each 10-minute run, so these runs show the fixture costs nothing that
 breaks a case, not that it removes this failure from the whole suite. The single-spec
 measurement above (0 of 3 before, 3 of 3 after under network churn) is the evidence
@@ -318,7 +318,7 @@ This launch failure is separate from Chromium's network-change failures.
 
 ## The whole browser suite under churn, 2026-11-06 (to-do 4222 task 3, closed)
 
-Beelink, branch based on `main` at `e6c3da899`. Every isolated run is
+A 16-core x64 Linux machine, branch based on `main` at `e6c3da899`. Every isolated run is
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:agent:browser:isolated`
 (its default credential-free Codex `--headless --fixture` profile, one worker).
 "Self-made churn" is `docker network create` and `rm` of one network with a
@@ -405,7 +405,7 @@ click rather than `goto` or `reload`. None of these failed in runs 3 to 7.
   diagnostics and printed as `[startup-recovery]`, which lands in the run's
   `results.json`. Unit tests: `e2e/agent-testing/electron-startup-recovery.test.ts`
   (12), in the root group of `mise run test`.
-- **Runs after the change** (beelink, headless, no private network namespace,
+- **Runs after the change** (a 16-core x64 Linux machine, headless, no private network namespace,
   load average 10 to 35, other builds running, 2026-11-06 01:58–02:05 UTC):
   keyboard picker test 10/10 and multi-backend test 10/10 (`--repeat-each=10`),
   the complete owner without the legacy URL tab case
@@ -422,7 +422,7 @@ click rather than `goto` or `reload`. None of these failed in runs 3 to 7.
   (retired 2026-11-15; the rule is in
   [agent-testing.md](../../../development/agent-testing.md#electron-specs-and-their-display)).
 
-## 2026-11-06: the annotation Electron spec on beelink (to-do 0044 (retired) tasks 5 and 8)
+## 2026-11-06: the annotation Electron spec on a 16-core x64 Linux machine (to-do 0044 (retired) tasks 5 and 8)
 
 Branch `web-annotation-qualification-a80b5e3582bd-r1` from `main` at
 `c1724ab74`; Electron 45.0.0, Playwright 1.64.0, headless
@@ -454,7 +454,7 @@ stopping.
 
 ## 2026-11-06: a Docker spec that needs no UI (to-do 7081 task 1)
 
-Observed on beelink (Linux Engine) on branch
+Observed on a 16-core x64 Linux machine (Docker Engine) on branch
 `container-shell-cleanup-9caa78b55d24-r1`, base `ee2cc8423`, one worker,
 while other pipelines' containers were starting and stopping.
 `e2e/agent-testing/container-terminal-close.spec.ts` (new) failed 2 of its
@@ -469,7 +469,7 @@ cause was this case's known one, and the fix removes the spec from it.
 
 ## 2026-12-12: the full Electron suite for the network-bytes batches 7 and 8
 
-Observed on beelink (Linux 7.1.8, Electron 45.4.1 under `xvfb-run`, host
+Observed on a 16-core x64 Linux machine (Linux 7.1.8, Electron 45.4.1 under `xvfb-run`, host
 network namespace) on branch `20261212-013955-fb7f76b14144`, base
 `ba5c2c8e3`, one Playwright worker, while other worktrees' Docker work ran.
 `mise run test:agent:electron` (84 passed, 3 failed, 7 skipped, 6 did not
@@ -487,3 +487,34 @@ Both passed when rerun alone the same morning (one worker, same host and
 namespace). `mise run flaky:recurrence -- 2340` called it environmental. The
 third failure in that run was a different, unrelated cause (a missing
 `apps/backend/dist` bundle, then [10267](../electron-and-desktop/10267-local-transport-renderer-segfault.md)).
+
+## 2026-12-30: the Electron suite gets the private network too
+
+Observed on a shared Linux host (x86_64, 16 cores), base `8bc654a5b`, commit
+`4eea8dfbe`, one Playwright worker, in a build's Test step:
+`service-preview-electron.spec.ts` and `web-annotations-electron.spec.ts` with
+`--repeat-each=3` under `scripts/test-under-contention.ts --cores 0-7 --burners 8`.
+Two cases failed on this cause:
+
+- `Home native preview hides beneath board panels and returns without losing its
+  tab`: the window lost its modules at start, and startup recovery refused to
+  reload it ("not a network-change module failure"). The abort was in the console,
+  but the renderer was still holding its `renderer.load-failed` line: since #2674
+  it writes no log line before its log vocabulary has loaded.
+- `service tabs hide and reattach, and survive a renderer reload, without
+  reloading the page`: the abort hit the lazy `BrowserTab.tsx`, mid-test, which
+  startup recovery does not cover.
+
+Handled in two places:
+
+- `scripts/test-agent-electron.sh` now runs the suite through
+  `scripts/loopback-network.ts --caller-user` on Linux, in a loopback-only
+  network under the caller's own uid. No host interface change reaches it.
+- Where the namespace is unavailable, startup recovery waits up to 15 s for the
+  held line when an abort is already in the console. What counts as a network
+  change did not get looser.
+
+Measured with a dummy interface added and removed every 3 s inside a private outer
+namespace. Without the wrapper the Home preview case failed 2 of 2 (four loads
+lost each time) and the service-tab file failed in its first case. With it both
+passed under the same changes (2 of 2 and 1 of 1).

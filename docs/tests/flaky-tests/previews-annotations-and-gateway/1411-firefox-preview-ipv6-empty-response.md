@@ -28,3 +28,12 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The IPv6 case passed 3/3 using Playwright Firefox and the disposable preview harness. `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/tmp.0yPWXGrB6P/vite mise run test:logged -- --name private --show-output -- bunx playwright test --config e2e/preview/playwright.preview.config.ts --project=firefox private-origin --repeat-each=3 --grep 'IPv6-only'` Need the ingress response or reset during a failing Firefox navigation.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The IPv6 case passed 45 of 45 on Firefox. The fault fixed for
+[2880](2880-chromium-preview-ipv6-app-script-not-run.md) does not explain an
+empty response: a wrong address family is answered, not dropped. Needs the
+gateway's side of the connection from a failing run.

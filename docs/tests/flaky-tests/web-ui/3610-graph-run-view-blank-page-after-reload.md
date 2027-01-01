@@ -15,7 +15,7 @@ never appeared within 30 s after `page.reload()`. The failure screenshot is an
 empty dark page and the error-context snapshot is empty, so the renderer had not
 mounted. A throwaway probe on the same profile minutes earlier reached the
 renderer's "Orkestrator couldn't connect" alert after a reload. The host load
-average was about 56 (about ten builds running on beelink). The cause is
+average was about 56 (about ten builds running on a 16-core x64 Linux machine). The cause is
 unconfirmed; host load starving the gateway or Vite during startup is the
 working hypothesis.
 
@@ -118,3 +118,28 @@ Base `c98f6d378`, Linux arm64, Bun 1.5.0.
 --headless` could not start it here: `electron: error while loading shared
 libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
 here says whether it still fails.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Hypothesis:** the reloaded page lost its entry module, for example through the
+  network changes of
+  [2340](../aggregate-validation-runs/2340-chromium-network-changed-under-docker-churn.md).
+  A page whose entry module is dropped stays blank for good, as recorded: it has
+  nothing left to run.
+- **Why it stays open:** that reproduces the symptom, not the recorded failure. The
+  2026-11-03 run kept no network log, so a gateway or Vite server starved by the
+  load of 56 is not ruled out.
+- **If the hypothesis is right**, `8c8f865e2` (#1812, 2026-11-05) removed the trigger
+  after this observation: the shared browser fixture fetches modules outside
+  Chromium.
+- **Separate failures in this file:** the 2026-11-11 one was a 5 s wait for the
+  designer, since raised to the shared 30 s. The approval and launch journeys
+  failed later behind the Docker dialog, which `28b9b7f1f` (#3066) removes from
+  the whole browser suite. Neither explains the blank page.
+- **Stress:** `graph-run-view.spec.ts` and `external-folder-drop.spec.ts` passed 72 of 72
+  cases over 18 repetitions with 0 retries (the opt-in restart case is skipped).
+  The blank page did not recur.
+- **Needed:** the document and module responses of a failing reload. A module request
+  that ended in `ERR_NETWORK_CHANGED` confirms the hypothesis.

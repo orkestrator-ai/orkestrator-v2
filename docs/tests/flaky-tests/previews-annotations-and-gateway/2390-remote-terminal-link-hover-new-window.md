@@ -6,7 +6,7 @@
 - **Test:** `a remote terminal link opens the native localhost forward in a
   separate browser` in `e2e/agent-testing/service-preview-electron.spec.ts`.
 - **Original command:** `ORKESTRATOR_AGENT_TEST_RUN_ID=d5ab-final-full-2 bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts --workers=1`,
-  on Linux (beelink), branch `preview-flakes-d5abda30c5f5-r1` from `main` at
+  on Linux, branch `preview-flakes-d5abda30c5f5-r1` from `main` at
   `93b99bfba`. One worker, other builds on the host; Electron on a private
   Xvfb display inside a private, loopback-only network namespace. Found while
   working on [0620](0620-service-preview-keyboard-picker-register-item.md) and
@@ -80,3 +80,21 @@
   run); with the new loop the test passed 3 of 3 (macOS, `-g "remote terminal
   link" --repeat-each 3`).
 - **Stress:** none run; the evidence is the controlled reproduction above.
+
+## Recurrence and resolution (2026-12-31): the stylesheet lands between hover and click
+
+- **Observed:** `mise run test:agent:electron` in the Test step of a review of
+  `23a195d54`. Both hovers showed the link pointer, the Ctrl+click was sent, and
+  `shell.openExternal` was never called. The trace has the screen at y=96 for both
+  hovers, so xterm's stylesheet was not in yet, 0.1 s before the click.
+- **Root cause:** in the test. It makes its terminal without the component that imports
+  `xterm.css`, so the styles come from the app's idle preload, at any time. When they
+  apply, the screen moves from y=96 to y=4. xterm drops the link then, and the click goes
+  to the cell it saw last, for which it does not look again. In the app a terminal always
+  comes with that component.
+- **Fix:** the test imports `PersistentTerminal.tsx` before it makes the terminal, and
+  checks that the styles apply before it hovers. No assertion or wait was relaxed.
+- **Reproduced:** yes. With the stylesheet switched off after the terminal was made and on
+  again between the hover and the click, the old test failed 2 of 2 at the same line with
+  the same message. Unforced, the styles arrived about 0.12 s after the click in 2 of 4
+  runs. With the fix 3 of 3 passed (all on Linux, private Xvfb display).

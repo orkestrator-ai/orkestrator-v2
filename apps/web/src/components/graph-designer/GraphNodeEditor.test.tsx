@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import type { GraphCompileDiagnostic } from "@orkestrator/protocol/graphs/compile";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
 import { graphCompetingImplementationsTemplate } from "@orkestrator/protocol/testing/graph-isolation-template";
 import type { GraphAgentNode, GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
@@ -41,6 +42,36 @@ describe("GraphNodeEditor", () => {
     expect(current.nodes.some((entry) => entry.id === "referee")).toBe(true);
     expect(current.edges.some((edge) => edge.to.node === "referee")).toBe(true);
     expect(harness.selections.at(-1)).toEqual({ kind: "node", id: "referee" });
+  });
+
+  test("a compile that finds issues fills their row instead of adding one above the form", () => {
+    // Playwright and people alike press and release on the form's rows: a row
+    // that appeared in between moved them, and the click was lost (flake 1311).
+    const template = bakeOff();
+    // The compile that ran before the node was added.
+    const before = { ...template, nodes: template.nodes.filter((entry) => entry.id !== "judge") };
+    const rows = (diagnostics: GraphCompileDiagnostic[], compiled = template) => {
+      const { container } = renderWithGraphEditor(
+        template,
+        () => <GraphNodeEditor node={node(template, "judge")} diagnostics={diagnostics} />,
+        { compiled },
+      );
+      const texts = [...container.querySelector("[data-graph-node-editor]")!.children].map(
+        (row) => row.textContent ?? "",
+      );
+      cleanup();
+      return texts;
+    };
+    const unchecked = rows([], before);
+    const clean = rows([]);
+    const found = rows([
+      { severity: "warning", code: "input-unbound", message: "Nothing feeds it", nodeId: "judge" },
+    ]);
+    expect(unchecked[1]).toBe("Not checked for issues yet");
+    expect(clean[1]).toBe("No issues to check");
+    expect(found[1]).toStartWith("1 issue to check");
+    expect(clean).toHaveLength(unchecked.length);
+    expect(found).toHaveLength(unchecked.length);
   });
 
   test("Connect to…, Loop… and Delete are keyboard-reachable buttons", () => {

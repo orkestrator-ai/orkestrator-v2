@@ -8,8 +8,37 @@ import { fixturePreviewDefinition } from "@orkestrator/protocol/testing/preview-
 import { resolvePreviewTargetIntent } from "./intent.js";
 import { PreviewReadinessProber } from "./readiness.js";
 import type { ResolvedPreviewTarget } from "./service-registry.js";
-import { parseContainerInspection, selectLoopbackBinding } from "./target-resolver.js";
+import {
+  defaultProbeFamily,
+  parseContainerInspection,
+  selectLoopbackBinding,
+} from "./target-resolver.js";
 import { createPreviewHarness, type PreviewHarness } from "./test-support.js";
+
+describe("loopback family probe", () => {
+  test("a stall of this process longer than the limit does not hide a listening server", async () => {
+    const server = createNetServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      // Which of the due timer and the waiting answer Bun handles first after a
+      // stall varies, so one attempt would not show the fault every time.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const probe = defaultProbeFamily("127.0.0.1", port, 100);
+        const stalledUntil = performance.now() + 150;
+        while (performance.now() < stalledUntil);
+        expect(await probe).toBe(true);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("a port nothing listens on is reported as such", async () => {
+    // Port 1 is reserved: a freed ephemeral port could be taken by another process.
+    expect(await defaultProbeFamily("127.0.0.1", 1, 500)).toBe(false);
+  });
+});
 
 describe("docker binding selection", () => {
   test("parses inspect output including missing labels", () => {

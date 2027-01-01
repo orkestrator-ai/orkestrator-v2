@@ -187,3 +187,13 @@ shell output on a spontaneous failure, collect the failed marker name,
 `leaf-terminal-routes`, the pre-write stream and reconciliation counts, and
 whether the snapshot was truncated. No evidence here supports changing
 the product or weakening the live output check.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+`main takes a node's relayed events…` passed 9 of 9 on Linux under Xvfb. The spec's
+Vite server now has a private cache ([10160](10160-local-gateway-vite-outdated-optimize-dep.md)),
+which removes one way its window could stay on the start screen; it does not
+explain missing terminal output. Needs the `leaf-terminal-routes` attachment from a
+failing run.

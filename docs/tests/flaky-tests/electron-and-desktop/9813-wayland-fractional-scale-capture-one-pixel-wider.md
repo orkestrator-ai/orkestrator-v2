@@ -117,3 +117,24 @@ Seen again the same day at base `0fc289553933619d741a145f9b25f690f543647b`, on a
 Hyprland laptop whose monitor has scale 1.25: 938 x 458 captured, 750 x 366
 expected, the expected size times 1.25 again. On a private headless sway display
 at scale 1 the unchanged test passed.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not run: needs a Wayland display at a fractional scale.
+
+## A third failure, by 146 pixels, on a signed-in desktop (2026-12-30, still open)
+
+The Test step ran `mise run test:agent:electron` at `10528d538` from a shell on
+the 16-core x64 Linux machine's signed-in Hyprland session (one fallback monitor, 1920x1080, scale 1).
+The case failed earlier than before, at `Math.abs(innerWidth - contentWidth) <= 2`,
+with a difference of 146. The run did not record the two widths. A tiling
+compositor may resize the window between the two reads, but nothing recorded
+shows that it did.
+
+The task now starts the suite on a private Xvfb display when the shell is on a
+Wayland desktop, where this case skips, as it does in CI. To run it, set
+`ORKESTRATOR_AGENT_TEST_ELECTRON_DISPLAY=desktop` on a Wayland display of your
+own. The private headless sway at scale 1 above passed; sway is not installed on
+that machine.

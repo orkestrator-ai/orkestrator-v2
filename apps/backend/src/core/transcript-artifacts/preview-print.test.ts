@@ -285,6 +285,52 @@ describe("html-print through the worker", () => {
   );
 });
 
+describe("an interactive page that leaves while it is loading", () => {
+  // Once the navigation is refused the page never loads: printing waited out the
+  // readiness limit and then called the document slow (flake 10519).
+  browserTest.each(["https://leave.invalid/", "/favicon.ico"])(
+    "printing one that goes to %s refuses it at once and names the navigation",
+    async (target) => {
+      const identity = { artifactId: "art_printleaves000001", revision: 1 };
+      const prepared = await new TranscriptInteractivePreparer({
+        frameAncestors: ["http://127.0.0.1:*"],
+      }).prepare({
+        ...identity,
+        html: `<!doctype html><html><head></head><body><p>Page</p><script>location.href = ${JSON.stringify(target)};</script></body></html>`,
+        dependencyIds: [],
+        assets: [],
+      });
+      if (!prepared.ok) throw new Error(prepared.error.message);
+      const result = await run({
+        kind: "html-print",
+        print: artifactPrintProfile("a4", DEFAULT_PREVIEW_PROFILE),
+        profile: DEFAULT_PREVIEW_PROFILE,
+        document: {
+          type: "interactive",
+          preparedDocument: prepared.prepared.document,
+          contentSecurityPolicy: prepared.prepared.contentSecurityPolicy,
+          readinessNonce: prepared.prepared.readinessNonce,
+          identity,
+        },
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toMatchObject({
+        code: "policy_denied",
+        message: "The document attempted prohibited network, navigation or dialog access",
+      });
+      expect(result.blockedRequests).toEqual({ navigation: 1 });
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          code: "prohibited_resource",
+          message: "Blocked 1 prohibited resource, navigation or dialog attempt (navigation: 1)",
+        }),
+      ]);
+    },
+    60_000,
+  );
+});
+
 describe("an interactive page's colours on paper", () => {
   browserTest(
     "a canvas drawn once at startup is printed in the light theme's ink",

@@ -1,20 +1,37 @@
 import { expect, test } from "bun:test";
-import type { ElectronApplication } from "playwright";
-import { dismissStartupDialogs } from "./electron-startup-dialogs";
+import type { ElectronApplication, Page } from "playwright";
+import { dismissStartupDialogs, waitForGitHubCliDialog } from "./electron-startup-dialogs";
 
 type Handler = (locator: unknown) => Promise<unknown>;
 
 /** A page that records its locator handlers by the button name they match. */
 function fakeApp() {
   const handlers = new Map<string, Handler>();
+  const loads: Array<() => void> = [];
+  const waits: unknown[] = [];
   const page = {
+    on: (event: string, listener: () => void) => {
+      if (event === "domcontentloaded") loads.push(listener);
+    },
+    waitForFunction: async (_fn: unknown, name: unknown) => {
+      waits.push(name);
+      throw new Error("page.waitForFunction: Timeout exceeded");
+    },
     getByRole: (_role: string, { name }: { name: string }) => ({ name }),
     addLocatorHandler: async (locator: { name: string }, handler: Handler) => {
       handlers.set(locator.name, handler);
     },
   };
   const app = { windows: () => [page], on: () => undefined };
-  return { app: app as unknown as ElectronApplication, handlers };
+  return {
+    app: app as unknown as ElectronApplication,
+    page: page as unknown as Page,
+    handlers,
+    waits,
+    load: () => {
+      for (const listener of loads) listener();
+    },
+  };
 }
 
 test("a startup button that leaves the page under the click does not fail the action that found it", async () => {
@@ -82,4 +99,30 @@ test("reachability warning closes through its own Close button", async () => {
     },
   });
   expect(actions).toEqual(["button:Close:true", "click"]);
+});
+
+test("the GitHub CLI dialog is waited for once per page load", async () => {
+  const { app, page, handlers, waits, load } = fakeApp();
+  dismissStartupDialogs(app);
+  const button = "Continue without GitHub CLI";
+  // A dialog that never opens ends the wait without failing the spec.
+  await waitForGitHubCliDialog(page);
+  expect(waits).toEqual([button]);
+  await handlers.get(button)!({ click: async () => undefined });
+  await waitForGitHubCliDialog(page);
+  expect(waits).toEqual([button]);
+  load();
+  await waitForGitHubCliDialog(page);
+  expect(waits).toEqual([button, button]);
+});
+
+test("a click that did not land leaves the GitHub CLI dialog to be waited for", async () => {
+  const { app, page, handlers, waits } = fakeApp();
+  dismissStartupDialogs(app);
+  const gone = async () => {
+    throw new Error("locator: Timeout exceeded");
+  };
+  await handlers.get("Continue without GitHub CLI")!({ click: gone, dispatchEvent: gone });
+  await waitForGitHubCliDialog(page);
+  expect(waits).toHaveLength(1);
 });

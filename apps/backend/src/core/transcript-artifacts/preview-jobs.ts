@@ -34,8 +34,6 @@ import type { ArtifactDiagnostic } from "@orkestrator/protocol/transcript-artifa
 import { runProbes } from "./preview-probes.js";
 import {
   JobFailure,
-  PREVIEW_DOCUMENT_URL,
-  PREVIEW_ORIGIN,
   applyInitialTheme,
   applyStaticTheme,
   capture,
@@ -44,6 +42,8 @@ import {
   fitViewport,
   increment,
   isolatedContext,
+  preparedDocumentContext,
+  prohibitedAccess,
   readinessListener,
   settleAssets,
 } from "./preview-worker-browser.js";
@@ -339,44 +339,9 @@ async function runInteractivePage(
 ): Promise<void> {
   checkProfile(job.profile);
   const background = job.theme.tokens["--ork-background"];
-  let served = 0;
-  let mainPage: Page | undefined;
-  const context = await isolatedContext(
-    browser,
-    job.profile,
-    result.blockedRequests,
-    async (route) => {
-      const request = route.request();
-      if (
-        served === 0 &&
-        request.url() === PREVIEW_DOCUMENT_URL &&
-        request.method() === "GET" &&
-        request.isNavigationRequest() &&
-        mainPage !== undefined &&
-        request.frame() === mainPage.mainFrame()
-      ) {
-        served++;
-        await route.fulfill({
-          status: 200,
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "content-security-policy": job.contentSecurityPolicy,
-            "x-content-type-options": "nosniff",
-            "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-          },
-          body: job.preparedDocument,
-        });
-        return true;
-      }
-      // The browser's own favicon probe is not an artifact request.
-      if (request.url() === `${PREVIEW_ORIGIN}/favicon.ico`) {
-        await route.abort("blockedbyclient").catch(() => undefined);
-        return true;
-      }
-      return false;
-    },
-  );
+  let loaded = false;
+  const prepared = await preparedDocumentContext(browser, job.profile, result, job);
+  const { context } = prepared;
   let runtimeErrors = 0;
   let consoleErrors = 0;
   // What the page reported, for its author: artifact content, so it goes only
@@ -391,8 +356,7 @@ async function runInteractivePage(
   let unexpectedNavigations = 0;
   await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, job.readinessNonce ?? null);
-  const page = await context.newPage();
-  mainPage = page;
+  const page = await prepared.open();
   page.on("crash", () => {
     state.crashed = true;
   });
@@ -412,7 +376,6 @@ async function runInteractivePage(
     increment(result.blockedRequests, "popup");
     popup.close().catch(() => undefined);
   });
-  let loaded = false;
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame() && loaded) unexpectedNavigations++;
   });
@@ -420,15 +383,18 @@ async function runInteractivePage(
   void emit({ t: "phase", phase: "navigating" });
   const readinessDeadline = Date.now() + pkg.limits.readinessMs;
   try {
-    await page.goto(PREVIEW_DOCUMENT_URL, { waitUntil: "load", timeout: pkg.limits.readinessMs });
-    loaded = true;
+    loaded = await prepared.load(page, pkg.limits.readinessMs);
+    if (!loaded) {
+      result.diagnostics.push(...reported);
+      throw prohibitedAccess(result);
+    }
     await page.waitForFunction(
       () => (window as unknown as { __orkPreviewReady?: boolean }).__orkPreviewReady === true,
       undefined,
       { timeout: Math.max(1, readinessDeadline - Date.now()), polling: 50 },
     );
   } catch (error) {
-    if (state.crashed) throw error;
+    if (state.crashed || error instanceof JobFailure) throw error;
     result.diagnostics.push(...reported);
     result.diagnostics.push({
       severity: "error",
@@ -537,17 +503,7 @@ async function runInteractivePage(
       message: `${runtimeErrors} uncaught JavaScript error${runtimeErrors === 1 ? "" : "s"} during the preview`,
     });
   }
-  if (prohibited > 0) {
-    result.diagnostics.push({
-      severity: "error",
-      code: "prohibited_resource",
-      message: `Blocked ${prohibited} prohibited resource, navigation or dialog attempt${prohibited === 1 ? "" : "s"} (${Object.entries(
-        result.blockedRequests,
-      )
-        .map(([key, value]) => `${key}: ${value}`)
-        .join(", ")})`,
-    });
-  }
+  const denied = prohibited > 0 ? prohibitedAccess(result) : null;
   if (!probesPassed)
     throw new JobFailure("validation_failed", "A declared interaction probe failed", "probes");
   if (runtimeErrors > 0)
@@ -556,11 +512,6 @@ async function runInteractivePage(
       "The document raised uncaught JavaScript errors",
       "runtime",
     );
-  if (prohibited > 0)
-    throw new JobFailure(
-      "policy_denied",
-      "The document attempted prohibited network, navigation or dialog access",
-      "network",
-    );
+  if (denied) throw denied;
   result.ok = true;
 }

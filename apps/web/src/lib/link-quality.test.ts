@@ -181,8 +181,15 @@ describe("the window's link", () => {
     Array.from({ length: 8 }, (_, index) => small(1 + index, 700, name));
 
   test("is judged from the page's own first files before anything is preloaded", () => {
-    startWith([download(100, 9_100, 450_000)]);
-    expect(slowLinkReason()).toEqual({ kind: "throughput", bitsPerSecond: 400_000 });
+    // The page has just loaded. The real clock counts from the start of the test
+    // process, where the download can already be too old to count (flake 10808).
+    const clock = spyOn(performance, "now").mockImplementation(() => 9_200);
+    try {
+      startWith([download(100, 9_100, 450_000)]);
+      expect(slowLinkReason()).toEqual({ kind: "throughput", bitsPerSecond: 400_000 });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("measures the app's requests, never the event stream or another site", () => {

@@ -3,8 +3,10 @@
   "cooperativeCommands": [
     "mise run test",
     "mise run test:logged -- --name review-default-tests -- mise run test",
+    "mise run test:logged -- --name default-suite -- mise run test",
     "mise run test:slow",
     "mise run test:logged -- --name slow-tests -- mise run test:slow",
+    "mise run test:logged -- --name slow-tier -- mise run test:slow",
     "mise run test:full",
     "mise run test:logged -- --name full-tests -- mise run test:full",
     "mise run test:all",
@@ -135,6 +137,10 @@
       "resources": ["workspace:build-outputs"],
       "covers": ["mise run test", "mise run test:changed"]
     },
+    "mise run test:logged -- --name default-suite -- mise run test": {
+      "resources": ["workspace:build-outputs"],
+      "covers": ["mise run test", "mise run test:changed"]
+    },
     "mise run test:slow": {
       "resources": ["workspace:build-outputs"],
       "onDemand": {
@@ -142,6 +148,13 @@
       }
     },
     "mise run test:logged -- --name slow-tests -- mise run test:slow": {
+      "resources": ["workspace:build-outputs"],
+      "covers": ["mise run test:slow"],
+      "onDemand": {
+        "when": ["scripts/test-tiers.ts", "scripts/test-all.ts"]
+      }
+    },
+    "mise run test:logged -- --name slow-tier -- mise run test:slow": {
       "resources": ["workspace:build-outputs"],
       "covers": ["mise run test:slow"],
       "onDemand": {

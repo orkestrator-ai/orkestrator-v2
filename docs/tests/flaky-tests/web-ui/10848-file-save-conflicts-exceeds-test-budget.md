@@ -6,7 +6,7 @@
 - **Test:** `file save conflicts preserve both versions through comparison, recovery and navigation`
 - **Owning file:** `e2e/agent-testing/file-save-conflicts.spec.ts:27`
 - **Base commit:** `e8955630f` (seen on `transcript-scroll-fixes-41f050db1526-r1` at `860ce19dd`)
-- **Host:** beelink2, Linux, 16 cores, no access to the Docker socket
+- **Host:** Linux, 16 cores, no access to the Docker socket
 
 ## Observation
 
@@ -41,3 +41,9 @@ transcript. A slow host is the likely cause, not a proved one. The capped file
 tree journey ran out the same budget in
 [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md).
 No test, wait or budget was changed.
+
+The run used the suite's old module route, which made three Playwright calls for
+each module and slowed every page load on a busy host.
+[10725](10725-graph-node-click-outside-the-canvas.md) measured and replaced it, and
+is a likely cause here too. This case stays open until it is repeated under load
+with the new route.

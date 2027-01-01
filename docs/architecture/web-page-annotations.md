@@ -60,7 +60,9 @@ Electron main assigns the capture id and binds the runtime to the web contents,
 document generation and a per-install nonce. Page scripts run in an isolated
 world where available. On selection main hides tooltips and pins, masks
 detectable sensitive fields (in the page and again in the screenshot pixels),
-captures, and probes again. Sensitive fields are found in the document, in
+captures, and probes again. A picture whose target border still has the
+hover colour is older than the selection, and main takes it again for up to two
+seconds; after that the capture is spooled as `stale` with text evidence only. Sensitive fields are found in the document, in
 every open shadow root down to `WEB_ANNOTATION_MAX_SHADOW_DEPTH` roots and in
 every same-origin frame down to `WEB_ANNOTATION_MAX_FRAME_DEPTH` frames (their
 rectangles mapped into the top viewport), by one walk bounded at 100,000 visits
@@ -651,6 +653,13 @@ a cancel that arrives after the turn was sent and finished normally settles
 it normally with `cancelArrivedLate`. A held or queued request whose
 destination was deleted can be moved to another session (`retargetOf`), and a
 settled request can be followed up with its remaining items (`followUpOf`).
+
+The backend revises a held request several times a second for its own
+bookkeeping, so a cancel names a revision that may already have passed. On that
+conflict the request card reads the request again and cancels its latest
+revision, at most five times, but only while it is still active and in the same
+phase (not sent yet, running, or unconfirmed): a request that started meanwhile,
+or whose delivery became uncertain, is shown with its own actions, not stopped.
 
 ### Request states
 

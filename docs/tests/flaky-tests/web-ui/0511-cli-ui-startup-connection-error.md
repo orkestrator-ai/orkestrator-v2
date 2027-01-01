@@ -67,3 +67,23 @@ Base `c98f6d378`, Linux arm64, Bun 1.5.0.
 --headless` could not start it here: `electron: error while loading shared
 libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
 here says whether it still fails.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Hypothesis:** the page lost one of its modules while loading, for example through
+  the network changes of
+  [2340](../aggregate-validation-runs/2340-chromium-network-changed-under-docker-churn.md).
+  Dropping one inner module of the app on a real profile gives the recorded
+  "Orkestrator couldn't connect" screen, which does not reload by itself.
+- **Why it stays open:** that shows what the screen looks like after a lost module,
+  not why the recorded load failed. The recorded run kept no network log, and a
+  backend that does not answer in time shows the same screen.
+- **If the hypothesis is right**, `8c8f865e2` (#1812, 2026-11-05) removed the trigger
+  after this observation: the shared browser fixture fetches modules outside
+  Chromium.
+- **Not run:** the owner, which needs the built CLI.
+- **Needed:** a failing run's network log. A module request that ended in
+  `ERR_NETWORK_CHANGED` confirms the hypothesis; a first gateway request that
+  failed or never finished rules it out.

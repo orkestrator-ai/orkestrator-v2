@@ -34,13 +34,12 @@ import { electronSpecEnvironment } from "./electron-spec-environment";
  *
  * `local-gateway-transport-electron.spec.ts` drives its windows through
  * Playwright, which holds a DevTools session on every page with the network
- * domain enabled, and a development window also opens its own DevTools window.
- * On the direct transport every load and stream chunk the page receives then
- * becomes a DevTools event that main forwards to those clients, which a
- * shipped window never pays. Here Electron starts with only main's Node
+ * domain enabled. On the direct transport every load and stream chunk the page
+ * receives then becomes a DevTools event that main forwards to that client,
+ * which a shipped window never pays. Here Electron starts with only main's Node
  * inspector (`--inspect=0`, which sees main's JavaScript and none of the
- * pages), the development DevTools windows are closed before anything is
- * measured, and the pages are driven with `executeJavaScript`. The load is the
+ * pages), each window is checked to have no DevTools open (an agent-test
+ * profile opens none), and the pages are driven with `executeJavaScript`. The load is the
  * same as that spec's: one terminal printing LINE_COUNT lines, then a
  * BURST_LINES burst, with one window and then two windows listening. A load
  * ends when every listening window has seen its marker, which each window
@@ -210,7 +209,7 @@ async function measureRun(run: number, root: string): Promise<RunResult> {
       )
       .toBe(true);
 
-    /** Waits for a new main window to load its page, and closes its development DevTools. */
+    /** Waits for a new main window to load its page, with no DevTools attached to it. */
     const awaitWindow = async (known: number[]): Promise<number> => {
       let windowId = 0;
       await expect
@@ -235,17 +234,11 @@ async function measureRun(run: number, root: string): Promise<RunResult> {
           { timeout: 60_000 },
         )
         .toBe(true);
-      const devTools = (action: string) =>
-        main.evaluate<boolean>(
-          `globalThis.__electron.BrowserWindow.fromId(${windowId}).webContents.${action}`,
-        );
-      // A development window opens DevTools once its page has loaded.
-      await expect.poll(() => devTools("isDevToolsOpened()"), { timeout: 15_000 }).toBe(true);
-      // From its own task, not inside the evaluate: see `closeDevToolsWindows`.
-      await main.evaluate<boolean>(
-        `Boolean(setImmediate(() => globalThis.__electron.BrowserWindow.fromId(${windowId})?.webContents.closeDevTools()))`,
-      );
-      await expect.poll(() => devTools("isDevToolsOpened()")).toBe(false);
+      expect(
+        await main.evaluate<boolean>(
+          `globalThis.__electron.BrowserWindow.fromId(${windowId}).webContents.isDevToolsOpened()`,
+        ),
+      ).toBe(false);
       expect(
         await main.evaluate<boolean>(inPage(windowId, `"orkestratorDesktopHost" in window`)),
       ).toBe(true);

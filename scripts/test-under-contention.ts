@@ -1,14 +1,17 @@
 /**
- * Runs a command while busy-loop processes compete with it for one CPU core.
+ * Runs a command while busy-loop processes compete with it for its CPU cores.
  *
- *   bun scripts/test-under-contention.ts [--core N] [--burners K] [--duration S] -- <command...>
+ *   bun scripts/test-under-contention.ts [--core N | --cores A-B] [--burners K] [--duration S] -- <command...>
  *
  * A flake that only shows under aggregate load is reproduced by starving the
  * test of CPU, not by loading the whole host. On Linux with `taskset`, the
  * burners and the command are pinned to the same core (the last one by
  * default), so the command gets roughly 1/(K+1) of one core and the rest of the
- * host is left alone. Elsewhere the burners run unpinned and compete for the
- * whole machine, which is a weaker condition; the runner says so.
+ * host is left alone. A whole-app spec runs a backend, a renderer and a browser
+ * at once and cannot run on a share of one core: `--cores 8-15 --burners 8`
+ * gives it a busy eight-core machine instead. Elsewhere the burners run
+ * unpinned and compete for the whole machine, which is a weaker condition; the
+ * runner says so.
  *
  * The runner stops only the burners it spawned, through the handles it holds,
  * whether the command passes, fails, is interrupted or the runner throws. Each
@@ -35,6 +38,8 @@ export class UsageError extends Error {}
 export interface ContentionOptions {
   /** Core to pin to; `undefined` means the last core. */
   core?: number;
+  /** A range of cores that the burners and the command share, instead of one. */
+  cores?: { first: number; last: number };
   burners: number;
   /** Seconds the burners run; `undefined` means until the command exits. */
   durationSeconds?: number;
@@ -42,7 +47,7 @@ export interface ContentionOptions {
 }
 
 export const USAGE =
-  "Usage: bun scripts/test-under-contention.ts [--core N] [--burners K] [--duration S] -- <command...>";
+  "Usage: bun scripts/test-under-contention.ts [--core N | --cores A-B] [--burners K] [--duration S] -- <command...>";
 
 function integerOption(name: string, value: string | undefined, minimum: number): number {
   if (value === undefined || !/^\d+$/.test(value)) {
@@ -78,6 +83,15 @@ export function parseArguments(argv: readonly string[]): ContentionOptions {
       case "--core":
         options.core = integerOption("--core", takeValue(), 0);
         break;
+      case "--cores": {
+        const value = takeValue();
+        const range = /^(\d+)-(\d+)$/.exec(value ?? "");
+        const [first, last] = [Number(range?.[1]), Number(range?.[2])];
+        if (!range || first > last)
+          throw new UsageError(`--cores needs a range such as 8-15, got ${value ?? "nothing"}`);
+        options.cores = { first, last };
+        break;
+      }
       case "--burners":
         options.burners = integerOption("--burners", takeValue(), 0);
         break;
@@ -92,6 +106,8 @@ export function parseArguments(argv: readonly string[]): ContentionOptions {
     }
     index += 1;
   }
+  if (options.core !== undefined && options.cores)
+    throw new UsageError("--core and --cores cannot be combined");
   options.command = argv.slice(index);
   if (options.command.length === 0) throw new UsageError(`No command given\n${USAGE}`);
   return options;
@@ -172,17 +188,21 @@ export async function runUnderContention(
   const pinned = platform.taskset !== undefined;
   let core: number | undefined;
   if (pinned) {
-    core = options.core ?? platform.cores - 1;
-    if (core >= platform.cores) {
-      throw new UsageError(`--core ${core} does not exist; this host has ${platform.cores} cores`);
+    core = options.cores ? undefined : (options.core ?? platform.cores - 1);
+    const last = options.cores?.last ?? core!;
+    if (last >= platform.cores) {
+      throw new UsageError(
+        `${options.cores ? "--cores" : "--core"} ${last} does not exist; this host has ${platform.cores} cores`,
+      );
     }
   } else {
     log(
       `contention: taskset is unavailable on ${process.platform}; ${options.burners} burners run ` +
-        "unpinned and compete with the whole host, which is a weaker condition than one shared core",
+        "unpinned and compete with the whole host, which is a weaker condition than shared cores",
     );
   }
-  const pin = (cmd: string[]) => (pinned ? [platform.taskset!, "-c", String(core), ...cmd] : cmd);
+  const coreList = options.cores ? `${options.cores.first}-${options.cores.last}` : String(core);
+  const pin = (cmd: string[]) => (pinned ? [platform.taskset!, "-c", coreList, ...cmd] : cmd);
 
   const burners: Bun.Subprocess[] = [];
   const startedAt = Date.now();
@@ -259,7 +279,7 @@ export async function runUnderContention(
     await stopBurners(burners);
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
     log(
-      `contention: core=${pinned ? core : "unpinned"} burners=${options.burners} ` +
+      `contention: core=${pinned ? coreList : "unpinned"} burners=${options.burners} ` +
         `elapsed=${elapsed}s exit=${exitCode}`,
     );
   }

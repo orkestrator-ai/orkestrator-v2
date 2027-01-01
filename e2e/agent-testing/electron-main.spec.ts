@@ -14,7 +14,11 @@ import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profi
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
-import { dismissStartupDialogs } from "./electron-startup-dialogs";
+import {
+  dismissStartupDialogs,
+  GITHUB_CLI_DIALOG_BUTTON,
+  waitForGitHubCliDialog,
+} from "./electron-startup-dialogs";
 import {
   writeRemoteRelaunchMarker,
   readRemoteRelaunchMarker,
@@ -305,8 +309,8 @@ async function testIndependentWindows(
     }
     const startup = watchElectronStartup(app);
     dismissStartupDialogs(app);
-    // Startup can briefly create a bootstrap window, and development opens
-    // detached DevTools. Select the application document explicitly.
+    // Startup can briefly create a bootstrap window. Select the application
+    // document explicitly.
     await expect
       .poll(() => app.windows().some((page) => page.url().startsWith(rendererUrl)), {
         timeout: 60_000,
@@ -766,6 +770,13 @@ print("public.tiff")
       const shortcutsDialog = window.getByTestId("keyboard-shortcuts-dialog");
       const shortcutsSearch = window.getByRole("textbox", { name: "Search keyboard shortcuts" });
 
+      // The alert opens over the shortcuts dialog when its check finishes, and
+      // then takes the Escape meant for that dialog (flake 9815).
+      await waitForGitHubCliDialog(window);
+      await expect(
+        window.getByRole("button", { name: GITHUB_CLI_DIALOG_BUTTON, exact: true }),
+      ).toHaveCount(0);
+
       await clickKeyboardShortcuts(false);
       await expect(shortcutsDialog).toBeVisible();
       await expect(shortcutsSearch).toBeFocused();
@@ -1140,6 +1151,9 @@ test("a real window with a missing preload reaches recovery without mounting the
         ...process.env,
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
+        // Another Vite server can replace the shared React runtime mid-load (flake
+        // 0470), and that failure shows the same alert this test expects.
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
@@ -1182,6 +1196,13 @@ test("a real window with a missing preload reaches recovery without mounting the
     await expect(window.getByRole("button", { name: "Reload window" })).toBeVisible();
     await expect(window.getByRole("button", { name: "Global settings" })).toHaveCount(0);
     expect(await window.evaluate(() => typeof (globalThis as any).orkestrator)).toBe("undefined");
+    // The recovery screen needs no optimized dependency, so it can come first.
+    await expect
+      .poll(() => privateViteCacheCommitted(temporaryRoot), {
+        message: PRIVATE_VITE_CACHE_MESSAGE,
+        timeout: 60_000,
+      })
+      .toBe(true);
   } finally {
     await closeElectronWithin(launchedApp).catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);

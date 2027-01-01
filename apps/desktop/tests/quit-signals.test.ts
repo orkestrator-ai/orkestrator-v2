@@ -250,4 +250,16 @@ describe("desktop shutdown deadlines", () => {
       ]);
     },
   );
+
+  test("reports the wait it was given, whatever fraction of a millisecond the clock reads", () => {
+    // 2.2 + 30 - 2.2 is 30.000000000000004 in floating point (flake 10764).
+    for (const clock of [2.2, 100]) {
+      const lines: string[] = [];
+      configureLogger({ sink: ({ line }) => lines.push(line) });
+      signalHarness(() => clock).send("SIGTERM");
+      expect(lines.find((line) => line.includes("quit.signal-received"))).toContain(
+        "backendWaitMs=30 ",
+      );
+    }
+  });
 });

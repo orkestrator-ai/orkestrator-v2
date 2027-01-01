@@ -32,3 +32,10 @@ On 2026-11-02, the shared-logger bridge migration saw this fail once in `mise ru
 - **Reruns:** the owner alone passed 2 of 2 tests in 2.4 s. The same aggregate without lint and format beside it passed (436 passed, 15 skipped, 0 failed, 58.5 s).
 - **Hypothesis:** not established. A launch that takes 2.4 s alone and does not finish in 60 s looks like a launch that hung rather than a slow one, so a larger budget is unlikely to be the fix.
 - **Next step:** capture Chromium's launch log (`DEBUG=pw:browser`) in the aggregate to see where the launch stops.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The owner passed 5 of 5 with three busy processes on its core. The 60 s hang was on
+macOS and was not reproduced. Needs Chromium's launch log from a failing run.

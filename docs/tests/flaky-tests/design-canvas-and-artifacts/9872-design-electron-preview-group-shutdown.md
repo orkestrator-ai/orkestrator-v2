@@ -21,7 +21,7 @@ Not changed. The cleanup mitigation recorded above (enumerating the owned group'
 ## Sweep note (2026-12-08): not reproduced on Linux, still open
 
 `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
-  on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
+  on Linux (12 cores, no display), at `922113751`: exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
   journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s; every cleanup stopped the Vite group without an error.
 The original `EPERM` came from macOS. This case's hypothesis is that the
@@ -49,3 +49,10 @@ A separate focused run with `--repeat-each=1` and run ID
 also passed 5/5. The drag failure is separate from this open case.
 
 Linux did not exhibit the macOS group-signalling error. A macOS recurrence needs the Vite group membership and process states at EPERM. The existing guard must continue to fail when the group has live members.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The journey's cleanup passed 7 of 7 on Linux. The refused signal is a macOS
+behaviour. Needs a Mac, with the group's members at that moment.

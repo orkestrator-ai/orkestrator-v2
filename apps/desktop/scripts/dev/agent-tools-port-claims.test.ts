@@ -400,6 +400,22 @@ describe("--agent-tools-port auto", () => {
   });
 });
 
+test("the default liveness check takes a recorded identity over the start time", async () => {
+  const s = await setup();
+  const { isLive: _injected, ...base } = s.base("x");
+  // This process's own PID and start time, but another process's identity.
+  await chooseAgentToolsPort({
+    ...base,
+    owner: {
+      profile: "gone",
+      pid: process.pid,
+      startTime: processStartTime(process.pid)!,
+      identity: "0f1e2d3c-4b5a-4678-9abc-def012345678:1",
+    },
+  });
+  expect(await chooseAgentToolsPort(base)).toBe(first);
+});
+
 describe("--agent-tools-port <n> claims", () => {
   test("refuses a port another running profile has claimed", async () => {
     const s = await setup();

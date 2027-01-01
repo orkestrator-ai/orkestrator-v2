@@ -31,6 +31,7 @@ import {
   startGitHubCliLogin,
 } from "./github-cli-setup.js";
 import { GitHubCliLoginSlot } from "./github-cli-login.js";
+import { GitHubSignInCheck } from "./github-sign-in-check.js";
 
 // What gh 2.102 prints for `gh auth login --web` without a terminal.
 const GH_LOGIN_OUTPUT = [
@@ -133,6 +134,7 @@ describe("GitHub CLI setup", () => {
       runtime: {
         localServers: { gitHubCliLogin },
         gitHubCli: gitHubCliSelection,
+        gitHubSignIn: new GitHubSignInCheck(),
         prMonitor: {
           viewerPermissions: { rotateScope: (_scope: string, run: () => Promise<void>) => run() },
         },
@@ -562,6 +564,7 @@ esac
         expect(await invoke("get_github_cli_status", {}, context)).toEqual({
           installed: true,
           authenticated: true,
+          signIn: { state: "working", checkedAt: expect.any(String) },
           canSignIn: true,
           reminderDismissed: true,
         });
@@ -578,6 +581,7 @@ esac
       expect(await getGitHubCliStatus(contextFor())).toEqual({
         installed: true,
         authenticated: true,
+        signIn: { state: "working", checkedAt: expect.any(String) },
         canSignIn: true,
         reminderDismissed: false,
       });
@@ -593,6 +597,7 @@ esac
       expect(await getGitHubCliStatus(context)).toEqual({
         installed: true,
         authenticated: true,
+        signIn: { state: "working", checkedAt: expect.any(String) },
         canSignIn: true,
         reminderDismissed: false,
       });
@@ -614,6 +619,39 @@ esac
     // An isolated profile may not sign in, so it is never offered there.
     expect((await getGitHubCliStatus(contextFor("agent-test"))).canSignIn).toBe(false);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "a stored login github.com refuses is not authenticated; an unchecked one stays so",
+    async () => {
+      pathWith();
+      const context = contextFor();
+      const gh = writeGh(context.toolchainBinDir!, true);
+      gitHubCliSelection.pin(gh);
+      // `gh auth token` prints the stored token whatever github.com thinks of it.
+      const withApi = (api: string) =>
+        writeFileSync(
+          gh,
+          `#!/bin/sh\ncase "$1" in\n  auth) echo gho_test_token ;;\n  *) ${api} ;;\nesac\n`,
+        );
+      withApi("echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1");
+      expect(await getGitHubCliStatus(context)).toEqual({
+        installed: true,
+        authenticated: false,
+        signIn: { state: "expired", checkedAt: expect.any(String) },
+        canSignIn: true,
+        reminderDismissed: false,
+      });
+      withApi("echo 'error connecting to api.github.com' >&2; exit 1");
+      const offline = contextFor();
+      expect(await getGitHubCliStatus(offline)).toMatchObject({
+        authenticated: true,
+        signIn: { state: "not-checked", checkedAt: null },
+      });
+      // An isolated profile's status never reaches github.com.
+      const isolated = await getGitHubCliStatus(contextFor("agent-test"));
+      expect(isolated.signIn?.state ?? "not-checked").toBe("not-checked");
+    },
+  );
 
   test.skipIf(process.platform === "win32")("reports a missing gh", async () => {
     pathWith();

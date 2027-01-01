@@ -43,8 +43,8 @@ describe("read-only refusal wording", () => {
     expect(await refusalOf(hooks, "Write")).toBe(
       "This session is read-only, so Write is not available.",
     );
-    expect(await refusalOf(hooks, "Bash", { command: "touch notes.txt" })).toBe(
-      "This session is read-only, so `touch` is not available here. It may read the checkout but not change it.",
+    expect(await refusalOf(hooks, "Bash", { command: "touch notes.txt" })).toStartWith(
+      "This session is read-only, so `touch` is not available here. It may read the checkout but not change it. These programs run: ",
     );
   });
 

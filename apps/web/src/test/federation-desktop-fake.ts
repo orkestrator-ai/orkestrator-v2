@@ -209,6 +209,7 @@ export function installDesktopFake(options: {
   const outcomes: Array<{
     outcomeId: string;
     nodeId: string;
+    requestKey: string;
     command: string;
     recordedAt: string;
   }> = [];
@@ -302,13 +303,22 @@ export function installDesktopFake(options: {
       const custom = await options.respond?.(call);
       if (custom === OUTCOME_UNKNOWN) {
         const outcomeId = `outcome-${outcomes.length + 1}`;
-        outcomes.push({ outcomeId, nodeId, command: call.command, recordedAt: "t" });
+        outcomes.push({
+          outcomeId,
+          nodeId,
+          requestKey: String(args.requestKey),
+          command: call.command,
+          recordedAt: "t",
+        });
         return { outcome: "unknown", requestKey: String(args.requestKey), outcomeId };
       }
       if (custom instanceof Error) throw custom;
       return {
         outcome: "ok",
-        result: custom ?? lifecycle(call.command, call.args) ?? { ok: true, id: "created-env" },
+        result:
+          custom === undefined
+            ? (lifecycle(call.command, call.args) ?? { ok: true, id: "created-env" })
+            : custom,
       };
     }
     return undefined;

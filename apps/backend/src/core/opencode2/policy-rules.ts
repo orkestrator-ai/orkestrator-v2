@@ -24,13 +24,10 @@ import {
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
 import {
-  GRAPH_ACTIVATION_EXTRA_TOOLS,
-  WORKFLOW_RESULT_KINDS,
   WORKFLOW_RESULT_MCP_SERVER_NAME,
-  REPORT_FINDING_TOOL_NAME,
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   parseWorkflowResultTurn,
   workflowResultToolName,
+  workflowResultTurnToolNames,
 } from "@orkestrator/protocol/workflow-results";
 import {
   COORDINATOR_CONTROL_TOOL_NAMES,
@@ -149,84 +146,46 @@ const OPENCODE_READ_ONLY_TURN_TOOLS: Readonly<Record<string, boolean>> = Object.
   websearch: false,
 });
 
-export function openCodeWorkflowResultToolId(toolName: string): string {
-  return `${WORKFLOW_RESULT_MCP_SERVER_NAME}_${toolName}`;
-}
-
-const OPENCODE_WORKFLOW_RESULT_SUBMISSION_TOOLS = new Set(
-  WORKFLOW_RESULT_KINDS.map(workflowResultToolName),
-);
-
-export function isOpenCodeWorkflowResultToolName(toolName: string): boolean {
-  return OPENCODE_WORKFLOW_RESULT_SUBMISSION_TOOLS.has(toolName);
-}
-
-/**
- * The broker tools a turn that submits `selectedTool` may call. A reviewer's
- * turn also gets `report_finding`; the broker still answers only a live Multi
- * Review reviewer's own signed capability. A graph activation also gets the
- * extra tools its credential lists (`workflowResultExtraTools`).
- */
-function openCodeWorkflowResultTurnToolNames(
-  selectedTool: string,
-  extraTools: readonly string[] = [],
-): string[] {
-  return [
-    selectedTool,
-    WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-    "get_workflow_result_status",
-    ...AGENT_MAIL_TOOL_NAMES,
-    ...(selectedTool === workflowResultToolName("review-report") ? [REPORT_FINDING_TOOL_NAME] : []),
-    ...GRAPH_ACTIVATION_EXTRA_TOOLS.filter((tool) => extraTools.includes(tool)),
-  ];
-}
-
-/**
- * Hide the persistent broker by default and expose only this turn's tools.
- * The graph activation extra tools are hidden like the rest unless the turn
- * lists them.
- */
-export function openCodeWorkflowResultTurnTools(
-  selectedTool?: string,
-  extraTools?: readonly string[],
-): Record<string, boolean> {
-  const tools = Object.fromEntries(
-    [
-      ...WORKFLOW_RESULT_KINDS.map((kind) =>
-        openCodeWorkflowResultToolId(workflowResultToolName(kind)),
-      ),
-      openCodeWorkflowResultToolId(WORKFLOW_RESULT_VALIDATION_TOOL_NAME),
-      openCodeWorkflowResultToolId("get_workflow_result_status"),
-      openCodeWorkflowResultToolId(REPORT_FINDING_TOOL_NAME),
-      ...GRAPH_ACTIVATION_EXTRA_TOOLS.map(openCodeWorkflowResultToolId),
-      ...AGENT_MAIL_TOOL_NAMES.map(openCodeWorkflowResultToolId),
-    ].map((tool) => [tool, false]),
-  );
-  if (selectedTool) {
-    for (const tool of openCodeWorkflowResultTurnToolNames(selectedTool, extraTools)) {
-      tools[openCodeWorkflowResultToolId(tool)] = true;
-    }
-    // OpenCode's Orkestrator connection is environment-wide, so this is what
-    // keeps a read-only workflow turn from starting suborks. A reviewer
-    // session (a subork's) gets no tool map: its permission rules deny it.
-    tools[OPENCODE_SUBORK_TOOL_ID] = false;
-  }
-  return tools;
-}
-
 /** `ask_agents` as OpenCode names it on the environment-wide Orkestrator connection. */
 const OPENCODE_SUBORK_TOOL_ID = `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${SUBORK_TOOL_NAME}`;
 
+/** What a turn says about its workflow-result attempt. */
+export type OpenCodeWorkflowResultTurn = Pick<
+  ProviderPrepareDispatchOptions & ProviderSendOptions,
+  "workflowResultTool" | "workflowResultKey" | "workflowResultSlots" | "workflowResultExtraTools"
+>;
+
+function parseTurn(options: OpenCodeWorkflowResultTurn) {
+  // Prepare has no key of its own: the first slot names it. The key decides
+  // nothing here; the connection's credential does.
+  const key =
+    options.workflowResultKey ?? options.workflowResultSlots?.[0]?.resultKey ?? "opencode-prepare";
+  return parseWorkflowResultTurn(
+    options.workflowResultTool,
+    key,
+    options.workflowResultSlots,
+    options.workflowResultExtraTools,
+  );
+}
+
+/**
+ * The result tools a turn may call on `server`, its session's own result
+ * server: each slot's submission and validation tool, status, a reviewer's
+ * `report_finding`, a graph activation's extra tools, and mail. Everything
+ * else on that server stays denied by the session's isolation rules
+ * (`permissions.ts`), which also cover every other session's server.
+ */
 export function openCodeWorkflowResultPermissionRules(
-  selectedTool: string,
-  extraTools?: readonly string[],
-) {
+  server: string,
+  options: OpenCodeWorkflowResultTurn,
+): OpenCodePolicyRule[] {
+  const parsed = parseTurn(options);
+  if (!parsed.ok || !parsed.turn) return [];
   return [
-    ...openCodeWorkflowResultDenyPermissionRules(),
-    // A subork elsewhere gets a result-only credential. Here the environment-wide
-    // server's tools (tickets, artifacts, mail as the environment) are denied
-    // instead; the allows below re-open this turn's own result-server tools.
-    ...(selectedTool === workflowResultToolName(SUBORK_RESULT_KIND)
+    // A subork elsewhere gets a result-only credential. Here the tab server's
+    // tools (tickets, artifacts, mail as the environment) are denied instead;
+    // the allows below re-open this turn's own result tools.
+    ...(options.workflowResultTool === workflowResultToolName(SUBORK_RESULT_KIND)
       ? [
           {
             permission: `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_*`,
@@ -235,54 +194,34 @@ export function openCodeWorkflowResultPermissionRules(
           },
         ]
       : []),
-    ...openCodeWorkflowResultTurnToolNames(selectedTool, extraTools).map((tool) => ({
-      permission: openCodeWorkflowResultToolId(tool),
+    ...[...workflowResultTurnToolNames(parsed.turn), ...AGENT_MAIL_TOOL_NAMES].map((tool) => ({
+      permission: `${server}_${tool}`,
       pattern: "*",
       action: "allow" as const,
     })),
-    // Depth 1. A subork runs in a reviewer session, which takes no per-turn
-    // tool map, so this rule is what removes `ask_agents` from its tool list on
-    // the environment-wide connection (a live OpenCode run showed it offered
-    // without it). Only sessions Orkestrator runs itself take workflow turns,
-    // and those cannot start suborks anyway, so the rule is not lifted at settle.
+    // Depth 1. A subork runs in a reviewer session, so this rule is what
+    // removes `ask_agents` from its tool list (a live OpenCode run showed it
+    // offered without it). Only sessions Orkestrator runs itself take workflow
+    // turns, and those cannot start suborks anyway.
     { permission: OPENCODE_SUBORK_TOOL_ID, pattern: "*", action: "deny" as const },
   ];
 }
 
 /**
  * Why this turn's workflow-result fields cannot run on OpenCode, or null.
- *
- * The broker's tool list is fixed per environment, so a graph activation
- * submits every output through `submit_graph_output` with each slot's key:
- * a port's own `submit_<port>` does not exist there. Slots and extra tools
- * follow `parseWorkflowResultTurn`; the key, when the caller has one, must be
- * the first slot's. A turn without either is checked exactly as before.
+ * Slots and extra tools follow `parseWorkflowResultTurn`; the key, when the
+ * caller has one, must be the first slot's.
  */
 export function openCodeWorkflowResultTurnProblem(
-  options: ProviderPrepareDispatchOptions & Pick<ProviderSendOptions, "workflowResultKey">,
+  options: OpenCodeWorkflowResultTurn,
 ): string | null {
   const { workflowResultTool: tool, workflowResultSlots: slots } = options;
-  const extraTools = options.workflowResultExtraTools;
   if (tool === undefined) {
-    return slots !== undefined || extraTools !== undefined
+    return slots !== undefined || options.workflowResultExtraTools !== undefined
       ? "workflowResultSlots and workflowResultExtraTools require workflowResultTool"
       : null;
   }
-  if (!isOpenCodeWorkflowResultToolName(tool)) {
-    return "workflowResultTool must name a workflow result tool OpenCode's broker lists";
-  }
-  // A turn without slots or extra tools is checked exactly as before.
-  if (slots === undefined && extraTools === undefined) return null;
-  const graphOutput = workflowResultToolName("graph-output");
-  if (
-    slots !== undefined &&
-    (tool !== graphOutput ||
-      !Array.isArray(slots) ||
-      slots.some((slot) => (slot as { tool?: unknown } | null)?.tool !== graphOutput))
-  ) {
-    return `OpenCode result slots must all use ${graphOutput}`;
-  }
-  const first: unknown = slots?.[0]?.resultKey;
+  const first: unknown = Array.isArray(slots) ? slots[0]?.resultKey : undefined;
   if (
     first !== undefined &&
     options.workflowResultKey !== undefined &&
@@ -290,18 +229,8 @@ export function openCodeWorkflowResultTurnProblem(
   ) {
     return "workflowResultSlots must start with workflowResultKey";
   }
-  // Prepare has no key of its own: the first slot names it.
-  const key = options.workflowResultKey ?? first ?? "opencode-prepare";
-  const parsed = parseWorkflowResultTurn(tool, key, slots, extraTools);
+  const parsed = parseTurn(options);
   return parsed.ok ? null : parsed.error;
-}
-
-export function openCodeWorkflowResultDenyPermissionRules() {
-  return Object.keys(openCodeWorkflowResultTurnTools()).map((permission) => ({
-    permission,
-    pattern: "*",
-    action: "deny" as const,
-  }));
 }
 
 export function effectiveOpenCodePolicy(
@@ -472,6 +401,8 @@ export function openCodePermissionRules(
 // - A pattern is a glob over raw text: `*` is anything, newlines included, a
 //   trailing ` *` is optional, and `\` counts as `/` on both sides. It cannot
 //   see through quotes inside an option (`--out"put"=f`).
+// - A redirection is part of the text it follows: `cat a 2>&1 | head` is
+//   `cat a 2>&1` and `head`.
 // - What a program reads from the checkout's own configuration is not in the
 //   text at all: `git status` runs the fsmonitor it names.
 //
@@ -494,7 +425,31 @@ export const OPENCODE_REVIEW_PROGRAMS = Object.freeze([
   "find",
   // Prints its arguments: the separator between two files of one command.
   "echo",
+  // No option of these writes a file, starts a program or reaches the network.
+  "cmp",
+  "cut",
+  "fold",
+  "nl",
+  "paste",
+  "shasum",
+  "true",
+  "uname",
+  "uptime",
+  // Not its `--sync`.
+  "df",
+  // Not its `-o`, `-T` or `--compress-program`. What does not fit in memory
+  // goes to the system's temporary folder, never to a path the command names.
+  "sort",
+  // Not a program file or module, nor the environment.
+  "jq",
 ]);
+
+/**
+ * `command -v name` prints where a program is; without `-v` it runs one. Here
+ * with the `uniq` forms below rather than in the list, whose programs take any
+ * argument not denied later.
+ */
+const OPENCODE_REVIEW_COMMAND_LOOKUP = "command -v";
 
 /** Git subcommands that only read. */
 export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
@@ -504,7 +459,11 @@ export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
   "show",
   "blame",
   "cat-file",
+  "check-attr",
+  "check-ignore",
   "describe",
+  // Not its `signature` fields, which run gpg.
+  "for-each-ref",
   "grep",
   "ls-files",
   "ls-tree",
@@ -515,6 +474,8 @@ export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
   "shortlog",
   "show-ref",
   "whatchanged",
+  // Prints the version, as if it were a subcommand.
+  "--version",
 ]);
 
 /**
@@ -526,6 +487,13 @@ const SED_COMMAND_LETTERS = [..."abcdDeFgGhHilnNqQrRstTvwWxyz"];
 type ReviewShellPattern = readonly [pattern: string, effect: "allow" | "deny"];
 
 /**
+ * The ends of a command that sends output away: to `/dev/null` (with or without
+ * a `2` in front), or stderr to where stdout goes. The guard writes each in
+ * this spelling, last in its command.
+ */
+const OPENCODE_REVIEW_REDIRECTIONS = Object.freeze([">/dev/null", "2>&1"]);
+
+/**
  * `sed -n` that prints lines by number. A glob cannot tell a script from a
  * file name, so only two forms are open:
  *
@@ -535,13 +503,17 @@ type ReviewShellPattern = readonly [pattern: string, effect: "allow" | "deny"];
  *   where the letters between the quotes are the script's.
  *
  * An unquoted script with a file, `-e`, `-f`, a quoted file name and any option
- * after the script stay refused.
+ * after the script stay refused. The guard quotes a script before these see it.
  */
 const OPENCODE_REVIEW_SED_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
   ["sed -n *p", "allow"],
   ...SED_COMMAND_LETTERS.map((letter) => [`sed -n *${letter}*`, "deny"] as const),
   ...["'", '"'].flatMap((quote): ReviewShellPattern[] => [
     [`sed -n ${quote}*p${quote} *`, "allow"],
+    [`sed -n ${quote}*>*`, "deny"],
+    ...OPENCODE_REVIEW_REDIRECTIONS.map(
+      (redirection) => [`sed -n ${quote}*p${quote} *${redirection}`, "allow"] as const,
+    ),
     ...SED_COMMAND_LETTERS.map(
       (letter) => [`sed -n ${quote}*${letter}*${quote}*`, "deny"] as const,
     ),
@@ -569,7 +541,8 @@ const OPENCODE_REVIEW_SED_PATTERNS: readonly ReviewShellPattern[] = Object.freez
  */
 const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "*<*",
-  "*>*",
+  // One redirection at most, so the end of the text is all of it.
+  "*>*>*",
   "*`*",
   "*$(*",
   "*${*",
@@ -590,6 +563,7 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   // Both run gpg.
   "git*--show-sig*",
   "git*%G*",
+  "git for-each-ref*signature*",
   "rg*--pre*",
   "rg*--hostname-bin*",
   // Starts a decompressor. The guard also refuses it among other flags (`-iz`).
@@ -600,17 +574,60 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "find*-fls*",
   "find*-fprint*",
   "find*-ok*",
+  // Not `--si`, which only changes the units.
+  "df*--sy*",
+  "sort* -o*",
+  "sort*--o*",
+  "sort* -T*",
+  "sort*--t*",
+  "sort*--co*",
+  // Reads file names from a file.
+  "sort*--files0*",
+  // A program from a file or module could print the environment unseen.
+  "jq* -f*",
+  "jq*--from-f*",
+  "jq* -L*",
+  "jq*--library*",
+  "jq*--run-t*",
+  "jq env *",
+  "jq * env *",
+  "jq*$ENV*",
+]);
+
+/**
+ * `uniq in out` writes `out`. A glob cannot count words in general, so only
+ * `uniq`, `uniq <option or file>` and `uniq <option> <file>` are open, and no
+ * redirection.
+ */
+const OPENCODE_REVIEW_UNIQ_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
+  ["uniq *", "allow"],
+  ["uniq * ?*", "deny"],
+  ["uniq -* ?*", "allow"],
+  ["uniq -* * ?*", "deny"],
+  // A lone `-` is the input, so this word is the output.
+  ["uniq - ?*", "deny"],
+  ["uniq*\t*", "deny"],
+  ["uniq*{*", "deny"],
+  ["uniq*>*", "deny"],
+]);
+
+const OPENCODE_REVIEW_COMMANDS = Object.freeze([
+  ...OPENCODE_REVIEW_PROGRAMS,
+  OPENCODE_REVIEW_COMMAND_LOOKUP,
+  ...OPENCODE_REVIEW_GIT_COMMANDS.map((command) => `git ${command}`),
 ]);
 
 /** In order; the last pattern that matches a part decides it. */
 const OPENCODE_REVIEW_SHELL_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
-  ...[
-    ...OPENCODE_REVIEW_PROGRAMS,
-    ...OPENCODE_REVIEW_GIT_COMMANDS.map((command) => `git ${command}`),
-  ].flatMap((command): ReviewShellPattern[] => [
-    [command, "allow"],
-    [`${command} *`, "allow"],
-  ]),
+  // Also the command without arguments: a trailing ` *` is optional.
+  ...OPENCODE_REVIEW_COMMANDS.map((command) => [`${command} *`, "allow"] as const),
+  ["*>*", "deny"],
+  ...OPENCODE_REVIEW_COMMANDS.flatMap((command) =>
+    OPENCODE_REVIEW_REDIRECTIONS.map(
+      (redirection) => [`${command} *${redirection}`, "allow"] as const,
+    ),
+  ),
+  ...OPENCODE_REVIEW_UNIQ_PATTERNS,
   ...OPENCODE_REVIEW_SED_PATTERNS,
   ...OPENCODE_REVIEW_SHELL_DENY_PATTERNS.map((pattern) => [pattern, "deny"] as const),
 ]);

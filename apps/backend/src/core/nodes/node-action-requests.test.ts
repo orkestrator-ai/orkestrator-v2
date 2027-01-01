@@ -512,3 +512,114 @@ test("a check that throws never blocks an approval", async () => {
   expect((await actions.list({ pendingOnly: true }))[0]).not.toHaveProperty("approvalUnavailable");
   expect(await actions.resolve(request.requestId, "approve")).toMatchObject({ state: "executed" });
 });
+
+/** Requests over one saved file. `mail` decides what becomes of each mail. */
+function deletions(mail: (request: NodeActionRequest) => Promise<void>) {
+  const world = {
+    durable: [] as NodeActionRequest[],
+    now: Date.parse("2027-01-01T00:00:00Z"),
+    failSave: false,
+    runs: [] as Array<{ requestId: string; interrupted: boolean }>,
+    sent: [] as string[],
+    start: (): NodeActionRequests =>
+      new NodeActionRequests({
+        now: () => world.now,
+        load: async () => structuredClone(world.durable),
+        save: async (requests) => {
+          await Bun.sleep(1);
+          if (world.failSave) throw new Error("Disk is full");
+          world.durable = structuredClone(requests);
+        },
+        emit: () => {},
+        executors: {
+          "delete-environment": async (request, _approval, { interrupted }) => {
+            world.runs.push({ requestId: request.requestId, interrupted });
+            return { code: "deleted", message: "Deleted" };
+          },
+        },
+        notify: async (request) => {
+          await mail(request);
+          world.sent.push(`${request.requestId}:${request.state}`);
+        },
+      }),
+  };
+  return world;
+}
+const until = async (ready: () => boolean) => {
+  for (let i = 0; i < 2_000 && !ready(); i += 1) await Bun.sleep(1);
+  expect(ready()).toBe(true);
+};
+
+test("a save for another request cannot lose the mail about a deletion that ended", async () => {
+  const blocked = Promise.withResolvers<void>();
+  let block = true;
+  const world = deletions(() => (block ? blocked.promise : Promise.resolve()));
+  const actions = world.start();
+  await actions.create({ ...input, requestId: "a" });
+  const approving = actions.resolve("a", "approve");
+  await until(() => world.durable[0]?.state === "executed");
+  // Saves every record while the mail for "a" is still on its way.
+  await actions.create({ ...input, requestId: "b" });
+  expect(world.durable[0]).toMatchObject({
+    state: "executed",
+    mailPendingSince: expect.any(String),
+  });
+  // The node dies here, and the next one starts on that file.
+  block = false;
+  const next = world.start();
+  await next.resumeInterrupted();
+  await until(() => world.durable[0]?.mailPendingSince === undefined);
+  expect(world.sent).toEqual(["a:executed"]);
+  await next.resumeInterrupted();
+  expect(world.sent).toEqual(["a:executed"]);
+  expect(world.runs).toEqual([{ requestId: "a", interrupted: false }]);
+  blocked.resolve();
+  await approving;
+});
+
+test("mail about a deletion that could not be delivered is tried again, for a day", async () => {
+  let refuse = true;
+  const world = deletions(async () => {
+    if (refuse) throw new Error("No mailbox");
+  });
+  const actions = world.start();
+  await actions.create({ ...input, requestId: "a" });
+  expect((await actions.resolve("a", "approve")).state).toBe("executed");
+  expect(world.sent).toEqual([]);
+  refuse = false;
+  await actions.resumeInterrupted();
+  await until(() => world.durable[0]?.mailPendingSince === undefined);
+  expect(world.sent).toEqual(["a:executed"]);
+
+  refuse = true;
+  await actions.create({ ...input, requestId: "b" });
+  await actions.resolve("b", "approve");
+  world.now += 25 * 60 * 60_000;
+  await actions.resumeInterrupted();
+  await until(() => world.durable[1]?.mailPendingSince === undefined);
+  expect(world.sent).toEqual(["a:executed"]);
+});
+
+test("an approval that could not be saved leaves the request pending, and nothing runs", async () => {
+  const world = deletions(async () => {});
+  const actions = world.start();
+  await actions.create({ ...input, requestId: "a" });
+  world.failSave = true;
+  const approving = actions.resolve("a", "approve");
+  // Nobody sees the decision before it is saved, and no second one is taken.
+  expect((await actions.get("a"))?.state).toBe("pending");
+  await expect(actions.resolve("a", "reject")).rejects.toThrow("already being decided");
+  await expect(approving).rejects.toThrow("Disk is full");
+  world.failSave = false;
+  const stored = await actions.get("a");
+  expect(stored?.state).toBe("pending");
+  expect(stored).not.toHaveProperty("resolvedAt");
+  await actions.create({ ...input, requestId: "b" });
+  expect(world.durable.map((entry) => entry.state)).toEqual(["pending", "pending"]);
+  await actions.resumeInterrupted();
+  await world.start().resumeInterrupted();
+  expect(world.runs).toEqual([]);
+  expect(world.sent).toEqual([]);
+  // It can be approved again.
+  expect((await actions.resolve("a", "approve")).state).toBe("executed");
+});

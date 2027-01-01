@@ -5,6 +5,7 @@ import {
   buildReviewInstructionBlock,
   buildStructuredReviewOutputGuide,
   type PersistedReviewPackage,
+  type ReviewPackageReference,
   type ReviewPackageContext,
 } from "@orkestrator/protocol/review-workflow";
 import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
@@ -13,7 +14,7 @@ import {
   reviewValidationArtifactPaths,
 } from "@orkestrator/protocol/review-artifacts";
 import { REVIEW_PREPARATION_OUTPUT_CONTRACT } from "../build-pipeline/index.js";
-import { GIT_REFUSED_RULE } from "../reviewer-shell-instructions.js";
+import { GIT_REFUSED_RULE, RUN_DIFF_COMMAND_RULE } from "../reviewer-shell-instructions.js";
 
 // Fix and PR results are shared with graph types; their home is the protocol.
 export {
@@ -255,7 +256,7 @@ ${buildReviewInstructionBlock(input.reviewPackage.targetBranch, input.reviewInst
 
 ${
   reference
-    ? `${contextBlock(input.context)}Read the review package from \`${reference.filePath}\` in the environment workspace before beginning the review. Orkestrator verified its SHA-256 as \`${reference.sha256}\` (${reference.bytes} bytes) immediately before dispatch. Do not modify, replace, or regenerate it. The reviewed commit is \`${reference.headRef}\`: every line number you report refers to the files at that commit.`
+    ? `${contextBlock(input.context)}Read the review package from \`${reference.filePath}\` in the environment workspace before beginning the review. Orkestrator verified its SHA-256 as \`${reference.sha256}\` (${reference.bytes} bytes) immediately before dispatch. Do not modify, replace, or regenerate it. The reviewed commit is \`${reference.headRef}\`: every line number you report refers to the files at that commit.\n\n${reviewPackageFileList(reference, input.testsRunLater === true)}`
     : JSON.stringify(input.reviewPackage, null, 2)
 }
 
@@ -283,6 +284,29 @@ ${buildReviewAnalysisSections({
 ${buildStructuredReviewOutputGuide()}`;
 }
 
+/**
+ * The package's files by exact path. A reviewer that has to find them lists the
+ * folder with a file pattern, which a read-only shell may refuse with the rest
+ * of its command.
+ */
+function reviewPackageFileList(reference: ReviewPackageReference, testsRunLater: boolean): string {
+  const [diff, ...parts] = reference.diffPaths ?? [];
+  return [
+    "Its files, by exact path. Open them by these names; no file pattern is needed:",
+    "",
+    `- Review package: \`${reference.filePath}\``,
+    diff
+      ? `- Prepared diff of the whole range: \`${diff}\``
+      : "- Prepared diff of the whole range: the package's `diffArtifact.path`, when it has one",
+    ...parts.map((path, index) => `- Diff part ${index + 1}: \`${path}\``),
+    ...(testsRunLater
+      ? []
+      : [
+          "- Validation output: the `stdoutPath` and `stderrPath` of each `validation` entry in the package",
+        ]),
+  ].join("\n");
+}
+
 /** How reviewers use a package whose validation ran before the review. */
 const VALIDATION_ALREADY_RAN_RULES = `- Validation already ran once for this round. Read the package's \`validationReport\` first when it has one: its \`outcome\` \`passed-except-pre-existing\` means validation passed for this change (each failure is accounted for by merge-base or successful retry evidence and any planned changed-scope checks passed or were covered by passing changed-scope checks), \`changedTests\` is the result of the change's own tests, reported apart from every other suite, and each entry in \`failures\` carries a label, \`pre-existing\` when the same test also failed on the merge base. Each \`changedTests\` entry's \`testsRun\`, when present, is how many tests its output reported running; a changed-scope command that ran none has failed and says so in its limitation. Report the changed tests' result on its own, with that count, and do not attribute a \`pre-existing\` failure to this change. Then read each \`validation\` entry's status, exit code, duration, and limitations. Passing commands need no log ingestion. For failures, search the referenced stdout/stderr artifacts and read bounded relevant ranges; never dump entire large logs into context. These are the captured command bytes; honor any incomplete-output limitation. Read evidence instead of rerunning the command. Do not rerun the full test suite, typecheck, or build; a single targeted test is acceptable when a finding genuinely depends on it.
 - An \`incomplete\` result means validation could not finish (for example, capacity wait expired, runner crashed, or output capture failed). It is neither a passing test nor an assertion failure. Report the validation gap as a limitation, inspect any captured partial evidence, and do not invent a code defect or launch another full suite to fill the gap.`;
@@ -305,7 +329,7 @@ export const TESTS_NOT_RUN_YET_RULE =
  */
 export const PACKAGED_REVIEW_WORKING_RULES = `### How to work
 
-- The package names the reviewed range and the exact \`diffCommand\` that produces it. When there are no \`diffChunks\`, run that command yourself to read the diff.
+${RUN_DIFF_COMMAND_RULE}
 ${GIT_REFUSED_RULE}
 - Read any file you need. Use \`git show <headRef>:<path>\` when the worktree may have moved past the reviewed commit; where Git is refused, read the file from the worktree and record any doubt that it still matches \`headRef\` as a limitation.
 - Anchor every location to the reviewed commit. Each \`line\` you report (issues, strengths, key code changes) is the 1-based line in the file as it is at \`headRef\`: as \`git show <headRef>:<path>\` prints it, or as the new side of the package's diff numbers it. Never take a line number from a worktree, editor or later commit that may have moved past \`headRef\`. When you cannot place a finding at \`headRef\` with certainty, set \`line\` to \`null\` and name the \`symbol\` instead.

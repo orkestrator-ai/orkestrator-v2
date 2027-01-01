@@ -40,9 +40,18 @@ sees only its provisioned copy, never a host install on `PATH`.
 | Field | Meaning |
 | --- | --- |
 | `installed` | `checkHostTool(context, "gh")` |
-| `authenticated` | `gh auth token --hostname github.com` printed a token; always false when not installed |
+| `authenticated` | `gh` holds a login for github.com that github.com did not refuse; always false when not installed |
+| `signIn` | What github.com said about that login: `state` is `working`, `expired` or `not-checked`, with `checkedAt`. Absent without a login |
 | `canSignIn` | Installed, and the runtime is not an agent-test profile |
 | `reminderDismissed` | The global `githubCliReminderDismissed` flag |
+
+`gh auth token` prints a stored token however old it is, so the status also
+asks github.com, with `gh api rate_limit` (`github-sign-in-check.ts`, held on
+`runtime.gitHubSignIn`). Only a 401 makes `authenticated` false. Without a
+network, or when `gh` fails in another way within five seconds, the login
+stays `authenticated` and `signIn` is `not-checked`, so working offline does
+not ask for a new sign-in. An accepted answer is kept for ten minutes and any
+other for 30 seconds, per login. An agent-test profile never asks.
 
 ## Sign-in
 

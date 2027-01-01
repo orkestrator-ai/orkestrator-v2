@@ -174,7 +174,7 @@ export class BuildPipelinePromptDispatch {
         attempt.sessionId,
         attempt.resultTransport === "tool-v1" && resultKind
           ? `${attempt.prompt}\n\n${workflowResultInstruction(resultKind, attempt.requestId, {
-              capability: agentMcp?.workflowResultCapability,
+              keyless: agentMcp?.sessionBound,
             })}`
           : attempt.prompt,
         {

@@ -75,7 +75,10 @@ another, because each startup compiles into the same checkout.
 `BROWSER_SUITE_PARTS` (`apps/desktop/scripts/dev/isolated-browser.ts`) lists the
 heavy specs per part, balanced by measured run time; one more part runs every
 other spec in the config, so a new spec needs no list. Specs must therefore not
-rely on what an earlier file left in the profile.
+rely on what an earlier file left in the profile, nor on finding it unused: the
+essential log's [budget per event](../architecture/logging.md#a-repeating-fault),
+for one, is shared by every spec in it (flake
+[11145](../tests/flaky-tests/previews-annotations-and-gateway/11145-error-ring-entry-after-used-up-log-budget.md)).
 
 **Name specs to run only those.** Names may be given with or without their path
 and `.spec.ts`, beside any profile flags:

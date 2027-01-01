@@ -23,3 +23,9 @@ Class A candidate. The two `expect.poll(renderedOutput)` waits for the rendered 
 - **Fix:** `e2e/agent-testing/playwright.browser.config.ts`, which lists `terminal-input-resume.spec.ts`, now sets `expect: { timeout: 30_000 }` (Playwright's default was 5 s) beside its existing `timeout: 120_000`; both `renderedOutput` polls in the spec also state `{ timeout: 30_000 }`, so no call uses a smaller budget.
 - **Reproduced:** no — not run: the spec needs a live agent-testing browser profile, which this pass did not start. The fix rests on a raised hang-watchdog budget, which is weaker evidence than a reproduction.
 - **Reopen if:** the same poll fails again as a hang near the new 30 s budget.
+
+## See also (2027-01-01)
+
+[11144](11144-terminal-recovery-escape-swallows-character.md): the same two tests,
+where the shell loses the first character of a command. That is another failure,
+not a recurrence of this one: here the rendered terminal was empty.

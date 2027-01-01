@@ -713,6 +713,21 @@ test("the view says that the leaf refuses the link, until a read or an attachmen
     await read();
     expect(link.view.linkRefused).toBeUndefined();
   }
+  // Asked how it is set up too, a leaf answers that and withholds the rest.
+  const withhold = async (reason: string) => {
+    leaf.commands.set("get_node_diagnostics", () => ({
+      ...DIAGNOSTICS,
+      withheld: { reason, parts: ["logs", "failures"] },
+    }));
+    await read();
+  };
+  await withhold("link");
+  expect(link.view.linkRefused).toBe(true);
+  await withhold("link");
+  expect(link.view.linkRefused).toBe(true);
+  // It took the proof and only could not read the logs.
+  await withhold("unreadable");
+  expect(link.view.linkRefused).toBeUndefined();
   const attached = (linkAccepted?: boolean) =>
     leaf.commands.set("attach_controller", () => ({
       nodeId: "bk_leaf",

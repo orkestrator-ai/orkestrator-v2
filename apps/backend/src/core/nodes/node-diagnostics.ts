@@ -7,6 +7,7 @@ import {
   type NodeDiagnostics,
   type NodeDiagnosticsOptions,
 } from "@orkestrator/protocol/contract/domains/nodes";
+import { isHeartbeatLine } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import {
   setupTerminalSessionId,
   type CommandContext,
@@ -18,9 +19,11 @@ import {
   SETUP_FAILED_OSC_SEQUENCE,
   SETUP_INTRO_END_OSC_SEQUENCE,
 } from "../containers/index.js";
+import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
 import { portableWorker } from "../portable-worker.js";
 import { readNodeLog, scrubDiagnostic } from "./node-log.js";
+import { composeNodeSetup } from "./node-setup-facts.js";
 import { portableDiagnostics } from "./portable-diagnostics.js";
 
 /** A read this leaf refused. The code says why, without the leaf's own words. */
@@ -84,21 +87,32 @@ function selectLogs(options: NodeDiagnosticsOptions) {
     throw badFilter("Expected since to be an ISO timestamp with a time zone.");
   }
   const matches = matcher(filter, regex);
-  return (tail: Awaited<ReturnType<typeof readNodeLog>>) => {
+  const inRange = (at: string) => since === undefined || Date.parse(at) >= after;
+  // `heartbeats`: the times of the heartbeat lines the scan passed over.
+  return (tail: Awaited<ReturnType<typeof readNodeLog>>, heartbeats?: string[]) => {
     const logs: string[] = [];
     let bytes = 0;
     let truncated = tail.truncated;
+    // Once the answer is full, only heartbeats newer than its first line were
+    // left out of it. Their text is never matched: it is not scrubbed.
+    let oldest = "";
     for (const line of tail.lines) {
-      if ((since !== undefined && !(Date.parse(line.slice(0, 24)) >= after)) || !matches(line))
-        continue;
+      if (!inRange(line.slice(0, 24)) || !matches(line)) continue;
       bytes += Buffer.byteLength(line) + 1;
       if (logs.length >= lines || bytes > NODE_LOG_LIMITS.bytes) {
         truncated = true;
+        oldest = logs.at(-1)?.slice(0, 24) ?? "";
         break;
       }
       logs.push(line);
     }
-    return { logs: logs.reverse(), truncated };
+    return {
+      logs: logs.reverse(),
+      truncated,
+      ...(heartbeats
+        ? { heartbeatsOmitted: heartbeats.filter((at) => at >= oldest && inRange(at)).length }
+        : {}),
+    };
   };
 }
 
@@ -410,62 +424,116 @@ function recentFailures(
   return { failures, ...(dropped ? { failuresTruncated: true } : {}) };
 }
 
+/** The log scan and the probes next to it; longer than any of them should take. */
+const DETAILS_TIMEOUT_MS = 12_000;
+
+const unreadable = () => new Error("The node could not provide diagnostics.");
+
+/** The parts that need the link proof: the log, the failures, the disk and Docker. */
+async function readDetails(
+  options: NodeDiagnosticsOptions,
+  context: CommandContext,
+  select: ReturnType<typeof selectLogs>,
+  redactGateway: Scrub,
+) {
+  const scrub = (text: string) => scrubDiagnostic(redactGateway(text));
+  const dataDir = context.storage.getDataDir();
+  const heartbeats: string[] | undefined = options.omitHeartbeats ? [] : undefined;
+  const omit =
+    heartbeats &&
+    ((line: string) => {
+      if (!isHeartbeatLine(line)) return false;
+      heartbeats.push(line.slice(0, 24));
+      return true;
+    });
+  const [tail, envs, freeDiskBytes, probe] = await Promise.all([
+    readNodeLog(dataDir, scrub, omit),
+    context.storage.readEnvironmentsSnapshot(),
+    statfs(dataDir).then(
+      (fs) => fs.bavail * fs.bsize,
+      () => null,
+    ),
+    portableWorker() ? portableDiagnostics() : undefined,
+  ]);
+  const label = (s: string) => scrub(s).slice(0, 128);
+  const portable = probe && {
+    docker: probe.docker && {
+      ...probe.docker,
+      version: label(probe.docker.version),
+      driver: label(probe.docker.driver),
+    },
+    containers:
+      probe.containers?.map((c) => ({
+        id: label(c.id),
+        name: label(c.name),
+        state: label(c.state),
+      })) ?? null,
+    tailscale: {
+      name: probe.tailscale.name && label(probe.tailscale.name),
+      state: probe.tailscale.state && label(probe.tailscale.state),
+      serve: probe.tailscale.serve,
+    },
+  };
+  return {
+    freeDiskBytes,
+    ...select(tail, heartbeats),
+    ...recentFailures(context, envs, tail.lines, scrub),
+    ...(portable ? { portable } : {}),
+  };
+}
+
+/**
+ * This machine's diagnostics. Logs, failures and the other details are for an
+ * attached command node that proves its link, or for this machine's own
+ * coordinator. How Orkestrator is set up is not: it says what Settings shows
+ * to the same caller, so with `setup` a caller without the proof still gets
+ * that part, and the answer names what it withholds.
+ */
 export async function readNodeDiagnostics(
   options: NodeDiagnosticsOptions,
   context: CommandContext,
   invocation?: CommandInvocation,
+  detailsTimeoutMs = DETAILS_TIMEOUT_MS,
 ): Promise<NodeDiagnostics> {
-  const link = invocation?.diagnosticsLink;
-  if (!link || !context.nodes?.admitsDiagnostics(link))
+  const { diagnosticsLink: link, ownDiagnostics: own } = invocation ?? {};
+  const admits = () => Boolean(own || (link && context.nodes?.admitsDiagnostics(link)));
+  const redactGateway = admits() ? (own ?? link)?.redactGateway : undefined;
+  if (!redactGateway && !options.setup)
     throw new DiagnosticsRefusedError(
       "node-diagnostics-link",
       "Diagnostics require an attached command node.",
     );
   const select = selectLogs(options);
-  const scrub = (text: string) => scrubDiagnostic(link.redactGateway(text));
-  const dataDir = context.storage.getDataDir();
-  try {
-    const [tail, envs, freeDiskBytes, probe] = await Promise.all([
-      readNodeLog(dataDir, scrub),
-      context.storage.readEnvironmentsSnapshot(),
-      statfs(dataDir).then(
-        (fs) => fs.bavail * fs.bsize,
-        () => null,
-      ),
-      portableWorker() ? portableDiagnostics() : undefined,
-    ]);
-    if (!context.nodes.admitsDiagnostics(link)) throw new Error();
-    const label = (s: string) => scrub(s).slice(0, 128);
-    const portable = probe && {
-      docker: probe.docker && {
-        ...probe.docker,
-        version: label(probe.docker.version),
-        driver: label(probe.docker.driver),
+  const details = redactGateway
+    ? runWithTimeout(() => readDetails(options, context, select, redactGateway), {
+        timeoutMs: detailsTimeoutMs,
+      }).catch(() => undefined)
+    : Promise.resolve(undefined);
+  const [collected, setup] = await Promise.all([
+    details,
+    options.setup ? (context.readSetup?.() ?? composeNodeSetup({ signIns: {} })) : undefined,
+  ]);
+  // The link may have been dropped or replaced during either read, so this is
+  // asked last, with nothing awaited between it and the answer.
+  const admitted = admits();
+  const read = admitted ? collected : undefined;
+  if (!read && !setup) throw unreadable();
+  return {
+    capturedAt: new Date().toISOString(),
+    version: scrubDiagnostic(APP_VERSION).slice(0, 128),
+    buildCommit: BUILD_COMMIT && scrubDiagnostic(BUILD_COMMIT).slice(0, 128),
+    uptimeSeconds: Math.floor(process.uptime()),
+    freeMemoryBytes: freemem(),
+    ...(read ?? {
+      freeDiskBytes: null,
+      logs: [],
+      truncated: false,
+      failures: [],
+      withheld: {
+        reason: admitted ? "unreadable" : "link",
+        parts: ["logs", "failures", "free disk", ...(portableWorker() ? ["worker status"] : [])],
       },
-      containers:
-        probe.containers?.map((c) => ({
-          id: label(c.id),
-          name: label(c.name),
-          state: label(c.state),
-        })) ?? null,
-      tailscale: {
-        name: probe.tailscale.name && label(probe.tailscale.name),
-        state: probe.tailscale.state && label(probe.tailscale.state),
-        serve: probe.tailscale.serve,
-      },
-    };
-    return {
-      capturedAt: new Date().toISOString(),
-      version: label(APP_VERSION),
-      buildCommit: BUILD_COMMIT && label(BUILD_COMMIT),
-      uptimeSeconds: Math.floor(process.uptime()),
-      freeDiskBytes,
-      freeMemoryBytes: freemem(),
-      ...select(tail),
-      ...recentFailures(context, envs, tail.lines, scrub),
-      ...(portable ? { portable } : {}),
-    };
-  } catch {
-    throw new Error("The node could not provide diagnostics.");
-  }
+    }),
+    ...(setup ? { setup } : {}),
+  };
 }

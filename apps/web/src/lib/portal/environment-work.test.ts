@@ -165,6 +165,25 @@ test("a lost batch reply looks up every target without repeating the restart", a
   expect(reads).toEqual([writes[0]!, writes[0]!]);
 });
 
+test("after a lost batch reply, an owner that does not answer is not asked about every target", async () => {
+  const ids = ["a", "b", "c", "d", "e", "f"];
+  const silent = lostReply(() => new Error("offline"));
+  await expect(runOnOwner(silent.api, "delete", ids)).rejects.toThrow("lost reply");
+  expect(silent.reads.length).toBeLessThanOrEqual(2);
+  // The caller's connection limit covers each of these reads.
+  const owner = lostReply((_id, targetId) =>
+    work({ kind: "delete", targetId, environmentId: targetId }),
+  );
+  let turns = 0;
+  const rows = await runOnOwner(owner.api, "delete", ids, false, (read) => {
+    turns += 1;
+    return read();
+  });
+  expect(rows.map((row) => row.operation?.environmentId)).toEqual(ids);
+  expect(turns).toBe(ids.length);
+  expect(owner.writes).toHaveLength(1);
+});
+
 test("request keys are minted without crypto.randomUUID on a plain HTTP origin", async () => {
   const original = globalThis.crypto.randomUUID;
   Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true });

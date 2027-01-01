@@ -1,6 +1,6 @@
 {
   "name": "@orkestrator/protocol",
-  "version": "2.44.0",
+  "version": "2.44.1-beta",
   "private": true,
   "type": "module",
   "exports": {
@@ -228,6 +228,7 @@
     "./command-nodes": "./src/command-nodes.ts",
     "./node-events": "./src/node-events.ts",
     "./node-summaries": "./src/node-summaries.ts",
+    "./environment-deletion-follow": "./src/environment-deletion-follow.ts",
     "./node-client": "./src/node-client.ts",
     "./project-copy": "./src/project-copy.ts",
     "./file-sync": "./src/file-sync.ts",
@@ -260,6 +261,7 @@
     "./contract/domains/agent-servers": "./src/contract/domains/agent-servers/index.ts",
     "./contract/domains/coordinator": "./src/contract/domains/coordinator/index.ts",
     "./contract/domains/nodes": "./src/contract/domains/nodes/index.ts",
+    "./contract/domains/nodes/diagnostics-bounds": "./src/contract/domains/nodes/diagnostics-bounds.ts",
     "./contract/domains/system": "./src/contract/domains/system/index.ts",
     "./file-write-precondition": "./src/file-write-precondition.ts",
     "./files-panel-poll": "./src/files-panel-poll.ts",

@@ -16,6 +16,7 @@ import {
   checkReviewShell,
   type ReviewShellPolicy,
 } from "./review-shell-plugin.js";
+import { OPENCODE_REVIEWER_SHELL_RUNS } from "../reviewer-shell-instructions.js";
 
 const refusal = (command: string) => {
   const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
@@ -66,6 +67,13 @@ describe("checkReviewShell", () => {
       "git status -uno",
       "rg -e fizz -g '*.ts' src",
       "rg -ebuzz src",
+      "echo a | uniq -",
+      "uniq -- a.txt",
+      "jq '.items[0]' a.json",
+      "jq .name packages/env/package.json include/a.json",
+      "jq -r --arg name env/x '.[$name]' src/*.json",
+      "git for-each-ref refs/heads/*",
+      "git for-each-ref --sort=refname --format='%(refname)' refs/tags/v*",
       "",
     ]) {
       expect({ command, refusal: refusal(command) }).toEqual({ command, refusal: null });
@@ -77,14 +85,113 @@ describe("checkReviewShell", () => {
     expect(refusal("echo x; git push")).toBe("git push");
     expect(refusal("export A=1; git diff")).toBe("export");
     expect(refusal("A=1; git diff")).toBe("a variable assignment");
-    expect(refusal("git show HEAD 2>/dev/null")).toContain("redirection");
+    expect(refusal("git show HEAD 2>err")).toBe("the redirection `2>err`");
+    expect(refusal("git show HEAD &> err | cat")).toBe("the redirection `&> err`");
+    expect(refusal("cat < a.txt")).toBe("the redirection `< a.txt`");
+    expect(refusal("cat a.txt >&2")).toBe("the redirection `>&2`");
+    expect(refusal("sort -ro x a.txt")).toBe("sort with -ro");
+    expect(refusal("uniq a.txt b.txt")).toContain("uniq with more than one");
+    expect(refusal("echo x | uniq - b.txt")).toContain("uniq with more than one");
+    expect(refusal("jq -n en?")).toBe("jq with the unquoted pattern en? (quote it)");
+    expect(refusal("jq .items[0] a.json")).toContain("unquoted pattern .items[0]");
+    // An unknown option may take a value, so every argument is read as the program.
+    expect(refusal("jq --new x env/a.json")).toContain("jq with env");
+    expect(refusal("jq . 'env'")).toContain("jq with env");
+    expect(refusal("git for-each-ref --format='%(sig'*")).toContain("for-each-ref with the unq");
+    expect(refusal("git log --pretty=%*")).toContain("quote it");
     expect(refusal("sed 5q a.txt")).toContain("sed");
     expect(refusal("git diff --output=x")).toBe("git with --output");
+    expect(refusal("git log --help")).toBe("git log --help, which starts the manual viewer");
+    expect(refusal("git grep -n -- '--help' a.ts")).toBeNull();
     expect(refusal("rg foo *.ts")).toContain("quote it");
     expect(refusal("git log --format=%G?")).toContain("git with");
     expect(refusal("rg -z foo a.gz")).toBe("rg with -z");
     expect(refusal("git log --{a},b}")).toContain("brace expansion");
     expect(refusal("echo 'a$'")).toContain("echo with a $");
+  });
+
+  test("gives a form that works", () => {
+    const instead = (command: string) => {
+      const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
+      return "refused" in verdict ? verdict.instead : null;
+    };
+    for (const [command, form] of [
+      ["cat a > b", "`2>/dev/null`"],
+      ["cat $F", "Write its value out"],
+      ["for f in a b; do cat $f; done", "one command for each file"],
+      ["cat {a,b}.ts", "`a.ts b.ts`"],
+      ["sed -n '/a/,/b/p' a.ts", "`sed -n '10,20p;40,50p' file`"],
+      ["sed -n 1p 'a b.ts'", "plain file names"],
+      ["sort -o a a", "`sort file`"],
+      ["uniq a b", "`sort file | uniq -c`"],
+      ["jq env a.json", "`jq '.name' file.json`"],
+      ["find . -exec rm {} ;", "`find . -name '*.ts'`"],
+      ["git diff --output=x", "without it"],
+      ["git push", "These Git commands run: status, diff"],
+      ["command rm x", "`command -v <program>`"],
+      ["cat a &", "without the `&`"],
+    ] as const) {
+      expect({ command, instead: instead(command) }).toEqual({
+        command,
+        instead: expect.stringContaining(form),
+      });
+    }
+  });
+
+  test("the instructions name every program that runs", () => {
+    for (const program of [...REVIEW_SHELL_POLICY.programs, "uniq", "command -v", "sed"]) {
+      expect(OPENCODE_REVIEWER_SHELL_RUNS).toContain(`\`${program}`);
+    }
+  });
+
+  test("redirections and sed scripts are written the way the rules know them", () => {
+    for (const [command, runs] of [
+      ["cat a 2> /dev/null", "cat a 2>/dev/null"],
+      ["cat a 2>>/dev/null|wc -l", "cat a 2>/dev/null|wc -l"],
+      ["cat a 1>/dev/null; pwd", "cat a >/dev/null; pwd"],
+      ["cat a 2>& 1 | head", "cat a 2>&1 | head"],
+      ["cat 2>/dev/null a b # why\npwd", "cat a b 2>/dev/null # why\npwd"],
+      // Only a bare digit names a stream.
+      ["cat a2>/dev/null", "cat a2 >/dev/null"],
+      ["cat '2'>/dev/null", "cat '2' >/dev/null"],
+      // An escaped space belongs to its word.
+      ["cat a\\ >/dev/null", "cat a\\  >/dev/null"],
+      ["cat a\\ \\ >/dev/null", "cat a\\ \\  >/dev/null"],
+      ["cat a\\   2>/dev/null b", "cat a\\  b 2>/dev/null"],
+      ["sed -n 1,3p a.txt", "sed -n '1,3p' a.txt"],
+      ['sed -n "3p" a.txt 2>/dev/null', "sed -n '3p' a.txt 2>/dev/null"],
+    ] as const) {
+      expect({ command, runs: hardened(command) }).toEqual({ command, runs });
+    }
+    expect(hardened("git diff 2>/dev/null")).toEndWith(
+      "; git diff --no-ext-diff --no-textconv --submodule=short 2>/dev/null",
+    );
+  });
+
+  test("any other redirection is refused", () => {
+    for (const command of [
+      "cat a >/dev/nullx",
+      "cat a >/dev/null'x'",
+      "cat a >/dev/null/../x",
+      // Not a space to a shell.
+      "cat a >/dev/null\u00a0x",
+      "cat a 2>&1x",
+      "cat a 2>&2",
+      "cat a >&1",
+      "cat a 3>/dev/null",
+      "cat a >|x",
+      "cat a 2>/dev/null 2>/dev/null",
+      "cat a >/dev/null 2>&1",
+      ">/dev/null cat a",
+      "cd docs 2>/dev/null",
+      "echo a | uniq 2>/dev/null",
+      "cat a |& wc",
+    ]) {
+      expect({ command, refusal: refusal(command) }).toEqual({
+        command,
+        refusal: expect.any(String),
+      });
+    }
   });
 
   test("what the rules refuse inside quotes is refused here with a reason", () => {
@@ -185,6 +292,14 @@ echo two > a.txt; git commit -qam second`,
       command: expect.stringContaining(" GIT_CONFIG_COUNT=12 GIT_CONFIG_KEY_2=core.fsmonitor "),
     });
     expect("command" in verdict && verdict.command).not.toContain("GIT_CONFIG_KEY_0=");
+  });
+
+  test("an escaped space before a redirection still names the same file", async () => {
+    const root = await temporary();
+    await writeFile(path.join(root, "a "), "spaced\n");
+    await writeFile(path.join(root, "a"), "plain\n");
+    const ran = await shell(root, hardened("cat a\\  2>&1"));
+    expect(ran).toMatchObject({ out: "spaced\n", code: 0 });
   });
 
   test("runs none of the programs the checkout configures", async () => {

@@ -22,7 +22,8 @@
  * OPENCODE2_CLI_PATH set to the pinned 2.x binary (`mise run verify:opencode2:live`).
  */
 import { expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { SUBORK_TOOL_NAME } from "@orkestrator/protocol/suborks";
@@ -36,10 +37,14 @@ import type { BuildPipelineProvider } from "../build-pipeline/provider.js";
 import { GraphAgentProviders } from "../graph/agent-providers.js";
 import { CATALOG, suborkWorld, type SuborkWorld } from "../native-agent/suborks-test-support.js";
 import { OpenCodeEnvironmentProvider } from "./environment-provider.js";
-import { openCode2TabMcpServer, OPENCODE2_TAB_MCP_PREFIX } from "./permissions.js";
-import { openCodeWorkflowResultToolId } from "./policy-rules.js";
+import {
+  openCode2TabMcpServer,
+  OPENCODE2_RESULT_MCP_PREFIX,
+  OPENCODE2_TAB_MCP_PREFIX,
+} from "./permissions.js";
 import { OpenCode2Client } from "./client.js";
 import { OpenCode2Provider } from "./provider.js";
+import { OPENCODE2_FLAGS, writeOpenCode2HostConfig } from "./server.js";
 
 const binary = process.env.OPENCODE2_CLI_PATH?.trim();
 const live = process.env.RUN_LIVE_OPENCODE2 === "1" && !!binary;
@@ -49,11 +54,13 @@ const CALLER_REQUEST = "Please ask codex and opencode to review this index.html 
 const SUBORK_PROMPT =
   "Review index.html in the current working directory and say what you would change.";
 const OPENCODE_ANSWER = "OpenCode read index.html: add a lang attribute.";
-const SUBMIT_TOOL = openCodeWorkflowResultToolId("submit_subork_answer");
+const isSubmitTool = (name: string) =>
+  name.startsWith(OPENCODE2_RESULT_MCP_PREFIX) && name.endsWith("_submit_subork_answer");
 
 liveTest(
   "a real 2.x caller reaches ask_agents, a real 2.x subork answers at depth one, and the caller continues",
   async () => {
+    let configRoot: string | undefined;
     let fixture: OpenCode2Fixture | undefined;
     let w: SuborkWorld | undefined;
     let caller: OpenCode2Provider | undefined;
@@ -68,7 +75,14 @@ liveTest(
       continuation: undefined as string | undefined,
     };
     try {
-      fixture = await startOpenCode2Fixture(binary!);
+      // A read-only subork with a shell is refused without the reviewer shell guard.
+      configRoot = await mkdtemp(join(tmpdir(), "ork-opencode2-suborks-"));
+      fixture = await startOpenCode2Fixture(binary!, {
+        env: {
+          OPENCODE_FLAGS: OPENCODE2_FLAGS,
+          OPENCODE_CONFIG_DIR: await writeOpenCode2HostConfig(configRoot, { HOME: configRoot }),
+        },
+      });
       const f = fixture;
       await writeFile(join(f.directory, "index.html"), "<html><body>hi</body></html>\n");
       f.model.respond = ({ texts, lastRole, tools, descriptions }) => {
@@ -78,16 +92,11 @@ liveTest(
         if (all.includes("submit_subork_answer")) {
           seen.suborkTools.push(tools);
           seen.suborkText.push(all);
-          if (lastRole === "tool" || !tools.includes(SUBMIT_TOOL)) return { text: "Done." };
-          const resultKey = /resultKey "([^"]+)"/.exec(all)?.[1];
-          const capability = /capability "([^"]+)"/.exec(all)?.[1];
+          const submitTool = tools.find(isSubmitTool);
+          if (lastRole === "tool" || !submitTool) return { text: "Done." };
           return {
-            tool: SUBMIT_TOOL,
-            arguments: {
-              resultKey,
-              ...(capability ? { capability } : {}),
-              result: { answer: OPENCODE_ANSWER },
-            },
+            tool: submitTool,
+            arguments: { result: { answer: OPENCODE_ANSWER } },
           };
         }
         if (all.includes("codex says hi") && lastRole === "user") {
@@ -189,13 +198,15 @@ liveTest(
       // Depth 1 and prompt isolation, as the real 2.x subork saw them.
       expect(seen.suborkTools.length).toBeGreaterThan(0);
       for (const names of seen.suborkTools) {
-        expect(names).toContain(SUBMIT_TOOL);
+        expect(names.some(isSubmitTool)).toBe(true);
         expect(names.some((name) => name.endsWith(`_${SUBORK_TOOL_NAME}`))).toBe(false);
         // No tab server of any session: only the turn's result connection.
         expect(names.filter((name) => name.startsWith(OPENCODE2_TAB_MCP_PREFIX))).toEqual([]);
-        const resultPrefix = openCodeWorkflowResultToolId("");
         expect(
-          names.filter((name) => name.startsWith("orkestrator_") && !name.startsWith(resultPrefix)),
+          names.filter(
+            (name) =>
+              name.startsWith("orkestrator_") && !name.startsWith(OPENCODE2_RESULT_MCP_PREFIX),
+          ),
         ).toEqual([]);
         // A read-only turn: 2.x offers neither its editing tools nor its own subagents.
         for (const tool of ["edit", "write", "subagent"]) expect(names).not.toContain(tool);
@@ -205,6 +216,9 @@ liveTest(
       const suborkSaw = seen.suborkText.join("\n");
       expect(suborkSaw).toContain(SUBORK_PROMPT);
       expect(suborkSaw).not.toContain(CALLER_REQUEST);
+      // Its prompt gave it no key to copy.
+      expect(suborkSaw).toContain("there is no key to copy");
+      expect(suborkSaw).not.toMatch(/resultKey "|capability "/);
 
       const [delivered] = await w.mail();
       expect(delivered?.body).toContain("codex says hi");
@@ -239,6 +253,7 @@ liveTest(
       await Promise.all(suborkProviders.map((provider) => provider.dispose?.()));
       await w?.cleanup();
       await fixture?.stop();
+      if (configRoot) await rm(configRoot, { recursive: true, force: true });
     }
   },
   180_000,

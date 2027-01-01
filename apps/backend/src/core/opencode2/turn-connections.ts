@@ -20,8 +20,8 @@
  *   (`workerMailbox`, the same `connection(…, tabId)` a bridge worker gets),
  *   registered as the session's tab server. The capability itself is not
  *   used: it only selects a mailbox on an environment-wide connection.
- * - **`artifactGrant`**: a turn whose connection is the workflow-result
- *   broker (which never carries artifact authority) gets the grant as an
+ * - **`artifactGrant`**: a turn whose connection is its workflow-result
+ *   attempt's (which never carries artifact authority) gets the grant as an
  *   artifact-only server (`agentMcp.artifacts`, `/artifact-mcp`), as a
  *   bridge's result turn does. A tab-scoped connection (a tab's or a
  *   worker's) carries artifact authority itself, so the grant is not
@@ -112,13 +112,13 @@ export async function openCode2TurnConnections<T extends TurnFields>(
   if (!agentMcp && workerMail && workerMailbox) {
     agentMcp = await workerMailbox(workerMail).catch(() => undefined);
   }
-  if (agentMcp?.workflowResultCapability) {
-    // The broker: never design (refused for workflow credentials), and the
+  if (agentMcp?.sessionBound) {
+    // A result attempt: never design (refused for workflow credentials), and the
     // turn's artifact authority only through the grant's own server.
-    const broker: TurnConnection = { ...agentMcp };
-    delete broker.design;
-    if (artifactGrant && !broker.artifacts) broker.artifacts = { token: artifactGrant };
-    agentMcp = broker;
+    const result: TurnConnection = { ...agentMcp };
+    delete result.design;
+    if (artifactGrant && !result.artifacts) result.artifacts = { token: artifactGrant };
+    agentMcp = result;
   }
   const result: TurnFields = { ...options };
   delete result.artifactGrant;

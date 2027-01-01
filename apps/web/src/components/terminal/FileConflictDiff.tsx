@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { DiffEditor, type DiffOnMount } from "@monaco-editor/react";
-import { Loader2 } from "lucide-react";
-import { useConfigStore } from "@/stores";
-import { DEFAULT_TERMINAL_APPEARANCE } from "@/constants/terminal";
-import { ensureMonacoConfigured, isMonacoConfigured } from "@/lib/monaco-loader";
-import { configureMonacoFileEditor, registerMonacoFileSaveCommand } from "./MonacoFileEditor";
+import { useEffect, useRef } from "react";
+import type { Monaco } from "@monaco-editor/react";
+import { registerMonacoFileSaveCommand } from "./MonacoFileEditor";
+import type { TextComparisonView } from "./open-text-comparison";
+import { TextComparisonEditor } from "./TextComparisonEditor";
 
 interface FileConflictDiffProps {
   language: string;
@@ -17,8 +15,6 @@ interface FileConflictDiffProps {
   onSave: () => void;
 }
 
-type MonacoDiffEditor = Parameters<DiffOnMount>[0];
-
 /** Side-by-side comparison of a save conflict. */
 export function FileConflictDiff({
   language,
@@ -27,61 +23,21 @@ export function FileConflictDiff({
   onChange,
   onSave,
 }: FileConflictDiffProps) {
-  const terminalAppearance =
-    useConfigStore((state) => state.config.global.terminalAppearance) ||
-    DEFAULT_TERMINAL_APPEARANCE;
-  const [monacoReady, setMonacoReady] = useState(isMonacoConfigured);
-  const [monacoFailed, setMonacoFailed] = useState(false);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
-  const disposeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     onChangeRef.current = onChange;
     onSaveRef.current = onSave;
   });
 
-  useEffect(() => {
-    if (monacoReady) return;
-    let cancelled = false;
-    void ensureMonacoConfigured().then(
-      () => {
-        if (!cancelled) setMonacoReady(true);
-      },
-      () => {
-        if (!cancelled) setMonacoFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [monacoReady]);
-
-  useEffect(
-    () => () => {
-      disposeRef.current?.();
-      disposeRef.current = null;
-    },
-    [],
-  );
-
-  const handleMount: DiffOnMount = (editor: MonacoDiffEditor, monaco) => {
-    const modified = editor.getModifiedEditor();
-    const subscription = modified.onDidChangeModelContent(() => {
-      onChangeRef.current(modified.getValue());
-    });
-    for (const pane of [editor.getOriginalEditor(), modified]) {
+  const handleOpen = (view: TextComparisonView, monaco: Monaco) => {
+    const modified = view.getModifiedEditor();
+    modified.onDidChangeModelContent(() => onChangeRef.current(modified.getValue()));
+    for (const pane of [view.getOriginalEditor(), modified]) {
       registerMonacoFileSaveCommand(pane, monaco, () => onSaveRef.current);
     }
-    disposeRef.current?.();
-    disposeRef.current = () => subscription.dispose();
   };
-
-  const loading = (
-    <div className="flex h-full items-center justify-center">
-      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-    </div>
-  );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -90,35 +46,13 @@ export function FileConflictDiff({
         <span className="truncate border-l border-border px-4 py-1.5">Your edits (unsaved)</span>
       </div>
       <div className="min-h-0 flex-1">
-        {monacoFailed ? (
-          <p className="p-4 text-sm text-failure">The comparison view could not be loaded.</p>
-        ) : !monacoReady ? (
-          loading
-        ) : (
-          <DiffEditor
-            height="100%"
-            language={language}
-            original={disk}
-            modified={mine}
-            theme="vs-dark"
-            beforeMount={configureMonacoFileEditor}
-            onMount={handleMount}
-            loading={loading}
-            options={{
-              originalEditable: false,
-              readOnly: false,
-              renderSideBySide: true,
-              ignoreTrimWhitespace: false,
-              useInlineViewWhenSpaceIsLimited: true,
-              minimap: { enabled: false },
-              scrollBeyondLastLine: false,
-              fontSize: terminalAppearance.fontSize,
-              fontFamily: `"${terminalAppearance.fontFamily}", "Fira Code", monospace`,
-              wordWrap: "on",
-              automaticLayout: true,
-            }}
-          />
-        )}
+        <TextComparisonEditor
+          language={language}
+          original={disk}
+          modified={mine}
+          readOnly={false}
+          onOpen={handleOpen}
+        />
       </div>
     </div>
   );

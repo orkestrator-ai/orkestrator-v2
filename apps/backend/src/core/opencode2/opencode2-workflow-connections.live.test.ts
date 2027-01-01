@@ -8,6 +8,7 @@ import { OpenCode2Client } from "./client.js";
 import {
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
   openCode2SessionMcpServer,
   openCode2TabMcpServer,
 } from "./permissions.js";
@@ -175,12 +176,12 @@ liveTest(
       model: "fixture/fixture",
       policy: POLICY(),
     });
-    const broker = { url: mcp!.url, token: "broker-token", workflowResultCapability: "cap-1" };
+    const attempt = { url: mcp!.url, token: "attempt-token", sessionBound: true as const };
     const tool = `${openCode2SessionMcpServer(OPENCODE2_ARTIFACTS_MCP_PREFIX, id)}_create_artifact`;
     await p.send(id, `RUN_TOOL:${tool} {"value":"report"}`, {
       requestId: "art-1",
       readOnly: true,
-      agentMcp: broker,
+      agentMcp: attempt,
       workflowResultTool: "submit_review_report",
       artifactGrant: "grant-token-1",
     });
@@ -190,7 +191,9 @@ liveTest(
       token: "Bearer grant-token-1",
       name: "create_artifact",
     });
-    expect(offeredTools()).toContain("orkestrator_workflow_result_submit_review_report");
+    expect(offeredTools()).toContain(
+      `${openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id)}_submit_review_report`,
+    );
     // The grant never reached the model as text.
     expect(JSON.stringify(fixture!.model.calls.at(-1)?.userTexts ?? [])).not.toContain(
       "grant-token-1",

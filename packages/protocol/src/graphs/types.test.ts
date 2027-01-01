@@ -4,6 +4,7 @@ import {
   REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
   REVIEW_PR_RESULT_JSON_SCHEMA,
 } from "../review-results";
+import { reviewDiffArtifactPath, reviewDiffChunkArtifactPath } from "../review-artifacts";
 import { REVIEW_VALIDATION_PLAN_V1_SCHEMA } from "../review-workflow";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "../structured-review";
 import { graphTemplateExamples } from "./examples";
@@ -289,6 +290,25 @@ describe("domain validators", () => {
     const descriptor = builtIn("review-package@2").example as Record<string, unknown>;
     expect(codes("review-package@2", { ...descriptor, diffChunkCount: 3 })).toEqual([]);
     expect(codes("review-package@2", { ...descriptor, diffChunkCount: 65 })).not.toEqual([]);
+  });
+
+  test("review package graph artifacts accept the exact paths of their diff", () => {
+    const descriptor = builtIn("review-package@2").example as { id: string };
+    const diff = reviewDiffArtifactPath(descriptor.id, "a".repeat(64));
+    const part = reviewDiffChunkArtifactPath(descriptor.id, 1, "b".repeat(64));
+    expect(codes("review-package@2", { ...descriptor, diffPaths: [diff] })).toEqual([]);
+    expect(
+      codes("review-package@2", { ...descriptor, diffChunkCount: 1, diffPaths: [diff, part] }),
+    ).toEqual([]);
+    for (const diffPaths of [
+      [],
+      [part],
+      [diff, part],
+      ["src/app.ts"],
+      [diff.replace(descriptor.id, "another")],
+    ]) {
+      expect(codes("review-package@2", { ...descriptor, diffPaths })).not.toEqual([]);
+    }
   });
 
   test("validators name what they wrap and what the backend adds", () => {

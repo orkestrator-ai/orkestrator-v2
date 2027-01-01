@@ -31,9 +31,10 @@
  *   steers, rejects parked permissions and forms, and forgets the session;
  *   the conversation stays in OpenCode.
  * - **Orkestrator's tools, results and read-only turns** (phase 5) are in
- *   `workflow-results.ts`: the tab's MCP connection and the workflow-result
- *   broker are location MCP servers (`mcp.ts`), confined to their session by
- *   its permission rules, and a read-only or result turn's rules are granted
+ *   `workflow-results.ts`: the tab's MCP connection and a result turn's are
+ *   location MCP servers (`mcp.ts`) named after their session and confined to
+ *   it by its permission rules (the result server also checks the calling
+ *   session), and a read-only or result turn's rules are granted
  *   under the session's dispatch lock and restored after (`turn-grants.ts`).
  *
  * Models and effort, attachments, slash commands, Plan/Build, compact,

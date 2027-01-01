@@ -17,6 +17,8 @@ import type { CompiledGraphPlan } from "@orkestrator/protocol/graphs/compile";
 import type { GraphRun, GraphRunBindings } from "@orkestrator/protocol/graphs/run";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
+import { WORKFLOW_RESULT_VALIDATION_TOOL_NAME } from "@orkestrator/protocol/workflow-results";
+import { AGENT_BRANCH_RESULT_COMMIT_NUDGE_MS } from "../agent-branch-observation.js";
 import {
   ProviderSessionFailedError,
   type ProviderSendOptions,
@@ -36,6 +38,7 @@ import { GraphRunService, type GraphRunServiceOptions } from "./run-service.js";
 import { graphEnvironmentFixture } from "./run-test-support.js";
 import { StorageService } from "../storage/service.js";
 import { WorkflowResultService } from "../workflows/result-service.js";
+import { openCodeRpc } from "../workflows/result-session-test-support.js";
 
 export const AGENT_TEST_COMMIT = "c".repeat(40);
 export const AGENT_TEST_BASE_COMMIT = "b".repeat(40);
@@ -118,7 +121,24 @@ async function rpc(
 }
 
 /** An MCP client for a turn's `agentMcp` connection. */
-export function fakeAgentTools(connection: { url: string; token: string }): FakeAgentTools {
+export function fakeAgentTools(connection: {
+  url: string;
+  token: string;
+  sessionBound?: boolean;
+  sessionToken?: (sessionId: string) => string;
+}): FakeAgentTools {
+  if (connection.sessionBound) {
+    // OpenCode's provider signs for the session; its server names the caller.
+    return {
+      list: async () =>
+        ((await openCodeRpc(connection, "tools/list")).result?.tools ?? []).map(
+          (tool) => tool.name,
+        ),
+      call: async (name, args) =>
+        ((await openCodeRpc(connection, "tools/call", { name, arguments: args })).result ??
+          {}) as Record<string, unknown>,
+    };
+  }
   return {
     list: async () =>
       ((await rpc(connection.url, connection.token, "tools/list")).result?.tools ?? []).map(
@@ -150,6 +170,12 @@ export class FakeAgentProvider {
   duplicateDeliveries = 0;
   provesAbsence = true;
   runningPolls = 1;
+  /** Offers the steer surface; set it before the provider is created. */
+  steerable = false;
+  /** The texts steered into a running turn. */
+  readonly steers: string[] = [];
+  private readonly steered = Promise.withResolvers<string>();
+  private readonly waiting = Promise.withResolvers<void>();
   /** Called at each send: a test may refuse it or crash there. */
   beforeSend?: (turn: FakeAgentTurn) => Promise<void> | void;
   private readonly pending = new Set<Promise<void>>();
@@ -163,6 +189,31 @@ export class FakeAgentProvider {
   /** Waits until every running script has finished its turn. */
   async settle(): Promise<void> {
     while (this.pending.size > 0) await Promise.allSettled(this.pending);
+  }
+
+  /** For a script: the first text steered into the session, once it arrives. */
+  nextSteer(): Promise<string> {
+    this.waiting.resolve();
+    return this.steered.promise;
+  }
+
+  /**
+   * Runs `advance` until a script waiting in {@link nextSteer} was steered and
+   * its turn has ended, and returns the steer. Bounded: a steer that never
+   * comes fails the test instead of holding the turn open.
+   */
+  async advanceUntilSteered(advance: () => Promise<unknown>, passes = 60): Promise<string> {
+    for (let pass = 0; pass < passes && this.turns().length === 0; pass++) await advance();
+    await Promise.race([this.waiting.promise, this.settle()]);
+    for (let pass = 0; pass < passes && this.steers.length === 0; pass++) await advance();
+    if (this.steers.length === 0) {
+      void this.steered.promise.catch(() => undefined);
+      this.steered.reject(new Error("The turn was never steered"));
+    }
+    await this.settle();
+    const [steer] = this.steers;
+    if (steer === undefined) throw new Error("The turn was never steered");
+    return steer;
   }
 
   session(id: string): FakeSession {
@@ -195,6 +246,17 @@ export class FakeAgentProvider {
       agent: this.agent,
       ...(this.usageLimitStop ? { usageLimitStop: this.usageLimitStop } : {}),
       ...(this.hasPendingLimitStop ? { hasPendingLimitStop: this.hasPendingLimitStop } : {}),
+      ...(this.steerable
+        ? {
+            steerSupported: async () => true,
+            activeSteerRun: async () => ({ state: "running", runId: "run-1" }),
+            performSessionAction: async (_sessionId: string, action: { text: string }) => {
+              this.steers.push(action.text);
+              this.steered.resolve(action.text);
+              return { outcome: "applied" };
+            },
+          }
+        : {}),
       createSession: async (
         _phase: string,
         _label: string,
@@ -805,6 +867,47 @@ export function submittingScript(
     if (values.decision !== undefined) {
       await tools.call("submit_decision", { resultKey: slots.decision, result: values.decision });
     }
+    return "idle";
+  };
+}
+
+/** Makes every validated result this service holds old enough to be steered for. */
+export function ageHeldResults(results: WorkflowResultService): void {
+  const held = results.heldValidation.bind(results);
+  results.heldValidation = (resultKey) => {
+    const found = held(resultKey);
+    return found && { ...found, ageMs: AGENT_BRANCH_RESULT_COMMIT_NUDGE_MS };
+  };
+}
+
+/**
+ * An agent that validates its result, leaves it, and then commits it with
+ * exactly what the steer's text gives it, as a model with no other copy would.
+ */
+export function commitsWhenSteered(
+  tools: { submit: string; validate?: string },
+  result: unknown,
+): FakeAgentScript {
+  return async (turn, mcp, provider) => {
+    const resultKey =
+      turn.options.workflowResultSlots?.find((slot) => slot.tool === tools.submit)?.resultKey ??
+      turn.options.workflowResultKey;
+    const checked = toolContent(
+      await mcp.call(tools.validate ?? WORKFLOW_RESULT_VALIDATION_TOOL_NAME, {
+        ...(turn.options.agentMcp?.sessionBound ? {} : { resultKey }),
+        result,
+      }),
+    );
+    if (typeof checked.validatedDigest !== "string") throw new Error("the result did not validate");
+    const steer = await provider.nextSteer();
+    const key = /resultKey "([^"]+)"/.exec(steer)?.[1];
+    const accepted = toolContent(
+      await mcp.call(/by calling `([^`]+)`/.exec(steer)?.[1] ?? "", {
+        ...(key ? { resultKey: key } : {}),
+        validatedDigest: /`validatedDigest` "([a-f0-9]{64})"/.exec(steer)?.[1],
+      }),
+    );
+    if (accepted.ok !== true) throw new Error("the steered commit was refused");
     return "idle";
   };
 }

@@ -376,7 +376,7 @@ describe("Claude coordinator read-only policy", () => {
         role: "read-only",
       }).reason,
     ).toBe(
-      "Git commands in this session run against this checkout only, so the Git option `--git-dir=vendor/evil` is not available before the subcommand.",
+      "Git commands in this session run against this checkout only, so the Git option `--git-dir=vendor/evil` is not available before the subcommand. Start with the subcommand, as in `git log -3`; only `-C <folder in the checkout>` and `--no-pager` may come first.",
     );
   });
 
@@ -579,14 +579,14 @@ describe("Claude coordinator read-only policy", () => {
   test("a refusal names the command it refused rather than a template fragment", () => {
     const verdict = isReadOnlyShellCommand("git commit -m x", { commandSandbox: "required" });
     expect(verdict.allowed).toBe(false);
-    expect(verdict.reason).toBe(
-      "Coordinator is read-only, so `git commit` is not available here. " +
-        COORDINATOR_WORKER_OFFER,
+    expect(verdict.reason).toStartWith(
+      "Coordinator is read-only, so `git commit` is not available here. These Git commands run: blame, ",
     );
+    expect(verdict.reason).toEndWith(COORDINATOR_WORKER_OFFER);
     expect(verdict.reason).not.toContain(".trim()");
     // A bare `git` with no subcommand still reads back cleanly.
-    expect(isReadOnlyShellCommand("git", { commandSandbox: "required" }).reason).toBe(
-      "Coordinator is read-only, so `git` is not available here. " + COORDINATOR_WORKER_OFFER,
+    expect(isReadOnlyShellCommand("git", { commandSandbox: "required" }).reason).toStartWith(
+      "Coordinator is read-only, so `git` is not available here. ",
     );
   });
 
@@ -594,10 +594,11 @@ describe("Claude coordinator read-only policy", () => {
     const previous = process.env[ORKESTRATOR_HOME_PROCESS_ENV];
     process.env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
     try {
-      expect(isReadOnlyShellCommand("git commit -m x", { commandSandbox: "required" }).reason).toBe(
-        "Coordinator is read-only, so `git commit` is not available here. " +
-          ORKESTRATOR_WORK_OFFER,
+      const { reason } = isReadOnlyShellCommand("git commit -m x", { commandSandbox: "required" });
+      expect(reason).toStartWith(
+        "Coordinator is read-only, so `git commit` is not available here.",
       );
+      expect(reason).toEndWith(ORKESTRATOR_WORK_OFFER);
     } finally {
       if (previous === undefined) delete process.env[ORKESTRATOR_HOME_PROCESS_ENV];
       else process.env[ORKESTRATOR_HOME_PROCESS_ENV] = previous;
@@ -618,8 +619,12 @@ describe("Claude coordinator read-only policy", () => {
       isReadOnlyShellCommand("bin/cat x", options).reason,
       isReadOnlyShellCommand("git status", { role: "read-only" }).reason,
     ];
-    expect(refusals[0]).toBe("This session is read-only, so `git commit` is not available here.");
-    expect(refusals[1]).toBe("This session is read-only, so `git push` is not available here.");
+    expect(refusals[0]).toStartWith(
+      "This session is read-only, so `git commit` is not available here.",
+    );
+    expect(refusals[1]).toStartWith(
+      "This session is read-only, so `git push` is not available here.",
+    );
     const hook = createCoordinatorReadOnlyHook(coordinatorPolicy, [], options);
     const reasons: string[] = [];
     for (const [tool_name, tool_input] of [

@@ -49,6 +49,7 @@ import {
   repositoryIcon,
   repositoryTileColor,
 } from "@/lib/federation/sidebar-layout";
+import { useEnvironmentWorking } from "@/hooks/useWorkingEnvironments";
 import { repositoryRecency, sortByRecency } from "@/lib/project-recency";
 import { getGitHubRepositoryUrl } from "@/lib/gitUrl";
 import { cn } from "@/lib/utils";
@@ -86,11 +87,6 @@ function reportLayoutError(error: unknown): void {
   toast.error("Could not save the sidebar order", {
     description: error instanceof Error ? error.message : String(error),
   });
-}
-
-/** "2 machines · 5 environments", or only the machines while it has no environments. */
-export function repositorySubtitle(machineCount: number, environmentCount: number): string {
-  return machineEnvironmentSubtitle(machineCount, environmentCount || null);
 }
 
 /**
@@ -131,6 +127,8 @@ export interface BoundEnvironmentRendering {
   renderEnvironment: (environmentId: string) => ReactNode;
   /** The environment this window shows, when it is one of its own. */
   selectedEnvironmentId: string | null;
+  /** Its environments whose row shows the turning ring (`useWorkingEnvironmentIds`). */
+  workingIds: ReadonlySet<string>;
   /** A drop among this window's own rows (environment IDs). */
   onDragEnd: (activeId: string, overId: string) => void;
   /** The compact activity button of one of its project homes (nothing while quiet). */
@@ -192,6 +190,7 @@ export function RepositoryEnvironmentList({
   const setFolderKeyCollapsed = useMachineViewStore((state) => state.setFolderKeyCollapsed);
   const revealed = useMachineViewStore((state) => state.revealedProject);
   const { environmentsOf, reorder } = useRemoteEnvironments();
+  const isWorking = useEnvironmentWorking(bound.workingIds);
   const retainCoordinators = useCoordinatorActivityStore((state) => state.retain);
   useEffect(() => retainCoordinators(), [retainCoordinators]);
   const coordinators = useCoordinatorActivityStore((state) => state.projects);
@@ -344,7 +343,10 @@ export function RepositoryEnvironmentList({
           </CoordinatorActivityIcon>
         }
         activityLabel={coordinatorActivityLabel(coordinator)}
-        subtitle={repositorySubtitle(machineCount, ordered.rows.length)}
+        subtitle={machineEnvironmentSubtitle(machineCount, {
+          active: ordered.rows.filter((row) => isWorking(row.machine, row.environment)).length,
+          total: ordered.rows.length,
+        })}
         projectCount={entry.members.length}
         isCollapsed={collapsed}
         onToggleCollapse={() => setFolderKeyCollapsed(repositoryCollapseKey(entry.key))}

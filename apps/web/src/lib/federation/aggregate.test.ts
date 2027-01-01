@@ -10,8 +10,10 @@ import {
 import {
   activityRows,
   duplicateMachineColors,
+  environmentCountText,
   filterMachines,
   isMachineFilterActive,
+  machineEnvironmentSubtitle,
   orkestratorSubtitle,
   shownMachineIds,
   toggleMachineFilter,
@@ -65,15 +67,15 @@ function machine(id: string, name: string, extra: Partial<MachineView> = {}): Ma
   };
 }
 
-const mini = machine("mini", "Mac mini", {
+const studio = machine("studio", "Studio", {
   bound: true,
   colorToken: "violet",
-  projects: [project("bk_mini", "p1", "Orkestrator", "github.com/acme/orkestrator")],
+  projects: [project("bk_studio", "p1", "Orkestrator", "github.com/acme/orkestrator")],
   environmentsByProject: new Map([
     [
       "p1",
       [
-        environment("bk_mini", "env-1", "p1", {
+        environment("bk_studio", "env-1", "p1", {
           activity: "working",
           activityUpdatedAt: "2026-10-21T10:00:00Z",
           lastActivityAt: "2026-10-21T10:00:00Z",
@@ -109,14 +111,16 @@ const laptop = machine("laptop", "MacBook Pro", {
 function totals(
   machines: MachineView[],
   localCount: number,
-  extra: { localComplete?: boolean; rosterKnown?: boolean } = {},
+  extra: { localComplete?: boolean; rosterKnown?: boolean; localActive?: number } = {},
 ): string | undefined {
   return orkestratorSubtitle({
     machines,
     localCount,
+    localActive: extra.localActive ?? 0,
     localComplete: extra.localComplete ?? true,
     rosterKnown: extra.rosterKnown ?? true,
-  });
+    isWorking: (_machine, row) => row.activity === "working",
+  })?.text;
 }
 
 describe("aggregate projections", () => {
@@ -129,11 +133,63 @@ describe("aggregate projections", () => {
     });
     const empty = machine("empty", "Empty");
     // The offline laptop was read before: its cached row is its last known list.
-    expect(totals([mini, vps, laptop, leaf, empty], 1)).toBe("5 machines · 4 environments");
-    expect(totals([leaf], 1)).toBe("2 machines · 2 environments");
+    expect(totals([studio, vps, laptop, leaf, empty], 1)).toBe("5 machines · 0/4 environments");
+    expect(totals([leaf], 1)).toBe("2 machines · 0/2 environments");
     // A loaded empty machine and a loaded empty local list are an exact zero.
     expect(totals([empty], 0)).toBe("2 machines · 0 environments");
     expect(totals([], 0)).toBe("1 machine · 0 environments");
+  });
+
+  test("Orkestrator counts the working environments of every machine beside the total", () => {
+    const leaf = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([
+        [
+          "p1",
+          [
+            environment("bk_leaf", "home", "p1", { isProjectHome: true, activity: "working" }),
+            environment("bk_leaf", "env-1", "p1", { activity: "working" }),
+            environment("bk_leaf", "env-2", "p1"),
+          ],
+        ],
+      ]),
+    });
+    // This window's machine comes from the local numbers, never its summary.
+    expect(totals([studio, leaf], 3, { localActive: 2 })).toBe("2 machines · 3/5 environments");
+    expect(totals([{ ...leaf, truncated: true }], 3, { localActive: 2 })).toBe(
+      "2 machines · 3/5+ environments",
+    );
+  });
+
+  test("an active count is said in words, and a project without environments has none", () => {
+    expect(environmentCountText({ active: 8, total: 19 })).toEqual({
+      ratio: "8/19",
+      text: "8/19 environments",
+      spoken: "8 of 19 environments active",
+    });
+    expect(environmentCountText({ active: 0, total: 19 }).text).toBe("0/19 environments");
+    // The noun follows the total.
+    expect(environmentCountText({ active: 1, total: 1 })).toMatchObject({
+      text: "1/1 environment",
+      spoken: "1 of 1 environment active",
+    });
+    expect(environmentCountText({ active: 8, total: 72 }, true)).toEqual({
+      ratio: "8/72+",
+      text: "8/72+ environments",
+      spoken: "8 of at least 72 environments active",
+    });
+    expect(environmentCountText({ active: 0, total: 0 })).toEqual({
+      ratio: "0",
+      text: "0 environments",
+      spoken: "0 environments",
+    });
+    expect(machineEnvironmentSubtitle(8, { active: 8, total: 19 })).toEqual({
+      text: "8 machines · 8/19 environments",
+      spoken: "8 machines, 8 of 19 environments active",
+    });
+    expect(machineEnvironmentSubtitle(1, { active: 0, total: 0 })).toEqual({
+      text: "1 machine",
+      spoken: "1 machine",
+    });
   });
 
   test("Orkestrator never states an exact environment total while a machine is unread", () => {
@@ -145,8 +201,8 @@ describe("aggregate projections", () => {
       // Nothing known yet: no zero.
       expect(totals([unread], 0)).toBe("2 machines");
       // Something known: a lower bound, never the total.
-      expect(totals([unread], 2)).toBe("2 machines · 2+ environments");
-      expect(totals([unread, remoteWithOne], 0)).toBe("3 machines · 1+ environments");
+      expect(totals([unread], 2)).toBe("2 machines · 0/2+ environments");
+      expect(totals([unread, remoteWithOne], 0)).toBe("3 machines · 0/1+ environments");
     }
     // Reading it restores the exact total, zero included.
     expect(totals([machine("unread", "Unread")], 0)).toBe("2 machines · 0 environments");
@@ -157,13 +213,13 @@ describe("aggregate projections", () => {
       environmentsByProject: new Map([["p2", [environment("bk_leaf", "env-1", "p2")]]]),
     });
     expect(totals([remoteWithOne], 0, { localComplete: false })).toBe(
-      "2 machines · 1+ environments",
+      "2 machines · 0/1+ environments",
     );
     expect(totals([remoteWithOne], 2, { localComplete: false })).toBe(
-      "2 machines · 3+ environments",
+      "2 machines · 0/3+ environments",
     );
     expect(totals([], 0, { localComplete: false })).toBe("1 machine");
-    expect(totals([remoteWithOne], 2)).toBe("2 machines · 3 environments");
+    expect(totals([remoteWithOne], 2)).toBe("2 machines · 0/3 environments");
   });
 
   test("Orkestrator shows a truncated machine's rows as a lower bound", () => {
@@ -173,38 +229,38 @@ describe("aggregate projections", () => {
         ["p1", [environment("bk_big", "env-1", "p1"), environment("bk_big", "env-2", "p1")]],
       ]),
     });
-    expect(totals([capped], 1)).toBe("2 machines · 3+ environments");
-    expect(totals([{ ...capped, truncated: false }], 1)).toBe("2 machines · 3 environments");
+    expect(totals([capped], 1)).toBe("2 machines · 0/3+ environments");
+    expect(totals([{ ...capped, truncated: false }], 1)).toBe("2 machines · 0/3 environments");
   });
 
   test("Orkestrator drops the machine count until the roster is known", () => {
     expect(totals([], 0, { rosterKnown: false })).toBeUndefined();
-    expect(totals([], 3, { rosterKnown: false })).toBe("3+ environments");
-    expect(totals([vps], 1, { rosterKnown: false })).toBe("2+ environments");
-    expect(totals([vps], 1)).toBe("2 machines · 2 environments");
+    expect(totals([], 3, { rosterKnown: false })).toBe("0/3+ environments");
+    expect(totals([vps], 1, { rosterKnown: false })).toBe("0/2+ environments");
+    expect(totals([vps], 1)).toBe("2 machines · 0/2 environments");
   });
 
   test("activity puts attention first and breaks ties deterministically", () => {
-    const rows = activityRows([mini, vps, laptop]);
+    const rows = activityRows([studio, vps, laptop]);
     expect(rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`)).toEqual([
       "bk_vps/env-1",
       "bk_laptop/env-9",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
   });
 
   test("newest and oldest first order by activity time, with working rows below", () => {
     const names = (rows: ReturnType<typeof activityRows>) =>
       rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`);
-    expect(names(activityRows([mini, vps, laptop], "newest"))).toEqual([
+    expect(names(activityRows([studio, vps, laptop], "newest"))).toEqual([
       "bk_vps/env-1",
       "bk_laptop/env-9",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
-    expect(names(activityRows([mini, vps, laptop], "oldest"))).toEqual([
+    expect(names(activityRows([studio, vps, laptop], "oldest"))).toEqual([
       "bk_laptop/env-9",
       "bk_vps/env-1",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
   });
 
@@ -296,17 +352,17 @@ describe("aggregate projections", () => {
   });
 
   test("filtering changes presentation only", () => {
-    expect(filterMachines([mini, vps, laptop], ["vps"])).toEqual([vps]);
-    expect(filterMachines([mini, vps, laptop], ["laptop", "mini"])).toEqual([mini, laptop]);
-    expect(filterMachines([mini, vps], [])).toHaveLength(2);
+    expect(filterMachines([studio, vps, laptop], ["vps"])).toEqual([vps]);
+    expect(filterMachines([studio, vps, laptop], ["laptop", "studio"])).toEqual([studio, laptop]);
+    expect(filterMachines([studio, vps], [])).toHaveLength(2);
   });
 
   test("a filter naming no known machine shows every machine", () => {
-    expect(filterMachines([mini, vps], ["gone"])).toEqual([mini, vps]);
-    expect(Array.from(shownMachineIds([mini, vps], ["gone", "vps"]))).toEqual(["vps"]);
-    expect(isMachineFilterActive([mini, vps], ["gone"])).toBe(false);
-    expect(isMachineFilterActive([mini, vps], ["mini", "vps"])).toBe(false);
-    expect(isMachineFilterActive([mini, vps], ["vps"])).toBe(true);
+    expect(filterMachines([studio, vps], ["gone"])).toEqual([studio, vps]);
+    expect(Array.from(shownMachineIds([studio, vps], ["gone", "vps"]))).toEqual(["vps"]);
+    expect(isMachineFilterActive([studio, vps], ["gone"])).toBe(false);
+    expect(isMachineFilterActive([studio, vps], ["studio", "vps"])).toBe(false);
+    expect(isMachineFilterActive([studio, vps], ["vps"])).toBe(true);
   });
 
   test("CL-03: shared colours are reported, never resolved automatically", () => {

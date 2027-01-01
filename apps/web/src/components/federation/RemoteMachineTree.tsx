@@ -1,6 +1,6 @@
 import { unreadFailures } from "@orkestrator/protocol/attention-list";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { EnvironmentRow } from "@/components/environments/EnvironmentRow";
 import {
@@ -10,6 +10,7 @@ import {
 import { EnvironmentAgentSummary } from "@/components/environments/EnvironmentAgentSummary";
 import { useShimmerRequiresChecks } from "@/hooks/useEnvironmentNameSignal";
 import { useHoverTooltip } from "@/components/ui/hover-tooltip";
+import { deepEqualJson } from "@/lib/chat/message-identity";
 import { incompatibilityNotice, updatableMachine } from "@/lib/federation/fleet-currency";
 import { shellOpenExternal } from "@/lib/native/shell";
 import type { MachineView } from "@/lib/federation/aggregate";
@@ -179,20 +180,54 @@ export function RemoteSortableEnvironmentItem({
   );
 }
 
-/**
- * The row content of another machine's environment: the same `EnvironmentRow`
- * this window's rows draw, fed from the machine's node summary. Selecting it
- * moves the window to the owner's workspace.
- */
-export function RemoteEnvironmentItem({
-  machine,
-  environment,
-  subtitle,
-}: {
+interface RemoteEnvironmentItemProps {
   machine: MachineView;
   environment: FederatedEnvironment;
   subtitle?: string;
-}) {
+}
+
+/**
+ * `machine` without what its rows do not show: its other projects, its
+ * environment lists, and, while it is connected, when it was last read (only
+ * an unavailable machine's status says that).
+ */
+function machineOfRow({ machine, environment }: RemoteEnvironmentItemProps) {
+  return {
+    ...machine,
+    projects: machine.projects.filter((project) => project.ref.projectId === environment.projectId),
+    environmentsByProject: null,
+    truncated: false,
+    loadedAt: machine.transport === "connected" ? null : machine.loadedAt,
+  };
+}
+
+/**
+ * Whether a row would be drawn the same. By value, because a summary read
+ * brings a new object for the machine and for each of its environments when
+ * only one of them changed.
+ */
+function sameRemoteRow(
+  previous: RemoteEnvironmentItemProps,
+  next: RemoteEnvironmentItemProps,
+): boolean {
+  return (
+    previous.subtitle === next.subtitle &&
+    deepEqualJson(previous.environment, next.environment) &&
+    (previous.machine === next.machine || deepEqualJson(machineOfRow(previous), machineOfRow(next)))
+  );
+}
+
+/**
+ * The row content of another machine's environment: the same `EnvironmentRow`
+ * this window's rows draw, fed from the machine's node summary. Selecting it
+ * moves the window to the owner's workspace. Memoised as `EnvironmentItem` is:
+ * the lists render again for every count, and only a changed row may follow.
+ */
+export const RemoteEnvironmentItem = memo(function RemoteEnvironmentItem({
+  machine,
+  environment,
+  subtitle,
+}: RemoteEnvironmentItemProps) {
   const actions = useFederatedEnvironmentActions(machine, environment);
   const shown = useRemoteEnvironmentShown(machine.connectionId, environment.ref.environmentId);
   // The same `environment-net` projection the machine's own rows show, read
@@ -261,7 +296,7 @@ export function RemoteEnvironmentItem({
       }}
     />
   );
-}
+}, sameRemoteRow);
 
 /** Shared by remote project headers and the activity list. */
 export function RemoteProjectHomeActivity({

@@ -42,6 +42,7 @@ import {
   memoryLifecycleContext,
   withDockerScript,
 } from "./container-lifecycle-fixtures";
+import { waitForFileSource } from "../../../tests/helpers/fake-script-wait";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const ENABLED = process.env.RUN_CONTAINER_BENCHMARKS === "1" && IMAGE.length > 0;
@@ -126,11 +127,7 @@ test("command timings follow each completion while commands overlap", async () =
   );
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-command-timing-"));
   const release = path.join(dir, "release");
-  const long = runCommand(process.execPath, [
-    "-e",
-    "while (!(await Bun.file(process.argv[1]).exists())) await Bun.sleep(10);",
-    release,
-  ]);
+  const long = runCommand(process.execPath, ["-e", waitForFileSource("process.argv[1]"), release]);
   // This handler also covers a child startup failure before the assertions.
   void long.catch(() => undefined);
   try {

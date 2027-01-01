@@ -74,7 +74,7 @@ describe("dockerDaemonStart", () => {
 describe("copy plan", () => {
   test("stops a producer when the copy consumer exits early", async () => {
     await withDockerScript(
-      "#!/bin/sh\nif [ \"$1\" = cp ]; then while :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n'; done; else exit 1; fi\n",
+      "#!/bin/sh\nif [ \"$1\" = cp ]; then while printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n'; do :; done; fi\nexit 1\n",
       async () => {
         const started = Date.now();
         const result = await pipeContainerPath("source", "/workspace", ["run", "helper"]);

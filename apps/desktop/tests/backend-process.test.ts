@@ -48,7 +48,7 @@ import { createLaunchTimeline, type LaunchTimeline } from "../electron/launch-ti
 import type { BackendExitDiagnosis } from "../electron/backend-exit-diagnosis";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../tests/default-test-timeout";
-import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
+import { shellWord, waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 import { startElectronSpecBackend } from "../../../e2e/agent-testing/electron-spec-environment";
 
 const directories: string[] = [];
@@ -1943,8 +1943,8 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         executable,
         `#!/bin/sh
 if [ "$*" = "serve status --json" ]; then
-  : > ${JSON.stringify(statusStarted)}
-  ${waitForFileScript(JSON.stringify(releaseStatus))}
+  : > ${shellWord(statusStarted)}
+  ${waitForFileScript(shellWord(releaseStatus))}
   printf '{}\\n'
   exit 0
 fi

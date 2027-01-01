@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { dockerClaudeStateSettler } from "../src/core/claude-terminal-settle";
 import { runCommand } from "../src/core/shell";
+import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 const image = process.env.ORKESTRATOR_QUALIFICATION_IMAGE;
 const enabled = process.env.RUN_LIVE_DOCKER_TESTS === "1" && Boolean(image);
@@ -43,7 +44,7 @@ test.skipIf(!enabled)(
         container,
         "sh",
         "-c",
-        "exec 9>/tmp/.claude-state-snapshot.lock; flock 9; touch /tmp/settle-test-locked; while [ ! -f /tmp/settle-test-release ]; do sleep 0.1; done",
+        `exec 9>/tmp/.claude-state-snapshot.lock; flock 9; touch /tmp/settle-test-locked; ${waitForFileCommand("/tmp/settle-test-release", "/tmp")}`,
       );
       for (let attempt = 0; attempt < 100; attempt++) {
         const ready = await docker(

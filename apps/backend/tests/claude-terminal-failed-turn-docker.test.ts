@@ -30,7 +30,8 @@ const dockerTest = image ? test : test.skip;
 /**
  * A fake Anthropic API: `refuse` answers 401, `reply` answers "ok". Every
  * request waits for `<release>` so the test can read the turn while it runs,
- * and `<release>.ready` says the port is listening.
+ * and `<release>.ready` says the port is listening. Without the file it exits
+ * after three minutes, for when the test is killed meanwhile.
  */
 const FAKE_API = String.raw`
 const http = require("node:http");
@@ -38,7 +39,12 @@ const fs = require("node:fs");
 const [mode, port, release] = process.argv.slice(2);
 const released = () =>
   new Promise((resolve) => {
-    const check = () => (fs.existsSync(release) ? resolve() : setTimeout(check, 50));
+    const giveUpAt = performance.now() + 180_000;
+    const check = () => {
+      if (fs.existsSync(release)) return resolve();
+      if (performance.now() >= giveUpAt) process.exit(1);
+      setTimeout(check, 50);
+    };
     check();
   });
 http
@@ -133,7 +139,8 @@ dockerTest(
         "--entrypoint",
         "sleep",
         image,
-        "infinity",
+        // Well past this test, and with it ends what a killed test leaves inside.
+        "1800",
       ]);
       const imageId = await docker(["inspect", "--format", "{{.Image}}", containerId]);
       const environment = lifecycleEnvironment({

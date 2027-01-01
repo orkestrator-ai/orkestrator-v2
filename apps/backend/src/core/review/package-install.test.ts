@@ -37,6 +37,7 @@ import {
   observeUntil,
   workersDirectory,
 } from "./validation-worker-test-support.js";
+import { waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 afterEach(cleanupReviewValidationFixtures);
 
@@ -359,7 +360,7 @@ test("an edit saved while the install runs is kept, and the run says where", asy
   await onTarget({ [PATCH]: "patch 2\n" });
   git("merge", "main", "-m", "take in the target");
   const run = newRun(root, git);
-  const waits = "touch .orkestrator/waits; until [ -e .orkestrator/go ]; do sleep 0.05; done";
+  const waits = `touch .orkestrator/waits; ${waitForFileCommand(".orkestrator/go", ".orkestrator")}`;
   await control(root, run, "start", {}, undefined, undefined, "main", false, {
     ...install,
     steps: [waits],

@@ -69,6 +69,7 @@ import { localProjectRecency, sortProjectTreeByRecency } from "@/lib/project-rec
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useEnvironmentDiffStats } from "@/hooks/useEnvironmentDiffStats";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useEnvironmentWorking, useWorkingEnvironmentIds } from "@/hooks/useWorkingEnvironments";
 import type { Environment, EnvironmentType, Project } from "@/types";
 import { LazyProjectSearchBar } from "./LazyProjectSearchBar";
 import type { CommandPaletteHandlers } from "@/components/command-palette/useCommandPalette";
@@ -459,6 +460,10 @@ export function HierarchicalSidebar() {
     () => withoutProjectHomes(allEnvironments),
     [allEnvironments],
   );
+  // The rows whose ring turns, for the active counts beside every total. The
+  // rows are memoised, so a change here redraws the counts and not the rows.
+  const workingIds = useWorkingEnvironmentIds(sidebarEnvironments);
+  const isWorking = useEnvironmentWorking(workingIds);
   const localEnvironmentsComplete = !(
     projectsPending ||
     initialProjectsFailed ||
@@ -473,8 +478,10 @@ export function HierarchicalSidebar() {
         : orkestratorSubtitle({
             machines: machineViews,
             localCount: sidebarEnvironments.length,
+            localActive: workingIds.size,
             localComplete: localEnvironmentsComplete,
             rosterKnown: machineRosterKnown,
+            isWorking,
           }),
     [
       compactActive,
@@ -482,6 +489,8 @@ export function HierarchicalSidebar() {
       sidebarEnvironments.length,
       localEnvironmentsComplete,
       machineRosterKnown,
+      workingIds,
+      isWorking,
     ],
   );
   const selectedProjectHomeActive = useMemo(
@@ -992,6 +1001,7 @@ export function HierarchicalSidebar() {
       nodeId={scope.nodeId}
       project={project}
       environments={getProjectEnvironments(project.id)}
+      workingIds={workingIds}
       home={allEnvironments.find(
         (environment) =>
           environment.projectId === project.id &&
@@ -1086,6 +1096,7 @@ export function HierarchicalSidebar() {
         onSelect: () => handleOpenCreateEnvDialog(project.id),
       }))}
       totalCount={totalEnvironmentCount}
+      activeCount={workingIds.size}
       waitingCount={waitingEnvironmentCount}
       loading={environmentsPending && !environmentsFailed}
       readError={environmentsReadError}
@@ -1223,6 +1234,7 @@ export function HierarchicalSidebar() {
       ) : null;
     },
     selectedEnvironmentId,
+    workingIds,
     onDragEnd: handleBoundEnvironmentDrop,
     renderHome: (projectId) => {
       const home = allEnvironments.find(
@@ -1574,6 +1586,7 @@ export function HierarchicalSidebar() {
                 order={activitySortOrder}
                 renderBoundRow={renderFederatedActivityRow}
                 boundActivity={boundDisplayedActivity}
+                boundWorkingIds={workingIds}
                 renderBoundHome={renderFederatedActivityHome}
                 boundSelectedId={isMultiSelectMode ? null : selectedEnvironmentId}
                 onCreateBound={handleOpenCreateEnvDialog}

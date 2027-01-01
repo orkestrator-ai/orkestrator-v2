@@ -454,6 +454,47 @@ async function grantFor(
 }
 
 /**
+ * The pull requests whose notices wake this conversation. A request can wait
+ * without one: its follow is set up after the wait is kept, and may fail.
+ */
+async function wakingPullUrls(
+  storage: MergeRequestStorage,
+  projectId: string,
+  coordinatorId: string,
+  conversationId: string,
+): Promise<string[]> {
+  const associations = await storage.coordinators.listCoordinatorWorkflowAssociations(projectId);
+  return associations.flatMap((item) =>
+    item.kind === "pull-request" &&
+    item.coordinatorId === coordinatorId &&
+    (item.conversationId ?? conversationId) === conversationId &&
+    !item.terminalNotifiedAt &&
+    item.pullRequest?.prUrl
+      ? [item.pullRequest.prUrl]
+      : [],
+  );
+}
+
+/** What a turn hears about requests that wait, and only promises a wake that comes. */
+function waitingMergeNote(urls: string[], waking: string[]): string {
+  const wakes = (url: string) => waking.some((followed) => sameMergeUrl(followed, url));
+  const followed = urls.filter(wakes);
+  const unfollowed = urls.filter((url) => !wakes(url));
+  return [
+    `Merge requests that wait for tests: ${pullNames(urls)}.`,
+    followed.length
+      ? `Nothing needs to be done now for ${pullNames(followed)}: you are woken when each can merge.`
+      : "",
+    unfollowed.length
+      ? `You are not woken for ${pullNames(unfollowed)}: call github_write kind merge again for each, and again in a few minutes while it still waits.`
+      : "",
+    "Do not ask the user again. If the user no longer wants one, call github_write kind cancel-merge with its number.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
  * Reads what a coordinator's turn may merge, before the turn is admitted. Only
  * a message that `mayGrant` can grant anything; every turn hears which earlier
  * requests still wait. Null when there is nothing to say. GitHub is asked only
@@ -522,7 +563,10 @@ export async function turnMergeRequest(
   }
   if (!granted && waiting.length === 0) return null;
   const waitingNote = waiting.length
-    ? `Merge requests that wait for tests: ${pullNames(waiting.map((request) => request.url))}. Nothing needs to be done for them now: you are woken when each can merge, so do not ask the user again. If the user no longer wants one, call github_write kind cancel-merge with its number.`
+    ? waitingMergeNote(
+        waiting.map((request) => request.url),
+        await wakingPullUrls(storage, turn.projectId, workspace.id, main.id),
+      )
     : "";
   return {
     requests: (granted?.requests ?? []).map((request) => ({

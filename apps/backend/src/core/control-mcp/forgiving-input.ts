@@ -2,12 +2,14 @@
  * What a coordinator's tools do with an argument that is slightly wrong
  * (docs/architecture/coordinator.md, "Arguments that are slightly wrong"):
  *
- * - a tool that only reads ignores a `requestId` it has no use for;
+ * - a tool that only reads ignores a `requestId` it has no use for. One that
+ *   changes something keeps its schema's own answer, because every coordinator
+ *   is told to send one with each mutation and a scheduled action always does;
  * - a tool that only reads answers a page size or byte limit above its maximum
  *   with the maximum, and says so in `inputNotes`;
- * - every other unknown field is still reported. A tool that refuses unknown
- *   fields names it and the fields it takes; a read that always dropped them
- *   answers as before and names it in `inputNotes`.
+ * - every other unknown field is refused by name, with the fields the tool
+ *   takes, also by a tool whose own schema would drop it: a misspelt filter or
+ *   option would otherwise run the call with another meaning.
  *
  * It sits between the MCP SDK and the tool's own schema, so no tool declares
  * any of this and the published tool list does not grow.
@@ -39,41 +41,38 @@ function standardInput(config: JsonRecord): StandardInput | null {
     : null;
 }
 
-function quoted(fields: readonly string[]): string {
-  const shown = fields
-    .slice(0, MAX_NAMED_FIELDS)
-    .map((field) => JSON.stringify(field.slice(0, MAX_FIELD_NAME)));
-  return `${shown.join(", ")}${fields.length > shown.length ? ` and ${fields.length - shown.length} more` : ""}`;
-}
-
-/** The input with what a read may overlook put right, and what to tell the caller about it. */
-function forgiveRead(
+/** The input with the limits above their maximum lowered to it, and what to tell the caller. */
+function lowerLimits(
   input: JsonRecord,
   properties: JsonRecord,
-  dropsUnknown: boolean,
 ): { input: JsonRecord; notes: string[] } {
-  const forgiven = { ...input };
+  const lowered = { ...input };
   const notes: string[] = [];
-  if (!Object.hasOwn(properties, "requestId")) delete forgiven.requestId;
-  for (const [field, asked] of Object.entries(forgiven)) {
+  for (const [field, asked] of Object.entries(input)) {
     const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
     const maximum = isRecord(property) ? property.maximum : undefined;
     if (
       READ_LIMIT_FIELD.test(field) &&
-      typeof asked === "number" &&
+      // A fraction is no limit at all: the tool's own schema refuses it.
+      Number.isSafeInteger(asked) &&
       typeof maximum === "number" &&
-      asked > maximum
+      (asked as number) > maximum
     ) {
-      forgiven[field] = maximum;
-      notes.push(`${field} was lowered from ${asked} to ${maximum}, the most this tool allows.`);
+      lowered[field] = maximum;
+      notes.push(
+        `${field} was lowered from ${String(asked)} to ${maximum}, the most this tool allows.`,
+      );
     }
   }
-  const unknown = Object.keys(forgiven).filter((field) => !Object.hasOwn(properties, field));
-  if (dropsUnknown && unknown.length > 0)
-    notes.push(
-      `Ignored ${quoted(unknown)}: not a field of this tool. ${fieldsSentence(properties)}`,
-    );
-  return { input: forgiven, notes };
+  return { input: lowered, notes };
+}
+
+/** One issue for each field the tool does not have, for a schema that would drop them. */
+function unknownFieldIssues(input: JsonRecord, properties: JsonRecord): Issue[] {
+  return Object.keys(input)
+    .filter((field) => field !== "requestId" && !Object.hasOwn(properties, field))
+    .slice(0, MAX_NAMED_FIELDS)
+    .map((field) => ({ message: "", path: [field.slice(0, MAX_FIELD_NAME)] }));
 }
 
 function fieldsSentence(properties: JsonRecord): string {
@@ -124,12 +123,17 @@ export function forgivingToolServer(server: McpServer): McpServer {
       const schema = standard.jsonSchema.input({ target: "draft-2020-12" });
       const properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
       const strict = isRecord(schema) && schema.additionalProperties === false;
+      const given = { ...value };
+      if (readOnly && !Object.hasOwn(properties, "requestId")) delete given.requestId;
       const { input, notes } = readOnly
-        ? forgiveRead(value, properties, !strict)
-        : { input: value, notes: [] };
+        ? lowerLimits(given, properties)
+        : { input: given, notes: [] };
       const result = await standard.validate(input);
-      if ("issues" in result && result.issues)
-        return { issues: strict ? explainUnknownFields(result.issues, properties) : result.issues };
+      const issues = [
+        ...(strict ? [] : unknownFieldIssues(input, properties)),
+        ...("issues" in result && result.issues ? result.issues : []),
+      ];
+      if (issues.length > 0) return { issues: explainUnknownFields(issues, properties) };
       if (notes.length > 0 && "value" in result && isRecord(result.value))
         notesOf.set(result.value, notes);
       return result;

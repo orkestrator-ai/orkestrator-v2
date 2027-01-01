@@ -1733,7 +1733,8 @@ Orkestrator injects each one itself, never from a file the checkout can edit.
 The coordinator context tells the agent which of these it has, that commands
 and live page fetches are off, and to report a tool as refused only after a
 call was refused. It also says to keep its own work to quick reads and
-`git grep` searches and to delegate anything more serious to a worker.
+searches, with `git grep` in a shell (Cursor and Pi coordinators have a search
+tool and no shell), and to delegate anything more serious to a worker.
 
 The agent information panel reads "no network, web search and web fetch off",
 or "no network except hosted web search, web fetch off" when search is
@@ -2943,10 +2944,10 @@ published tool list does not grow.
 
 | Argument | A tool that only reads | A tool that changes something |
 | --- | --- | --- |
-| A `requestId` the tool has no use for | Ignored | As another field it does not have; a refusal says to call again without it |
+| A `requestId` the tool has no use for | Ignored | As its schema does: dropped, or refused with the advice to call again without it. Coordinators are told to send one with every change, and a scheduled action always does |
 | A limit above its maximum (`limit`, `lines`, `max…`) | Lowered to the maximum, and `inputNotes` in the answer says so | Refused |
-| Another field the tool does not have | Refused by name with the fields it takes; a read whose schema drops unknown fields answers and names it in `inputNotes` | As its schema does: refused by name, or dropped |
-| A wrong type, a missing field, a value below the minimum, an id or offset out of range | Refused | Refused |
+| Another field the tool does not have | Refused by name with the fields it takes, also when the tool's schema would drop it | The same |
+| A wrong type, a fraction, a missing field, a value below the minimum, an id or offset out of range | Refused | Refused |
 
 `READ_LIMIT_FIELD` decides which fields are limits. `forgiving-input.test.ts`
 fails when a reading tool gains a bounded number that is neither a limit nor on
@@ -3337,8 +3338,9 @@ marked `waiting` and stands without another message. The PR is followed, its
 notices come even with status wakes Off, and its `pr-ready` notice says that the
 user already asked. When the PR could not be followed, the request stays and the
 coordinator is told to call merge again in a few minutes instead of waiting to be
-woken. In every other case the answer says that nothing needs to be done now and
-what wakes the coordinator. A waiting request ends when:
+woken, also on each later turn while no live follow of the PR wakes it. In every
+other case the answer says that nothing needs to be done now and what wakes the
+coordinator. A waiting request ends when:
 
 - the PR is merged or closed, or its check fails. A failed check of another
   commit, or one read before the user asked again, does not count;

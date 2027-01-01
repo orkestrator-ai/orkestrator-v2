@@ -103,16 +103,21 @@ async function usedUp(
   over: AbortSignal,
 ): Promise<StepEndReason | null> {
   let charged = 0;
-  let before: ReadonlyMap<number, number> | null = null;
+  /** Seconds each renderer worked while a beat was unanswered, over all such stretches. */
+  const spent = new Map<number, number>();
   while (!over.aborted) {
     // A beat that fails (the page navigated, closed or crashed) was answered too:
     // the step itself reports what happened to the page.
     const beat = page.evaluate(() => true).catch(() => true);
+    // Belongs to this stretch only: work done while the page answers is charged by beats.
+    let last: ReadonlyMap<number, number> | null = null;
     while (!(await Promise.race([beat, pause(PROCESSOR_CHECK_MS, over)]))) {
       if (over.aborted) return null;
       const now = await seconds();
-      before ??= now;
-      if (now && before && mostSpentMs(before, now) >= limitMs) return "page-busy";
+      // Answered during the reading, which may then include time after the answer.
+      if (await Promise.race([beat, false])) break;
+      if (now && last && addSpentMs(spent, last, now) >= limitMs) return "page-busy";
+      last = now ?? last;
     }
     await pause(BEAT_MS, over);
     charged += BEAT_MS;
@@ -121,13 +126,15 @@ async function usedUp(
   return null;
 }
 
-function mostSpentMs(
-  before: ReadonlyMap<number, number>,
+/** Adds what each renderer worked between two readings, and returns the most any has worked. */
+function addSpentMs(
+  spent: Map<number, number>,
+  last: ReadonlyMap<number, number>,
   now: ReadonlyMap<number, number>,
 ): number {
-  let most = 0;
-  for (const [id, seconds] of now) most = Math.max(most, seconds - (before.get(id) ?? 0));
-  return most * 1_000;
+  for (const [id, seconds] of now)
+    spent.set(id, (spent.get(id) ?? 0) + seconds - (last.get(id) ?? 0));
+  return Math.max(0, ...spent.values()) * 1_000;
 }
 
 /** Resolves false after the pause, or at once when the step is over. */

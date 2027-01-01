@@ -53,7 +53,7 @@ if (!CHROMIUM)
   );
 
 describe.skipIf(!CHROMIUM)("the whole time limit during the probes", () => {
-  test("a page that never gets to run again ends inside it, and the result names the step", async () => {
+  const job = async (script: string) => {
     const workerWallMs = 15_000;
     let browserPid = 0;
     let stalled: number[] = [];
@@ -74,8 +74,7 @@ describe.skipIf(!CHROMIUM)("the whole time limit during the probes", () => {
           job: {
             kind: "html-interactive",
             // Ready at once: this page stands in for a prepared document.
-            preparedDocument:
-              '<!doctype html><p data-artifact-test="title">Title</p><input type="number" value="12" data-artifact-test="minutes"><script>window.postMessage({ channel: "orkestrator-artifact", type: "ready" }, "*")</script>',
+            preparedDocument: `<!doctype html><p data-artifact-test="title">Title</p><input type="number" value="12" data-artifact-test="minutes"><script>window.postMessage({ channel: "orkestrator-artifact", type: "ready" }, "*")</script><script>${script}</script>`,
             contentSecurityPolicy: "default-src 'none'; script-src 'unsafe-inline'",
             profile: DEFAULT_PREVIEW_PROFILE,
             theme: { tokens: {} },
@@ -90,24 +89,18 @@ describe.skipIf(!CHROMIUM)("the whole time limit during the probes", () => {
         },
         async (event) => {
           if (event.t === "launched") browserPid = event.browserPid!;
-          // Only the processes of the browser this job started.
+          // Only the processes of the browser this job started. The job waits for
+          // this, so they are known before its first probe; a `ps` that ran out of
+          // time lists none and is asked again.
           if (event.t === "phase" && event.phase === "capturing")
-            stalled = collectTree(await listProcesses(), [browserPid]).map((entry) => entry.pid);
+            for (let tries = 0; tries < 3 && stalled.length < 2; tries += 1)
+              stalled = collectTree(await listProcesses(), [browserPid]).map((entry) => entry.pid);
           if (event.t === "phase" && event.phase === "probe" && event.index === 1)
             signal("SIGSTOP");
         },
         started,
       );
       expect(stalled.length).toBeGreaterThan(1);
-      expect(result).toMatchObject({
-        ok: false,
-        failure: {
-          code: "render_timeout",
-          message:
-            'The preview ran out of time during probe 1 (set-number on "minutes"); the page was not found to be at fault',
-          resource: "probes",
-        },
-      });
       expect(result.probeResults?.map((entry) => entry.status)).toEqual([
         "passed",
         "failed",
@@ -116,8 +109,39 @@ describe.skipIf(!CHROMIUM)("the whole time limit during the probes", () => {
       expect(result.diagnostics.map((entry) => entry.code)).toContain("probe_out_of_time");
       // Past this the supervisor would have ended the worker, and its answer would be lost.
       expect(Date.now() - started).toBeLessThan(workerWallMs);
+      return result;
     } finally {
       signal("SIGCONT");
     }
+  };
+
+  test("a page that never gets to run again ends inside it, and the result names the step", async () => {
+    const result = await job("");
+    expect(result.ok).toBe(false);
+    expect(result.failure).toEqual({
+      code: "render_timeout",
+      message:
+        'The preview ran out of time during probe 1 (set-number on "minutes"); the page was not found to be at fault',
+      resource: "probes",
+      retryClass: "after-refresh",
+    });
+  }, 60_000);
+
+  test("a page that threw before it stalled is not cleared, and its author gets the error", async () => {
+    const result = await job('throw new Error("totals are missing")');
+    expect(result.ok).toBe(false);
+    // No retry class: the error's own, which asks for an edit, applies.
+    expect(result.failure).toEqual({
+      code: "render_timeout",
+      message:
+        'The preview ran out of time during probe 1 (set-number on "minutes"); the page also raised errors or made blocked requests, which the diagnostics list',
+      resource: "probes",
+    });
+    expect(result.diagnostics).toContainEqual({
+      severity: "error",
+      code: "uncaught_error",
+      message: "Error: totals are missing",
+    });
+    expect(result.diagnostics.map((entry) => entry.code)).toContain("runtime_error");
   }, 60_000);
 });

@@ -158,6 +158,74 @@ describe.skipIf(!CHROMIUM)("probe steps in Chromium", () => {
     });
   }, 120_000);
 
+  test("the time a wait-visible probe asks for does not limit the checks after it", async () => {
+    await withPage('<p data-artifact-test="total">12</p>', async (page) => {
+      const outcome = await runProbes(
+        page,
+        [{ op: "wait-visible", target: "total", timeoutMs: 1 }],
+        { ...once(), onStep: () => new Promise((resolve) => setTimeout(resolve, 400)) },
+      );
+      expect(outcome.diagnostics).toEqual([]);
+      expect(outcome).toMatchObject({ passed: true, outOfTime: false });
+    });
+  }, 120_000);
+
+  test("an element that shows just before the limit is not reported as never visible", async () => {
+    await withPage('<p hidden data-artifact-test="total">12</p>', async (page) => {
+      // The driver never notices it: only the look at the limit can.
+      const locate = page.locator.bind(page);
+      page.locator = (selector) => {
+        const locator = locate(selector);
+        const first = locator.first();
+        first.waitFor = () => new Promise<never>(() => undefined);
+        locator.first = () => first;
+        return locator;
+      };
+      await page.evaluate(() => {
+        setTimeout(() => {
+          document.querySelector<HTMLElement>("[data-artifact-test]")!.hidden = false;
+        }, 100);
+      });
+      const outcome = await runProbes(
+        page,
+        [{ op: "wait-visible", target: "total", timeoutMs: 800 }],
+        once(),
+      );
+      expect(outcome.diagnostics).toEqual([]);
+      expect(outcome.passed).toBe(true);
+    });
+  }, 120_000);
+
+  test("a page that stalls while it is asked about a control still gets its result", async () => {
+    await withPage('<button disabled data-artifact-test="go">go</button>', async (page) => {
+      const pids = await rendererPids();
+      const locate = page.locator.bind(page);
+      page.locator = (selector) => {
+        const locator = locate(selector);
+        const first = locator.first.bind(locator);
+        // Only the question about the control, once the click was given up on, asks for it.
+        locator.first = () => {
+          signal(pids, "SIGSTOP");
+          return first();
+        };
+        return locator;
+      };
+      try {
+        const outcome = await runProbes(
+          page,
+          [{ op: "click", target: "go" }],
+          once(WHOLE_LIMIT_MS, 300),
+        );
+        expect(outcome).toMatchObject({ passed: false, outOfTime: false });
+        expect(outcome.diagnostics[0]!.message).toBe(
+          'Probe 0 (click on "go"): The page was responding, but the click action could not be performed within 300 ms',
+        );
+      } finally {
+        signal(pids, "SIGCONT");
+      }
+    });
+  }, 120_000);
+
   test("a page that hangs in its own script is stopped by its processor time", async () => {
     await withPage(
       '<button data-artifact-test="go" onclick="for(;;){}">go</button>',

@@ -106,6 +106,8 @@ export interface WorkerFailure {
   code: ArtifactErrorCode;
   message: string;
   resource?: string;
+  /** Set when the same page is worth previewing again; otherwise the code's own class applies. */
+  retryClass?: "after-refresh";
 }
 
 export interface WorkerResult {
@@ -154,6 +156,9 @@ export interface WorkerResult {
 export type WorkerEvent =
   | { t: "launched"; browserPid: number | null; browserBuild: string }
   | { t: "phase"; phase: "navigating" | "ready" | "render-start" | "render-done" | "capturing" }
-  /** A probe step starts; names the step when the supervisor has to end the worker during it. */
+  /**
+   * A probe step starts; names the step when the supervisor has to end the
+   * worker during it. `capturing` follows once the steps are over.
+   */
   | { t: "phase"; phase: "probe"; index: number }
   | { t: "result"; result: WorkerResult };

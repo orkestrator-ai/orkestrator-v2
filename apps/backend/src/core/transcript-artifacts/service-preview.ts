@@ -690,7 +690,7 @@ export class ArtifactPreviews {
           ...(failed.probeResults
             ? {
                 probeResults: failed.probeResults,
-                // A step the time limit cut short found nothing wrong with the page.
+                // A step the time limit cut short says nothing about whether it works.
                 semantics: failed.probeResults.some((probe) => probe.errorCode === "out_of_time")
                   ? ("not-assessed" as const)
                   : ("probes-failed" as const),

@@ -10,6 +10,7 @@ import {
 } from "@orkestrator/protocol/transcript-artifacts";
 import { referencedAssets } from "./gc.js";
 import { conversationKeyForTab } from "./owner.js";
+import { nextAfterPreview } from "./service-verification.js";
 import {
   CONVERSATION,
   ENV,
@@ -396,17 +397,29 @@ describe("artifact lifecycle per kind", () => {
   });
 
   test.each([
-    { errorCode: "out_of_time", semantics: "not-assessed" },
-    { errorCode: "action_failed", semantics: "probes-failed" },
+    {
+      errorCode: "out_of_time",
+      semantics: "not-assessed",
+      error: artifactError("render_timeout", "The preview ran out of time during probe 0", {
+        retryClass: "after-refresh",
+      }),
+      next: "preview_artifact",
+    },
+    {
+      errorCode: "action_failed",
+      semantics: "probes-failed",
+      error: artifactError("validation_failed", "A declared interaction probe failed"),
+      next: "update_artifact",
+    },
   ])(
-    "a probe ended with $errorCode leaves the page $semantics",
-    async ({ errorCode, semantics }) => {
+    "a probe ended with $errorCode leaves the page $semantics and points at $next",
+    async ({ errorCode, semantics, error, next }) => {
       h.runner.respond = (job) =>
         job.kind === "html-interactive"
           ? {
               kind: "html-interactive",
               ok: false,
-              error: artifactError("render_timeout", "The preview ran out of time during probe 0"),
+              error,
               browserBuild: h.runner.browserBuild,
               diagnostics: [],
               omittedDiagnostics: 0,
@@ -432,6 +445,8 @@ describe("artifact lifecycle per kind", () => {
       expect(settled.operation.status).toBe("failed");
       expect(settled.operation.receiptId).toBeUndefined();
       expect(settled.operation.semantics).toBe(semantics);
+      expect(settled.operation.error.retryClass).toBe(error.retryClass);
+      expect(nextAfterPreview(settled.operation)).toBe(next);
     },
   );
 

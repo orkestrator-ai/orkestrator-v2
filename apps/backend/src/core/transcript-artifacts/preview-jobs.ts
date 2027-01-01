@@ -199,6 +199,7 @@ export async function runWorkerJob(
         code: error.code,
         message: error.message,
         ...(error.resource ? { resource: error.resource } : {}),
+        ...(error.retryClass ? { retryClass: error.retryClass } : {}),
       };
     } else if (error instanceof Error && error.name === "TimeoutError") {
       // A driver wait (screenshot, evaluation) that ran out: the page stopped responding.
@@ -493,8 +494,40 @@ async function runInteractivePage(
   };
   await checkDom("after loading");
   const fit = await fitViewport(page, job.profile, Math.min(3_000, remaining()));
-  void emit({ t: "phase", phase: "capturing" });
+  await emit({ t: "phase", phase: "capturing" });
   result.captures.push(await capture(page, job.profile, "initial", background, remaining()));
+
+  /** Hands the author what the page reported, and says whether any of it fails the preview. */
+  const reportPage = () => {
+    const noted = new Set<string>();
+    for (const entry of [...fit, ...reported]) {
+      if (noted.has(`${entry.code}:${entry.message}`)) continue;
+      noted.add(`${entry.code}:${entry.message}`);
+      result.diagnostics.push(entry);
+    }
+    result.runtimeErrors = runtimeErrors + consoleErrors;
+    if (unexpectedNavigations > 0) increment(result.blockedRequests, "navigation");
+    const prohibited = Object.values(result.blockedRequests).reduce((sum, value) => sum + value, 0);
+    if (runtimeErrors > 0) {
+      result.diagnostics.push({
+        severity: "error",
+        code: "runtime_error",
+        message: `${runtimeErrors} uncaught JavaScript error${runtimeErrors === 1 ? "" : "s"} during the preview`,
+      });
+    }
+    if (prohibited > 0) {
+      result.diagnostics.push({
+        severity: "error",
+        code: "prohibited_resource",
+        message: `Blocked ${prohibited} prohibited resource, navigation or dialog attempt${prohibited === 1 ? "" : "s"} (${Object.entries(
+          result.blockedRequests,
+        )
+          .map(([key, value]) => `${key}: ${value}`)
+          .join(", ")})`,
+      });
+    }
+    return { threw: runtimeErrors > 0, prohibited: prohibited > 0 };
+  };
 
   let probesPassed = true;
   if (job.probes.length) {
@@ -509,14 +542,22 @@ async function runInteractivePage(
     result.diagnostics.push(...outcome.diagnostics);
     probesPassed = outcome.passed;
     if (outcome.outOfTime) {
-      // No time is left for a diagnostic capture, and the page did nothing wrong that was seen.
+      // No time is left for a diagnostic capture.
       const step = outcome.results.find((entry) => entry.status === "failed")!;
+      const faults = reportPage();
+      const faulty = faults.threw || faults.prohibited;
       throw new JobFailure(
         "render_timeout",
-        `The preview ran out of time during probe ${step.index} (${describeProbe(step)}); the page was not found to be at fault`,
+        `The preview ran out of time during probe ${step.index} (${describeProbe(step)}); ${
+          faulty
+            ? "the page also raised errors or made blocked requests, which the diagnostics list"
+            : "the page was not found to be at fault"
+        }`,
         "probes",
+        faulty ? undefined : "after-refresh",
       );
     }
+    await emit({ t: "phase", phase: "capturing" });
     await deadline(
       page.evaluate(settleAssets, 500),
       2_000,
@@ -540,42 +581,16 @@ async function runInteractivePage(
   }
   await checkDom("after probes");
 
-  const noted = new Set<string>();
-  for (const entry of [...fit, ...reported]) {
-    if (noted.has(`${entry.code}:${entry.message}`)) continue;
-    noted.add(`${entry.code}:${entry.message}`);
-    result.diagnostics.push(entry);
-  }
-  result.runtimeErrors = runtimeErrors + consoleErrors;
-  if (unexpectedNavigations > 0) increment(result.blockedRequests, "navigation");
-  const prohibited = Object.values(result.blockedRequests).reduce((sum, value) => sum + value, 0);
-  if (runtimeErrors > 0) {
-    result.diagnostics.push({
-      severity: "error",
-      code: "runtime_error",
-      message: `${runtimeErrors} uncaught JavaScript error${runtimeErrors === 1 ? "" : "s"} during the preview`,
-    });
-  }
-  if (prohibited > 0) {
-    result.diagnostics.push({
-      severity: "error",
-      code: "prohibited_resource",
-      message: `Blocked ${prohibited} prohibited resource, navigation or dialog attempt${prohibited === 1 ? "" : "s"} (${Object.entries(
-        result.blockedRequests,
-      )
-        .map(([key, value]) => `${key}: ${value}`)
-        .join(", ")})`,
-    });
-  }
+  const faults = reportPage();
   if (!probesPassed)
     throw new JobFailure("validation_failed", "A declared interaction probe failed", "probes");
-  if (runtimeErrors > 0)
+  if (faults.threw)
     throw new JobFailure(
       "validation_failed",
       "The document raised uncaught JavaScript errors",
       "runtime",
     );
-  if (prohibited > 0)
+  if (faults.prohibited)
     throw new JobFailure(
       "policy_denied",
       "The document attempted prohibited network, navigation or dialog access",

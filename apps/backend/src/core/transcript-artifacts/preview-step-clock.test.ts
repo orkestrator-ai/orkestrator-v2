@@ -79,6 +79,32 @@ describe("probe step clock", () => {
     expect(await reasonOf(run)).toBe("page-busy");
   });
 
+  test("work done while the page answers is not charged to a later stall", async () => {
+    const fake = fakePage();
+    let readings = 0;
+    const seconds = async () => {
+      readings += 1;
+      return new Map([[1, fake.state.seconds]]);
+    };
+    const stallForTwoReadings = async () => {
+      const from = readings;
+      fake.state.answers = false;
+      while (readings < from + 2) await sleep(5);
+      fake.resume();
+    };
+    const limits = { limitMs: 20_000, hardMs: NEVER_MS, seconds };
+    const run = runWithinStep(fake.page, limits, async () => {
+      await stallForTwoReadings();
+      const beats = fake.state.beats;
+      while (fake.state.beats < beats + 2) await sleep(5);
+      // More than the whole limit, while every beat is answered.
+      fake.state.seconds += 30;
+      await stallForTwoReadings();
+      return "done";
+    });
+    expect(await run).toBe("done");
+  });
+
   test.each([
     ["spends no processor time", async () => new Map([[1, 4]])],
     ["has no processor time reported", async () => null],

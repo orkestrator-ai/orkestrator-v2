@@ -1308,6 +1308,9 @@ export class TranscriptPreviewRunner implements PreviewRunner {
             artifactError("render_timeout", message, {
               operationId,
               resource: outcome.phase,
+              // As when the worker itself runs out of time during a step: the
+              // page was not found at fault, so an edit is not the next thing to do.
+              ...(probe ? { retryClass: "after-refresh" as const } : {}),
             }),
             build,
             {
@@ -1409,6 +1412,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
           artifactError(failure.code, failure.message, {
             operationId,
             ...(failure.resource ? { resource: failure.resource } : {}),
+            ...(failure.retryClass ? { retryClass: failure.retryClass } : {}),
           }),
           build,
           {

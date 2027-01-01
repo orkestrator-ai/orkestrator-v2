@@ -29,6 +29,9 @@ import {
   type SupervisedOutcome,
 } from "./preview-supervisor.js";
 
+import { PAGE_RENDERING_VERSION } from "./preview-worker-protocol.js";
+import { nextAfterPreview } from "./service-verification.js";
+
 import * as supervisor from "./preview-supervisor.js";
 
 const FAKE_WORKER = path.join(import.meta.dir, "fixtures", "fake-preview-worker.ts");
@@ -472,15 +475,11 @@ describe("closing the runner", () => {
 });
 
 describe("an interactive preview ended by its whole time limit", () => {
-  const ended = async (probeIndex?: number) => {
+  const errorOf = async (outcome: SupervisedOutcome) => {
     const target = create({
       allowProcessInteractive: true,
       supervise: (): SupervisedJob => ({
-        outcome: Promise.resolve({
-          type: "timeout",
-          phase: "wall",
-          ...(probeIndex === undefined ? {} : { probeIndex }),
-        }),
+        outcome: Promise.resolve(outcome),
         exited: Promise.resolve({ verified: true, pids: [], browserPid: null }),
         cancel: () => undefined,
         browserPid: () => null,
@@ -504,19 +503,59 @@ describe("an interactive preview ended by its whole time limit", () => {
       new AbortController().signal,
     );
     if (result.ok) throw new Error("the preview passed");
-    expect(result.error).toMatchObject({ code: "render_timeout", resource: "wall" });
-    return result.error.message;
+    return result.error;
   };
 
-  test("names the probe step it was on", async () => {
-    expect(await ended(1)).toBe(
-      'The preview worker exceeded 30000 ms during probe 1 (set-number on "minutes") and was terminated',
-    );
+  test("names the probe step it was on, and advises another preview", async () => {
+    const error = await errorOf({ type: "timeout", phase: "wall", probeIndex: 1 });
+    expect(error).toMatchObject({
+      code: "render_timeout",
+      resource: "wall",
+      retryClass: "after-refresh",
+      message:
+        'The preview worker exceeded 30000 ms during probe 1 (set-number on "minutes") and was terminated',
+    });
+    expect(nextAfterPreview({ error })).toBe("preview_artifact");
   });
 
-  test("names no step before the probes began", async () => {
-    expect(await ended()).toBe("The preview worker exceeded 30000 ms and was terminated");
+  test("names no step outside the probes", async () => {
+    const error = await errorOf({ type: "timeout", phase: "wall" });
+    expect(error).toMatchObject({
+      code: "render_timeout",
+      resource: "wall",
+      message: "The preview worker exceeded 30000 ms and was terminated",
+    });
   });
+
+  test.each([
+    { page: "was not at fault", retryClass: "after-refresh", next: "preview_artifact" },
+    { page: "also raised errors", retryClass: undefined, next: "update_artifact" },
+  ] as const)(
+    "a worker that ran out of time on a page that $page points at $next",
+    async ({ retryClass, next }) => {
+      const error = await errorOf({
+        type: "result",
+        result: {
+          ok: false,
+          kind: "html-interactive",
+          failure: {
+            code: "render_timeout",
+            message: "The preview ran out of time during probe 1",
+            resource: "probes",
+            ...(retryClass ? { retryClass } : {}),
+          },
+          browserBuild: "fake/1",
+          pageRendering: PAGE_RENDERING_VERSION,
+          diagnostics: [],
+          blockedRequests: {},
+          captures: [],
+        },
+      });
+      expect(error).toMatchObject({ code: "render_timeout", resource: "probes" });
+      expect(error.retryClass).toBe(retryClass ?? "after-edit");
+      expect(nextAfterPreview({ error })).toBe(next);
+    },
+  );
 });
 
 describe("Mermaid math labels", () => {

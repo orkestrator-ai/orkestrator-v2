@@ -22,7 +22,10 @@
  *   `docker exec` (only after checking the container's `environment-id` label):
  *   `--workers` shell spin loops (one CPU each), a file in the workspace
  *   rewritten every second (so Git status changes), and optionally a
- *   `--memory-mib` allocation held by Node. Containers keep the budget the
+ *   `--memory-mib` allocation held by Node. The load ends by itself after
+ *   `loadLimitSeconds()` (printed when it starts, about 37 minutes with the
+ *   default options), so a killed probe leaves nothing running for longer; a
+ *   phase that outlasts the limit fails the run. Containers keep the budget the
  *   backend gave them (the built-in default unless the profile set one).
  *   `idle` phases run with the same environments up but no load.
  * - watch: for `--watch-seconds`, animation-frame intervals, long tasks,
@@ -76,6 +79,9 @@ const CHURN_FILE = "ui-load-churn.txt";
 const QUIET_MS = 300;
 const SWITCH_DEADLINE_MS = 15_000;
 const STATUS_DEADLINE_MS = 120_000;
+const DOCKER_DEADLINE_MS = 60_000;
+const DOCKER_STATS_DEADLINE_MS = 30_000;
+const STOP_LOAD_DEADLINE_MS = 15_000;
 const TIMER_INTERVAL_MS = 250;
 /** One `get_environments` round trip per slot, so the probe adds little load of its own. */
 const INVOKE_INTERVAL_MS = 100;
@@ -182,7 +188,7 @@ function profileCommand<T>(profile: string, command: string): T {
   return JSON.parse(result.stdout) as T;
 }
 
-function docker(args: string[], timeoutMs = 60_000): { ok: boolean; stdout: string } {
+function docker(args: string[], timeoutMs = DOCKER_DEADLINE_MS): { ok: boolean; stdout: string } {
   const result = spawnSync("docker", args, { encoding: "utf8", timeout: timeoutMs });
   return { ok: result.status === 0, stdout: result.stdout ?? "" };
 }
@@ -203,19 +209,59 @@ function ownedContainer(environment: Environment): string {
   return containerId;
 }
 
-export function loadScript(workers: number, memoryMiB: number): string {
+/**
+ * When the load of a busy phase ends by itself, in seconds after it started. A
+ * killed probe never writes the stop file, so the load needs an end of its own.
+ * This is the sum of the deadlines of the phase's steps. Most steps take a small
+ * part of theirs, which leaves room for what has none, such as closing dialogs,
+ * so a busy host does not reach it. If a phase still does, `stopLoad` fails the
+ * run rather than report numbers without a load.
+ */
+export function loadLimitSeconds(
+  options: Pick<
+    Options,
+    "environments" | "switches" | "statusCycles" | "watchSeconds" | "settleSeconds"
+  >,
+): number {
+  const clickMs = 30_000; // Playwright's default action timeout.
+  const switchMs = clickMs + SWITCH_DEADLINE_MS + SWITCH_PAUSE_MS;
+  const statusCycleMs = 2 * STATUS_DEADLINE_MS + SWITCH_PAUSE_MS;
+  const perContainerMs = 2 * DOCKER_DEADLINE_MS + STOP_LOAD_DEADLINE_MS;
+  const samplesMs = 2 * DOCKER_DEADLINE_MS + DOCKER_STATS_DEADLINE_MS;
+  return (
+    options.settleSeconds +
+    options.watchSeconds +
+    Math.ceil(
+      (samplesMs +
+        options.environments * perContainerMs +
+        options.switches * switchMs +
+        options.statusCycles * statusCycleMs) /
+        1000,
+    )
+  );
+}
+
+/**
+ * The load of one container. Each worker ends at the stop file or at the
+ * script's own clock limit, whichever comes first. The spin loop reads the
+ * clock only once per 100000 turns, so that it stays a pure shell loop.
+ */
+export function loadScript(workers: number, memoryMiB: number, limitSeconds: number): string {
+  const running = `[ ! -e ${STOP_FILE} ] && [ "$(date +%s)" -lt "$end" ]`;
   const spinners = Array.from(
     { length: workers },
-    () => `(while [ ! -e ${STOP_FILE} ]; do :; done) &`,
+    () =>
+      `(while ${running}; do n=0; while [ ! -e ${STOP_FILE} ] && [ "$n" -lt 100000 ]; do n=$((n+1)); done; done) &`,
   ).join("\n");
   const memory =
     memoryMiB > 0
-      ? `node -e 'const held = Buffer.alloc(${memoryMiB} * 1048576, 1); const fs = require("fs"); setInterval(() => { if (fs.existsSync("${STOP_FILE}")) process.exit(held.length > 0 ? 0 : 1); }, 500);' &`
+      ? `node -e 'const held = Buffer.alloc(${memoryMiB} * 1048576, 1); const fs = require("fs"); setInterval(() => { if (fs.existsSync("${STOP_FILE}") || Date.now() >= Number(process.argv[1]) * 1000) process.exit(held.length > 0 ? 0 : 1); }, 500);' "$end" &`
       : "";
   return [
+    `end=$(($(date +%s) + ${limitSeconds}))`,
     spinners,
     memory,
-    `(n=0; while [ ! -e ${STOP_FILE} ]; do n=$((n+1)); echo "$n" > ${CHURN_FILE}; sleep 1; done; rm -f ${CHURN_FILE}) &`,
+    `(n=0; while ${running}; do n=$((n+1)); echo "$n" > ${CHURN_FILE}; sleep 1; done; rm -f ${CHURN_FILE}) &`,
     "wait",
     `touch ${DONE_FILE}`,
   ]
@@ -237,13 +283,15 @@ function startLoad(containerId: string, options: Options): void {
     containerId,
     "sh",
     "-c",
-    loadScript(options.workers, options.memoryMiB),
+    loadScript(options.workers, options.memoryMiB, loadLimitSeconds(options)),
   ]);
   if (!started.ok) throw new Error("Could not start the load in a probe container");
 }
 
+/** Prints `expired` and fails when the load ended by itself before this stop. */
 export function stopLoadScript(): string {
-  return `touch ${STOP_FILE}
+  return `if [ -e ${DONE_FILE} ] && [ ! -e ${STOP_FILE} ]; then echo expired; exit 1; fi
+touch ${STOP_FILE}
 n=0
 while [ ! -e ${DONE_FILE} ]; do
   n=$((n+1))
@@ -253,9 +301,16 @@ done`;
 }
 
 function stopLoad(containerId: string): void {
-  if (!docker(["exec", containerId, "sh", "-c", stopLoadScript()], 15_000).ok) {
-    throw new Error("Probe workload did not finish before the stop deadline");
-  }
+  const stopped = docker(
+    ["exec", containerId, "sh", "-c", stopLoadScript()],
+    STOP_LOAD_DEADLINE_MS,
+  );
+  if (stopped.ok) return;
+  throw new Error(
+    stopped.stdout.trim() === "expired"
+      ? "Probe workload reached its own time limit before the busy phase ended"
+      : "Probe workload did not finish before the stop deadline",
+  );
 }
 
 /** `docker stats` CPU for the probe's own containers only. */
@@ -263,7 +318,7 @@ function containerCpu(containerIds: string[]): Array<number | null> {
   if (containerIds.length === 0) return [];
   const stats = docker(
     ["stats", "--no-stream", "--format", "{{.ID}}\t{{.CPUPerc}}", ...containerIds],
-    30_000,
+    DOCKER_STATS_DEADLINE_MS,
   );
   if (!stats.ok) return containerIds.map(() => null);
   const byId = new Map(
@@ -816,6 +871,7 @@ async function main(): Promise<void> {
     for (const [index, phase] of options.phases.entries()) {
       console.log(`phase ${index + 1}/${options.phases.length}: ${phase}`);
       if (phase === "busy") {
+        console.log(`the load ends by itself after ${loadLimitSeconds(options)} s`);
         for (const containerId of busyContainers) {
           startLoad(containerId, options);
           loaded.push(containerId);

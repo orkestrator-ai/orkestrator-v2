@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser } from "@playwright/test";
@@ -8,6 +8,7 @@ import { REACHABILITY_DIALOG } from "../../e2e/agent-testing/electron-startup-di
 import {
   dismissDialogs,
   expandProbeProject,
+  loadLimitSeconds,
   loadScript,
   measureStatus,
   parseOptions,
@@ -47,7 +48,10 @@ test("generated workload waits for CPU, memory and churn workers before a consec
     for (let phase = 0; phase < 2; phase++) {
       rmSync(token, { force: true });
       rmSync(token + ".done", { force: true });
-      const child = spawn("sh", ["-c", rewrite(loadScript(1, 1))], { cwd: root, stdio: "ignore" });
+      const child = spawn("sh", ["-c", rewrite(loadScript(1, 1, 180))], {
+        cwd: root,
+        stdio: "ignore",
+      });
       const exit = new Promise<number | null>((resolve) => child.once("exit", resolve));
       try {
         const deadline = Date.now() + 3000;
@@ -70,6 +74,43 @@ test("generated workload waits for CPU, memory and churn workers before a consec
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("generated workload ends by itself at its limit when nothing stops it", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ui-load-test-"));
+  const token = path.join(root, "stop");
+  const rewrite = (script: string) => script.replaceAll(STOP_FILE, token);
+  const stop = () =>
+    spawnSync("sh", ["-c", rewrite(stopLoadScript())], { encoding: "utf8", timeout: 15_000 });
+  try {
+    const start = Date.now();
+    const child = spawn("sh", ["-c", rewrite(loadScript(1, 1, 3))], { cwd: root, stdio: "ignore" });
+    // The script waits for its CPU, memory and churn workers, so its exit means all ended.
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    expect(code).toBe(0);
+    // The limit counts whole seconds of the clock, so it can be up to one short.
+    expect(Date.now() - start).toBeGreaterThanOrEqual(2_000);
+    expect(existsSync(token)).toBe(false);
+    expect(existsSync(path.join(root, "ui-load-churn.txt"))).toBe(false);
+    // The run must not pass a phase whose load was gone as a loaded one.
+    expect(stop()).toMatchObject({ status: 1, stdout: "expired\n" });
+    // Stopping a load again that was stopped in time is no failure.
+    writeFileSync(token, "");
+    expect(stop()).toMatchObject({ status: 0, stdout: "" });
+  } finally {
+    writeFileSync(token, "");
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("the workload limit outlasts every deadline of a busy phase", () => {
+  const options = parseOptions(["--profile", "test"]);
+  const limit = loadLimitSeconds(options);
+  expect(limit).toBe(2_217);
+  expect(loadLimitSeconds({ ...options, statusCycles: 4 }) - limit).toBeGreaterThanOrEqual(240);
+  expect(loadLimitSeconds({ ...options, switches: 40 }) - limit).toBeGreaterThanOrEqual(20 * 45);
+  expect(loadLimitSeconds({ ...options, watchSeconds: 620 }) - limit).toBe(600);
+  expect(loadLimitSeconds({ ...options, settleSeconds: 610 }) - limit).toBe(600);
+});
 
 // CI's test job installs no Playwright browsers (the runner image has Google
 // Chrome), so launch whichever Chromium is present, as

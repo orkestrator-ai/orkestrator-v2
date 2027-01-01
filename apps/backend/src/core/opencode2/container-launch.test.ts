@@ -37,6 +37,7 @@ import {
   OPENCODE2_CONTAINER_PLUGINS_FINGERPRINT_FILE,
   OPENCODE2_GITHUB_ENV_PLUGIN_ID,
 } from "./container-server.js";
+import { OPENCODE2_REVIEW_SHELL_PLUGIN_ID } from "./review-shell-plugin.js";
 import { OPENCODE2_CREDENTIAL_PLUGIN_ID, OPENCODE2_FLAGS } from "./server.js";
 
 const repository = path.resolve(import.meta.dir, "../../../../..");
@@ -128,6 +129,7 @@ describe("the image, the launcher and the backend agree on the 2.x server", () =
     expect(plugins.map(({ id }) => id)).toEqual([
       OPENCODE2_CREDENTIAL_PLUGIN_ID,
       OPENCODE2_GITHUB_ENV_PLUGIN_ID,
+      OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
     ]);
     const credential = plugins[0]!.source;
     expect(credential.startsWith("import { closeSync, constants, fstatSync, openSync")).toBe(true);
@@ -325,7 +327,11 @@ describe.skipIf(process.platform !== "linux")("rebuilding the 2.x configuration 
       ["AGENTS.md", "agents", "opencode.jsonc", "p.md", "plugins"].sort(),
     );
     expect((await readdir(path.join(config, "plugins"))).sort()).toEqual(
-      [OPENCODE2_CREDENTIAL_PLUGIN_ID, OPENCODE2_GITHUB_ENV_PLUGIN_ID].sort(),
+      [
+        OPENCODE2_CREDENTIAL_PLUGIN_ID,
+        OPENCODE2_GITHUB_ENV_PLUGIN_ID,
+        OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
+      ].sort(),
     );
     for (const plugin of openCode2LaunchPlugins()) {
       expect(await readFile(path.join(config, "plugins", plugin.id, "index.ts"), "utf8")).toBe(

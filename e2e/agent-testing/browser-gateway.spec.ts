@@ -19,6 +19,7 @@ import {
   moduleStatusFailure,
   retryNavigationsOnNetworkChange,
   test,
+  type ModuleLoadFailure,
   type Page,
   type Request as PageRequest,
   type Response as PageResponse,
@@ -106,7 +107,7 @@ async function profileStatus(): Promise<Status> {
   return JSON.parse(command.stdout) as Status;
 }
 
-async function authenticatedInvoke(page: Page, status: Status) {
+function mintLoginUrl(): string {
   // Exercise the exact host command agents use. Its stdout is parsed in memory
   // and never copied into Playwright output, so the one-shot code stays out of
   // traces and reports.
@@ -122,11 +123,32 @@ async function authenticatedInvoke(page: Page, status: Status) {
     throw new Error("dev:login returned invalid JSON");
   }
   if (typeof login.loginUrl !== "string") throw new Error("dev:login returned no login URL");
-  const response = await page.goto(login.loginUrl, { waitUntil: "load" });
+  return login.loginUrl;
+}
+
+async function authenticatedInvoke(page: Page, status: Status) {
+  const response = await page.goto(mintLoginUrl(), { waitUntil: "load" });
   expect(response?.ok() ?? false).toBe(true);
   expect(page.url()).not.toContain("/__orkestrator/agent-test/login");
   expect(page.url()).not.toContain("code=");
   await waitForGatewayRenderer(page);
+  return gatewayInvoke(page, status);
+}
+
+/**
+ * Signs the page's context in without loading the app in it. The request client
+ * shares the context's cookies and no host network change aborts it, so a case
+ * that loads modules through Chromium loses none of them here (flake 2340).
+ */
+async function signInWithoutLoading(page: Page, status: Status) {
+  const response = await page.request.get(mintLoginUrl());
+  expect(response.ok(), `sign-in answered HTTP ${response.status()}`).toBe(true);
+  // The link redirects to the app; a refused one stays where it is.
+  expect(new URL(response.url()).pathname).toBe("/");
+  return gatewayInvoke(page, status);
+}
+
+function gatewayInvoke(page: Page, status: Status) {
   return async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     const invokeResponse = await page.request.post(
       new URL("/__orkestrator/invoke", status.browserUrl!).href,
@@ -576,7 +598,8 @@ test("project Home retains background work and unread attention beneath the boar
 // The suite's one check that the gateway serves the renderer's modules through a
 // real browser's network stack; every other case fetches them outside Chromium.
 // On Linux, Chromium aborts in-flight loads whenever a host interface changes
-// (flake 2340), so a load that lost modules only that way is loaded again.
+// (flake 2340), so a load that lost modules only that way is loaded again. Every
+// load is one of those: signing in loads nothing through Chromium.
 test.describe(() => {
   test.use({ modulesThroughChromium: true });
 
@@ -588,23 +611,26 @@ test.describe(() => {
     retryNavigationsOnNetworkChange(page);
     const status = await profileStatus();
     expect(status.status).toBe("ready");
-    const invoke = await authenticatedInvoke(page, status);
+    const invoke = await signInWithoutLoading(page, status);
     const fixture = (await invoke<Project[]>("get_projects")).find(
       (project) => project.localPath === status.testProject,
     );
     expect(fixture).toBeTruthy();
+    // Nothing above may load a page: that load would not be repeated.
+    expect(page.url()).toBe("about:blank");
     await runDirectLoads(async () => {
       // Start from a blank page, so no load from the previous attempt is counted.
       await page.goto("about:blank", { timeout: DIRECT_LOAD_NAVIGATION_MS });
-      const failures: string[] = [];
+      const failures: ModuleLoadFailure[] = [];
       const onFailed = (request: PageRequest) => {
-        if (isModuleLoad(request)) failures.push(request.failure()?.errorText ?? "failed");
+        if (isModuleLoad(request))
+          failures.push({ url: request.url(), reason: request.failure()?.errorText ?? "failed" });
       };
       const onResponse = (response: PageResponse) => {
-        const failure = isModuleLoad(response.request())
+        const reason = isModuleLoad(response.request())
           ? moduleStatusFailure(response.status())
           : undefined;
-        if (failure) failures.push(failure);
+        if (reason) failures.push({ url: response.url(), reason });
       };
       page.on("requestfailed", onFailed);
       page.on("response", onResponse);

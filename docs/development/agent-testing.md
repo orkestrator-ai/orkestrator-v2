@@ -264,7 +264,8 @@ browser's network path through outages is what it tests. In
 `browser-gateway.spec.ts` one case, "the gateway serves the renderer's modules
 to Chromium's own network stack", sets `modulesThroughChromium` and loads the
 app through Chromium, loading again when its modules were lost only to network
-changes, up to four loads in all. Its explicit timeout covers setup, all four
+changes, up to four loads in all. It signs in through the context's request
+client, so no load comes before those. Its explicit timeout covers setup, all four
 loads (including navigation retries), and final classification. Under very heavy
 churn all four loads can still lose, and its error then says so.
 `browser-test.test.ts` fails when a new spec in

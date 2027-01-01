@@ -23,6 +23,9 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   first-party apart, each merged into one chunk. A small chunk joins only
  *   when everything it imports is startup code or another merged chunk, so
  *   loading a merged chunk never pulls in a large on-demand library.
+ * - `domain-contracts`: the backend domain contracts under the same floor
+ *   ({@link smallContractModules}). Each is an `import()` target that loads with
+ *   its domain's first call, too little for a request of its own.
  * - A small shared chunk left out of those because it imports larger on-demand
  *   code folds into the chunk it imports ({@link foldedSmallChunks}), when
  *   that chunk already loads everything else it imports, the merged chunks
@@ -43,8 +46,8 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
  * default split makes, tree-shaken. Startup modules never join: they belong to
  * the startup groups, which also have a higher priority. Entry chunks (every
- * `import()` target and worker) are never merged except the Monaco grammars
- * and the workspace shell,
+ * `import()` target and worker) are never merged except the Monaco grammars,
+ * the workspace shell and the small domain contracts,
  * so every other lazy boundary is still a chunk of its own.
  *
  * Set `ORKESTRATOR_LAZY_CHUNK_GROUPS=off` to build without them (for
@@ -72,6 +75,7 @@ export const LAZY_CHUNK_GROUPS = [
   "lazy-small-vendor",
   "lazy-small-app",
   "lazy-small-workspace",
+  "domain-contracts",
 ] as const;
 
 /** Suffix of the chunks `lazyLibraryChunks` names. */
@@ -86,6 +90,9 @@ export const LAZY_LIBRARY_FLOOR = 20 * 1024;
 
 export const MONACO_LANGUAGES =
   /[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]languages[\\/]definitions[\\/]/;
+/** A backend domain's contract module: its schemas, commands and client definition. */
+export const DOMAIN_CONTRACT =
+  /[\\/]packages[\\/]protocol[\\/]src[\\/]contract[\\/]domains[\\/][^\\/]+[\\/]index\.ts$/;
 const NODE_MODULES = /[\\/]node_modules[\\/]/;
 
 export function lazyChunkGroupsEnabled(env: Record<string, string | undefined> = process.env) {
@@ -130,6 +137,42 @@ export function mergeableSmallModules(
     }
   }
   return new Set([...candidates].flatMap((fileName) => byFile.get(fileName)!.moduleIds));
+}
+
+/**
+ * The modules of the small domain contracts that load on demand. A contract
+ * joins under the same rule as a small shared chunk: it is under the floor and
+ * imports only startup code or what {@link mergeableSmallModules} merges
+ * (`small`), so the first call to one domain never downloads a large library
+ * another domain needs.
+ */
+export function smallContractModules(
+  reference: StartupReference,
+  small: ReadonlySet<string>,
+  floor: number = LAZY_CHUNK_FLOOR,
+): Set<string> {
+  const loaded = new Set([...reference.retained.boot, ...reference.retained.renderer]);
+  const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
+  const isStartup = (chunk: ReferenceChunk) => chunk.moduleIds.some((id) => loaded.has(id));
+  const allowed = (file: string) => {
+    const chunk = byFile.get(file);
+    return (
+      !!chunk && (chunk.isEntry || isStartup(chunk) || chunk.moduleIds.every((id) => small.has(id)))
+    );
+  };
+  return new Set(
+    reference.chunks
+      .filter(
+        (chunk) =>
+          chunk.isDynamicEntry &&
+          !chunk.isEntry &&
+          DOMAIN_CONTRACT.test(chunk.facadeModuleId ?? "") &&
+          chunk.size < floor &&
+          !isStartup(chunk) &&
+          chunk.imports.every(allowed),
+      )
+      .flatMap((chunk) => chunk.moduleIds),
+  );
 }
 
 /** The modules of the workspace groups; empty when the build has no workspace shell. */
@@ -381,6 +424,7 @@ export function lazyChunksPlugin(options: {
   let viewer = new Set<string>();
   let workspace = new Set<string>();
   let usesWorkspace: ReadonlySet<string> = new Set();
+  let contracts: ReadonlySet<string> = new Set();
   let folded: ReadonlyMap<string, string> = new Map();
   let planned = false;
   return {
@@ -392,6 +436,7 @@ export function lazyChunksPlugin(options: {
       viewer = new Set();
       workspace = new Set();
       usesWorkspace = new Set();
+      contracts = new Set();
       folded = new Map();
       planned = false;
     },
@@ -417,6 +462,7 @@ export function lazyChunksPlugin(options: {
               .flatMap((chunk) => chunk.moduleIds),
           );
           small = mergeableSmallModules(reference);
+          contracts = smallContractModules(reference, small);
           usesWorkspace = mergeableSmallModules({
             ...reported,
             retained: {
@@ -484,6 +530,12 @@ export function lazyChunksPlugin(options: {
               priority: 1,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && usesWorkspace.has(id),
+            },
+            {
+              name: "domain-contracts",
+              priority: 1,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && contracts.has(id),
             },
             {
               name: (id: string) => libraries.get(id) ?? null,

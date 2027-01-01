@@ -13,6 +13,7 @@ import {
   userPromptCopyText,
   userPromptPresentation,
 } from "@/lib/chat/user-prompt-display";
+import { transcriptReferenceNoteLabel } from "@/lib/chat/transcript-annotations";
 import type { UserPromptPresentationKind } from "@orkestrator/protocol/review-evidence-frames";
 import { MessageCopyButton } from "@/components/chat/MessageCopyButton";
 import { parseJsonPayload } from "@/lib/chat/json-payload";
@@ -717,7 +718,7 @@ export function TranscriptReferencePart({
       {part.comment ? (
         <div className="border-t border-border/60 px-3 py-2 text-sm">
           <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            Your comment
+            {transcriptReferenceNoteLabel(part.source)}
           </div>
           <div data-agent-chat-search-content="true">
             <MessageMarkdown

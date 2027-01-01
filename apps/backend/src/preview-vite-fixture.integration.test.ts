@@ -12,6 +12,7 @@ import {
   startPreviewVite,
   type PreviewViteServer,
 } from "./preview-vite-fixture.js";
+import { waitForFileSource } from "../../../tests/helpers/fake-script-wait.js";
 
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 
@@ -31,12 +32,14 @@ function startOnProbedPort(appDir: string, firstPort?: number): Promise<PreviewV
   });
 }
 
+/** The stub also ends by itself, for when the test is killed before it stops it. */
 async function writeViteStub(appDir: string, beforeListen: string): Promise<void> {
   const binDir = join(appDir, "node_modules/vite/bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(
     join(binDir, "vite.js"),
-    `const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+    `setTimeout(() => process.exit(1), 180_000);
+    const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
     const port = Number(arg("--port"));
     ${beforeListen}
     Bun.serve({
@@ -69,7 +72,7 @@ test("retries on a fresh port when a competing listener answers HTTP 200", async
     await writeViteStub(
       appDir,
       `if (port === ${competitor.port}) {
-        while (!(await Bun.file(${JSON.stringify(probed)}).exists())) await Bun.sleep(10);
+        ${waitForFileSource(JSON.stringify(probed))}
       }`,
     );
     vite = await startOnProbedPort(appDir, competitor.port);

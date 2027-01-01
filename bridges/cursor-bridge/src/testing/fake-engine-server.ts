@@ -32,6 +32,7 @@
  *
  * Cold start: while the file `FAKE_CURSOR_CREATE_GATE` exists, `Agent.create`
  * does not return, standing in for an SDK agent that takes its time to start.
+ * It fails after ten minutes, should nothing release it.
  *
  * Every SDK call on an agent is appended to `FAKE_CURSOR_LOG` as
  * `<event>:<agentId>` (`create`, `resume`, `send`, `steer`, `dispose`), for

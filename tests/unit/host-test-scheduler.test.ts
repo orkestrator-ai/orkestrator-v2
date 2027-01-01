@@ -959,7 +959,7 @@ test("independent processes share admission; a dead owner is recovered without r
     [
       process.execPath,
       "-e",
-      `const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})(${JSON.stringify({ directory, workers: request.workers, memoryMiB: 128 })}); const id = scheduler.enqueue(${JSON.stringify(request)}); console.log(id); setInterval(() => {}, 1000);`,
+      `const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})(${JSON.stringify({ directory, workers: request.workers, memoryMiB: 128 })}); const id = scheduler.enqueue(${JSON.stringify(request)}); console.log(id); setTimeout(() => process.exit(1), 180_000);`,
     ],
     { stdout: "pipe", stderr: "pipe" },
   );
@@ -1099,9 +1099,9 @@ test("dead-owner cleanup drains the registered child group before returning capa
       `
 const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})(${JSON.stringify({ directory, workers: request.workers, memoryMiB: 128 })});
 const ticket = scheduler.enqueue(${JSON.stringify(request)});
-const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 180_000)"], { detached: true, stdio: "ignore" });
 scheduler.registerChild(ticket, child.pid);
-console.log(child.pid); setInterval(() => {}, 1000);
+console.log(child.pid); setTimeout(() => process.exit(1), 180_000);
 `,
     ],
     { stdout: "pipe", stderr: "pipe" },
@@ -1138,7 +1138,7 @@ test("a reused owner pid releases capacity instead of stranding it", async () =>
     [
       process.execPath,
       "-e",
-      `const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})(${JSON.stringify({ directory, workers: request.workers, memoryMiB: 128 })}); const id = scheduler.enqueue(${JSON.stringify(request)}); console.log(id); setInterval(() => {}, 1000);`,
+      `const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})(${JSON.stringify({ directory, workers: request.workers, memoryMiB: 128 })}); const id = scheduler.enqueue(${JSON.stringify(request)}); console.log(id); setTimeout(() => process.exit(1), 180_000);`,
     ],
     { stdout: "pipe", stderr: "pipe" },
   );

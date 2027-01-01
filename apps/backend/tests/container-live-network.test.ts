@@ -506,7 +506,7 @@ describe("C24 one environment at its CPU limit leaves another usable", () => {
         busyId,
         "sh",
         "-c",
-        "for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & done; wait",
+        "for i in 1 2 3 4 5 6 7 8; do timeout 300 sh -c 'while :; do :; done' & done; wait",
       ]);
       await Bun.sleep(3_000);
       const timings: number[] = [];

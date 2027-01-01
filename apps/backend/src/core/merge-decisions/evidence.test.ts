@@ -41,6 +41,28 @@ test("a complete build passed at the commit its Test step tested", () => {
   ).toMatchObject({ status: "failed", reason: expect.any(String) });
 });
 
+test("a build whose pull request step alone failed keeps the results it had", () => {
+  const stoppedIn = (phase: "creating-pr" | "resolving-conflicts" | "reviewing", change = {}) =>
+    buildPipelineEvidence(
+      buildPipelineRecord({
+        phase: "failed",
+        failureContext: { phase, kind: "stage-transition" },
+        ...change,
+      }),
+    );
+  expect(stoppedIn("creating-pr")).toEqual(buildPipelineEvidence(buildPipelineRecord()));
+  for (const other of [
+    stoppedIn("reviewing"),
+    stoppedIn("resolving-conflicts"),
+    stoppedIn("creating-pr", { cancelledAt: "2026-12-01T00:00:00.000Z" }),
+  ])
+    expect(other.status).toBe("failed");
+  // While it waits there it can still go on, so it has not ended.
+  expect(
+    buildPipelineEvidence(buildPipelineRecord({ phase: "paused", pausedFromPhase: "creating-pr" })),
+  ).toMatchObject({ status: "running" });
+});
+
 describe("a Multi Review", () => {
   const evidence = (change: Partial<MultiReviewWorkflow>) => multiReviewEvidence(review(change));
   const tests = finishedTests([testItem("src/app.test.ts")]);

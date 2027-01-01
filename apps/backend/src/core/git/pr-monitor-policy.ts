@@ -23,6 +23,7 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
  * | `merge-pending`      | a client asked for merge confirmation                       | detection             | 1 s                            |
  * | `create-pending`     | a client asked for creation confirmation                    | detection             | 5 s                            |
  * | `provisional`        | one-shot discovery after an agent completion edge           | detection             | immediate, then retired        |
+ * | `awaiting-pr`        | no PR yet, and its build pipeline stopped before it had one | branch discovery      | 1 min, doubling hourly to 15 min |
  * | `open`               | an open PR (or one whose persistence is still pending)      | detection             | 20 s; 2 min once quiet (below) |
  * | `terminal-repair`    | merged/closed, local obligations not yet confirmed settled  | local repair (no gh)  | 20 s, own backoff              |
  * | `terminal-discovery` | merged/closed and every obligation settled                  | branch discovery      | 5 min, doubling hourly to 40 min |
@@ -33,6 +34,12 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
  * share one host credential (`terminalDiscoveryScheduleGroup`) fall due on one
  * grid per host, so one batched query (`pr-branch-discovery-batch.ts`) answers
  * them all; others keep a bounded per-entry jitter.
+ *
+ * An `awaiting-pr` entry looks for a pull request that an agent or a person
+ * opens after the pipeline gave up, for example once an expired GitHub sign-in
+ * was renewed. Clients hear nothing of it until it finds one. Its period grows
+ * with the time since anything happened in it; a failed check backs off for at
+ * most five minutes, so a renewed sign-in is used soon.
  *
  * An open PR is *quiet* when its reading has not moved for `quietAfterMs`, its
  * last rollup succeeded with nothing pending, its mergeability is known and no
@@ -49,6 +56,7 @@ export type PrObservationPolicy =
   | "merge-pending"
   | "create-pending"
   | "provisional"
+  | "awaiting-pr"
   | "open"
   | "terminal-repair"
   | "terminal-discovery";
@@ -69,6 +77,11 @@ export interface PrMonitorPolicyConfig {
   terminalDiscoveryMaxIntervalMs: number;
   /** The discovery period doubles once per this much time since the entry settled; 0 never. */
   terminalDiscoveryBackoffStepMs: number;
+  /** First and longest branch discovery period of an environment that awaits its PR. */
+  awaitingPrIntervalMs: number;
+  awaitingPrMaxIntervalMs: number;
+  /** The awaiting period doubles once per this much quiet time; 0 never. */
+  awaitingPrBackoffStepMs: number;
   /** Ordinary entries restored by reconciliation spread over this window. */
   startupJitterMs: number;
   /** Error backoff jitter: a fraction of the backed-off delay, capped. */
@@ -119,6 +132,9 @@ export const DEFAULT_PR_MONITOR_POLICY: Readonly<PrMonitorPolicyConfig> = {
   terminalDiscoveryJitterMs: 30_000,
   terminalDiscoveryMaxIntervalMs: 40 * 60_000,
   terminalDiscoveryBackoffStepMs: 60 * 60_000,
+  awaitingPrIntervalMs: 60_000,
+  awaitingPrMaxIntervalMs: 15 * 60_000,
+  awaitingPrBackoffStepMs: 60 * 60_000,
   startupJitterMs: PR_MONITOR_INTERVALS_MS.normal,
   errorJitterRatio: 0.1,
   errorJitterMaxMs: 30_000,
@@ -151,7 +167,20 @@ export function resolvePrMonitorPolicy(
     PR_MONITOR_INTERVALS_MS.normal,
     nonNegative(merged.terminalDiscoveryIntervalMs, defaults.terminalDiscoveryIntervalMs),
   );
+  const awaitingPrIntervalMs = Math.max(
+    PR_MONITOR_INTERVALS_MS.normal,
+    nonNegative(merged.awaitingPrIntervalMs, defaults.awaitingPrIntervalMs),
+  );
   return {
+    awaitingPrIntervalMs,
+    awaitingPrMaxIntervalMs: Math.max(
+      awaitingPrIntervalMs,
+      nonNegative(merged.awaitingPrMaxIntervalMs, defaults.awaitingPrMaxIntervalMs),
+    ),
+    awaitingPrBackoffStepMs: nonNegative(
+      merged.awaitingPrBackoffStepMs,
+      defaults.awaitingPrBackoffStepMs,
+    ),
     terminalDiscoveryIntervalMs,
     terminalDiscoveryJitterMs: nonNegative(
       merged.terminalDiscoveryJitterMs,
@@ -226,6 +255,8 @@ export interface DelayInput {
   quiet?: boolean;
   /** Time since a `terminal-discovery` entry settled; lengthens its period. */
   terminalAgeMs?: number;
+  /** Time since anything happened in an `awaiting-pr` entry; lengthens its period. */
+  awaitingAgeMs?: number;
   /** A uniform sample in [0, 1). */
   random: number;
 }
@@ -239,10 +270,17 @@ export interface DelayInput {
  * period, doubled once per backoff step, capped.
  */
 export function terminalDiscoveryInterval(ageMs: number, config: PrMonitorPolicyConfig): number {
-  const base = config.terminalDiscoveryIntervalMs;
-  if (config.terminalDiscoveryBackoffStepMs <= 0 || !(ageMs > 0)) return base;
-  const doublings = Math.min(Math.floor(ageMs / config.terminalDiscoveryBackoffStepMs), 16);
-  return Math.min(base * 2 ** doublings, config.terminalDiscoveryMaxIntervalMs);
+  return agedInterval(
+    ageMs,
+    config.terminalDiscoveryIntervalMs,
+    config.terminalDiscoveryBackoffStepMs,
+    config.terminalDiscoveryMaxIntervalMs,
+  );
+}
+
+function agedInterval(ageMs: number, base: number, stepMs: number, max: number): number {
+  if (stepMs <= 0 || !(ageMs > 0)) return base;
+  return Math.min(base * 2 ** Math.min(Math.floor(ageMs / stepMs), 16), max);
 }
 
 /**
@@ -282,6 +320,20 @@ export function backgroundDelay(input: DelayInput, config: PrMonitorPolicyConfig
       return (
         Math.max(terminalDiscoveryInterval(input.terminalAgeMs ?? 0, config), backedOff) +
         Math.floor(sample * config.terminalDiscoveryJitterMs)
+      );
+    }
+    case "awaiting-pr": {
+      const interval = agedInterval(
+        input.awaitingAgeMs ?? 0,
+        config.awaitingPrIntervalMs,
+        config.awaitingPrBackoffStepMs,
+        config.awaitingPrMaxIntervalMs,
+      );
+      const backedOff = getEffectivePrMonitorInterval("normal", input.consecutiveErrors);
+      return (
+        Math.max(interval, backedOff) +
+        errorJitter(backedOff, input.consecutiveErrors, sample, config) +
+        restoreJitter(input, config)
       );
     }
     case "terminal-repair": {

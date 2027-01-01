@@ -1969,6 +1969,11 @@ export class StorageService {
     return this.repos.buildPipelines.listBuildPipelineStates();
   }
 
+  /** The environments whose build pipeline stopped before it had a pull request. */
+  environmentsAwaitingPullRequest(): Promise<Set<string>> {
+    return this.repos.buildPipelines.environmentsAwaitingPullRequest();
+  }
+
   /** The build pipeline store's committed revision, read without loading it. */
   buildPipelineStoreRevision(): number | null {
     return this.repos.buildPipelines.buildPipelineStoreRevision();

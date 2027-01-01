@@ -69,6 +69,16 @@ function fingerprint(
   return `${headSha ?? "unknown"}@${results}`;
 }
 
+/**
+ * Its pull request step comes last, after the review and the tests passed. When
+ * only that step stopped, somebody else opened the pull request and the results
+ * stand.
+ */
+const onlyPullRequestFailed = (pipeline: BuildPipeline): boolean =>
+  pipeline.phase === "failed" &&
+  pipeline.failureContext?.phase === "creating-pr" &&
+  !isCancelledBuildPipeline(pipeline);
+
 const WITHOUT_LIST = "This is the check before a merge, which no agent takes part in.";
 
 export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence {
@@ -78,7 +88,7 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
     fingerprint: "none",
     withoutList: WITHOUT_LIST,
   };
-  if (pipeline.phase === "complete") {
+  if (pipeline.phase === "complete" || onlyPullRequestFailed(pipeline)) {
     const afterFixes = testsRunAfterFixes(pipeline);
     const headSha = afterFixes
       ? commit(pipeline.changeTests?.headRef)

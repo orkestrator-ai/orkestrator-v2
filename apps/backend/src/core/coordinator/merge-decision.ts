@@ -8,16 +8,30 @@ import {
 } from "@orkestrator/protocol/github-pull-requests";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { CommandContext } from "../commands/index.js";
+import { environmentIsDeleting } from "../commands/pr-monitor.js";
 import { coordinatorNodeTarget } from "../commands/registry-coordinator-nodes.js";
 import {
   mergeHoldOf,
+  readPullRequestHeadBranch,
   readReadyMerge,
   readUnmetRequiredChecks,
   requiredChecksMessage,
   type GitHubFetch,
 } from "../git/index.js";
-import type { MergeDecision } from "../merge-decisions/index.js";
+import {
+  NOT_TESTED_REPORT,
+  readPipelineEvidence,
+  type MergeDecision,
+} from "../merge-decisions/index.js";
+import type { Environment } from "../models.js";
 import type { CoordinatorCaller } from "./action-scope.js";
+import {
+  environmentsOnBranch,
+  machinesWithProject,
+  searchMachines,
+  type RemoteEnvironmentMatch,
+  type SearchedPullRequest,
+} from "./merge-environment-search.js";
 import type { KeptMergeRequest, MergeRequestPlace } from "./merge-permissions.js";
 
 const log = createLogger("coordinator");
@@ -31,6 +45,8 @@ const REMOTE_ATTEMPTS = 3;
 type ReadyMerge = Awaited<ReturnType<typeof readReadyMerge>>;
 type Decide = (input: { headSha: string; baseRef: string }) => Promise<{
   decision: MergeDecision;
+  /** Whose answer this is, when several environments were asked. */
+  place?: MergeRequestPlace;
   /** Gives back the turn another machine keeps for this merge. */
   release?: () => Promise<void>;
 }>;
@@ -39,7 +55,7 @@ export interface CoordinatorMergeDecision {
   input: ReadyMerge;
   /** False: only the pipeline's results decide, and GitHub's own rules. */
   requireChecks: boolean;
-  /** What the merge leaves open; absent while checks decide. */
+  /** What the merge leaves open; while checks decide, only which machine could not be asked. */
   report?: string[];
   /** This machine's environment of the pull request, when it has one. */
   environmentId?: string;
@@ -77,7 +93,16 @@ async function remoteChecksOff(
 function remoteDecide(
   context: CommandContext,
   caller: CoordinatorCaller,
-  target: { nodeId: string; environmentId: string; prUrl: string; request?: string },
+  target: {
+    nodeId: string;
+    environmentId: string;
+    prUrl: string;
+    request?: string;
+    /** Its environment did not record this pull request: tell that machine first. */
+    record?: boolean;
+    /** Why the merge waits while that machine cannot be reached; absent when unknown. */
+    unreachable?: string;
+  },
   sleep: (ms: number) => Promise<void>,
 ): Decide {
   const { nodeId, environmentId, prUrl, request } = target;
@@ -91,6 +116,7 @@ function remoteDecide(
       remote = await coordinatorNodeTarget(context, caller, nodeId);
     } catch (error) {
       unavailable(error);
+      if (target.unreachable) throw new Error(target.unreachable);
       if (await remoteChecksOff(context, nodeId, environmentId))
         throw new Error(
           "Not merged yet: the machine its environment is on cannot be reached, and its pipeline results decide this merge. Try again once it is connected.",
@@ -100,6 +126,8 @@ function remoteDecide(
     const scope = { projectId: remote.projectId, environmentId };
     for (let attempt = 1; ; attempt += 1) {
       try {
+        if (target.record)
+          await remote.call("set_environment_pr", recordedAs(environmentId, prUrl));
         const { turn, ...decision } = await remote.call<MergeDecision & { turn?: string }>(
           "prepare_controller_merge",
           { ...scope, prUrl, ...input, ...named },
@@ -125,6 +153,67 @@ function remoteDecide(
   };
 }
 
+/** An open pull request as `set_environment_pr` takes it; the monitor reads the rest. */
+const recordedAs = (environmentId: string, prUrl: string) => ({
+  environmentId,
+  prUrl,
+  prState: "open" as const,
+  hasMergeConflicts: null,
+});
+
+const refused = (reason: string): { decision: MergeDecision } => ({
+  decision: { kind: "refused", reason },
+});
+
+const hasOther = (url: string): { decision: MergeDecision } =>
+  refused(
+    `The environment on its branch has another open pull request, ${url}, and its results count for that one.`,
+  );
+
+interface Owner {
+  environmentId?: string;
+  place?: MergeRequestPlace;
+  decide: Decide;
+}
+type Candidate = Owner & { place: MergeRequestPlace };
+
+/**
+ * Several environments on one branch, or on the same pull request: each one's
+ * results count, so the first that does not allow the merge answers for all.
+ */
+function allOf(candidates: readonly Candidate[]): Owner {
+  const [only, ...others] = candidates;
+  if (only && others.length === 0) return only;
+  const environmentId = candidates.find((item) => item.environmentId)?.environmentId;
+  return {
+    ...(environmentId ? { environmentId } : {}),
+    decide: async (input) => {
+      const releases: Array<() => Promise<void>> = [];
+      const release = async (): Promise<void> => {
+        for (const giveBack of releases) await giveBack();
+      };
+      const reports: string[][] = [];
+      try {
+        for (const { place, decide } of candidates) {
+          const answer = await decide(input);
+          if (answer.decision.kind !== "ready") {
+            await release();
+            return { ...answer, place };
+          }
+          if (answer.release) releases.push(answer.release);
+          reports.push(answer.decision.report);
+        }
+      } catch (error) {
+        await release();
+        throw error;
+      }
+      const tested = reports.filter((report) => !report.includes(NOT_TESTED_REPORT));
+      const report = [...new Set((tested.length > 0 ? tested : reports).flat())];
+      return { decision: { kind: "ready", report }, release };
+    },
+  };
+}
+
 /** Where the pull request's environment is, and who answers for it. */
 async function decider(
   context: CommandContext,
@@ -133,39 +222,38 @@ async function decider(
   mode: "on-request" | "autonomous",
   requestedAt: string | undefined,
   sleep: (ms: number) => Promise<void>,
-): Promise<{ environmentId?: string; place?: MergeRequestPlace; decide: Decide } | null> {
+  readHead: () => Promise<Omit<SearchedPullRequest, "url">>,
+): Promise<Owner | { unasked: string } | null> {
   const service = context.mergeDecisions;
   if (!service) return null;
   // Autonomous, one standing permission covers every attempt.
   const request = mode === "autonomous" ? mode : requestedAt;
-  const local = (await context.storage.loadEnvironments()).find(
-    (environment) =>
-      environment.projectId === caller.projectId &&
-      !environment.deletionRequestedAt &&
-      sameUrl(environment.prUrl, prUrl),
+  const here = (await context.storage.loadEnvironments()).filter(
+    (environment) => environment.projectId === caller.projectId,
   );
-  if (local) {
-    if (await service.requiresChecks()) return null;
-    const { projectId, coordinatorId } = caller;
-    return {
-      environmentId: local.id,
-      place: { environmentId: local.id, prUrl: local.prUrl! },
-      decide: async (input) => ({
-        decision: await service.decide({
-          environmentId: local.id,
-          prUrl: local.prUrl!,
-          ...input,
-          origin: {
-            kind: "coordinator",
-            projectId,
-            coordinatorId,
-            mode,
-            ...(request ? { request } : {}),
-          },
-        }),
+  const { projectId, coordinatorId } = caller;
+  const decideHere = (environment: Environment, url: string): Candidate => ({
+    environmentId: environment.id,
+    place: { environmentId: environment.id, prUrl: url },
+    decide: async (input) => ({
+      decision: await service.decide({
+        environmentId: environment.id,
+        prUrl: url,
+        ...input,
+        origin: {
+          kind: "coordinator",
+          projectId,
+          coordinatorId,
+          mode,
+          ...(request ? { request } : {}),
+        },
       }),
-    };
-  }
+    }),
+  });
+  const local = here.find(
+    (environment) => !environment.deletionRequestedAt && sameUrl(environment.prUrl, prUrl),
+  );
+  if (local) return (await service.requiresChecks()) ? null : decideHere(local, local.prUrl!);
   const follow = (
     await context.storage.coordinators.listCoordinatorWorkflowAssociations(caller.projectId)
   ).find((item) => item.nodeId && sameUrl(item.pullRequest?.prUrl, prUrl));
@@ -188,18 +276,101 @@ async function decider(
         sleep,
       ),
     };
-  // No machine has its environment, so the setting here decides alone.
-  if (await service.requiresChecks()) return null;
+  // Nobody here knows the pull request, so its branch says which environment it is from.
+  const checksDecide = await service.requiresChecks();
+  const machines = await machinesWithProject(context, projectId);
+  if (checksDecide && machines.length === 0) return null;
+  const pull = { url: prUrl, ...(await readHead()) };
+  const own = pull.headBranch ? await environmentsOnBranch(here, pull.headBranch) : [];
+  if (own.length > 0 && checksDecide) return null;
+  const { found, unasked } = await searchMachines(context, caller, machines, pull);
+  const everywhere: Candidate[] = [
+    ...own.map((environment): Candidate => {
+      const candidate = decideHere(environment, prUrl);
+      return {
+        ...candidate,
+        decide: async (input) =>
+          (await recordHere(context, environment.id, prUrl)) ?? candidate.decide(input),
+      };
+    }),
+    ...found.map((match): Candidate => {
+      const place = { environmentId: match.environmentId, nodeId: match.nodeId, prUrl };
+      const decide = remoteDecide(
+        context,
+        caller,
+        {
+          ...place,
+          record: !match.recorded,
+          ...(request ? { request: `${coordinatorId}:${request}` } : {}),
+          ...(checksDecide ? {} : { unreachable: unreachable(match) }),
+        },
+        sleep,
+      );
+      return {
+        place,
+        decide: async (input) => {
+          if (match.otherPullRequest) return hasOther(match.otherPullRequest);
+          // The pipeline records the pull request itself, once it has checked it.
+          if (match.building && !match.recorded && !match.lastKnown)
+            return refused("Its build pipeline is still working.");
+          return decide(input);
+        },
+      };
+    }),
+  ];
+  // One that recorded this pull request is its environment; a branch is only the next best sign.
+  const recorded = found.filter((match) => match.recorded).map((match) => match.environmentId);
+  const owners = recorded.length
+    ? everywhere.filter(({ place }) => place.nodeId && recorded.includes(place.environmentId))
+    : everywhere;
+  if (owners.length > 0) return allOf(owners);
+  if (checksDecide) return null;
+  if (unasked.length > 0)
+    return {
+      unasked: `No environment of this pull request was found, but ${unasked.join(" and ")} could not be asked and may have one with pipeline or Multi Review results. GitHub's checks decide this merge instead.`,
+    };
   return {
     decide: async () => ({
       decision: {
         kind: "ready",
         report: [
-          "Its environment is gone, so no pipeline or Multi Review results were found. It merged on the setting alone.",
+          "No environment has this pull request's branch any more, so no pipeline or Multi Review results were found. It merged on the setting alone.",
         ],
       },
     }),
   };
+}
+
+const unreachable = ({ nodeName }: RemoteEnvironmentMatch): string =>
+  `Not merged yet: an environment on ${nodeName} is on this pull request's branch, and ${nodeName} cannot be reached to say whether its results allow the merge. Try again once it is connected.`;
+
+/**
+ * Records the pull request on this machine's environment of its branch, so its
+ * results, its merge check and its row are about the same one. Answers instead
+ * when it must not: a pipeline that still works records its own.
+ */
+async function recordHere(
+  context: CommandContext,
+  environmentId: string,
+  prUrl: string,
+): Promise<{ decision: MergeDecision } | null> {
+  const { storage, runtime } = context;
+  const environment = await storage.getEnvironment(environmentId);
+  if (!environment || environmentIsDeleting(environment))
+    return refused("Its environment is being deleted. Try again once it is gone.");
+  if (!sameUrl(environment.prUrl, prUrl)) {
+    if (environment.prUrl && environment.prState === "open") return hasOther(environment.prUrl);
+    const evidence = await readPipelineEvidence(storage, { ...environment, prUrl });
+    if (evidence?.status === "running")
+      return refused(evidence.reason ?? "Its pipeline is still working.");
+    await storage.updateEnvironment(environmentId, {
+      prUrl,
+      prState: "open",
+      hasMergeConflicts: null,
+    });
+    void runtime.prMonitor.sync(context).catch(() => undefined);
+  }
+  return null;
 }
 
 async function readWithoutChecks(
@@ -264,10 +435,19 @@ export async function decideCoordinatorMerge(
   const ref = parseGitHubPullRequestLink(input.url);
   if (!ref) throw new Error("Invalid project pull request.");
   const { token, options } = input;
-  const strict = async (): Promise<CoordinatorMergeDecision> => ({
-    input: await readReadyMerge(token, ref, options),
-    requireChecks: true,
-  });
+  const strict = async (note?: string): Promise<CoordinatorMergeDecision> => {
+    try {
+      return {
+        input: await readReadyMerge(token, ref, options),
+        requireChecks: true,
+        ...(note ? { report: [note] } : {}),
+      };
+    } catch (error) {
+      // The same error, because its caller reads which checks it is about.
+      if (note && error instanceof Error) error.message = `${error.message} ${note}`;
+      throw error;
+    }
+  };
   const sleep = input.sleep ?? Bun.sleep;
   const owner = await decider(
     context,
@@ -276,11 +456,17 @@ export async function decideCoordinatorMerge(
     input.mode,
     input.request?.requestedAt,
     sleep,
+    async () => ({ ref, headBranch: await readPullRequestHeadBranch(token, ref, options) }),
   );
   if (!owner) return strict();
+  if ("unasked" in owner) return strict(owner.unasked);
   const ready = await readWithoutChecks(token, ref, options, sleep);
   await input.assertOwned?.(ready, ready.viewerLogin);
-  const { decision, release } = await owner.decide({
+  const {
+    decision,
+    release,
+    place = owner.place,
+  } = await owner.decide({
     headSha: ready.expectedHeadSha,
     baseRef: ready.expectedBaseRef,
   });
@@ -288,7 +474,7 @@ export async function decideCoordinatorMerge(
   if (decision.kind !== "ready") {
     log.info("pr.merge-held", { ...caller, number: ref.number, decision: decision.kind });
     const waits = decision.kind === "testing" || decision.cause === "held";
-    const kept = waits && owner.place ? await input.request?.keep(owner.place) : undefined;
+    const kept = waits && place ? await input.request?.keep(place) : undefined;
     // Without a follow no notice comes, so the coordinator has to ask itself.
     const unfollowed =
       "The user's request stays, but you could not be set up to be woken for it. Call github_write kind merge again in a few minutes, without asking the user again.";

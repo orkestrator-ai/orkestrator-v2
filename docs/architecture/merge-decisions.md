@@ -88,6 +88,9 @@ It reads, in this order:
      findings nobody addressed, or whose fixing turn failed or was stopped,
      counts as failed. A cancelled Multi Review is skipped. A record that
      cannot be read counts as failed, never as "none".
+   - Failed in its pull request step alone: passed, with the results it had. That
+     step comes after the review and the tests, so when somebody else opened the
+     pull request they still stand. A cancelled pipeline does not count this way.
    - A [test gap](test-step.md#test-gaps) never counts against either: the
      report names it. A Multi Review from before the rules for required checks
      that ended `blocked` only because entries gave no result passes the same
@@ -444,8 +447,39 @@ woken when the pull request can merge. A merge attempt names them too.
   then the merge waits: it never falls back to the checks.
 - A machine that cannot be reached holds the merge when it last relayed
   `prRequireChecks: false`. Otherwise GitHub's checks decide.
-- A pull request whose environment is gone merges on the coordinator's own
-  machine's setting, and the report says that no results were found.
+- A pull request that no environment here recorded and that the coordinator does
+  not follow is [looked up by its branch](#a-pull-request-nobody-recorded).
+
+### A pull request nobody recorded
+
+An environment can have the results without knowing the pull request: its
+pipeline could not open one, and a person or an agent did so later. Before a
+coordinator's merge says that there are no results, it looks for that
+environment (`coordinator/merge-environment-search.ts`):
+
+1. GitHub names the pull request's branch. A fork's branch never matches.
+2. This machine's environments of the project are compared with it, and every
+   connected machine with the same repository is asked for its own
+   (`get_environment_snapshots`, which older machines answer too). Only the exact
+   branch counts, or the pull request itself where that machine recorded it. An
+   environment that is being deleted and a project home do not count.
+3. Once the coordinator may merge the pull request, it is recorded on the
+   environment that was found (`set_environment_pr`), and that environment
+   [decides](#the-decision) like any other. Nothing is recorded while its build
+   pipeline still works, which records its own, or over another open pull request.
+   Both refuse the merge.
+
+Several environments on the branch all have to allow the merge. With no
+environment found:
+
+| What the machines said | What decides |
+| --- | --- |
+| All of them answered | The coordinator's own machine's setting. The report says that no results were found |
+| One cannot be asked, and last had an environment on the branch | The merge waits, and the answer names the machine |
+| One cannot be asked otherwise | GitHub's checks. The answer names the machine and does not say that the environment is gone |
+
+While GitHub's checks decide on the coordinator's own machine, they also do so
+for an environment there, and in every case above without one.
 
 ## Decisions
 
@@ -457,6 +491,8 @@ woken when the pull request can merge. A merge attempt names them too.
 | At least one passed check has to be a GitHub Actions job that tests, told by its name | Any passed check; a list in the settings | A lone deployment or status says nothing about the code. The user wants no new setting. A CI that reports in another way spares nothing, and the tests run as before |
 | One request brings the target branch in once | Again for every relevant change; never | Each round gives the target branch time to move again, so a busy one kept a pull request open without end. The report names what was not tested together, and the target branch's own checks cover it |
 | Shared documentation that merges cleanly is not relevant | Every file both sides changed | An index or changelog is changed by nearly every pull request, and no test reads it. A project whose tests do read some says so in its rules |
+| A machine that cannot be asked leaves an unrecorded pull request to GitHub's checks | Hold every such merge; merge on the setting alone | A computer that stays off for a week would hold every pull request whose environment was deleted. The setting alone would merge past results nobody could read. The merge waits only when that machine is known to have the branch |
+| The pull request is recorded on the environment found by its branch | Send the branch with the question to that machine | Its merge check, its row and the follow all go by the recorded pull request, and older machines know the command |
 | The running check has its own line on the screen | The tooltip alone; a toast | With every check green, nobody looks for a tooltip. A toast is gone before the tests are |
 | Test gaps do not hold a merge | Ask the user | The user wants no added approval; the report names them |
 | Only direct use makes a target change relevant | Any import distance; always update | Any distance reruns tests for nearly every commit on the target. A break through a longer chain can slip through, which the target branch's own checks show |

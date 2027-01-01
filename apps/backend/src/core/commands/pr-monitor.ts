@@ -3,6 +3,7 @@ import {
   gitHubCli,
   gitHubCliEnv,
   type GitHubCliSelection,
+  classifyPrDetectionFailure,
   gitHubCredentialSource,
   latestCheckAt,
   parsePrViewerPermission,
@@ -537,6 +538,38 @@ async function terminalBranchListing(
   });
 }
 
+/**
+ * A container's branch discovery asked with the host's `gh`, after its own
+ * failed: a container may have no GitHub sign-in, or still hold one that the
+ * host has renewed since. Null when the host cannot answer either, or when
+ * GitHub refused the container for its rate limit, which is waited out.
+ */
+async function hostBranchListing(
+  target: PrMonitorTarget,
+  request: PrMonitorDetectionRequest,
+  options: { storage?: StorageService; gitHubCli?: GitHubCliSelection },
+  failure: unknown,
+): Promise<string | null> {
+  const { storage } = options;
+  if (!storage || request.knownPrUrl) return null;
+  if (classifyPrDetectionFailure(failure).kind === "rate-limited") return null;
+  try {
+    const environment = await storage.getEnvironment(target.environmentId);
+    const project = environment && (await storage.getProject(environment.projectId));
+    const remote = project ? parseGitHubRepositoryRemote(project.gitUrl) : null;
+    if (!remote?.ok) return null;
+    const { owner, name } = remote.repository;
+    const { stdout } = await runCommand(
+      gitHubCli(options.gitHubCli),
+      [...request.args, "--repo", `github.com/${owner}/${name}`],
+      { timeoutMs: PR_DETECTION_TIMEOUT_MS, env: await gitHubCliEnv(storage) },
+    );
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
 export function parsePrMonitorDetectionResponse(
   request: PrMonitorDetectionRequest,
   stdout: string,
@@ -812,7 +845,11 @@ export async function detectEnvironmentPullRequest(
         containerId,
         withContainerRuntimeCredential(request.shellCommand),
         PR_DETECTION_TIMEOUT_MS,
-      );
+      ).catch(async (error: unknown) => {
+        const listing = await hostBranchListing(target, request, options, error);
+        if (listing === null) throw error;
+        return listing;
+      });
   const parsed = parseMonitorDetection(request, output);
   if (!parsed) return null;
   const detection = await withViewerPermission(parsed, target, options.viewerPermissions, (args) =>

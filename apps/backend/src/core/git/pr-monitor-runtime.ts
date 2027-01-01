@@ -140,6 +140,9 @@ export class PrMonitorRuntime {
    * answers this caller too (BG-13: every `get_environments` asked for one).
    */
   private queuedSync: { generation: number; promise: Promise<void> } | null = null;
+  /** The environments that awaited a pull request at the last sync, and a pending look at them. */
+  private awaitingPr = "";
+  private awaitingPrCheck: Promise<void> | null = null;
   private warnedMissingMergeCleanup = false;
   private recordedMergesClosed = false;
   private closedService: Pick<PrMonitorService, keyof PrMonitorService> | undefined;
@@ -225,6 +228,7 @@ export class PrMonitorRuntime {
           if (!stored.some((env) => env.id === id)) this.endedContainers.delete(id);
         }
         const environments = this.applyContainerEvents(stored);
+        const awaiting = await awaitingPullRequest(context.storage);
         // A stop, delete, shutdown, or newer reconciliation may have happened
         // while storage was loading; applying this older snapshot would recreate
         // a poller the later lifecycle action deliberately removed.
@@ -247,11 +251,37 @@ export class PrMonitorRuntime {
           }),
         );
         if (generation !== this.syncGeneration) return;
-        this.service.sync(targets);
+        this.awaitingPr = awaitingKey(awaiting);
+        this.service.sync(
+          targets.map((target) =>
+            !target.prUrl && awaiting.has(target.environmentId)
+              ? { ...target, awaitingPr: true }
+              : target,
+          ),
+        );
       });
     this.queuedSync = { generation, promise: operation };
     this.syncQueue = operation;
     await operation;
+  }
+
+  /**
+   * A build pipeline was saved. Starts or ends the search for the pull request
+   * of an environment whose pipeline stopped before it had one; any other
+   * change is ignored. Never rejects: the next sync finds what this one missed.
+   */
+  buildPipelinesChanged(context: CommandContext): Promise<void> {
+    this.awaitingPrCheck ??= (async () => {
+      // One look covers every save of the same turn of the event loop.
+      await Promise.resolve();
+      this.awaitingPrCheck = null;
+      if (this.closedService) return;
+      if (awaitingKey(await awaitingPullRequest(context.storage)) !== this.awaitingPr)
+        await this.sync(context);
+    })().catch((error: unknown) => {
+      log.warn("monitor.awaiting-pr-failed", { error: formatLogError(error) });
+    });
+    return this.awaitingPrCheck;
   }
 
   /**
@@ -645,15 +675,11 @@ export class PrMonitorRuntime {
               undefined,
             );
           if (!latest || latest.delivery?.policy === "push-no-pr") return true;
-          const phase =
-            latest.phase === "paused"
-              ? latest.pausedFromPhase
-              : latest.phase === "failed"
-                ? latest.failureContext?.phase
-                : latest.phase;
-          // The PR and conflict resolution stages persist their own verified reading.
-          // A pending watch can also come from a client or a pre-upgrade run.
-          return phase !== "creating-pr" && phase !== "resolving-conflicts";
+          // While they run, the PR and conflict resolution stages persist their own
+          // verified reading. A pending watch can also come from a client or a
+          // pre-upgrade run. Once the pipeline stopped there, nothing else would
+          // ever record the pull request somebody opens from its branch.
+          return latest.phase !== "creating-pr" && latest.phase !== "resolving-conflicts";
         },
         persistPr: async (environmentId, detection, unseenSince) => {
           const storage = this.requireStorage();
@@ -722,6 +748,16 @@ export class PrMonitorRuntime {
     return { service, admission };
   }
 }
+
+/** Embedded command adapters may implement only the environment subset. */
+async function awaitingPullRequest(storage: StorageService): Promise<Set<string>> {
+  return typeof storage.environmentsAwaitingPullRequest === "function"
+    ? storage.environmentsAwaitingPullRequest()
+    : new Set();
+}
+
+const awaitingKey = (environmentIds: ReadonlySet<string>): string =>
+  [...environmentIds].sort().join("\n");
 
 /** The monitor-side inputs of `RelayedPrMonitorHealth`, as one comparable key. */
 function relayedInputsKey(state: PrMonitorEnvironmentState): string {

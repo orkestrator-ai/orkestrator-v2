@@ -84,7 +84,8 @@ a per-subscriber contiguous sequence or the view must not use gap detection.
   after building the body. Every announced change at or below `revision` is
   reflected; none above it is.
 - The snapshot contains announced state only. An entry that can disappear
-  without an event (the PR monitor's provisional probe) must not appear in a
+  without an event (the PR monitor's provisional probe, or its search for a
+  pull request a stopped build never opened) must not appear in a
   snapshot, because no later event or `unchanged` answer would correct it.
 - Any change to snapshot content that is not announced as an event (for
   example `shutdown()` dropping entries) still advances the revision, so a

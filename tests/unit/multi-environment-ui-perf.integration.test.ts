@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser } from "@playwright/test";
@@ -96,6 +96,17 @@ async function waitForFile(file: string): Promise<void> {
 }
 
 /**
+ * Waits until the clock has reached the end time the load recorded when it
+ * started. The load must have written it, and no further off than its limit.
+ */
+async function waitForRecordedLimit(token: string, limitSeconds: number): Promise<void> {
+  const end = Number(readFileSync(token + ".deadline", "utf8")) * 1000;
+  expect(end).toBeGreaterThan(0);
+  expect(end).toBeLessThanOrEqual(Date.now() + limitSeconds * 1000);
+  while (Date.now() < end) await Bun.sleep(10);
+}
+
+/**
  * Runs the generated load in a process group of its own and ends it on every
  * path, also when a worker ignores its limit or the stop file. With `held` the
  * load gets one more worker, which writes `started` and then outlasts both the
@@ -165,8 +176,8 @@ test("generated workload ends by itself at its limit when nothing stops it", asy
 test("a stop after the limit reports expiry while a worker is still ending", async () => {
   await withGeneratedLoad({ limitSeconds: 1, held: true }, async (load) => {
     await waitForFile(path.join(load.root, "started"));
-    // The limit was set before the worker started, so it has passed after this.
-    await Bun.sleep(1_100);
+    // The load records its end time before it starts a worker.
+    await waitForRecordedLimit(load.token, 1);
     expect(existsSync(load.token + ".done")).toBe(false);
     const stopping = load.stop();
     await waitForFile(load.token);

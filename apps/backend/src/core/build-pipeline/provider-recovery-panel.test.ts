@@ -82,6 +82,15 @@ async function start(context: Context, reviewers: Array<[BuildPipelineAgent, str
   };
 }
 
+/**
+ * Waits until the panel hands over, and leaves the consolidation running: one
+ * that answers at once ends the review, and its record, in the same pass.
+ */
+function untilConsolidating(context: Context, build: Awaited<ReturnType<typeof start>>) {
+  context.provider.runningConsolidation = true;
+  return build.until(({ reviewFanout }) => reviewFanout?.consolidation?.state === "sent");
+}
+
 const waits = (pipeline: { providerRecovery?: { pending?: unknown } }) =>
   pipeline.providerRecovery?.pending !== undefined;
 
@@ -102,7 +111,7 @@ describe("reviewers that failed for different reasons", () => {
         expect(waiting.phase).toBe("reviewing");
         expect(waiting.providerRecovery?.pending?.cause).toBe("provider-unavailable");
         failures.delete("opus");
-        const done = await build.until(({ reviewFanout }) => Boolean(reviewFanout?.consolidation));
+        const done = await untilConsolidating(context, build);
         expect(starts("opus")).toBe(2);
         expect(starts("sonnet")).toBe(1);
         expect(done.reviewFanout!.reviewers.map(({ status }) => status)).toEqual([
@@ -135,7 +144,7 @@ describe("reviewers that failed for different reasons", () => {
         });
         Object.assign(login, { next: "b", signedIn: true });
         failures.delete("opus");
-        await build.until(({ reviewFanout }) => Boolean(reviewFanout?.consolidation));
+        await untilConsolidating(context, build);
         expect(starts("opus")).toBe(2);
         expect(starts("gpt")).toBe(1);
       },
@@ -189,7 +198,7 @@ describe("reviewers that failed for different reasons", () => {
         expect(starts("sonnet")).toBe(1);
         setSystemTime(Date.now() + 91_000);
         failures.clear();
-        await build.until(({ reviewFanout }) => Boolean(reviewFanout?.consolidation));
+        await untilConsolidating(context, build);
         expect(starts("sonnet")).toBe(2);
         expect(starts("opus")).toBe(2);
       },
@@ -207,9 +216,10 @@ describe("a stopped consolidation", () => {
           [CONSOLIDATION, OVERLOADED],
         ]);
         const starts = failing(context.providers, failures);
+        // The fake consolidation cites the first reviewer, so that one reports.
         const build = await start(context, [
-          ["claude", "opus"],
           ["claude", "sonnet"],
+          ["claude", "opus"],
         ]);
         await build.until(waits);
         failures.delete(CONSOLIDATION);

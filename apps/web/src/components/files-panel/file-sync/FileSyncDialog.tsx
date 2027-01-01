@@ -306,7 +306,7 @@ export function FileSyncDialog({
           ) : (
             <div className="space-y-3">
               {machines.unavailableReason && (
-                <p role="alert" className="flex items-start gap-2 text-sm text-warning">
+                <p role="alert" className="flex items-start gap-2 text-sm text-amber-300">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   {machines.unavailableReason}
                 </p>
@@ -376,7 +376,7 @@ export function FileSyncDialog({
                 </ul>
               )}
               {notice && (
-                <p role="status" className="text-sm text-warning">
+                <p role="status" className="text-sm text-amber-300">
                   {notice}
                 </p>
               )}

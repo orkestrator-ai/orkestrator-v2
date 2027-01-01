@@ -115,10 +115,14 @@ describe("checkReviewShell", () => {
       "git log --grep -- -- *",
       "git diff --stat -- *.ts",
       "rg -e -- *",
+      // With a file of that name, the pattern becomes a plain `--grep`.
+      "git log --gre[=p] -- *",
     ]) {
       expect(refusal(command)).toContain("with the unquoted pattern");
     }
-    expect(refusal("rg foo -- *")).toBeNull();
+    for (const command of ["rg foo -- *", "rg --regexp=foo -- *", "git log --grep= -- *"]) {
+      expect({ command, refusal: refusal(command) }).toEqual({ command, refusal: null });
+    }
   });
 
   test("refuses what it cannot read to its end", () => {

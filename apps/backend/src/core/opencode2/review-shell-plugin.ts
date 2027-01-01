@@ -299,9 +299,17 @@ export function checkReviewShell(
     let previous = "";
     for (const { text, prefix } of args) {
       // Only paths follow, unless this `--` is the value of the option before
-      // it (`git log --grep -- …`). To `find` it never means that.
-      if (text === "--" && program !== "find" && !previous.startsWith("-")) paths = true;
-      previous = text;
+      // it (`git log --grep -- …`, not `--grep=x -- …`). To `find` it never
+      // means that.
+      if (
+        text === "--" &&
+        program !== "find" &&
+        (!previous.startsWith("-") || /^--[^=]+=/.test(previous))
+      ) {
+        paths = true;
+      }
+      // Up to a pattern only: `--gre[=p]` may become a plain `--grep`.
+      previous = prefix ?? text;
       const name = text.split("=", 1)[0]!;
       if (
         (program === "git"

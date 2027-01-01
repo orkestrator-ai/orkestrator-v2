@@ -132,9 +132,13 @@ describe("isHealthyHttpResponse", () => {
 });
 
 describe("probeHttpHealth", () => {
-  test("tells a refusal from a server that is failing or not there", async () => {
+  test("tells a refusal from a server that is failing or drops the connection", async () => {
     let status = 200;
-    const server = createServer((_request, response) => response.writeHead(status).end());
+    let dropsConnection = false;
+    const server = createServer((request, response) => {
+      if (dropsConnection) request.socket.destroy();
+      else response.writeHead(status).end();
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     try {
@@ -142,11 +146,12 @@ describe("probeHttpHealth", () => {
       for (status of [401, 403, 404]) expect(await probeHttpHealth(port)).toBe("refused");
       status = 503;
       expect(await probeHttpHealth(port)).toBe("unhealthy");
+      dropsConnection = true;
+      expect(await probeHttpHealth(port)).toBe("unhealthy");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    expect(await probeHttpHealth(port)).toBe("unhealthy");
   });
 });
 

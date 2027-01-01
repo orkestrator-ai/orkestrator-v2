@@ -72,8 +72,11 @@ did 3 of the 8 runs of the real case and the whole spec file. The rest had both.
 
 These runs came before the changes made in review: the wait for a slow bridge no
 longer waits for Docker, every launch result is checked, Claude's token check is
-repeated, and the report keeps what the wait last saw. Only tests with a fake
-Docker or made-up turns cover those.
+repeated, and the report keeps what the wait last saw. With those changes
+(`7eab8f18d`) the pipeline's Test step ran `mise run test:agent:docker:isolated`
+once and the whole spec file passed, the Pi approval step in 8 s; its load was
+not recorded. Nothing was injected in that run, so how the changed code treats a
+slow bridge is covered only by tests with a fake Docker or made-up turns.
 
 ## Still open
 

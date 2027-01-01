@@ -14,7 +14,6 @@ import {
   graphPromptScope,
 } from "./prompt-scope.js";
 import {
-  GRAPH_PROMPT_CAPABILITY_MAX_CHARS,
   estimateGraphNodePromptSize,
   estimateGraphPromptInput,
   estimateGraphPromptUserSize,
@@ -283,7 +282,6 @@ function values(random: Rng, hostile: boolean, listItems: number): GraphPromptVa
       list: Array.from({ length: listItems }, (_, index) => ({ id: `item-${index}`, bytes: 1 })),
     },
     resultKeys: { report: "r".repeat(128), notes: "n".repeat(128) },
-    capability: "c".repeat(GRAPH_PROMPT_CAPABILITY_MAX_CHARS),
   };
 }
 

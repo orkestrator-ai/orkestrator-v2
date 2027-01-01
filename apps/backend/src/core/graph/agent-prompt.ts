@@ -39,7 +39,6 @@ import {
   type GraphPromptFileRef,
   type GraphPromptValues,
   type GraphBranchWorktreeFrame,
-  type GraphResultTools,
 } from "@orkestrator/protocol/graphs/prompts";
 import {
   GRAPH_RUN_INPUT_PRODUCER,
@@ -600,8 +599,8 @@ export interface GraphAgentPromptInput {
   enforcement?: GraphEnforcementTier;
   /** Port → result key of the request the prompt is sent under. */
   resultKeys: Record<string, string>;
-  capability?: string;
-  resultTools: GraphResultTools;
+  /** The connection belongs to this step's session (OpenCode): see `graphOutputResultInstruction`. */
+  keyless?: boolean;
   targetBranch: string;
   validationPlan?: ReviewValidationPlan;
   notes?: string;
@@ -691,10 +690,9 @@ export function renderGraphAgentPrompt(input: GraphAgentPromptInput): string {
     values: {
       ...input.inputs.values,
       resultKeys: input.resultKeys,
-      ...(input.capability ? { capability: input.capability } : {}),
     },
     ...(builtInText !== undefined ? { builtInText } : {}),
-    resultTools: input.resultTools,
+    ...(input.keyless ? { keyless: true } : {}),
     ...(input.worktree ? { worktree: input.worktree } : {}),
   });
   const errors = rendered.diagnostics.filter((diagnostic) => diagnostic.severity === "error");

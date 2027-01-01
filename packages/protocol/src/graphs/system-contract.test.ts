@@ -36,14 +36,14 @@ const frames = (text: string) => text.split(SYSTEM_INSTRUCTIONS_FRAME_OPEN).leng
 describe("workflow result instruction", () => {
   test("delegates to the slot instruction with the shared workflow tools", () => {
     for (const kind of WORKFLOW_RESULT_KINDS) {
-      expect(workflowResultInstruction(kind, "key", { capability: "cap" })).toBe(
+      expect(workflowResultInstruction(kind, "key", { keyless: true })).toBe(
         workflowResultSlotInstruction({
           noun: kind.replaceAll("-", " "),
           submitTool: workflowResultToolName(kind),
           validateTool: WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
           statusTool: "get_workflow_result_status",
           resultKey: "key",
-          capability: "cap",
+          keyless: true,
           progress: "",
         }),
       );
@@ -81,16 +81,13 @@ describe("graph output result instruction", () => {
           progressPath: "risks",
         },
       ],
-      capability: "cap",
     });
     expect(frames(text)).toBe(1);
     expect(text).toContain("This step has 2 outputs");
     expect(text).toContain(
       '- `brief` (design brief, optional): check it with `validate_brief` and submit it with `submit_brief`, resultKey "b".',
     );
-    expect(text).toContain(
-      'call `get_workflow_result_status` with the output\'s resultKey and capability "cap"',
-    );
+    expect(text).toContain("call `get_workflow_result_status` with the output's resultKey before");
     expect(text).toContain("`report_progress` with an output's resultKey");
     expect(text).toContain("(`brief`: `risks`)");
     const optional = graphOutputResultInstruction({

@@ -3,6 +3,7 @@
  * `{ permission, pattern, action }` shape (`permissions.ts` translates them).
  */
 import { describe, expect, test } from "bun:test";
+import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import {
@@ -10,11 +11,8 @@ import {
   openCodeReviewPermissionRules,
   openCodeRulesBlockNetwork,
   openCodeUserMcpRules,
-  openCodeWorkflowResultDenyPermissionRules,
   openCodeWorkflowResultPermissionRules,
-  openCodeWorkflowResultToolId,
   openCodeWorkflowResultTurnProblem,
-  openCodeWorkflowResultTurnTools,
 } from "./policy-rules.js";
 
 type Rule = { permission: string; pattern: string; action: string };
@@ -205,99 +203,96 @@ describe("openCodeUserMcpRules", () => {
   });
 });
 
-// A graph activation on OpenCode submits every output port through the
-// broker's shared `submit_graph_output`, one slot key each (plan item 204).
-const GRAPH_TOOL = "submit_graph_output";
+const SERVER = "orkestrator_wr_0123456789ab";
 const keyA = "graph-activation-a";
 const keyB = "graph-activation-b";
 const slots = [
-  { tool: GRAPH_TOOL, resultKey: keyA },
-  { tool: GRAPH_TOOL, resultKey: keyB },
+  { tool: "submit_brief", resultKey: keyA },
+  { tool: "submit_risks", resultKey: keyB },
 ];
-const progress = openCodeWorkflowResultToolId("report_progress");
-const readArtifact = openCodeWorkflowResultToolId("read_artifact");
-const askHuman = openCodeWorkflowResultToolId("ask_human");
 
-function lastAction(rules: readonly { permission: string; action: string }[], tool: string) {
-  return rules.findLast((rule) => rule.permission === tool)?.action;
-}
+describe("OpenCode workflow-result turn permissions", () => {
+  const allowed = (turn: Parameters<typeof openCodeWorkflowResultPermissionRules>[1]) =>
+    openCodeWorkflowResultPermissionRules(SERVER, turn)
+      .filter((rule) => rule.action === "allow")
+      .map((rule) => rule.permission.slice(`${SERVER}_`.length))
+      .filter((tool) => !(AGENT_MAIL_TOOL_NAMES as readonly string[]).includes(tool));
 
-describe("OpenCode graph activation tool masks", () => {
-  test("hides the extra broker tools by default and in every deny rule set", () => {
-    for (const tool of [progress, readArtifact, askHuman]) {
-      expect(openCodeWorkflowResultTurnTools()[tool]).toBe(false);
-      expect(openCodeWorkflowResultTurnTools("submit_review_report")[tool]).toBe(false);
-      expect(openCodeWorkflowResultTurnTools(GRAPH_TOOL)[tool]).toBe(false);
-      expect(lastAction(openCodeWorkflowResultDenyPermissionRules(), tool)).toBe("deny");
-      expect(lastAction(openCodeWorkflowResultPermissionRules(GRAPH_TOOL), tool)).toBe("deny");
-    }
+  test("a turn gets its own result tools and mail, on its session's server alone", () => {
+    expect(allowed({ workflowResultTool: "submit_verification_result" })).toEqual([
+      "submit_verification_result",
+      "validate_workflow_result",
+      "get_workflow_result_status",
+    ]);
+    expect(allowed({ workflowResultTool: "submit_review_report" })).toContain("report_finding");
+    const rules = openCodeWorkflowResultPermissionRules(SERVER, {
+      workflowResultTool: "submit_verification_result",
+    });
+    expect(actionFor(rules, `${SERVER}_check_inbox`)).toBe("allow");
+    for (const rule of rules)
+      if (rule.action === "allow") expect(rule.permission.startsWith(`${SERVER}_`)).toBe(true);
+    expect(actionFor(rules, "orkestrator_ask_agents")).toBe("deny");
   });
 
-  test("enables only the extra tools a turn lists, and only with its result tool", () => {
-    const tools = openCodeWorkflowResultTurnTools(GRAPH_TOOL, ["read_artifact", "report_progress"]);
-    expect(tools[progress]).toBe(true);
-    expect(tools[readArtifact]).toBe(true);
-    expect(tools[askHuman]).toBe(false);
-    expect(tools[openCodeWorkflowResultToolId(GRAPH_TOOL)]).toBe(true);
-    expect(tools[openCodeWorkflowResultToolId("submit_review_report")]).toBe(false);
-    expect(openCodeWorkflowResultTurnTools(undefined, ["ask_human"])[askHuman]).toBe(false);
+  test("a graph step gets every output's own tools and only the extras it lists", () => {
+    expect(
+      allowed({
+        workflowResultTool: "submit_brief",
+        workflowResultSlots: slots,
+        workflowResultExtraTools: ["read_artifact"],
+      }),
+    ).toEqual([
+      "submit_brief",
+      "validate_brief",
+      "submit_risks",
+      "validate_risks",
+      "get_workflow_result_status",
+      "read_artifact",
+    ]);
+  });
 
-    const rules = openCodeWorkflowResultPermissionRules(GRAPH_TOOL, ["ask_human"]);
-    expect(lastAction(rules, askHuman)).toBe("allow");
-    expect(lastAction(rules, progress)).toBe("deny");
-    expect(lastAction(rules, readArtifact)).toBe("deny");
-    expect(lastAction(rules, openCodeWorkflowResultToolId("validate_workflow_result"))).toBe(
-      "allow",
+  test("a subork's turn closes every other Orkestrator server, and fields that do not parse open nothing", () => {
+    const rules = openCodeWorkflowResultPermissionRules(SERVER, {
+      workflowResultTool: "submit_subork_answer",
+    });
+    expect(actionFor(rules, "orkestrator_tab_0123456789ab_send_message")).toBe("deny");
+    expect(actionFor(rules, `${SERVER}_submit_subork_answer`)).toBe("allow");
+    expect(openCodeWorkflowResultPermissionRules(SERVER, { workflowResultTool: "nope" })).toEqual(
+      [],
     );
   });
 });
 
-describe("OpenCode graph activation turn fields", () => {
-  test("accepts graph-output slots and extra tools; an old turn is unchanged", () => {
-    expect(
-      openCodeWorkflowResultTurnProblem({
-        workflowResultTool: GRAPH_TOOL,
-        workflowResultSlots: slots,
-        workflowResultExtraTools: ["report_progress", "read_artifact", "ask_human"],
-      }),
-    ).toBeNull();
-    expect(
-      openCodeWorkflowResultTurnProblem({
-        workflowResultTool: GRAPH_TOOL,
-        workflowResultKey: keyA,
-        workflowResultSlots: slots,
-      }),
-    ).toBeNull();
-    expect(openCodeWorkflowResultTurnProblem({ workflowResultTool: "submit_review_report" })).toBe(
-      null,
-    );
-    expect(openCodeWorkflowResultTurnProblem({})).toBeNull();
-  });
-
-  test("refuses per-port tools, foreign slot tools and malformed fields", () => {
-    const refused = [
+describe("OpenCode workflow-result turn fields", () => {
+  test("accepts a kind's tool, a port's tool, slots and extra tools", () => {
+    for (const options of [
+      {},
+      { workflowResultTool: "submit_review_report" },
       { workflowResultTool: "submit_brief" },
+      { workflowResultTool: "submit_brief", workflowResultKey: keyA, workflowResultSlots: slots },
       {
         workflowResultTool: "submit_brief",
-        workflowResultSlots: [{ tool: "submit_brief", resultKey: keyA }],
+        workflowResultSlots: slots,
+        workflowResultExtraTools: ["report_progress", "read_artifact", "ask_human"],
       },
-      {
-        workflowResultTool: GRAPH_TOOL,
-        workflowResultSlots: [slots[0]!, { tool: "submit_risks", resultKey: keyB }],
-      },
-      {
-        workflowResultTool: "submit_review_report",
-        workflowResultSlots: [{ tool: "submit_review_report", resultKey: keyA }],
-      },
-      { workflowResultTool: GRAPH_TOOL, workflowResultSlots: [] },
-      { workflowResultTool: GRAPH_TOOL, workflowResultSlots: [slots[0]!, slots[0]!] },
-      { workflowResultTool: GRAPH_TOOL, workflowResultKey: keyB, workflowResultSlots: slots },
-      { workflowResultTool: GRAPH_TOOL, workflowResultExtraTools: ["send_message"] },
-      { workflowResultTool: GRAPH_TOOL, workflowResultExtraTools: ["ask_human", "ask_human"] },
+    ]) {
+      expect(openCodeWorkflowResultTurnProblem(options)).toBeNull();
+    }
+  });
+
+  test("refuses malformed fields", () => {
+    const tool = { workflowResultTool: "submit_brief" };
+    for (const options of [
+      { workflowResultTool: "not_a_tool" },
+      { ...tool, workflowResultSlots: [] },
+      { ...tool, workflowResultSlots: [slots[0]!, slots[0]!] },
+      { ...tool, workflowResultSlots: [slots[1]!, slots[0]!] },
+      { ...tool, workflowResultKey: keyB, workflowResultSlots: slots },
+      { ...tool, workflowResultExtraTools: ["send_message"] },
+      { ...tool, workflowResultExtraTools: ["ask_human", "ask_human"] },
       { workflowResultSlots: slots },
       { workflowResultExtraTools: ["ask_human"] },
-    ];
-    for (const options of refused) {
+    ]) {
       expect(openCodeWorkflowResultTurnProblem(options)).not.toBeNull();
     }
   });

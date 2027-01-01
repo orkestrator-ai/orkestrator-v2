@@ -51,7 +51,6 @@ export function agentToolListKey(scope: AgentToolScope, gates: AgentToolListGate
     scope.tabId ?? null,
     scope.workflowResultKey ?? null,
     scope.workflowResultKeys ?? null,
-    scope.workflowResultBroker === true,
     scope.credentialsDisabled === true,
     scope.readOnlyTurn === true,
     gates.remoteShell,

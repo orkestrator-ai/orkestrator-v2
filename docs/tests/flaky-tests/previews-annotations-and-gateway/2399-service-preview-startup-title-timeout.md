@@ -57,6 +57,10 @@ Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other 
   `pull-request-pane`, `relayed-events`, `renderer-log-boundary`,
   `scope-proof`, `startup-handoff`, and the missing-preload window of
   `electron-main`) do the same. No deadline changed.
+- **Corrected 2027-01-01:** `renderer-log-boundary` still imported React from the
+  shared cache by a fixed path, `/node_modules/.vite/deps/react.js`. It passed only
+  where an earlier server had left that folder, and failed 5 of 5 in CI. It now
+  imports the URLs its page loaded. No other spec used a fixed path.
 - **Reproduced:** yes — with a second dev server re-committing the shared cache in a
   loop, the old spec failed 4 of 8 starts with the static title or
   "Orkestrator couldn't connect" and 15 `504` answers. With the private cache,

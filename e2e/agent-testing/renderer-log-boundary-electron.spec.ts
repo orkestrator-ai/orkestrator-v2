@@ -419,14 +419,17 @@ test("a real window sends its startup markers to the main process and none of it
     // Use the renderer's actual ring and scheduled uploader, never invoke the
     // recording command directly. Only metadata may cross the real relay.
     await window.evaluate(async () => {
-      const ReactModule = await import(
-        /* @vite-ignore */ String("/node_modules/.vite/deps/react.js")
-      );
-      const React = ReactModule.default ?? ReactModule;
-      const ClientModule = await import(
-        /* @vite-ignore */ String("/node_modules/.vite/deps/react-dom_client.js")
-      );
-      const { createRoot } = ClientModule.default ?? ClientModule;
+      // The URLs the page itself loaded, for its own React instance. They carry
+      // Vite's version and follow its cache directory, which is private here.
+      const resources = performance.getEntriesByType("resource").map((entry) => entry.name);
+      const loaded = (file: string) => {
+        const url = resources.find((name) => name.includes(`/deps/${file}?`));
+        if (!url) throw new Error(`The page has not loaded ${file}`);
+        return url;
+      };
+      const { default: React } = await import(/* @vite-ignore */ loaded("react.js"));
+      const { default: ReactDOM } = await import(/* @vite-ignore */ loaded("react-dom_client.js"));
+      const { createRoot } = ReactDOM;
       const { createReactRootErrorOptions } = await import(
         /* @vite-ignore */ String("/src/lib/react-root-errors.ts")
       );

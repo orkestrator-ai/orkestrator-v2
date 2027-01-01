@@ -60,7 +60,8 @@ import { stopProjectGitMirrorRefreshes } from "./project-git-mirror.js";
 import type { InstalledApplicationLogging } from "@orkestrator/protocol/node/application-logging";
 import { listRunningBridgeTargets } from "./log-policy-bridges.js";
 import { startLogPolicyService } from "./log-policy-service.js";
-import { AutomaticToolInstaller } from "./automatic-tool-install.js";
+import { isOwnToolchainBinDir } from "@orkestrator/toolchain/layout";
+import { AutomaticToolInstaller, automaticToolInstallAllowed } from "./automatic-tool-install.js";
 import { repairHostToolchain } from "./host-toolchain-repair.js";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { goalWorkspaceFingerprint, runGoalCheck } from "./native-agent/goal-check.js";
@@ -4053,20 +4054,23 @@ export class OrkestratorBackend {
   /**
    * Installs the tool of each provider enabled here that has none, now and
    * whenever the settings change. Called once the backend is ready, so nothing
-   * waits for it. Off where a download must not start by itself: under tests,
-   * and with `ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off`.
+   * waits for it. Off where {@link automaticToolInstallAllowed} says so, and
+   * while the backend runs on a tool directory that somebody supplied.
    */
-  startAutomaticToolInstalls(): void {
+  startAutomaticToolInstalls(env: Readonly<NodeJS.ProcessEnv> = process.env): void {
     if (this.shuttingDown || this.automaticToolInstaller) return;
-    if (process.env.NODE_ENV === "test") return;
-    if (process.env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL === "off") return;
-    this.automaticToolInstaller = new AutomaticToolInstaller({
+    if (!automaticToolInstallAllowed(env)) return;
+    const installer = new AutomaticToolInstaller({
       storage: this.context.storage,
       maintenance: this.hostMaintenance,
       hasTool: (name) => resolveManagedBinary(this.context, name) !== undefined,
+      usesOwnSet: () =>
+        isOwnToolchainBinDir(this.context.storage.getDataDir(), this.context.toolchainBinDir),
       install: (options) => repairHostToolchain(this.context, options),
     });
-    this.automaticToolInstaller.start();
+    this.automaticToolInstaller = installer;
+    this.context.pendingToolInstallRetry = () => installer.pendingRetry();
+    installer.start();
   }
 
   private startLogPolicy(): void {

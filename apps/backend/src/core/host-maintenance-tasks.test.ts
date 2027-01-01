@@ -773,7 +773,7 @@ describe("toolchain repair", () => {
 });
 
 test("the install's progress adds up the tools that download at the same time", () => {
-  const describe = createProgressDescriber();
+  const { describe } = createProgressDescriber();
   const event = (
     phase: "downloading" | "verifying",
     tool: "codex" | "grok",
@@ -800,6 +800,37 @@ test("the install's progress adds up the tools that download at the same time", 
   expect(event("verifying", "codex")).toBe(`${both} 75% of 40 MB`);
   expect(event("downloading", "grok", 10_000_000, 10_000_000)).toBe(`${both} 100% of 40 MB`);
   expect(event("verifying", "grok")).toBe("verifying grok");
+});
+
+test("a tool that is left out no longer counts in the install's progress", () => {
+  const progress = createProgressDescriber();
+  const downloading = (tool: "gh" | "grok", bytesReceived: number, bytesTotal: number) =>
+    progress.describe({
+      phase: "downloading",
+      tool,
+      completedTools: 0,
+      totalTools: 2,
+      bytesReceived,
+      bytesTotal,
+      message: `downloading ${tool}`,
+    });
+  const { grok } = PINNED_TOOLCHAIN_VERSIONS;
+  downloading("gh", 5_000_000, 20_000_000);
+  expect(downloading("grok", 5_000_000, 10_000_000)).toContain("gh ");
+  // Its download failed while the provider's goes on.
+  expect(progress.omit("gh")).toBe(`Downloading grok ${grok}… 50% of 10 MB`);
+  expect(downloading("grok", 10_000_000, 10_000_000)).toBe(
+    `Downloading grok ${grok}… 100% of 10 MB`,
+  );
+  const after = (phase: "verifying" | "ready") =>
+    progress.describe({ phase, completedTools: 1, totalTools: 2, message: phase });
+  expect(after("verifying")).toBe("verifying");
+
+  // It failed after everything else was here, or nobody said that it did.
+  downloading("gh", 5_000_000, 20_000_000);
+  expect(after("verifying")).toContain("Downloading gh");
+  expect(after("ready")).toBe("ready");
+  expect(progress.omit("gh")).toBe("Checking the downloaded tools");
 });
 
 test("a toolchain repair failure becomes a durable failed task", async () => {

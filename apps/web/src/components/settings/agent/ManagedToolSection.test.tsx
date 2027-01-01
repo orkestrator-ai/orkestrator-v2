@@ -204,6 +204,15 @@ test("an install the machine started by itself is shown, and when it tries again
   );
   expect(screen.getByRole("button", { name: "Try again: Grok Build" })).toBeTruthy();
 
+  // Seconds away is not rounded up to a minute.
+  host(undefined).task = failed({ nextAttemptAt: new Date(Date.now() + 20_000).toISOString() });
+  await tick();
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Orkestrator tries again by itself in less than a minute.",
+    ),
+  );
+
   // The last attempt: the reason and the button stay.
   host(undefined).task = failed(null);
   await tick();
@@ -226,6 +235,63 @@ test("a copy on PATH stays in use while the managed tool downloads", async () =>
   expect(await screen.findByText(/installed and checked/)).toBeTruthy();
   expectDomAbsent(screen.queryByRole("button"));
   expect(onInstalled).toHaveBeenCalledTimes(1);
+});
+
+test("a copy on PATH says when the managed tool waits for a restart", async () => {
+  hosts.set(undefined, { source: "path", task: task({ stage: "Downloading pi 0.9.0… 7%" }) });
+  const onInstalled = mount({ platform: "pi" });
+  await screen.findByRole("status");
+  const installed = task({
+    state: "succeeded",
+    result: { restartRequired: true, versions: { pi: "0.9.0" } },
+  });
+  host(undefined).task = installed;
+  await tick();
+  expect(await screen.findByText("Restart needed")).toBeTruthy();
+  expect(screen.getByText(/The copy already there stays in use until you restart/)).toBeTruthy();
+  expect(screen.getByText("sections shown")).toBeTruthy();
+  expectDomAbsent(screen.queryByRole("button"));
+
+  // It goes on looking: only the tools tell of the restart.
+  for (let poll = 0; poll < 12; poll += 1) await tick();
+  expect(polls).toHaveLength(1);
+  hosts.set(undefined, { source: "managed", task: installed });
+  await tick();
+  expect(await screen.findByText("Installed")).toBeTruthy();
+  expectDomAbsent(screen.queryByText("Restart needed"));
+  expect(onInstalled).toHaveBeenCalledTimes(1);
+});
+
+test("a copy on PATH is no longer polled once nothing goes on", async () => {
+  hosts.set(undefined, { source: "path" });
+  mount({ platform: "pi" });
+  await screen.findByText(/which Orkestrator does not manage/);
+  await waitFor(() => expect(polls).toHaveLength(1));
+  // An install that starts shortly after the page opened is still seen.
+  for (let poll = 0; poll < 3; poll += 1) await tick();
+  host(undefined).task = task({ stage: "Downloading pi 0.9.0… 7%" });
+  await tick();
+  expect((await screen.findByRole("status")).textContent).toBe("Downloading pi 0.9.0… 7%");
+
+  // So is the next attempt of a failed one, for as long as one is due.
+  const failed = (result: HostTask["result"]) =>
+    task({ state: "failed", error: "github.com is unreachable", result });
+  host(undefined).task = failed({ nextAttemptAt: new Date(Date.now() + 600_000).toISOString() });
+  for (let poll = 0; poll < 12; poll += 1) await tick();
+  expect(polls).toHaveLength(1);
+
+  host(undefined).task = failed(null);
+  for (let poll = 0; poll < 12; poll += 1) await tick();
+  expect(polls).toEqual([]);
+  expect(screen.getByRole("alert").textContent).toContain("github.com is unreachable");
+});
+
+test("a missing tool is polled for as long as the page is open", async () => {
+  mount();
+  await screen.findByRole("button", { name: "Install: Grok Build" });
+  await waitFor(() => expect(polls).toHaveLength(1));
+  for (let poll = 0; poll < 12; poll += 1) await tick();
+  expect(polls).toHaveLength(1);
 });
 
 test("an install another client started is shown, before and after a refused click", async () => {
@@ -251,6 +317,32 @@ test("a refused start shows its reason", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Install: Grok Build" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "This device may not change the host",
+  );
+});
+
+test("a refusal gives way to what the machine does next", async () => {
+  const nextAttemptAt = new Date(Date.now() + 4.5 * 60_000).toISOString();
+  const failed = (id: string, error: string) =>
+    task({ id, state: "failed", error, result: { nextAttemptAt } });
+  hosts.set(undefined, { source: "missing", task: failed("first", "connection reset") });
+  repair.mockRejectedValue(new Error("This device may not change the host"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Try again: Grok Build" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain("This device may not change the host"),
+  );
+  // The refused click changed nothing about the attempt that is due.
+  await tick();
+  expect(screen.getByRole("alert").textContent).toContain("This device may not change the host");
+  expect(screen.getByRole("alert").textContent).toContain("tries again by itself in 5 minutes");
+
+  host(undefined).task = task({ id: "second", stage: "Downloading grok 1.0.116… 1%" });
+  await tick();
+  expect((await screen.findByRole("status")).textContent).toBe("Downloading grok 1.0.116… 1%");
+  host(undefined).task = failed("second", "github.com is unreachable");
+  await tick();
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Installation failed: github.com is unreachable The tools that were already there are unchanged. Orkestrator tries again by itself in 5 minutes.",
   );
 });
 

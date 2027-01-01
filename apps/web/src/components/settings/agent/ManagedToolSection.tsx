@@ -30,6 +30,12 @@ import { useAccountMachine } from "../account-machine";
 import { SETTINGS_CARD_CLASS } from "../SettingsPageLayout";
 
 const TASK_POLL_MS = 2_000;
+/**
+ * Polls in a row that may find nothing going on before a tool that works, a copy
+ * on PATH, is left alone. Long enough to see the install that follows when the
+ * provider was just enabled, or when a retry is due.
+ */
+const IDLE_POLLS = 8;
 
 function repairOf(snapshot: HostMaintenanceSnapshot | null): HostTask | null {
   return snapshot?.tasks["toolchain-repair"] ?? null;
@@ -41,7 +47,8 @@ function sameStep(left: HostTask | null, right: HostTask | null): boolean {
 
 function retryText(remainingMs: number): string {
   const minutes = Math.ceil(remainingMs / 60_000);
-  return `Orkestrator tries again by itself in ${minutes <= 1 ? "a minute" : `${minutes} minutes`}.`;
+  const wait = minutes <= 1 ? "less than a minute" : `${minutes} minutes`;
+  return `Orkestrator tries again by itself in ${wait}.`;
 }
 
 interface ManagedToolSectionProps {
@@ -73,7 +80,14 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const [polled, setPolled] = useState<HostTask | null>();
   const [polledAt, setPolledAt] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
+  // A refused click, and the last task there was then: a newer one replaces it.
+  const [refusal, setRefusal] = useState<{ error: string; taskId: string | null } | null>(null);
+  const [idlePolls, setIdlePolls] = useState(0);
+  const [idleFor, setIdleFor] = useState(enabled);
+  if (idleFor !== enabled) {
+    setIdleFor(enabled);
+    setIdlePolls(0);
+  }
   // Counts what an install learned itself, so an answer asked for before is dropped.
   const installSteps = useRef(0);
 
@@ -87,9 +101,10 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const running = task?.state === "running";
   const busy = starting || running || settling;
   const needsRestart =
-    missing && !busy && toolName !== null && snapshot !== null
+    unmanaged && !busy && toolName !== null && snapshot !== null
       ? toolsWaitingForRestart(snapshot).includes(toolName)
       : false;
+  const watching = missing || (unmanaged && (busy || needsRestart || idlePolls < IDLE_POLLS));
 
   const reconcile = useEffectEvent(async () => {
     // Its restart changes the tools but leaves the finished task as it was.
@@ -98,18 +113,21 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
     const next = repairOf(await backend.getHostMaintenance(false, machine));
     if (askedAt !== installSteps.current) return;
     setPolled(next);
-    setPolledAt(Date.now());
+    const now = Date.now();
+    setPolledAt(now);
+    const active = next?.state === "running" || nextToolInstallAttempt(next, now) !== null;
+    setIdlePolls((count) => (active ? 0 : count + 1));
     if (next?.state !== "running" && !sameStep(next, repairOf(snapshot))) await refresh();
   });
   useEffect(() => {
-    if (!unmanaged) return;
+    if (!watching) return;
     return startCoordinatedPoll({
       resource: "host-tool-install",
       target: machine ?? "",
       intervalMs: TASK_POLL_MS,
       read: () => reconcile(),
     });
-  }, [machine, unmanaged]);
+  }, [machine, watching]);
 
   const source = tool?.source;
   const lastSource = useRef(source);
@@ -126,14 +144,20 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const install = async () => {
     installSteps.current += 1;
     setStarting(true);
-    setStartError(null);
+    setRefusal(null);
     try {
       setPolled(await backend.startHostToolchainRepair(machine));
     } catch (error) {
-      // Refused because one already runs there: show that one instead.
-      const current = repairOf(await backend.getHostMaintenance(false, machine).catch(() => null));
-      if (current?.state === "running") setPolled(current);
-      else setStartError(error instanceof Error ? error.message : String(error));
+      const answer = await backend.getHostMaintenance(false, machine).catch(() => null);
+      const current = answer ? repairOf(answer) : task;
+      if (answer) setPolled(current);
+      // Refused because one already runs there: that one is shown instead.
+      if (current?.state !== "running") {
+        setRefusal({
+          error: error instanceof Error ? error.message : String(error),
+          taskId: current?.id ?? null,
+        });
+      }
     } finally {
       installSteps.current += 1;
       setStarting(false);
@@ -142,10 +166,11 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
 
   const label = AGENT_PLATFORM_LABELS[platform];
   const where = name ?? "this machine";
+  const refused = refusal?.taskId === (task?.id ?? null) ? refusal : null;
   const failure = busy
     ? null
-    : (startError ?? (task?.state === "failed" ? (task.error ?? "unknown error") : null));
-  const nextAttempt = failure && !startError ? nextToolInstallAttempt(task, polledAt) : null;
+    : (refused?.error ?? (task?.state === "failed" ? (task.error ?? "unknown error") : null));
+  const nextAttempt = failure ? nextToolInstallAttempt(task, polledAt) : null;
 
   return (
     <>
@@ -159,10 +184,12 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
                 <span
                   className={cn(
                     "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                    missing ? "bg-amber-500/10 text-amber-500" : "bg-success/10 text-success",
+                    missing || needsRestart
+                      ? "bg-amber-500/10 text-amber-500"
+                      : "bg-success/10 text-success",
                   )}
                 >
-                  {missing ? (
+                  {missing || needsRestart ? (
                     <AlertCircle aria-hidden="true" className="h-3 w-3" />
                   ) : (
                     <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
@@ -172,7 +199,9 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 {needsRestart
-                  ? `The tool is downloaded, but the Orkestrator on ${where} cannot switch to it while it runs. Restart Orkestrator there to use ${label}.`
+                  ? missing
+                    ? `The tool is downloaded, but the Orkestrator on ${where} cannot switch to it while it runs. Restart Orkestrator there to use ${label}.`
+                    : `The managed tool is downloaded, but the Orkestrator on ${where} cannot switch to it while it runs. The copy already there stays in use until you restart Orkestrator there.`
                   : missing
                     ? `${label} is not installed on ${where}. Install downloads version ${tool.pinnedVersion} there and checks it. Running agents are not interrupted.`
                     : tool.source === "path"

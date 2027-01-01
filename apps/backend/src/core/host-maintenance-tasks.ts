@@ -121,24 +121,39 @@ async function download(url: string, fetchImpl: typeof fetch = fetch): Promise<U
 /**
  * One line for the whole install. Tools download at the same time and each
  * reports on its own, so their bytes are added up: the line names every tool
- * being fetched and how much of them is here, and stays until all of it is.
+ * being fetched and how much of them is here, and stays until all of it is. A
+ * tool that is left out after its download failed is no longer waited for.
  */
-export function createProgressDescriber(): (progress: ToolchainProgress) => string {
+export function createProgressDescriber(): {
+  describe: (progress: ToolchainProgress) => string;
+  /** `tool` is left out; returns the line for what remains. */
+  omit: (tool: ToolchainName) => string;
+} {
   const downloads = new Map<ToolchainName, { received: number; total: number }>();
-  return ({ phase, tool, bytesReceived, bytesTotal, message: text }) => {
-    if (phase === "downloading" && tool && bytesTotal) {
-      downloads.set(tool, { received: bytesReceived ?? 0, total: bytesTotal });
-    }
+  const line = (downloading: boolean, otherwise: string) => {
     let received = 0;
     let total = 0;
     for (const download of downloads.values()) {
       received += download.received;
       total += download.total;
     }
-    if (total === 0 || (received >= total && phase !== "downloading")) return text.slice(0, 120);
+    if (total === 0 || (received >= total && !downloading)) return otherwise.slice(0, 120);
     const names = [...downloads.keys()].map((name) => `${name} ${PINNED_TOOL_VERSIONS[name]}`);
     const megabytes = Math.max(1, Math.round(total / 1_000_000));
     return `Downloading ${names.join(", ")}… ${Math.floor((received / total) * 100)}% of ${megabytes} MB`;
+  };
+  return {
+    describe: ({ phase, tool, bytesReceived, bytesTotal, message: text }) => {
+      if (phase === "ready") return text.slice(0, 120);
+      if (phase === "downloading" && tool && bytesTotal) {
+        downloads.set(tool, { received: bytesReceived ?? 0, total: bytesTotal });
+      }
+      return line(phase === "downloading", text);
+    },
+    omit: (tool) => {
+      downloads.delete(tool);
+      return line(false, "Checking the downloaded tools");
+    },
   };
 }
 
@@ -159,7 +174,10 @@ export interface ToolchainRepairOptions {
    */
   fullVerification?: boolean;
   signal?: AbortSignal;
-  /** Recorded as the task's `result` if it fails. */
+  /**
+   * Recorded as the task's `result` if it fails. By default the automatic
+   * attempt that is still due, which a person's failed try does not cancel.
+   */
   failureResult?: () => Record<string, unknown> | undefined;
 }
 
@@ -247,13 +265,17 @@ async function useToolchainSet(
 export function startToolchainRepair(
   context: CommandContext,
   dependencies: ToolchainRepairDependencies,
-  { fullVerification = true, signal, failureResult }: ToolchainRepairOptions = {},
+  {
+    fullVerification = true,
+    signal,
+    failureResult = () => context.pendingToolInstallRetry?.(),
+  }: ToolchainRepairOptions = {},
 ) {
   const service = serviceOf(context);
   const dataDir = context.storage.getDataDir();
   const work = async (stage: (text: string) => void) => {
-    const describe = createProgressDescriber();
-    const onProgress = (progress: ToolchainProgress) => stage(describe(progress));
+    const downloads = createProgressDescriber();
+    const onProgress = (progress: ToolchainProgress) => stage(downloads.describe(progress));
     const before = platformsWithManagedTool(context);
     const keep = context.toolchainBinDir ? await toolsInBinDir(context.toolchainBinDir) : [];
     const platforms = normalizeAgentPlatforms(
@@ -268,8 +290,10 @@ export function startToolchainRepair(
       optionalArtifacts: (Object.keys(PINNED_SUPPORT_TOOL_VERSIONS) as SupportToolName[]).filter(
         (name) => !keep.includes(name),
       ),
-      onOptionalFailure: (tool: ToolchainName, error: unknown) =>
-        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) }),
+      onOptionalFailure: (tool: ToolchainName, error: unknown) => {
+        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) });
+        stage(downloads.omit(tool));
+      },
     };
     let binDir: string;
     let versions: Record<string, string>;

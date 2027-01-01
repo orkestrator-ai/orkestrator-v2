@@ -17,11 +17,25 @@ const SETTLE_MS = 3_000;
 /** Pauses after a failed attempt. One more attempt than there are pauses is made. */
 const RETRY_DELAYS_MS: readonly number[] = [60_000, 5 * 60_000, 30 * 60_000];
 
+/** Turns the automatic install off when it is `off` in the backend's environment. */
+export const AUTOMATIC_TOOL_INSTALL_ENV = "ORKESTRATOR_AUTOMATIC_TOOL_INSTALL";
+
+/** Off where a download must not start by itself: under tests, and where the switch says so. */
+export function automaticToolInstallAllowed(env: Readonly<NodeJS.ProcessEnv>): boolean {
+  return env.NODE_ENV !== "test" && env[AUTOMATIC_TOOL_INSTALL_ENV] !== "off";
+}
+
 export interface AutomaticToolInstallerOptions {
   storage: Pick<StorageService, "loadConfig" | "addResourceChangeListener">;
   maintenance: Pick<HostMaintenanceService, "snapshot" | "subscribe">;
   /** Whether the set of tools in use has this one. */
   hasTool: (name: AgentToolchainName) => boolean;
+  /**
+   * Whether the set in use is one of Orkestrator's own. An install moves the
+   * backend to another set, so while it runs on a directory somebody supplied
+   * nothing is installed without being asked for.
+   */
+  usesOwnSet: () => boolean;
   /** Starts the host's toolchain repair task. */
   install: (options: ToolchainRepairOptions) => HostTask;
   settleMs?: number;
@@ -37,15 +51,20 @@ function scheduleTimeout(run: () => void, delayMs: number): () => void {
   return () => clearTimeout(timer);
 }
 
+/** The part of a failed task's `result` that `nextToolInstallAttempt` reads. */
+function retryResult(at: number): Record<string, unknown> {
+  return { nextAttemptAt: new Date(at).toISOString() };
+}
+
 /**
  * Installs the tool of an enabled provider by itself.
  *
  * One rule, however the provider came to be enabled: when the settings this
- * backend works with (`loadConfig`, so inherited ones too) need a tool the set
- * in use lacks, it starts the `toolchain-repair` task, the one behind Install
- * in Settings. Every way of changing settings announces `config`, and that is
- * what it listens to; the only timers are the short wait that joins several
- * changes and the pauses between attempts.
+ * backend works with (`loadConfig`) need a tool the set in use lacks, it starts
+ * the `toolchain-repair` task, the one behind Install in Settings. Every way of
+ * changing settings announces `config`, and that is what it listens to; the
+ * only timers are the short wait that joins several changes, the pauses between
+ * attempts, and those before settings that could not be read are read again.
  *
  * Attempts belong to one list of missing tools. They are limited, so a machine
  * without a connection stops trying; a list that changed starts afresh, and so
@@ -65,6 +84,8 @@ export class AutomaticToolInstaller {
   /** No more attempts for this list. */
   private finished = false;
   private cancelTimer: (() => void) | null = null;
+  /** When the armed timer tries a failed install again; null for any other timer. */
+  private retryAt: number | null = null;
 
   /** The install this started, and the list it was for. */
   private running: { id: string; list: number } | null = null;
@@ -72,8 +93,11 @@ export class AutomaticToolInstaller {
   private waiting = false;
   private settledTaskId: string | null = null;
 
-  private checking: Promise<void> | null = null;
+  private checking: Promise<boolean> | null = null;
   private checkAgain = false;
+  /** Failed checks since something last asked for one. */
+  private failedChecks = 0;
+  private cancelRecheck: (() => void) | null = null;
   private unsubscribe: (() => void)[] = [];
   private started = false;
   private readonly abort = new AbortController();
@@ -88,8 +112,13 @@ export class AutomaticToolInstaller {
   start(): void {
     if (this.started || this.stopped) return;
     this.started = true;
-    const earlier = this.repairTask();
-    if (earlier && earlier.state !== "running") this.settledTaskId = earlier.id;
+    try {
+      const earlier = this.options.maintenance.snapshot().tasks["toolchain-repair"];
+      if (earlier && earlier.state !== "running") this.settledTaskId = earlier.id;
+    } catch (error) {
+      // Only spares a check after the next maintenance event; starting goes on.
+      log.warn("toolchain.auto-check-failed", { error: formatLogError(error) });
+    }
     this.unsubscribe = [
       this.options.storage.addResourceChangeListener((change) => {
         if (change.resource === "config") void this.check();
@@ -109,35 +138,74 @@ export class AutomaticToolInstaller {
     if (this.stopped) return;
     this.abort.abort(new Error("Orkestrator stopped before this finished"));
     this.clearTimer();
+    this.clearRecheck();
     for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
+  }
+
+  /**
+   * What an install that a person started records if it fails: the attempt that
+   * is still due, so that Settings goes on saying when it is.
+   */
+  pendingRetry(): Record<string, unknown> | undefined {
+    return this.retryAt === null ? undefined : retryResult(this.retryAt);
   }
 
   private get stopped(): boolean {
     return this.abort.signal.aborted;
   }
 
-  private repairTask(): HostTask | null {
-    return this.options.maintenance.snapshot().tasks["toolchain-repair"] ?? null;
+  /** Compares settings and tools. Resolves to whether they could be read; never rejects. */
+  private check(): Promise<boolean> {
+    this.failedChecks = 0;
+    return this.runCheck();
   }
 
-  /** Compares settings and tools; a request during a check is answered by one more. Never rejects. */
-  private check(): Promise<void> {
+  /** A request during a check is answered by one more. */
+  private runCheck(): Promise<boolean> {
     this.checkAgain = true;
     this.checking ??= (async () => {
+      let read = false;
       while (this.checkAgain && !this.stopped) {
         this.checkAgain = false;
         try {
-          this.setMissing(await this.readMissing());
+          const missing = await this.readMissing();
+          read = true;
+          this.clearRecheck();
+          this.setMissing(missing);
         } catch (error) {
-          log.warn("toolchain.auto-check-failed", { error: formatLogError(error) });
+          read = false;
+          this.checkFailed(error);
         }
       }
       this.checking = null;
+      return read;
     })();
     return this.checking;
   }
 
+  /** A change is announced once, so settings that could not be read are read again. */
+  private checkFailed(error: unknown): void {
+    this.clearRecheck();
+    const delayMs = this.stopped ? undefined : this.retryDelaysMs[this.failedChecks];
+    log.warn("toolchain.auto-check-failed", {
+      ...(delayMs === undefined ? {} : { delayMs }),
+      error: formatLogError(error),
+    });
+    if (delayMs === undefined) return;
+    this.failedChecks += 1;
+    this.cancelRecheck = this.schedule(() => {
+      this.cancelRecheck = null;
+      void this.runCheck();
+    }, delayMs);
+  }
+
+  private clearRecheck(): void {
+    this.cancelRecheck?.();
+    this.cancelRecheck = null;
+  }
+
   private async readMissing(): Promise<string> {
+    if (!this.options.usesOwnSet()) return "";
     const { global } = await this.options.storage.loadConfig();
     return normalizeAgentPlatforms(global.enabledAgentPlatforms, [])
       .flatMap(agentToolchainsForPlatform)
@@ -159,24 +227,23 @@ export class AutomaticToolInstaller {
   private clearTimer(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
+    this.retryAt = null;
   }
 
   private attemptAfter(delayMs: number): void {
     this.clearTimer();
     this.cancelTimer = this.schedule(() => {
       this.cancelTimer = null;
+      this.retryAt = null;
       void this.attempt();
     }, delayMs);
   }
 
+  /** Never rejects: whatever stops an attempt, also a record that cannot be read, is a failed one. */
   private async attempt(): Promise<void> {
     await this.check();
     // A list that changed meanwhile waits for its own turn.
     if (this.stopped || !this.missing || this.cancelTimer) return;
-    if (this.repairTask()?.state === "running") {
-      this.waiting = true;
-      return;
-    }
     const list = this.list;
     this.attempts += 1;
     try {
@@ -188,6 +255,7 @@ export class AutomaticToolInstaller {
       this.running = { id, list };
       log.info("toolchain.auto-started", { tools: this.missing, attempt: this.attempts });
     } catch (error) {
+      // The task runs already; this is looked at again when it ends.
       if (error instanceof HostMaintenanceError && error.code === "busy") {
         this.attempts -= 1;
         this.waiting = true;
@@ -197,12 +265,14 @@ export class AutomaticToolInstaller {
     }
   }
 
-  /** What a failed task records, so Settings can say that it is tried again. */
+  /**
+   * What a failed task records, so Settings can say that it is tried again. Not
+   * for a list that changed meanwhile: its install follows within seconds.
+   */
   private nextAttempt(list: number): Record<string, unknown> | undefined {
-    if (this.stopped) return undefined;
-    const delayMs = list === this.list ? this.retryDelaysMs[this.attempts - 1] : this.settleMs;
-    if (delayMs === undefined) return undefined;
-    return { nextAttemptAt: new Date(this.now() + delayMs).toISOString() };
+    if (this.stopped || list !== this.list) return undefined;
+    const delayMs = this.retryDelaysMs[this.attempts - 1];
+    return delayMs === undefined ? undefined : retryResult(this.now() + delayMs);
   }
 
   /** Any repair ended: this one's, or one a person started. */
@@ -211,12 +281,13 @@ export class AutomaticToolInstaller {
     if (own) this.running = null;
     const waiting = this.waiting;
     this.waiting = false;
-    await this.check();
+    const read = await this.check();
     if (this.stopped || !this.missing || this.finished || this.cancelTimer) return;
     if (own?.list === this.list) {
       if (task.state === "failed") this.attemptFailed(new Error(task.error ?? "unknown error"));
-      // Installed, yet not in use: only a restart can change that.
-      else this.finish(new Error("The installed tools are not in use"));
+      // Installed, yet not in use: only a restart can change that. Settings that
+      // could not be read say nothing about it; they are read again.
+      else if (read) this.finish(new Error("The installed tools are not in use"));
     } else if (waiting) {
       this.attemptAfter(0);
     }
@@ -227,6 +298,7 @@ export class AutomaticToolInstaller {
     if (delayMs === undefined) return this.finish(error);
     log.info("toolchain.auto-retry", { attempt: this.attempts, delayMs });
     this.attemptAfter(delayMs);
+    this.retryAt = this.now() + delayMs;
   }
 
   private finish(error: unknown): void {

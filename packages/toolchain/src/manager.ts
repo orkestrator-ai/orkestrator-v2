@@ -1941,94 +1941,6 @@ export async function ensurePinnedToolchains(
       .filter((entry) => entry.status.state !== "valid");
     let completedTools = totalTools - pending.length;
 
-    const installations = await Promise.allSettled(
-      pending.map(async ({ artifact, status }) => {
-        // A cache that predates a companion has a verified primary executable on
-        // disk already. Repairing only what is missing keeps the download to the
-        // companion itself and leaves the version directory — which a running
-        // older build may have activated — in place.
-        const companions = status.state === "companions-missing" ? status.companions : [];
-        const repairable = status.state === "companions-missing";
-        const bytesTotal = repairable
-          ? companions.reduce((total, companion) => total + companion.archive.size, 0)
-          : artifactArchiveBytes(artifact);
-        progress({
-          phase: "downloading",
-          tool: artifact.name,
-          completedTools,
-          bytesReceived: 0,
-          bytesTotal,
-          message: `Downloading ${artifact.name} ${artifact.version}…`,
-        });
-        let lastReportedAt = 0;
-        const onBytes = (bytesReceived: number) => {
-          toolFractions.set(artifact.name, bytesReceived / bytesTotal);
-          const now = Date.now();
-          if (now - lastReportedAt < 200 && bytesReceived !== bytesTotal) return;
-          lastReportedAt = now;
-          progress({
-            phase: "downloading",
-            tool: artifact.name,
-            completedTools,
-            bytesReceived,
-            bytesTotal,
-            message: `Downloading ${artifact.name} ${artifact.version}…`,
-          });
-        };
-        const onVerify = () => {
-          // Every byte — the primary archive and then each companion — has
-          // already been reported through onBytes, so the fraction is where it
-          // should be and only the phase moves on. `installArtifact` fires this
-          // after its companion staging, and the repair path fires it after
-          // staging too, so "downloading" never follows "verifying".
-          progress({
-            phase: "verifying",
-            tool: artifact.name,
-            completedTools,
-            message: `Verifying ${artifact.name} ${artifact.version}…`,
-          });
-        };
-        if (repairable) {
-          await repairArtifactCompanions(
-            rootDir,
-            artifact,
-            companions,
-            fetchImpl,
-            onBytes,
-            onVerify,
-            options.allowInsecureDownloadsForTests ?? false,
-            options.skipExecutableProbeForTests ?? false,
-            timings,
-            spawnProcess,
-            signal,
-          );
-        } else {
-          await installArtifact(
-            rootDir,
-            artifact,
-            fetchImpl,
-            onBytes,
-            onVerify,
-            options.allowInsecureDownloadsForTests ?? false,
-            options.skipExecutableProbeForTests ?? false,
-            timings,
-            spawnProcess,
-            signal,
-          );
-        }
-        toolFractions.set(artifact.name, 1);
-        completedTools += 1;
-        progress({
-          phase: "installing",
-          tool: artifact.name,
-          completedTools,
-          message: `Installed ${artifact.name} ${artifact.version}`,
-        });
-      }),
-    );
-    // Every tool shares the signal, so an abort is the cause whichever tool
-    // reported first; nothing from here on starts once it has fired.
-    if (signal?.aborted) throw abortError(signal);
     const optional = new Set(options.optionalArtifacts ?? []);
     const omitted = new Set<ToolchainName>();
     // A failed optional artifact is reported and left out; a required one
@@ -2039,6 +1951,105 @@ export async function ensurePinnedToolchains(
       omitted.add(artifact.name);
       options.onOptionalFailure?.(artifact.name, error);
     };
+
+    const install = async ({ artifact, status }: (typeof pending)[number]) => {
+      // A cache that predates a companion has a verified primary executable on
+      // disk already. Repairing only what is missing keeps the download to the
+      // companion itself and leaves the version directory — which a running
+      // older build may have activated — in place.
+      const companions = status.state === "companions-missing" ? status.companions : [];
+      const repairable = status.state === "companions-missing";
+      const bytesTotal = repairable
+        ? companions.reduce((total, companion) => total + companion.archive.size, 0)
+        : artifactArchiveBytes(artifact);
+      progress({
+        phase: "downloading",
+        tool: artifact.name,
+        completedTools,
+        bytesReceived: 0,
+        bytesTotal,
+        message: `Downloading ${artifact.name} ${artifact.version}…`,
+      });
+      let lastReportedAt = 0;
+      const onBytes = (bytesReceived: number) => {
+        toolFractions.set(artifact.name, bytesReceived / bytesTotal);
+        const now = Date.now();
+        if (now - lastReportedAt < 200 && bytesReceived !== bytesTotal) return;
+        lastReportedAt = now;
+        progress({
+          phase: "downloading",
+          tool: artifact.name,
+          completedTools,
+          bytesReceived,
+          bytesTotal,
+          message: `Downloading ${artifact.name} ${artifact.version}…`,
+        });
+      };
+      const onVerify = () => {
+        // Every byte — the primary archive and then each companion — has
+        // already been reported through onBytes, so the fraction is where it
+        // should be and only the phase moves on. `installArtifact` fires this
+        // after its companion staging, and the repair path fires it after
+        // staging too, so "downloading" never follows "verifying".
+        progress({
+          phase: "verifying",
+          tool: artifact.name,
+          completedTools,
+          message: `Verifying ${artifact.name} ${artifact.version}…`,
+        });
+      };
+      if (repairable) {
+        await repairArtifactCompanions(
+          rootDir,
+          artifact,
+          companions,
+          fetchImpl,
+          onBytes,
+          onVerify,
+          options.allowInsecureDownloadsForTests ?? false,
+          options.skipExecutableProbeForTests ?? false,
+          timings,
+          spawnProcess,
+          signal,
+        );
+      } else {
+        await installArtifact(
+          rootDir,
+          artifact,
+          fetchImpl,
+          onBytes,
+          onVerify,
+          options.allowInsecureDownloadsForTests ?? false,
+          options.skipExecutableProbeForTests ?? false,
+          timings,
+          spawnProcess,
+          signal,
+        );
+      }
+      toolFractions.set(artifact.name, 1);
+      completedTools += 1;
+      progress({
+        phase: "installing",
+        tool: artifact.name,
+        completedTools,
+        message: `Installed ${artifact.name} ${artifact.version}`,
+      });
+    };
+    const installations = await Promise.allSettled(
+      pending.map(async (entry) => {
+        try {
+          await install(entry);
+        } catch (error) {
+          // Reported at once, so progress stops waiting for an optional tool
+          // while the others still download. An abort is not its failure.
+          if (signal?.aborted) throw error;
+          settle(entry.artifact, error);
+        }
+      }),
+    );
+    // Every tool shares the signal, so an abort is the cause whichever tool
+    // reported first; nothing from here on starts once it has fired.
+    if (signal?.aborted) throw abortError(signal);
     installations.forEach((result, index) => {
       if (result.status === "rejected") settle(pending[index]!.artifact, result.reason);
     });

@@ -22,7 +22,7 @@ export const HOST_LOG_AREAS = defineLogAreas({
       "toolchain.auto-stopped":
         "An automatic tool install is not tried again (tools, attempts, error). Settings offers Install; a changed list of enabled providers or a restart starts afresh.",
       "toolchain.auto-check-failed":
-        "The enabled providers could not be compared with the installed tools; the next settings change tries again.",
+        "The enabled providers could not be compared with the installed tools. They are compared again after delayMs, or without it at the next settings change.",
       "toolchain.follow-up-failed":
         "The installed tools are in use, but refreshing what was read while one was missing failed.",
       "suspend.reconcile-failed": "Reconciling due work after a host suspension failed.",

@@ -578,16 +578,28 @@ No client is involved, so a connected machine does it with no window open on it.
   tools has stayed the same for 3 seconds. A provider enabled during a download
   gets its own install after it.
 - **Nothing waits for it.** Saving settings, starting Orkestrator and running
-  agents go on. Unlike a repair, it does not hash the installed files again.
+  agents go on. Unlike a repair, it does not force every installed file to be
+  hashed again: it relies on the verification stamps, as a start does. Files
+  whose stamp is missing, out of date or too old are still hashed. A download is
+  always verified.
 - **Attempts are limited.** After a failure it tries again after 1, 5 and 30
   minutes, then stops, with one warning in the log. The task's `error` has the
-  reason and, while another attempt is coming, its `result.nextAttemptAt` the
-  time. A changed list of missing tools or a restart starts afresh. An internet
+  reason and, while another attempt is due, its `result.nextAttemptAt` the
+  time, also when it was a person's **Try again** that failed meanwhile. A
+  changed list of missing tools or a restart starts afresh. An internet
   connection that comes back does not: press Install.
+- **Settings that cannot be read are read again** after the same pauses, because
+  a change is announced only once. Then it waits for the next change.
 - **It waits for a task that already runs**, whoever started it, and then looks
   again at what is still missing.
 - **A provider's own copy on `PATH` does not count as its tool**, as at
   start-up. The copy stays in use until the managed one is there.
+- **A supplied tool directory is left alone.** While the backend runs on a
+  directory that is not under its own `toolchains/bin` (an explicit
+  `--toolchain-bin-dir` or `ORKESTRATOR_TOOLCHAIN_BIN`), nothing is installed by
+  itself, since an install moves the backend to its own pinned set. Install does
+  that when a person asks for it; from then on, until the restart, missing tools
+  are installed as usual.
 - **Disabling a provider removes nothing** while Orkestrator runs.
 - **Stopping the backend cancels it.** A partial download is resumed later.
 
@@ -600,8 +612,9 @@ Which providers are enabled belongs to each machine and is not among the
 preferences a command node hands down
 ([command-nodes.md](command-nodes.md#settings)). To enable one on a connected
 machine, choose that machine in Settings; the save reaches its backend, which
-downloads the tool. Should the list ever travel with the other preferences, the
-rule above already covers it, because it reads the settings in effect.
+downloads the tool. Enabling it on the command node alone downloads nothing on
+the machines it controls, neither while they are connected nor when they connect
+again.
 
 ### When a new set of tools takes effect
 
@@ -658,7 +671,11 @@ there (`ManagedToolSection.tsx`): installed with its version, or not installed
 with an **Install** button, the running task's step with how much of the
 download is here, or why it failed with **Try again** and, when the machine
 tries again by itself, in how many minutes. An install the machine started looks
-the same as one from the button. It reads the tool's stated `source`, and uses the same command,
+the same as one from the button. A provider that uses a copy on `PATH` shows the
+same progress, and **Restart needed** when the backend could not move to the
+managed tool. The page follows a missing tool for as long as it is open, and a
+copy on `PATH` only while an install runs, is due or waits for a restart, plus a
+few reads after opening. It reads the tool's stated `source`, and uses the same command,
 and so the same permission, as the repair.
 
 **Settings → Machines** lists every machine; a machine's **Updates** button

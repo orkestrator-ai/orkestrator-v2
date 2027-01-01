@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { automaticToolInstallAllowed } from "../../apps/backend/src/core/automatic-tool-install";
 import {
   assertNotPortableWorker,
   childEnvironment,
@@ -99,6 +100,7 @@ test("a backend's boot Docker probe and tool downloads are off whatever the shel
     expect(env.ORKESTRATOR_HOST_REACHABILITY_CHECK).toBe("off");
     // Nor does it download the agent tools it finds missing.
     expect(env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL).toBe("off");
+    expect(automaticToolInstallAllowed(env)).toBe(false);
   }
   expect(
     isolatedBackendEnvironment(home, { ORKESTRATOR_HOST_REACHABILITY_CHECK: "on" }, {})

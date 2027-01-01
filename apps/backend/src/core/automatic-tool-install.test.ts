@@ -1,18 +1,22 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { pickInheritedGlobalSettings } from "@orkestrator/protocol/controller-settings";
+import type { BackendId } from "@orkestrator/protocol/federation";
 import {
   planToolchainInstall,
   type InstallToolchainOptions,
   type InstallToolchainResult,
 } from "@orkestrator/toolchain/install";
+import { isOwnToolchainBinDir } from "@orkestrator/toolchain/layout";
 import { AutomaticToolInstaller } from "./automatic-tool-install.js";
 import { resolveAgentBinary, resolveManagedBinary } from "./commands/agent-support.js";
 import type { CommandContext } from "./commands/context.js";
 import { HostMaintenanceService } from "./host-maintenance.js";
 import { startToolchainRepair, type ToolchainRepairOptions } from "./host-maintenance-tasks.js";
+import { LeafControllerSettings } from "./nodes/node-controller-settings.js";
 import { StorageService } from "./storage/service.js";
 
 const SETTLE_MS = 3_000;
@@ -30,6 +34,9 @@ let timers: { run: () => void; delayMs: number }[];
 let installs: { options: InstallToolchainOptions; tools: string[] }[];
 /** Runs before an install ends; replaced to hold it back or make it fail. */
 let download: (options: InstallToolchainOptions) => Promise<void>;
+let now: number;
+/** The installer's own reads of the settings; replaced to make them fail. */
+let readConfig: () => ReturnType<StorageService["loadConfig"]>;
 
 const unused = async () => {
   throw new Error("only a desktop-hosted backend takes this path");
@@ -75,14 +82,21 @@ beforeEach(async () => {
   timers = [];
   installs = [];
   download = async () => undefined;
+  now = NOW;
+  readConfig = () => storage.loadConfig();
+  context.pendingToolInstallRetry = () => installer.pendingRetry();
   installer = new AutomaticToolInstaller({
-    storage,
+    storage: {
+      loadConfig: () => readConfig(),
+      addResourceChangeListener: (listener) => storage.addResourceChangeListener(listener),
+    },
     maintenance: service,
     hasTool: (name) => resolveManagedBinary(context, name) !== undefined,
+    usesOwnSet: () => isOwnToolchainBinDir(dataDir, context.toolchainBinDir),
     install: repair,
     settleMs: SETTLE_MS,
     retryDelaysMs: RETRY_DELAYS_MS,
-    now: () => NOW,
+    now: () => now,
     schedule: (run, delayMs) => {
       const timer = { run, delayMs };
       timers.push(timer);
@@ -173,20 +187,49 @@ test("a tool that is missing at start is installed without a change", async () =
   expect(installs[0]?.tools).toEqual(["claude", "gh", "pi"]);
 });
 
-test.each(["while it is connected", "before it connects"])(
-  "a provider taken over from the machine that controls this one %s is installed",
+test.each(["while it is connected", "when it connects again"])(
+  "a provider enabled on the machine that controls this one %s installs nothing; enabling it here does",
   async (when) => {
-    const takeOver = () => {
-      storage.inheritedGlobalSettings = () => ({ enabledAgentPlatforms: ["codex"] }) as never;
-      storage.announceInheritedSettingsChanged();
-    };
-    if (when === "before it connects") takeOver();
+    // The real sender's selection and the real receiver, as `core/index.ts` joins them.
+    const controllerId = "11111111-1111-4111-8111-111111111111" as BackendId;
+    let attached = true;
+    const leaf = new LeafControllerSettings({
+      storage,
+      attachedName: () => (attached ? "controller" : null),
+      onChange: () => storage.announceInheritedSettingsChanged(),
+      now: () => now,
+    });
+    await leaf.start();
+    storage.inheritedGlobalSettings = () => leaf.current();
+    const own = (await storage.loadOwnConfig()).global;
+    const handDown = (enabledAgentPlatforms: AgentPlatform[], terminalScrollback: number) =>
+      leaf.receive({
+        controllerId,
+        settings: pickInheritedGlobalSettings({
+          ...own,
+          enabledAgentPlatforms,
+          terminalScrollback,
+        }),
+      });
+    await handDown(["claude"], 6_000);
     installer.start();
-    if (when === "while it is connected") takeOver();
+    if (when === "when it connects again") {
+      attached = false;
+      await quiet();
+      attached = true;
+    }
+    await handDown(["claude", "codex"], 7_000);
+    await quiet();
+    // The settings arrived; which providers are enabled is not among them.
+    const { global } = await storage.loadConfig();
+    expect(global.terminalScrollback).toBe(7_000);
+    expect(global.enabledAgentPlatforms).toEqual(["claude"]);
+    expect(timers).toEqual([]);
+
+    // What Settings does for a connected machine: it saves the list there.
+    await enable("claude", "codex");
     await fire(SETTLE_MS);
     await installed(1);
-    // Its own file still says `claude` only: the list it works with decides.
-    expect((await storage.loadOwnConfig()).global.enabledAgentPlatforms).toEqual(["claude"]);
     expect(installs[0]?.tools).toEqual(["claude", "codex", "gh"]);
     expect(resolveManagedBinary(context, "codex")).toBeDefined();
   },
@@ -285,6 +328,9 @@ test("a provider switched off and on during a failing download gets its attempts
   await fire(SETTLE_MS);
   await quiet();
   gate.reject(new Error("connection reset"));
+  await installed(1, "failed");
+  // The next install follows at once: no time is given that Settings would round up.
+  expect(task()?.result).toBeNull();
   await fire(0);
   await installed(2, "failed");
   expect(task()?.result).toHaveProperty("nextAttemptAt");
@@ -325,7 +371,141 @@ test("an installed set that is not taken into use is not installed again and aga
   expect(timers).toEqual([]);
 });
 
-test("stopping cancels the wait, and the download with its retry", async () => {
+test("a person's failed try leaves the time of the automatic one that is still due", async () => {
+  download = async () => {
+    throw new Error("github.com is unreachable");
+  };
+  installer.start();
+  await enable("claude", "grok");
+  await fire(SETTLE_MS);
+  await installed(1, "failed");
+  await until("the retry is armed", () => timers.length === 1);
+  const due = { nextAttemptAt: new Date(NOW + RETRY_DELAYS_MS[0]!).toISOString() };
+  expect(task()?.result).toEqual(due);
+
+  now += 10_000;
+  const own = task()?.id;
+  repair();
+  await installed(2, "failed");
+  expect(task()?.id).not.toBe(own);
+  expect(task()?.result).toEqual(due);
+  await quiet();
+  // The one that is left is that one, and it counts as the second attempt.
+  await fire(RETRY_DELAYS_MS[0]!);
+  await installed(3, "failed");
+  expect(task()?.result).toEqual({
+    nextAttemptAt: new Date(now + RETRY_DELAYS_MS[1]!).toISOString(),
+  });
+});
+
+test("a directory somebody supplied is kept until a person installs", async () => {
+  const supplied = path.join(dataDir, "supplied-bin");
+  await mkdir(supplied);
+  for (const tool of ["claude", "gh"]) await writeFile(path.join(supplied, tool), "");
+  context.toolchainBinDir = supplied;
+  installer.start();
+  await enable("claude", "grok");
+  await quiet();
+  expect(timers).toEqual([]);
+  expect(installs).toEqual([]);
+  expect(resolveManagedBinary(context, "claude")).toBe(path.join(supplied, "claude"));
+
+  // Install moves the backend to a set of its own, which is then looked after.
+  repair();
+  await installed(1);
+  expect(resolveManagedBinary(context, "grok")).toContain(path.join("claude-gh-grok", "grok"));
+  await enable("claude", "grok", "pi");
+  await fire(SETTLE_MS);
+  await installed(2);
+  expect(resolveManagedBinary(context, "pi")).toBeDefined();
+});
+
+test("maintenance records that cannot be read fail neither the start nor the attempts for good", async () => {
+  spyOn(service, "snapshot").mockImplementationOnce(() => {
+    throw new Error("database is locked");
+  });
+  installer.start();
+  await enable("claude", "grok");
+  const startTask = spyOn(service, "startTask").mockImplementationOnce(() => {
+    throw new Error("database is locked");
+  });
+  await fire(SETTLE_MS);
+  await fire(RETRY_DELAYS_MS[0]!);
+  await installed(1);
+  expect(startTask).toHaveBeenCalledTimes(2);
+  expect(resolveManagedBinary(context, "grok")).toBeDefined();
+  await quiet();
+  expect(timers).toEqual([]);
+});
+
+test("settings that cannot be read after the only change are read again", async () => {
+  installer.start();
+  await quiet();
+  const read = readConfig;
+  readConfig = async () => {
+    readConfig = read;
+    throw new Error("EIO");
+  };
+  await enable("claude", "grok");
+  await fire(RETRY_DELAYS_MS[0]!);
+  await fire(SETTLE_MS);
+  await installed(1);
+  expect(installs[0]?.tools).toEqual(["claude", "gh", "grok"]);
+  await quiet();
+  expect(timers).toEqual([]);
+});
+
+test("reading the settings again is limited, and a change that can be read replaces it", async () => {
+  let reads = 0;
+  readConfig = async () => {
+    reads += 1;
+    throw new Error("EIO");
+  };
+  installer.start();
+  for (const delayMs of RETRY_DELAYS_MS) await fire(delayMs);
+  await until("the last read was made", () => reads === RETRY_DELAYS_MS.length + 1);
+  await quiet();
+  expect(timers).toEqual([]);
+
+  // The next change has its own reads.
+  await storage.patchGlobalConfig({ terminalScrollback: 4_321 });
+  await until("the settings are to be read again", () => timers.length === 1);
+  expect(timers[0]?.delayMs).toBe(RETRY_DELAYS_MS[0]!);
+  readConfig = () => storage.loadConfig();
+  await enable("claude", "grok");
+  await until("the wait replaced it", () => timers[0]?.delayMs === SETTLE_MS);
+  await fire(SETTLE_MS);
+  await installed(1);
+});
+
+test.each(["wait for more changes", "retry", "next read of the settings"])(
+  "stopping disarms the %s",
+  async (armed) => {
+    if (armed === "retry") {
+      download = async () => {
+        throw new Error("github.com is unreachable");
+      };
+    }
+    installer.start();
+    await quiet();
+    if (armed === "next read of the settings") {
+      readConfig = async () => {
+        throw new Error("EIO");
+      };
+    }
+    await enable("claude", "grok");
+    if (armed === "retry") await fire(SETTLE_MS);
+    await until("the timer is armed", () => timers.length === 1);
+    expect(timers[0]?.delayMs).toBe(
+      armed === "wait for more changes" ? SETTLE_MS : RETRY_DELAYS_MS[0]!,
+    );
+    installer.stop();
+    expect(timers).toEqual([]);
+    expect(installer.pendingRetry()).toBeUndefined();
+  },
+);
+
+test("stopping cancels the download with its retry, and later changes arm nothing", async () => {
   download = ({ signal }) =>
     new Promise((_resolve, reject) => {
       signal?.addEventListener("abort", () => reject(signal.reason));

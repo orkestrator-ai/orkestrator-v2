@@ -454,81 +454,161 @@ export function openCodePermissionRules(
   ];
 }
 
-/**
- * Whole commands a reviewer may run through OpenCode's shell tools.
- *
- * OpenCode patterns are simple globs, not a shell parser. The broad forms are
- * followed by mutation/injection denies below; last match wins in OpenCode.
- */
-const OPENCODE_REVIEW_SHELL_ALLOW_PATTERNS = Object.freeze([
+// ── a reviewer's shell ──────────────────────────────────────────────────────
+//
+// How 2.6.6 checks a command (`packages/core/src/shell/{scan,parse,permissions}.ts`
+// and `permission/policy.ts` at v2.6.6; every version since 2.2.6, the first one
+// Orkestrator pinned, splits the same way):
+//
+// - The command is split at `|`, `;`, `&`, `&&`, `||` and newlines, and into
+//   substitutions. Each part's text, as written and with its quotes, is matched
+//   against these rules by itself (last match wins), and one denied part
+//   refuses the whole command. So `git show a | head; echo ---` needs `git
+//   show`, `head` and `echo`, and a `|` or `;` in a part can only be quoted.
+// - A command the scanner cannot split is refused, because there are deny rules.
+// - Declarations (`export X=y`) and bare assignments (`X=y`) are dropped before
+//   matching: no rule can refuse `export GIT_EXTERNAL_DIFF=prog; git diff`.
+// - A pattern is a glob over raw text: `*` is anything, newlines included, a
+//   trailing ` *` is optional, and `\` counts as `/` on both sides. It cannot
+//   see through quotes inside an option (`--out"put"=f`).
+//
+// The rules below are therefore the gate for what a part may be, and
+// `review-shell-plugin.ts` refuses what they cannot see.
+// `opencode2-review-shell.live.test.ts` proves both on the real binary.
+
+/** Programs that only read, whatever part of a command they are. */
+export const OPENCODE_REVIEW_PROGRAMS = Object.freeze([
   "pwd",
   "ls",
-  "ls *",
-  "cat *",
-  "head *",
-  "tail *",
-  "wc *",
-  "stat *",
-  "grep *",
-  "rg *",
-  "find *",
-  "git status",
-  "git status *",
-  "git diff",
-  "git diff *",
-  "git log",
-  "git log *",
-  "git show",
-  "git show *",
-  "git blame *",
-  "git cat-file *",
-  "git describe",
-  "git describe *",
-  "git grep *",
-  "git ls-files",
-  "git ls-files *",
-  "git ls-tree *",
-  "git merge-base *",
-  "git name-rev *",
-  "git rev-list *",
-  "git rev-parse *",
-  "git shortlog",
-  "git shortlog *",
-  "git show-ref",
-  "git show-ref *",
-  "git whatchanged",
-  "git whatchanged *",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "stat",
+  "grep",
+  "rg",
+  "find",
+  // Prints its arguments: the separator between two files of one command.
+  "echo",
 ]);
 
-/** Later than the allows, so command chaining and write-capable flags lose. */
+/** Git subcommands that only read. */
+export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "blame",
+  "cat-file",
+  "describe",
+  "grep",
+  "ls-files",
+  "ls-tree",
+  "merge-base",
+  "name-rev",
+  "rev-list",
+  "rev-parse",
+  "shortlog",
+  "show-ref",
+  "whatchanged",
+]);
+
+/**
+ * sed's commands other than `p`: `w`, `W` and `s///w` write files, `e` and
+ * `s///e` run programs, and no other is needed to print lines.
+ */
+const SED_COMMAND_LETTERS = [..."abcdDeFgGhHilnNqQrRstTvwWxyz"];
+
+type ReviewShellPattern = readonly [pattern: string, effect: "allow" | "deny"];
+
+/**
+ * `sed -n` that prints lines by number. A glob cannot tell a script from a
+ * file name, so only two forms are open:
+ *
+ * - unquoted with no file (`… | sed -n 10,20p`), where any command letter is
+ *   the script's;
+ * - one quoted script, then plain file names (`sed -n '1,9p;20,30p' a.ts`),
+ *   where the letters between the quotes are the script's.
+ *
+ * An unquoted script with a file, `-e`, `-f`, a quoted file name and any option
+ * after the script stay refused.
+ */
+const OPENCODE_REVIEW_SED_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
+  ["sed -n *p", "allow"],
+  ...SED_COMMAND_LETTERS.map((letter) => [`sed -n *${letter}*`, "deny"] as const),
+  ...["'", '"'].flatMap((quote): ReviewShellPattern[] => [
+    [`sed -n ${quote}*p${quote} *`, "allow"],
+    ...SED_COMMAND_LETTERS.map(
+      (letter) => [`sed -n ${quote}*${letter}*${quote}*`, "deny"] as const,
+    ),
+    // A third quote could hide an option or continue the script.
+    [`sed -n ${quote}*${quote}*'*`, "deny"],
+    [`sed -n ${quote}*${quote}*"*`, "deny"],
+    [`sed -n ${quote}*${quote}*$*`, "deny"],
+  ]),
+  // Options after `-n`, also written `\-i`, which matching turns into `/-i`.
+  ["sed -n -*", "deny"],
+  ["sed -n * -*", "deny"],
+  ["sed -n * /-*", "deny"],
+  // Expansions could become one: `{-i,a}`, `$X`, and `$p` in double quotes.
+  ["sed*{*", "deny"],
+  ['sed*"*$*', "deny"],
+  ["sed * $*", "deny"],
+  ["sed*\t*", "deny"],
+]);
+
+/**
+ * Later than the allows, so an expansion, a redirection or an option that
+ * writes or starts a program loses. Each option is denied for the program that
+ * has it, so a path such as `docs/soft-delete.md` or `--pretty` is no reason
+ * to refuse Git. Abbreviations Git accepts are covered by their stem.
+ */
 const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
-  "*&*",
-  "*|*",
-  "*;*",
   "*<*",
   "*>*",
   "*`*",
   "*$(*",
+  "*${*",
   "*\n*",
   "*\r*",
-  "*--output *",
-  "*--output=*",
-  "*-o *",
-  "*--ext-diff*",
-  "*--textconv*",
-  "*--filters*",
-  "*--open-files-in-pager*",
-  "*--pre*",
-  "*--hostname-bin*",
-  "*-delete*",
-  "*-exec*",
-  "*-execdir*",
-  "*-fls*",
-  "*-fprint*",
-  "*-fprintf*",
-  "*-ok*",
-  "*-okdir*",
+  // Would print the environment, which can hold a token.
+  "echo *$*",
+  "git*--outp*",
+  "git*--ext-d*",
+  "git*--textc*",
+  "git*--filters*",
+  "git*--open-f*",
+  "git grep* -O*",
+  // Both run gpg.
+  "git*--show-sig*",
+  "git*%G*",
+  "rg*--pre*",
+  "rg*--hostname-bin*",
+  "find*-delete*",
+  "find*-exec*",
+  "find*-fls*",
+  "find*-fprint*",
+  "find*-ok*",
 ]);
+
+/** In order; the last pattern that matches a part decides it. */
+const OPENCODE_REVIEW_SHELL_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
+  ...[
+    ...OPENCODE_REVIEW_PROGRAMS,
+    ...OPENCODE_REVIEW_GIT_COMMANDS.map((command) => `git ${command}`),
+  ].flatMap((command): ReviewShellPattern[] => [
+    [command, "allow"],
+    [`${command} *`, "allow"],
+  ]),
+  ...OPENCODE_REVIEW_SED_PATTERNS,
+  ...OPENCODE_REVIEW_SHELL_DENY_PATTERNS.map((pattern) => [pattern, "deny"] as const),
+]);
+
+/**
+ * Names no tool. Its presence in a session's rules tells
+ * `review-shell-plugin.ts` that the session has the reviewer's shell now.
+ */
+export const OPENCODE_REVIEW_SHELL_MARKER = "orkestrator_review_shell";
 
 function openCodeReviewShellAction(policy: NativeAgentExecutionPolicy): "allow" | "ask" | "deny" {
   const denied = new Set(policy.toolPolicy?.deny ?? []);
@@ -556,17 +636,15 @@ export function openCodeReviewPermissionRules(policy: NativeAgentExecutionPolicy
       { permission, pattern: "*", action: "deny" as const },
       ...(shellAction === "deny"
         ? []
-        : OPENCODE_REVIEW_SHELL_ALLOW_PATTERNS.map((pattern) => ({
+        : OPENCODE_REVIEW_SHELL_PATTERNS.map(([pattern, effect]) => ({
             permission,
             pattern,
-            action: shellAction,
+            action: effect === "allow" ? shellAction : ("deny" as const),
           }))),
-      ...OPENCODE_REVIEW_SHELL_DENY_PATTERNS.map((pattern) => ({
-        permission,
-        pattern,
-        action: "deny" as const,
-      })),
     ]),
+    ...(shellAction === "deny"
+      ? []
+      : [{ permission: OPENCODE_REVIEW_SHELL_MARKER, pattern: "*", action: "deny" as const }]),
   ];
 }
 

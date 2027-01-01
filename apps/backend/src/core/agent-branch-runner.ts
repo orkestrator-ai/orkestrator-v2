@@ -52,6 +52,7 @@ import {
   recordAgentBranchStall,
   recordAgentBranchUnavailable,
 } from "./agent-branch-stall.js";
+import { withOpenCodeReviewerShell } from "./reviewer-shell-instructions.js";
 import {
   agentBranchResultTransport,
   prepareAgentBranchContinuation,
@@ -518,6 +519,15 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     let prompt = branch.schemaRepairPrompt ?? branch.continuationPrompt;
     if (!prompt) {
       prompt = await host.branchPrompt(branch, index, count);
+      // The turns that get OpenCode's reviewer shell: the policy below, on a
+      // session created as a reviewer's.
+      if (
+        host.mode === "plan" &&
+        branch.agent === "opencode" &&
+        host.reviewerSession?.(branch) !== false
+      ) {
+        prompt = withOpenCodeReviewerShell(prompt);
+      }
       this.record({ operation: "reviewer.prompt", bytes: Buffer.byteLength(prompt, "utf8") });
     }
     await host.assertFence();

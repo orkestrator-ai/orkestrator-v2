@@ -94,6 +94,26 @@ describe("OpenCode translation of graph capabilities", () => {
     expect(actionFor(rules, "bash", "git log --oneline")).toBe("allow");
     expect(actionFor(rules, "bash", "git push")).toBe("deny");
   });
+
+  test("a reviewer's command that only mentions a refused option is read", () => {
+    const rules = openCodeReviewPermissionRules(builder);
+    for (const command of [
+      "git log --pretty=oneline",
+      "git show HEAD:docs/soft-delete.md",
+      "git show HEAD:src/pre-execute.ts",
+      "git grep -o needle",
+      "rg 'a|b;c&d' src",
+      "find . -name a -o -name b",
+    ]) {
+      expect(actionFor(rules, "shell", command)).toBe("allow");
+    }
+  });
+
+  test("a reviewer's echo cannot print the environment", () => {
+    const rules = openCodeReviewPermissionRules(builder);
+    expect(actionFor(rules, "shell", "echo ---")).toBe("allow");
+    expect(actionFor(rules, "shell", "echo $GH_TOKEN")).toBe("deny");
+  });
 });
 
 function userMcpPolicy(

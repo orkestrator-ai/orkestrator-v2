@@ -74,7 +74,8 @@ import {
   addressFindingsPreExistingFailurePolicy,
   type AddressFindingsPreExistingFailurePolicy,
 } from "@orkestrator/protocol/address-findings-pre-existing";
-import { usesPackagePreparationSession } from "./stages.js";
+import { readsReviewPackage, usesPackagePreparationSession } from "./stages.js";
+import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
 import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
 import { latestFixReport, testedPackagePath } from "./test-step.js";
 import {
@@ -177,18 +178,23 @@ export class BuildPipelineStagePrompts {
       }
       // A single reviewer has no panel position, but it may have a lens: it
       // follows the review contract and precedes the step's instructions.
+      const prompt = withReviewLens(
+        createDiscoveryPrompt({
+          reviewPackage: pipeline.reviewPackage,
+          reviewInstruction: config.global.reviewInstruction,
+          context: buildPipelineReviewPackageContext(pipeline, notes).context,
+          testCoverage: pipelineReviewTestCoverage(pipeline),
+          testsRunLater: testsLast,
+        }),
+        pipeline.steps?.review?.lens,
+        pipelineReviewTestCoverage(pipeline),
+      );
       return {
-        prompt: withReviewLens(
-          createDiscoveryPrompt({
-            reviewPackage: pipeline.reviewPackage,
-            reviewInstruction: config.global.reviewInstruction,
-            context: buildPipelineReviewPackageContext(pipeline, notes).context,
-            testCoverage: pipelineReviewTestCoverage(pipeline),
-            testsRunLater: testsLast,
-          }),
-          pipeline.steps?.review?.lens,
-          pipelineReviewTestCoverage(pipeline),
-        ),
+        // With a sealed package the turn gets OpenCode's reviewer shell.
+        prompt:
+          agent === "opencode" && readsReviewPackage(pipeline, "review")
+            ? withOpenCodeReviewerShell(prompt)
+            : prompt,
         schema: STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
         images: pipeline.taskSnapshot.images,
       };

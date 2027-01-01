@@ -3,6 +3,7 @@ import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
+import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
 import type { BuildPipelineContext } from "./context.js";
 import { BuildPipelineStagePrompts } from "./stage-prompts.js";
 
@@ -167,4 +168,44 @@ test("a stage is still told what to do when the project notes cannot be read", a
     notes.mockRestore();
     logs.restore();
   }
+});
+
+test("a single OpenCode reviewer is told about its shell, and no other provider's is", async () => {
+  const pipeline = build({
+    phase: "reviewing",
+    taskSnapshot: {
+      title: "Round totals",
+      description: "",
+      acceptanceCriteria: "",
+      comments: [],
+      images: [],
+    },
+    reviewPackage: {
+      kind: "file",
+      id: "package-1",
+      round: 1,
+      preparedAt: "2026-12-25T00:00:00.000Z",
+      targetBranch: "main",
+      baseRef: "a".repeat(40),
+      headRef: "b".repeat(40),
+      sha256: "c".repeat(64),
+      filePath: ".orkestrator/review-artifacts/package-1/review-package.json",
+      bytes: 1,
+      changedFileCount: 1,
+      diffCharacters: 1,
+      limitations: [],
+    },
+  });
+  const review = async (agent: "claude" | "opencode") =>
+    (
+      await new BuildPipelineStagePrompts(context, async () => undefined).promptFor(
+        pipeline,
+        "review",
+        agent,
+      )
+    ).prompt;
+  const claude = await review("claude");
+  expect(claude).toContain("When this session refuses Git commands");
+  expect(claude).not.toContain("Shell commands in this session");
+  expect(await review("opencode")).toBe(withOpenCodeReviewerShell(claude));
 });

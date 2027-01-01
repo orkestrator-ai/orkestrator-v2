@@ -13,6 +13,7 @@ import {
   ProviderDispatchPreparationError,
   ProviderUnavailableError,
 } from "../build-pipeline/provider.js";
+import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
 import { ReviewFanoutRunner, type ReviewFanoutHost } from "./fanout.js";
 
 const policy = resolveNativeAgentExecutionPolicy(
@@ -38,7 +39,7 @@ function harness(
   reviewerMode: "plan" | "build",
   sendImpl?: (sessionId: string, options: Record<string, unknown>) => Promise<void>,
 ) {
-  const sends: Array<{ sessionId: string; options: Record<string, unknown> }> = [];
+  const sends: Array<{ sessionId: string; prompt: string; options: Record<string, unknown> }> = [];
   const attached: Array<{ sessionId: string; options?: Record<string, unknown> }> = [];
   const saves: ReviewerRecord[] = [];
   const abandoned: string[] = [];
@@ -49,8 +50,8 @@ function harness(
     async prepareDispatch(sessionId: string, options?: Record<string, unknown>) {
       attached.push({ sessionId, options });
     },
-    async send(sessionId: string, _prompt: string, options: Record<string, unknown>) {
-      sends.push({ sessionId, options });
+    async send(sessionId: string, prompt: string, options: Record<string, unknown>) {
+      sends.push({ sessionId, prompt, options });
       await sendImpl?.(sessionId, options);
     },
     async status() {
@@ -326,6 +327,19 @@ describe("review fan-out dispatch preparation", () => {
       status: "failed",
       error: "The session is closing",
     });
+  });
+
+  test("describes the reviewer shell to OpenCode only, and only where it applies", async () => {
+    const plain = "Inspect the immutable review package";
+    const sent = async (mode: "plan" | "build", agent: "opencode" | "codex") => {
+      const h = harness(mode);
+      h.reviewer.agent = agent;
+      await new ReviewFanoutRunner(h.host).advanceReviewers([h.reviewer]);
+      return h.sends[0]?.prompt;
+    };
+    expect(await sent("plan", "opencode")).toBe(withOpenCodeReviewerShell(plain));
+    expect(await sent("plan", "codex")).toBe(plain);
+    expect(await sent("build", "opencode")).toBe(plain);
   });
 
   test("does not resolve or supply review shell policy in build mode", async () => {

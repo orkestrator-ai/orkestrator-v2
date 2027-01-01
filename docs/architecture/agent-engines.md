@@ -1193,7 +1193,9 @@ its SDK were retired on 2026-11-11: there is no 1.x server, no
   Orkestrator's data directory (never the user's `opencode.db`), a mirror of
   the user's global OpenCode configuration without plugins
   (`opencode2/user-config.ts`), the credential plugin that keeps the password
-  out of the agent's tools, and explicit feature flags (`opencode2/server.ts`).
+  out of the agent's tools, the reviewer shell guard
+  ([below](#an-opencode-reviewers-shell)), and explicit feature flags
+  (`opencode2/server.ts`).
   Every host server shares that one database, so starts take turns
   (`OpenCode2HostServerState.startGate`). `opencode2/host-server.ts` turns the
   running server into a connection for the provider.
@@ -1307,6 +1309,9 @@ OpenCode bump, re-check:
   `opencode2-subagents.live.test.ts`.
 - The shell tool's timeout handling, its report, the background job list and
   shell removal (below), with `opencode2-shell-timeout.live.test.ts`.
+- How a shell command is split and checked, with
+  `opencode2-review-shell.live.test.ts`
+  ([An OpenCode reviewer's shell](#an-opencode-reviewers-shell)).
 
 **Background sub-agents (2.3.0).** Every `subagent` call returns at once with
 its child's session id (`metadata.status: "running"`), the parent's run
@@ -1771,6 +1776,38 @@ with a bridge-owned exec-policy rules file allowing a fixed set of reading
 programs and every approval declined, and reports why on
 `/session/:id/status`; see
 "Codex read-only turns in a container" there.
+
+### An OpenCode reviewer's shell
+
+A reviewer's read-only turn on OpenCode (a pipeline or Multi Review reviewer,
+a goal's verifier) may run reading commands. Other read-only turns have no
+shell. Two layers decide, and a command needs both:
+
+- **Permission rules** (`openCodeReviewPermissionRules`,
+  `opencode2/policy-rules.ts`) are the gate. OpenCode 2.6.6 splits a command at
+  `|`, `;`, `&`, `&&`, `||` and newlines, matches each part's raw text by itself
+  (last match wins), and refuses the whole command when one part is denied. So
+  every part must be on the list: Git's reading subcommands, `cat`, `head`,
+  `tail`, `grep`, `rg`, `ls`, `find`, `wc`, `stat`, `pwd`, `echo`, and
+  `sed -n` printing lines by number.
+- **The reviewer shell guard** (`opencode2/review-shell-plugin.ts`), a plugin of
+  every ordinary OpenCode server, reads the whole command first and can only
+  refuse. It covers what rules cannot see: OpenCode drops declarations and
+  assignments before matching (`export GIT_EXTERNAL_DIFF=prog; git diff` ran
+  `prog`), and a pattern does not see through quotes in an option
+  (`--out"put"=file`). Its refusal says why, where a denied rule says only
+  "Permission denied: shell". It acts only while a session's rules carry
+  `OPENCODE_REVIEW_SHELL_MARKER`, so builders and other sessions are untouched.
+
+Refused on purpose: redirection (`2>/dev/null` too), variables, substitutions
+and loops, because each can turn a reading command into a writing one. `sed`
+can write files and run programs, and a pattern cannot tell its script from a
+file name, so the rules open only `sed -n 10,20p` without a file and
+`sed -n '10,20p;40,50p' file` with the script in quotes.
+
+`withOpenCodeReviewerShell` (`core/reviewer-shell-instructions.ts`) tells these
+sessions, and no other provider's, which commands run, and to try the plain
+command once before they take Git as refused.
 
 ### Approval modes
 

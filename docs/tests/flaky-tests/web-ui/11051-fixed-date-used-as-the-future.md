@@ -74,8 +74,23 @@ in the test process and its children. Run `bun scripts/test-files.ts` under it
 directly, not `mise`, so that no shared queue or cache sees the false time.
 
 File times, process start times and certificates stay real, so some tests fail
-for that reason alone. Run a failing file again only two days ahead: if it fails
-there too, no fixed date is the cause. All other failures in these runs were of
-that kind. `host-test-scheduler-waiting.test.ts` hung under the library, and one
-case in `steer-inactive-live-support.test.ts` met a certificate that had
-"expired"; both files pass with only JavaScript's `Date` moved 60 and 1,826 days.
+for that reason alone. To tell the two causes apart:
+
+1. Run the failing file again only two days ahead. This is a hint, not proof. A
+   pass there points to a date between the two offsets. A failure there suggests
+   the shift itself, but a date that passes within those two days fails the same
+   way: on 31 December, this record's 1 January date fails both 2 and 60 days
+   ahead.
+2. Before ruling out a fixed date, find the dates the test uses and run the file
+   with the clock just before and just after each one that lies between now and
+   the failing offset. Count any limit the product adds, such as a 24-hour age.
+   A pass before and a failure after means that date is the cause. The same
+   failure on both sides means that date is not.
+
+The other failures in these runs were put down to the shift itself. This record
+has no run on both sides of a date for them, so a date that passed in the first
+two days is not ruled out there.
+
+`host-test-scheduler-waiting.test.ts` hung under the library, and one case in
+`steer-inactive-live-support.test.ts` met a certificate that had "expired"; both
+files pass with only JavaScript's `Date` moved 60 and 1,826 days.

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 
@@ -14,6 +15,7 @@ import type { PreviewCapabilities } from "@orkestrator/protocol/preview-services
 import { PreviewLinkSourceContext } from "./link-source-context";
 import { MarkdownLink } from "./MessageMarkdown";
 import { appCommandStore } from "@/test/app-command-store";
+import { mockToastError, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 
 describe("agent loopback links", () => {
   const requests: TerminalBrowserTabRequest[] = [];
@@ -77,6 +79,34 @@ describe("agent loopback links", () => {
     expect(requests).toEqual([]);
     expect(openExternal).toHaveBeenCalledTimes(1);
   });
+
+  // With an agent tab the link takes the preview route, without one the plain opener.
+  test.each([true, false])(
+    "a link that cannot open is logged once and shows its address once (agent tab: %p)",
+    async (source) => {
+      resetSonnerMocks();
+      openExternal.mockImplementationOnce(() => Promise.reject(new Error("no handler")));
+      const logs = captureLogs();
+      try {
+        fireEvent.click(renderLink("http://localhost:5173/app", source));
+        await waitFor(() =>
+          expect(logs.records()).toEqual([
+            expect.objectContaining({
+              level: "error",
+              event: "message.link-open-failed",
+              fields: expect.objectContaining({
+                error: expect.objectContaining({ message: "no handler" }),
+              }),
+            }),
+          ]),
+        );
+        expect(mockToastError).toHaveBeenCalledTimes(1);
+        expect(mockToastError.mock.calls[0]?.[0]).toBe("Could not open the page here");
+      } finally {
+        logs.restore();
+      }
+    },
+  );
 
   for (const kind of ["service", "unregistered", "ambiguous"] as const) {
     test(`a remote plain click resolves ${kind} in the agent's environment`, async () => {

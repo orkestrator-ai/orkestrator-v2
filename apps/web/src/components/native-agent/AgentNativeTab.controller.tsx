@@ -320,7 +320,13 @@ import { SetupPendingOverlay } from "@/components/setup/SetupPendingOverlay";
 import { LaunchSetupStatus } from "@/components/setup/LaunchSetupStatus";
 import { isSetupBlocked } from "@/lib/setup-commands";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
-import { agentSettingsCanSignIn, agentTerminalSignInCommand } from "@/lib/agent-sign-in";
+import {
+  agentSettingsCanSignIn,
+  agentTerminalSignInCommand,
+  signsInThroughMachine,
+} from "@/lib/agent-sign-in";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
+import { SIGN_IN_NOT_CANCELLED } from "@/components/sign-in/sign-in-toast";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { ThreadChangesHeader } from "@/components/changes/ThreadChangesHeader";
 import { queuedPromptEditNote } from "@/lib/prompt-queue-edit";
@@ -1546,7 +1552,14 @@ export function SharedNativeAgentController({
         notice.state === "signed-out"),
   );
   const loginScope = useContainerLoginScope(data.containerId, platform);
-  const sharedLogin = loginScope === "shared" && platform !== "claude";
+  // The node this tab's agent runs on (the command node until this tab is scoped).
+  const signInScope = useScopesWithCommandFallback().scope;
+  // Signed in through the machine's own login rather than from this session: a
+  // container that shares it, or a session on another machine whose terminal
+  // sign-in would open the page over there.
+  const sharedLogin =
+    (loginScope === "shared" && platform !== "claude") ||
+    signsInThroughMachine(platform, data.containerId, signInScope);
   const codexAuthNotice = platform === "codex" ? signInAuthNotice : undefined;
   // A Claude login that stops working mid-turn ends the turn with an ordinary
   // reply ("Failed to authenticate. API Error: 401 …"), not a terminal error
@@ -1594,8 +1607,6 @@ export function SharedNativeAgentController({
     code?: string;
     expiresAt?: number;
   } | null>(null);
-  const signInUrl = signInDetails?.url;
-  const signInCode = signInDetails?.code;
   // When the lock was first seen. Claude's card only resumes a sign-in that
   // finished after the failure it answers, and a lock carries no timestamp.
   const [authRequiredSince, setAuthRequiredSince] = useState<string | null>(null);
@@ -1693,7 +1704,9 @@ export function SharedNativeAgentController({
   // user's PATH may be another major version that keeps its logins where the
   // bundled server never looks.
   const terminalSignInCommand =
-    platform === "opencode" && !data.containerId ? undefined : agentTerminalSignInCommand(platform);
+    platform === "opencode" && !data.containerId
+      ? undefined
+      : agentTerminalSignInCommand(platform, { awayFromBrowser: Boolean(data.containerId) });
   const openTerminalSignIn = useCallback(() => {
     if (!terminalSignInCommand) return;
     createTerminalTab?.("plain", {
@@ -1713,8 +1726,6 @@ export function SharedNativeAgentController({
     },
     [label],
   );
-  // The node this tab's agent runs on (the command node until this tab is scoped).
-  const signInScope = useScopesWithCommandFallback().scope;
   const startSignIn = useCallback(() => {
     setSignInPending(true);
     setSignInDetails(null);
@@ -1783,6 +1794,9 @@ export function SharedNativeAgentController({
         environmentId: data.environmentId,
         agent: platform,
         logicalSessionKey: sessionKey,
+      })
+      .then((result) => {
+        if (!result?.cancelled) toast.warning(SIGN_IN_NOT_CANCELLED);
       })
       .catch((error: unknown) => {
         toast.error(
@@ -4467,9 +4481,9 @@ export function SharedNativeAgentController({
       transcriptTail.authFailureSinceLastUserTurn);
   const machineSignInCard = useMemo(
     () =>
-      sharedLogin && data.containerId && (authenticationRequired || machineSignInInline) ? (
+      sharedLogin && (authenticationRequired || machineSignInInline) ? (
         <MachineAuthRecovery
-          key={`login-${platform}-${data.containerId}`}
+          key={`login-${platform}-${data.containerId ?? "machine"}`}
           platform={platform}
           containerId={data.containerId}
           error={authenticationReadiness?.message ?? signInAuthNotice?.message ?? "Sign-in needed"}
@@ -5056,25 +5070,6 @@ export function SharedNativeAgentController({
               )}
               Sign in to {label}
             </Button>
-            {signInUrl ? (
-              <a
-                href={signInUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(event) => {
-                  event.preventDefault();
-                  openSignInUrl(signInUrl);
-                }}
-                className="underline underline-offset-2"
-              >
-                Open sign-in link
-              </a>
-            ) : null}
-            {signInCode ? (
-              <span>
-                Code <span className="select-all font-mono font-semibold">{signInCode}</span>
-              </span>
-            ) : null}
             {signInDetails ? (
               <Button type="button" size="sm" variant="ghost" onClick={cancelSignIn}>
                 Cancel sign-in
@@ -5096,6 +5091,9 @@ export function SharedNativeAgentController({
             <LogIn className="mr-1.5 h-3.5 w-3.5" />
             Open {label} settings
           </Button>
+        ) : null}
+        {signInDetails?.url || signInDetails?.code ? (
+          <SignInDetails url={signInDetails.url} code={signInDetails.code} className="basis-full" />
         ) : null}
       </div>
     ) : null,

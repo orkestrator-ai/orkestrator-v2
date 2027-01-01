@@ -63,7 +63,7 @@ export function expectAuthStatusShape(body: unknown): void {
   const status = body as Record<string, unknown>;
   keysWithin(
     status,
-    ["state", "account", "providers", "signIn", "signOut", "pendingSignIn"],
+    ["state", "account", "providers", "signIn", "hostSignIn", "signOut", "pendingSignIn"],
     "auth status",
   );
   expect(AUTH_STATES.has(String(status.state))).toBe(true);
@@ -99,6 +99,12 @@ export function expectAuthStatusShape(body: unknown): void {
     keysWithin(signIn, ["kind", "hint"], "auth status signIn");
     expect(SIGN_IN_KINDS.has(String(signIn.kind))).toBe(true);
     expectOptionalString(signIn.hint, "signIn.hint");
+  }
+  if (status.hostSignIn !== undefined) {
+    const hostSignIn = status.hostSignIn as Record<string, unknown>;
+    keysWithin(hostSignIn, ["available", "reason"], "auth status hostSignIn");
+    expect(typeof hostSignIn.available).toBe("boolean");
+    expectOptionalString(hostSignIn.reason, "hostSignIn.reason");
   }
   if (status.pendingSignIn !== undefined && status.pendingSignIn !== null) {
     const pending = status.pendingSignIn as Record<string, unknown>;

@@ -6,6 +6,7 @@ import { getHostGitHubToken } from "./github-credentials.js";
 import {
   beginAgentAccountLogin,
   ensureBrowserShim,
+  envWithoutBrowser,
   type SpawnLike,
 } from "../agent-accounts/index.js";
 import type { GitHubCliLoginProgress } from "./github-cli-login.js";
@@ -91,14 +92,10 @@ export function gitHubCliLoginCommand(
   const loginEnv: NodeJS.ProcessEnv = { ...env, NO_COLOR: "1", GH_PROMPT_DISABLED: "1" };
   delete loginEnv.GH_TOKEN;
   delete loginEnv.GITHUB_TOKEN;
-  const browser = path.join(browserShimDirectory, "open");
-  loginEnv.PATH = [browserShimDirectory, loginEnv.PATH].filter(Boolean).join(path.delimiter);
-  loginEnv.BROWSER = browser;
-  loginEnv.GH_BROWSER = browser;
   return {
     command: gitHubCli(selection),
     args: ["auth", "login", "--web", "--hostname", GITHUB_HOSTNAME],
-    env: loginEnv,
+    env: envWithoutBrowser(loginEnv, browserShimDirectory),
   };
 }
 
@@ -108,7 +105,7 @@ export async function startGitHubCliLogin(
 ): Promise<GitHubCliLoginProgress> {
   assertSignInAllowed(context);
   return context.runtime.localServers.gitHubCliLogin.start(
-    async () => {
+    async (signal) => {
       const shim = await ensureBrowserShim(
         options.shimDirectory ??
           path.join(context.storage.agentAccounts.agentAccountsDirectory(), ".login-shim"),
@@ -119,6 +116,7 @@ export async function startGitHubCliLogin(
         {
           spawnImpl: options.spawnImpl,
           totalTimeoutMs: LOGIN_TOTAL_TIMEOUT_MS,
+          signal,
         },
       );
     },

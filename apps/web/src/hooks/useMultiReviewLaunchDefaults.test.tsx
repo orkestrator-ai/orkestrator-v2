@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { NodeScopeProvider, WindowScopeProvider } from "@/lib/node-scope/providers";
 import type { MultiReviewLaunchDefaultRows } from "@/lib/backend";
+import { createLaunchesApi } from "@/lib/backend/launches";
 import { useMultiReviewLaunchDefaults } from "./useMultiReviewLaunchDefaults";
 
 afterEach(cleanupNodeScopes);
@@ -21,6 +22,17 @@ const rows = (model: string): MultiReviewLaunchDefaultRows => ({
   addressFindingsModel: { agent: "codex", model },
   autoAddressFindings: false,
   autoPr: false,
+});
+
+// The coordinator contract loads with the page's first call (`lazyDomainApi`),
+// which can outlast an `act` (flaky case 10989). Load it first, so each read
+// below reaches the node in the tick it is made: a stale read sent later would
+// get the fresh answer, and the tests would prove nothing about stale ones.
+beforeAll(async () => {
+  const client = new FakeNodeClient({
+    invoke: { get_multi_review_launch_defaults: rows("first-call") },
+  });
+  await createLaunchesApi(client).getMultiReviewLaunchDefaults("first-call");
 });
 
 /** The dialog's selection, which keeps its own names for the Address Findings row. */
@@ -54,6 +66,8 @@ for (const transition of ["close", "reopen", "environment"] as const) {
       },
     );
     expect(result.current).toEqual({ status: "loading" });
+    // The stale read holds the old answer before the node gets a new one.
+    expect(client.calls("get_multi_review_launch_defaults")).toHaveLength(1);
     client.respond("get_multi_review_launch_defaults", () => fresh.promise);
     if (transition !== "environment") rerender({ open: false, environmentId: "first" });
     if (transition === "close") {

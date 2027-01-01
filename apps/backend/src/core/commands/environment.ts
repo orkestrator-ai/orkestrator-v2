@@ -1337,18 +1337,19 @@ function logListedFileDecision(
   {
     leftToGit,
     userVersion,
+    untracked,
     unknown,
     filtered = [],
     notDropped = [],
   }: ListedFileDecision & Partial<Pick<ContainerFileDecision, "filtered" | "notDropped">>,
 ): void {
-  if ([leftToGit, userVersion, unknown, filtered, notDropped].every(({ length }) => length === 0)) {
-    return;
-  }
+  const decided = [leftToGit, userVersion, untracked, unknown, filtered, notDropped];
+  if (decided.every(({ length }) => length === 0)) return;
   log.info("project-files.decided", {
     environmentId,
     leftToGit: leftToGit.length,
     userVersion: userVersion.length,
+    untracked: untracked.length,
     unknown: unknown.length,
     filtered: filtered.length,
     notDropped: notDropped.length,
@@ -2732,6 +2733,7 @@ export async function createLocalWorktree(
     });
     const unwritten = await writeProjectSeedFilesToWorktree(worktreePath, envFiles.accepted, [
       ...listedFiles.userVersion,
+      ...listedFiles.untracked,
       ...listedFiles.unknown,
     ]);
     const envFileRefusals = [...envFiles.refused, ...unwritten];
@@ -2759,6 +2761,7 @@ export async function createLocalWorktree(
       listedFiles: {
         leftToGit: listedFiles.leftToGit,
         userVersion: listedFiles.userVersion.filter((file) => used.has(file)),
+        untracked: listedFiles.untracked.filter((file) => used.has(file)),
         unknown: listedFiles.unknown.filter((file) => used.has(file)),
       },
       startPointSource,

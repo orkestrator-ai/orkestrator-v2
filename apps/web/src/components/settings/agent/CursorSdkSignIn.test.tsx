@@ -18,11 +18,20 @@ let progress: CursorSdkLoginProgress = {
   auth: { authenticated: false, source: "none" },
 };
 let statusError: Error | null = null;
+let openError: Error | null = null;
+/** Holds the next status read's answer until the test releases it. */
+let heldStatus: Promise<CursorSdkLoginProgress> | null = null;
 
 mock.module("@/lib/native/backend", () => ({
   invoke: mock((command: string, args?: Record<string, unknown>) => {
     invokeCalls.push({ command, args });
+    if (command === "open_in_browser" && openError) return Promise.reject(openError);
     if (command === "cursor_sdk_login_status") {
+      if (heldStatus) {
+        const answer = heldStatus;
+        heldStatus = null;
+        return answer;
+      }
       return statusError ? Promise.reject(statusError) : Promise.resolve(progress);
     }
     if (command === "cursor_sdk_login_start") {
@@ -79,6 +88,8 @@ beforeEach(() => {
   invokeCalls.length = 0;
   copied.length = 0;
   statusError = null;
+  openError = null;
+  heldStatus = null;
   progress = { state: "idle", auth: { authenticated: false, source: "none" } };
 });
 
@@ -123,6 +134,58 @@ describe("starting a sign-in", () => {
   });
 });
 
+describe("an address the start returned", () => {
+  const click = () => fireEvent.click(screen.getByRole("button", { name: /Sign in with Cursor/ }));
+
+  test("stays with its copy button when the page and the status read both fail", async () => {
+    const { clock } = installFakeReadCoordinator();
+    await mount();
+    await act(async () => void (await clock.advance(0)));
+    statusError = new Error("backend restarting");
+    openError = new Error("no browser");
+    await act(async () => click());
+    await act(async () => void (await clock.advance(0)));
+
+    expect(await screen.findByText(LOGIN_URL)).toBeDefined();
+    expect(await screen.findByText(/Could not open the page here/)).toBeDefined();
+    expect(screen.getByRole("button", { name: /Copy link/ })).toBeDefined();
+    expect(await screen.findByText("backend restarting")).toBeDefined();
+    expect(screen.getByText(LOGIN_URL)).toBeDefined();
+
+    // Polling carries on past the failure, to the end of the login.
+    statusError = null;
+    progress = {
+      state: "authenticated",
+      auth: { authenticated: true, source: "stored-login", email: "user@example.com" },
+    };
+    await act(async () => void (await clock.advance(60_000)));
+    expect(await screen.findByText(/Signed in as user@example.com/)).toBeDefined();
+    expect(screen.queryByText(LOGIN_URL) === null).toBe(true);
+    expect(screen.queryByText(/Could not open the page here/) === null).toBe(true);
+  });
+
+  test("is not taken away by a status read from before the start", async () => {
+    const before = Promise.withResolvers<CursorSdkLoginProgress>();
+    heldStatus = before.promise;
+    await mount();
+    progress = pendingProgress;
+    await act(async () => click());
+    expect(await screen.findByText(LOGIN_URL)).toBeDefined();
+    const seen: boolean[] = [];
+    const observer = new MutationObserver(() =>
+      seen.push(document.body.textContent!.includes(LOGIN_URL)),
+    );
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    await act(async () => {
+      before.resolve({ state: "idle", auth: { authenticated: false, source: "none" } });
+      await Bun.sleep(20);
+    });
+    observer.disconnect();
+    expect(seen.every(Boolean)).toBe(true);
+    expect(screen.getByText(LOGIN_URL)).toBeDefined();
+  });
+});
+
 describe("the pending fallback", () => {
   test("offers the URL as copyable text rather than a dead link", async () => {
     progress = pendingProgress;
@@ -142,7 +205,7 @@ describe("the pending fallback", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copy link/ }));
 
     await waitFor(() => expect(copied).toEqual([LOGIN_URL]));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Copied/ })).toBeDefined());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Link copied/ })).toBeDefined());
   });
 
   test("disables the sign-in button while a login is already in flight", async () => {

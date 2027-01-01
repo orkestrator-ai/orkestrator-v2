@@ -9,6 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { parsePreviewTabTarget } from "@orkestrator/protocol/preview-services";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -530,6 +531,37 @@ describe("BrowserTab", () => {
     expect(container.querySelector("iframe") === null).toBe(true);
     expect(container.querySelector("[data-native-browser-preview]") === null).toBe(true);
     expect(native.browserPreview.attach).not.toHaveBeenCalled();
+  });
+
+  test("a page that cannot open in the browser is logged and shows its address", async () => {
+    const url = "https://example.com/docs";
+    setBrowserTab(url);
+    installNativePreview();
+    const openExternal = mock(async (_url: string) => Promise.reject(new Error("no handler")));
+    window.orkestrator = {
+      ...window.orkestrator,
+      shell: { openExternal },
+    } as unknown as typeof window.orkestrator;
+    mockToastError.mockClear();
+    const logs = captureLogs();
+    try {
+      renderInAppCommandScope(
+        <BrowserTab tabId="browser-1" environmentId="env-1" data={{ url }} isActive />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+      await waitFor(() =>
+        expect(logs.records()).toContainEqual(
+          expect.objectContaining({ level: "error", area: "web.page", event: "open-failed" }),
+        ),
+      );
+      expect(openExternal).toHaveBeenCalledWith(url);
+      expect(mockToastError).toHaveBeenCalledWith(
+        "Could not open the page here",
+        expect.objectContaining({ description: url }),
+      );
+    } finally {
+      logs.restore();
+    }
   });
 
   test("a submitted address becomes an address-bar intent for this environment", async () => {

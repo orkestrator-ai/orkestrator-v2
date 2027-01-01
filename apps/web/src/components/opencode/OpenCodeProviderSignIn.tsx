@@ -7,14 +7,14 @@
  * reports the outcome. An API key is held only in this form until it is sent.
  */
 import { useId, useMemo, useState } from "react";
-import { Check, Copy, ExternalLink, KeyRound, Loader2, LogIn } from "lucide-react";
+import { KeyRound, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useOpenCodeProviderLogin } from "@/hooks/useOpenCodeProviderLogin";
-import { isRemoteGatewayConnection } from "@/lib/gateway-url";
+import { isBackendOnAnotherDevice } from "@/lib/gateway-url";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { writeText } from "@/lib/native/clipboard";
-import { openInBrowser } from "@/lib/backend";
+import { openCodeSignInReach } from "@/lib/opencode-sign-in-reach";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
 import { useAccountMachine } from "@/components/settings/account-machine";
 import type {
   OpenCodeProviderAuthEntry,
@@ -77,6 +77,11 @@ function PromptField({
   );
 }
 
+/** A browser sign-in whose last step only OpenCode's own machine can reach. */
+function finishesOnlyThere(method: OpenCodeProviderAuthMethod): boolean {
+  return method.type === "oauth" && openCodeSignInReach(method.label) === "opencode-machine";
+}
+
 export function OpenCodeProviderSignIn({
   provider,
   onSignedIn,
@@ -88,15 +93,15 @@ export function OpenCodeProviderSignIn({
   onCancel?: () => void;
 }) {
   const nodeBackend = useScopeBackend();
-  const { machine } = useAccountMachine();
-  const remoteGateway = isRemoteGatewayConnection(useScopesWithCommandFallback().scope);
-  const remote = Boolean(machine) || remoteGateway;
+  const { machine, name: machineName } = useAccountMachine();
+  const { scope } = useScopesWithCommandFallback();
+  const remote = isBackendOnAnotherDevice(machine ?? scope);
   const [methodIndex, setMethodIndex] = useState(
     () =>
       (remote
-        ? provider.methods.find(
-            (method) => method.type === "oauth" && /headless|device|\bcode\b/i.test(method.label),
-          )
+        ? (provider.methods.find(
+            (method) => method.type === "oauth" && openCodeSignInReach(method.label) === "anywhere",
+          ) ?? provider.methods.find((method) => !finishesOnlyThere(method)))
         : undefined
       )?.index ??
       provider.methods[0]?.index ??
@@ -107,7 +112,6 @@ export function OpenCodeProviderSignIn({
   const [saving, setSaving] = useState(false);
   const [code, setCode] = useState("");
   const [submittingCode, setSubmittingCode] = useState(false);
-  const [copied, setCopied] = useState<"code" | "link" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const login = useOpenCodeProviderLogin(provider.id, onSignedIn);
   const keyId = useId();
@@ -133,15 +137,6 @@ export function OpenCodeProviderSignIn({
   const progress = login.progress;
   const signingIn = progress.state === "pending";
   const error = formError ?? login.error;
-
-  const copy = async (value: string, what: "code" | "link") => {
-    try {
-      await writeText(value);
-      setCopied(what);
-    } catch (cause) {
-      setFormError(messageOf(cause));
-    }
-  };
 
   const saveKey = async () => {
     setSaving(true);
@@ -209,47 +204,7 @@ export function OpenCodeProviderSignIn({
                 ? "Sign in in your browser, then paste the code the page shows."
                 : (progress.instructions ?? "Open the page and sign in.")}
             </p>
-            {progress.userCode ? (
-              <div className="flex items-center gap-2">
-                <code className="rounded bg-zinc-900 px-2 py-1 font-mono text-sm tracking-widest text-foreground">
-                  {progress.userCode}
-                </code>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7"
-                  aria-label="Copy code"
-                  onClick={() => void copy(progress.userCode!, "code")}
-                >
-                  {copied === "code" ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </Button>
-              </div>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void openInBrowser(url)}
-              >
-                <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-                Open sign-in page
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => void copy(url, "link")}
-              >
-                <Copy className="mr-1.5 h-3.5 w-3.5" />
-                {copied === "link" ? "Link copied" : "Copy link"}
-              </Button>
-            </div>
+            <SignInDetails url={url} code={progress.userCode} />
             {progress.needsCode ? (
               <form
                 className="flex items-center gap-2"
@@ -320,10 +275,19 @@ export function OpenCodeProviderSignIn({
         </div>
       ) : null}
 
-      {remote && method.type === "oauth" ? (
+      {remote && finishesOnlyThere(method) ? (
+        <p role="note" className="text-xs text-amber-500">
+          This method cannot be finished from here. Its page returns to an address that only a
+          browser on {machineName ?? "the machine OpenCode runs on"} can reach.{" "}
+          {provider.methods.some((candidate) => !finishesOnlyThere(candidate))
+            ? "Choose another method above, or sign in at that machine."
+            : "Sign in at that machine."}
+        </p>
+      ) : remote && method.type === "oauth" && openCodeSignInReach(method.label) === "unknown" ? (
         <p className="text-xs text-muted-foreground">
-          Browser loopback sign-in must be completed on the backend machine. For a remote
-          connection, use a headless or device-code method when available.
+          If the page ends on an address that does not load, this method can be finished only on{" "}
+          {machineName ?? "the machine OpenCode runs on"}. Use a device code or an API key instead
+          where one is offered.
         </p>
       ) : null}
 

@@ -13,6 +13,12 @@
  * agent's change. So Git's version stays, unless the user changed the file in
  * the project folder without committing it: then they want that version.
  *
+ * A project folder can also be from before the file was tracked. Its own commit
+ * then says nothing about its copy, so the history of the environment's commit
+ * is asked: contents that Git had for the file at some point are an older copy,
+ * and any others are the user's. A file the user staged there is not such a
+ * copy: adding it was a change they made.
+ *
  * Two questions decide it, and a container answers them at different times:
  *
  * - Has the user changed the project folder's copy? Asked while its files are
@@ -47,7 +53,14 @@ import { runCommand } from "./shell.js";
 
 type Git = (args: string[], stdin?: Buffer) => Promise<string>;
 
-const COPY_STATES = ["unchanged", "changed", "unknown", "missing", "filtered"] as const;
+const COPY_STATES = [
+  "unchanged",
+  "changed",
+  "untracked",
+  "unknown",
+  "missing",
+  "filtered",
+] as const;
 type CopyState = (typeof COPY_STATES)[number];
 
 /**
@@ -55,18 +68,33 @@ type CopyState = (typeof COPY_STATES)[number];
  *
  * - `unchanged`: the user has no version of their own;
  * - `changed`: the user does;
+ * - `untracked`: neither the folder's own commit nor its index has the file, so
+ *   only the history of the environment's commit can tell the user's version
+ *   from an older one;
  * - `unknown`: Git could not say;
  * - `missing`: there is no copy, here or from another machine;
  * - `filtered`: the user has no version of their own, but a Git filter keeps
  *   the file in the commit in another form (asked for a container only).
  */
-export type ProjectCopies = Record<CopyState, string[]>;
+export type ProjectCopies = Record<CopyState, string[]> & {
+  /**
+   * The Git object each untracked copy would be. Only for a container, whose
+   * setup compares them later. A copy Git could not read has none, and is then
+   * `unknown` to setup.
+   */
+  untrackedObjects?: ReadonlyMap<string, string>;
+};
 
 export interface ListedFileDecision {
   /** Tracked by the environment's commit and not changed by the user. */
   leftToGit: string[];
   /** Tracked by the environment's commit and changed by the user. */
   userVersion: string[];
+  /**
+   * Tracked by the environment's commit but not by the project folder's, with
+   * contents that commit's history never had: copied as the user's version.
+   */
+  untracked: string[];
   /** Copied because Git could not answer. */
   unknown: string[];
 }
@@ -105,7 +133,8 @@ async function hasCopy(root: string, file: string): Promise<boolean> {
 /**
  * Sorts the given files by whether the user changed them in the project
  * folder. Changed means different from the folder's own commit, staged or
- * not, and any file that commit does not track.
+ * not, so a file the user staged that the commit lacks is changed too. A file
+ * that neither the commit nor the index has is `untracked`.
  *
  * `seeded` names the files another machine sent because this project folder
  * lacks them: with no copy here there is no change of the user's to keep.
@@ -122,15 +151,27 @@ export async function readProjectCopies(
   }
   const present = files.filter((file) => !states.has(file));
   if (present.length > 0) {
-    const unchanged = await unchangedFiles(projectPath, present).catch(() => null);
-    for (const file of present) {
-      states.set(file, !unchanged ? "unknown" : unchanged.has(file) ? "unchanged" : "changed");
+    try {
+      const unchanged = await unchangedFiles(projectPath, present);
+      const known = await knownFiles(
+        projectGit(projectPath),
+        present.filter((file) => !unchanged.has(file)),
+      );
+      for (const file of present) {
+        states.set(
+          file,
+          unchanged.has(file) ? "unchanged" : known.has(file) ? "changed" : "untracked",
+        );
+      }
+    } catch {
+      for (const file of present) states.set(file, "unknown");
     }
   }
   const inState = (state: CopyState) => files.filter((file) => states.get(file) === state);
   return {
     unchanged: inState("unchanged"),
     changed: inState("changed"),
+    untracked: inState("untracked"),
     unknown: inState("unknown"),
     missing: inState("missing"),
     filtered: [],
@@ -139,8 +180,8 @@ export async function readProjectCopies(
 
 /**
  * `readProjectCopies` for a container, whose clone has none of the project
- * folder's Git filters: an unchanged file that one of them stores in another
- * form is `filtered`.
+ * folder's Git filters: an unchanged or untracked file that one of them stores
+ * in another form is `filtered`.
  */
 export async function readContainerProjectCopies(
   projectPath: string,
@@ -149,28 +190,41 @@ export async function readContainerProjectCopies(
 ): Promise<ProjectCopies> {
   const copies = await readProjectCopies(projectPath, files, seeded);
   try {
-    const filtered = await filteredFiles(projectPath, copies.unchanged);
+    const asked = [...copies.unchanged, ...copies.untracked];
+    const filtered = await filteredFiles(projectPath, asked);
+    const untracked = copies.untracked.filter((file) => !filtered.has(file));
     return {
       ...copies,
       unchanged: copies.unchanged.filter((file) => !filtered.has(file)),
-      filtered: copies.unchanged.filter((file) => filtered.has(file)),
+      untracked,
+      filtered: asked.filter((file) => filtered.has(file)),
+      ...(untracked.length > 0
+        ? {
+            untrackedObjects: await copiesAsObjects(
+              projectGit(projectPath),
+              projectPath,
+              untracked,
+            ),
+          }
+        : {}),
     };
   } catch {
     // A file that is not here was never a question for this folder's Git.
     const unchanged: string[] = [];
-    const unknown = [...copies.unknown];
+    const unknown = [...copies.unknown, ...copies.untracked];
     for (const file of copies.unchanged) {
       ((await hasCopy(projectPath, file)) ? unknown : unchanged).push(file);
     }
-    return { ...copies, unchanged, unknown };
+    return { ...copies, unchanged, untracked: [], unknown };
   }
 }
 
 /**
- * Those of the unchanged files that a Git filter stores in another form. A
- * file with a filter whose bytes are the commit's own, such as one that is
- * still locked here, reads the same without it. Another machine's copy of a
- * file that is not here cannot be compared, so its filter alone decides.
+ * Those of the files that a Git filter stores in another form. A file with a
+ * filter whose bytes are the commit's own, such as one that is still locked
+ * here, reads the same without it. Another machine's copy of a file that is not
+ * here cannot be compared, and neither can a file this folder's commit does not
+ * have, so for those the filter alone decides.
  */
 async function filteredFiles(root: string, files: readonly string[]): Promise<Set<string>> {
   const filtered = new Set<string>();
@@ -224,8 +278,10 @@ export async function readSettledProjectCopies<
       return {
         files,
         copies: {
+          ...copies,
           unchanged: settled(copies.unchanged),
           changed: settled(copies.changed),
+          untracked: settled(copies.untracked),
           unknown: [...settled(copies.unknown), ...edited],
           missing: settled(copies.missing),
           filtered: settled(copies.filtered),
@@ -323,19 +379,115 @@ async function committedFiles(git: Git, files: readonly string[]): Promise<Map<s
   return committed;
 }
 
+/** Those of the files that the commit checked out in a folder or its index has. */
+async function knownFiles(git: Git, files: readonly string[]): Promise<Set<string>> {
+  // Without a path Git would list the whole index.
+  if (files.length === 0) return new Set();
+  const staged = records(await git(["ls-files", "-z", "--", ...files]));
+  return new Set([...(await committedFiles(git, files)).keys(), ...staged]);
+}
+
+/**
+ * The Git object each copy in the project folder would be in the repository
+ * `git` runs in, whose attributes decide the stored form. A link is never
+ * followed. A copy that is neither a file nor a link, or cannot be read, is
+ * left out.
+ */
+async function copiesAsObjects(
+  git: Git,
+  projectPath: string,
+  files: readonly string[],
+): Promise<Map<string, string>> {
+  const objects = new Map<string, string>();
+  for (const file of files) {
+    const source = path.resolve(projectPath, file);
+    try {
+      const stats = await fs.lstat(source);
+      if (stats.isSymbolicLink()) {
+        const target = await fs.readlink(source, { encoding: "buffer" });
+        objects.set(file, (await git(["hash-object", "--stdin"], target)).trim());
+      } else if (stats.isFile()) {
+        const object = await git(["hash-object", `--path=${file}`, "--", source]);
+        objects.set(file, object.trim());
+      }
+    } catch {
+      // Without an object it cannot be compared, so `decide` calls it unknown.
+    }
+  }
+  return objects;
+}
+
+/**
+ * Those of the files whose object is a version the checked-out commit's history
+ * has for that path. Every parent is followed and merges are compared with each
+ * of them, so a version from a merged branch or a resolved conflict counts.
+ *
+ * Reads commits and trees only: `--find-object` would make a partial clone
+ * fetch every version of the file. A shallow clone knows fewer versions.
+ */
+async function filesWithPastVersion(
+  git: Git,
+  objects: ReadonlyMap<string, string>,
+): Promise<Set<string>> {
+  const past = new Set<string>();
+  if (objects.size === 0) return past;
+  const output = await git([
+    "-c",
+    "log.showRoot=true",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "log.follow=false",
+    "-c",
+    "log.diffMerges=separate",
+    "log",
+    "--format=",
+    "--full-history",
+    "-m",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "--relative",
+    "-z",
+    "HEAD",
+    "--",
+    ...objects.keys(),
+  ]);
+  // `:<mode> <mode> <object> <object> <status>` and the path, each ended by NUL.
+  const fields = records(output);
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [, , before, after] = fields[index]!.split(" ");
+    const file = fields[index + 1]!;
+    const object = objects.get(file);
+    if (object !== undefined && (object === before || object === after)) past.add(file);
+  }
+  return past;
+}
+
 function decide(
   files: readonly string[],
   copies: ProjectCopies,
   committed: ReadonlyMap<string, GitFile>,
+  /** The untracked copies that Git could read, which are the only ones compared. */
+  objects: ReadonlyMap<string, string>,
+  /** Those of them that are an older version, or null when Git could not say. */
+  past: ReadonlySet<string> | null,
 ): ListedFileDecision {
   const inCommit = (...states: CopyState[]) => {
     const wanted = new Set(states.flatMap((state) => copies[state]));
     return files.filter((file) => committed.has(file) && wanted.has(file));
   };
+  const untracked = new Set(copies.untracked);
+  const compared = (file: string) => past !== null && objects.has(file);
   return {
-    leftToGit: inCommit("unchanged", "missing"),
+    leftToGit: inCommit("unchanged", "missing", "untracked").filter(
+      (file) => !untracked.has(file) || past?.has(file),
+    ),
     userVersion: inCommit("changed"),
-    unknown: inCommit("unknown"),
+    untracked: inCommit("untracked").filter((file) => compared(file) && !past?.has(file)),
+    unknown: inCommit("unknown", "untracked").filter(
+      (file) => !untracked.has(file) || !compared(file),
+    ),
   };
 }
 
@@ -346,15 +498,19 @@ export async function decideWorktreeFiles(
   files: readonly string[],
   seeded: readonly string[],
 ): Promise<ListedFileDecision> {
-  if (files.length === 0) return { leftToGit: [], userVersion: [], unknown: [] };
+  if (files.length === 0) return { leftToGit: [], userVersion: [], untracked: [], unknown: [] };
+  const git = projectGit(worktreePath);
   let committed: Map<string, GitFile>;
   try {
-    committed = await committedFiles(projectGit(worktreePath), files);
+    committed = await committedFiles(git, files);
   } catch {
-    return { leftToGit: [], userVersion: [], unknown: [...files] };
+    return { leftToGit: [], userVersion: [], untracked: [], unknown: [...files] };
   }
   const inCommit = files.filter((file) => committed.has(file));
-  return decide(files, await readProjectCopies(projectPath, inCommit, seeded), committed);
+  const copies = await readProjectCopies(projectPath, inCommit, seeded);
+  const objects = await copiesAsObjects(git, projectPath, copies.untracked);
+  const past = await filesWithPastVersion(git, objects).catch(() => null);
+  return decide(files, copies, committed, objects, past);
 }
 
 /** Docker passes a label as one argument, which Linux bounds at 128 KiB. */
@@ -362,14 +518,16 @@ const LABEL_MAX_CHARS = 60_000;
 
 /**
  * Labels that carry `readContainerProjectCopies` to the container's setup, as
- * `<name>=<state>` entries. Names are URI-encoded, so none can hold a
- * separator. A long list continues in the next numbered label.
+ * `<name>=<state>` entries, with `:<object>` after the state of an untracked
+ * file. Names are URI-encoded, so none can hold a separator. A long list
+ * continues in the next numbered label.
  */
 export function projectCopiesLabelArguments(copies: ProjectCopies): string[] {
   const values: string[] = [];
   for (const state of COPY_STATES) {
     for (const file of copies[state]) {
-      const entry = `${encodeURIComponent(file)}=${state}`;
+      const object = state === "untracked" ? copies.untrackedObjects?.get(file) : undefined;
+      const entry = `${encodeURIComponent(file)}=${state}${object ? `:${object}` : ""}`;
       const last = values.at(-1);
       if (last === undefined || last.length + 1 + entry.length > LABEL_MAX_CHARS) {
         values.push(entry);
@@ -384,21 +542,27 @@ export function projectCopiesLabelArguments(copies: ProjectCopies): string[] {
 
 /** Throws for an entry it cannot read, so that no file is silently left out. */
 function parseProjectCopiesLabels(labels: Readonly<Record<string, string>>): ProjectCopies {
+  const untrackedObjects = new Map<string, string>();
   const copies: ProjectCopies = {
     unchanged: [],
     changed: [],
+    untracked: [],
     unknown: [],
     missing: [],
     filtered: [],
+    untrackedObjects,
   };
   for (let index = 0; ; index += 1) {
     const value = labels[`${DOCKER_LABEL_PROJECT_FILES_STATE}.${index}`];
     if (value === undefined) return copies;
     for (const entry of value.split(",")) {
-      const [name = "", recorded] = entry.split("=");
+      const [name = "", answer = ""] = entry.split("=");
+      const [recorded, object] = answer.split(":");
       const state = COPY_STATES.find((known) => known === recorded);
       if (!name || !state) throw new Error("A project files label holds an unknown entry");
-      copies[state].push(decodeURIComponent(name));
+      const file = decodeURIComponent(name);
+      copies[state].push(file);
+      if (object) untrackedObjects.set(file, object);
     }
   }
 }
@@ -485,6 +649,7 @@ export async function leaveContainerFilesToGit(
   const none = {
     leftToGit: [],
     userVersion: [],
+    untracked: [],
     unknown: [],
     filtered: [],
     notDropped: [],
@@ -519,16 +684,26 @@ export async function leaveContainerFilesToGit(
       throw missingFileError(copies.missing[0]!, "the environment's commit could not be read");
     }
     // The user's own versions and filtered files are copied whatever Git would have said.
-    const unknown = [...copies.unchanged, ...copies.unknown];
+    const unknown = [...copies.unchanged, ...copies.untracked, ...copies.unknown];
     return { ...none, unknown, error: formatLogError(error) };
   }
   const nowhere = copies.missing.find((file) => !committed.has(file));
   if (nowhere !== undefined) {
     throw missingFileError(nowhere, "the environment's commit does not have it either");
   }
-  const decision = decide(files, copies, committed);
+  const candidates = new Map(
+    [...(copies.untrackedObjects ?? [])].filter(([file]) => committed.has(file)),
+  );
+  let past: Set<string> | null = null;
+  let historyError: ReturnType<typeof formatLogError> | undefined;
+  try {
+    past = await filesWithPastVersion(git, candidates);
+  } catch (error) {
+    historyError = formatLogError(error);
+  }
+  const decision = decide(files, copies, committed, candidates, past);
   const missing = new Set(copies.missing);
-  const { notDropped, error } = await dropStagedCopies(
+  const { notDropped, error = historyError } = await dropStagedCopies(
     containerId,
     // Nothing was staged for a missing file.
     decision.leftToGit.filter((file) => !missing.has(file)),
@@ -555,7 +730,7 @@ function missingFileError(file: string, commit: string): Error {
 /** One line per file whose copy did not simply go ahead, for the setup log. */
 export function formatListedFileDecision(
   decision: Pick<ListedFileDecision, "leftToGit" | "unknown"> &
-    Partial<Pick<ContainerFileDecision, "filtered" | "notDropped" | "undecided">>,
+    Partial<Pick<ContainerFileDecision, "untracked" | "filtered" | "notDropped" | "undecided">>,
 ): string[] {
   return [
     ...(decision.undecided
@@ -569,6 +744,12 @@ export function formatListedFileDecision(
       (file) =>
         `[orkestrator] Left ${file} to Git: the environment's commit has it, and the project ` +
         "folder has no changed copy of it.",
+    ),
+    ...(decision.untracked ?? []).map(
+      (file) =>
+        `[orkestrator] Copied ${file} from the project folder: the folder's own commit does not ` +
+        "have the file, and the history of the environment's commit has no version with these " +
+        "contents. If you did not write them, the copy can be older than the commit.",
     ),
     ...decision.unknown.map(
       (file) =>

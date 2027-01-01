@@ -8,6 +8,8 @@ import { useAgentAccountReauth } from "@/hooks/useAgentAccountReauth";
 import { agentAccountDisplayName, useActiveAgentAccount } from "@/hooks/useActiveAgentAccount";
 import { useSessionMachineName } from "@/components/layout/AgentInfoAccountSection";
 import { useConfigStore } from "@/stores/configStore";
+import { backendOnThisDevice } from "@/lib/gateway-url";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { CLAUDE_CONTAINER_AUTH_LOGIN_COMMAND, CLAUDE_AUTH_LOGIN_COMMAND } from "@/lib/claude-auth";
 
 /** How often a verified follow-up asks whether the container has the new login. */
@@ -80,8 +82,13 @@ export function ClaudeAuthRecoveryCard({
     Boolean(containerId) &&
     (loginScope === "isolated" || isolated || (platform === "claude" && !useHostClaudeCredentials));
   const reauth = useAgentAccountReauth(platform, !isolatedContainer, failureAt);
+  // Outside a container, `claude auth login` in a terminal opens the page on the
+  // machine it runs on, so it is offered only where that is this computer.
+  const { scope } = useScopesWithCommandFallback();
   const canOpenTerminal =
-    platform === "claude" && Boolean(createTab) && (isolatedContainer || !containerId);
+    platform === "claude" &&
+    Boolean(createTab) &&
+    (isolatedContainer || (!containerId && backendOnThisDevice(scope)));
   const [terminalSignIn, setTerminalSignIn] = useState(false);
   // A terminal sign-in runs outside the backend's own, which is what triggers
   // the resend, so that path still asks the user to send it again.

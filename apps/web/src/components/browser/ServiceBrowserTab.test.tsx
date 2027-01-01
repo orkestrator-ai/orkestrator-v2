@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
@@ -1797,6 +1798,39 @@ describe("service browser tabs", () => {
       );
       expect(browserPreview.attach).not.toHaveBeenCalled();
       expect(tabUrl()).toBe("http://localhost:4000/docs");
+    });
+
+    test("a page that cannot open in the browser is logged and shows its address", async () => {
+      installBackend({
+        capabilities: fixturePreviewCapabilities(),
+        services: [fixturePreviewService()],
+      });
+      const url = "http://localhost:4000/docs";
+      seedTab(url);
+      renderTab();
+      const open = await screen.findByRole("button", { name: "Open in browser" });
+      const answer = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation((command: string, ...args: unknown[]) =>
+        command === "open_in_browser"
+          ? Promise.reject(new Error("no handler"))
+          : answer(command, ...args),
+      );
+      mockToastError.mockClear();
+      const logs = captureLogs();
+      try {
+        fireEvent.click(open);
+        await waitFor(() =>
+          expect(logs.records()).toContainEqual(
+            expect.objectContaining({ level: "error", area: "web.page", event: "open-failed" }),
+          ),
+        );
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Could not open the page here",
+          expect.objectContaining({ description: url }),
+        );
+      } finally {
+        logs.restore();
+      }
     });
 
     test("an unmatched localhost URL stays a URL with the tunnel available", async () => {

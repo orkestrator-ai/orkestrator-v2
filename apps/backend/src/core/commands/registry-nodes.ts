@@ -251,8 +251,15 @@ export function registerNodeCommands(register: CommandRegistrar): void {
     );
   });
 
-  // Called by a command node that forgets this node.
+  // Called by a command node that forgets this node, or repairs its link to it.
   register(detachControllerCommand, async (args, context) => {
+    if (args.linkOnly === true) {
+      return nodes(context).releaseControllerLink({
+        controllerId: String(args.controllerId),
+        linkDigest: args.linkDigest,
+        endTrustedKey: args.endTrustedKey === true,
+      });
+    }
     return nodes(context).detachController(args.controllerId);
   });
 

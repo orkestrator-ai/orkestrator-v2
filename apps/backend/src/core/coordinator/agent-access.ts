@@ -374,6 +374,10 @@ export const USER_ONLY: ReadonlyArray<{
     label: "set which machines agents may reach",
     commands: ["manage_remote_access"],
   },
+  {
+    label: "repair a machine's link",
+    commands: ["repair_node_link"],
+  },
 ];
 
 export function agentKindHas(kind: AgentKind, ability: AgentAbility): boolean {

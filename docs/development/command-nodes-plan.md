@@ -210,7 +210,8 @@ Commands:
     registry, which would make a cycle;
   - `self-attach`.
 - `detach_controller {controllerId}`. Called by the controller when it
-  forgets this node.
+  forgets this node. With `linkOnly` it keeps the attachment and clears only its
+  link proof ([Repair a machine's link](../architecture/command-nodes.md#repair-a-machines-link)).
 - `detach_controller_here {controllerId}`. The user detaching a command node
   on the leaf itself: it is recorded in `detachedControllers` and its
   re-attach is refused with `detached-on-node` until the user calls

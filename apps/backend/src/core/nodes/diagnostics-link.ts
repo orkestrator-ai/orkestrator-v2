@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
+import type { NodeAttachments } from "@orkestrator/protocol/command-nodes";
+import {
+  assertNodeDiagnosticsBounds,
+  nodeDiagnosticsSchema,
+} from "@orkestrator/protocol/contract/domains/nodes";
 import { hasErrorCode } from "@orkestrator/protocol/contract/ipc-error";
+import { Schema } from "effect";
 
 // Ephemeral proof of the same link that attached. A controller ID is public.
 // The gateway only constructs this metadata on a durable-bearer single invoke,
@@ -49,4 +55,48 @@ export function isLinkRefusal(error: unknown): boolean {
     "node-diagnostics-link",
     "Diagnostics require an attached command node.",
   );
+}
+
+/** Whether an answer to `get_node_diagnostics` is one Settings can show. */
+export function readableDiagnostics(answer: unknown): boolean {
+  try {
+    assertNodeDiagnosticsBounds(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(answer));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `detach_controller` with `linkOnly`. */
+export interface LinkRelease {
+  controllerId: string;
+  /** Of the caller's own proof. */
+  linkDigest?: unknown;
+  endTrustedKey: boolean;
+}
+
+/**
+ * The attachments with one controller's link proof and trusted key removed, so
+ * that its next attachment binds the proof it brings. The controller stays
+ * attached. This is the part of a detach that a repair needs, and it gives its
+ * caller no more than detaching and attaching again does. `next` is null when
+ * nothing changes: the caller's proof is the bound one already, or the user has
+ * not agreed to end a trusted key.
+ */
+export function releaseLink(
+  current: NodeAttachments,
+  release: LinkRelease,
+): { next: NodeAttachments | null; keyTrusted: boolean } {
+  const bound = current.controllers.find((entry) => entry.controllerId === release.controllerId);
+  if (!bound?.linkDigest || bound.linkDigest === release.linkDigest)
+    return { next: null, keyTrusted: false };
+  if (bound.shellSignerDigest && !release.endTrustedKey) return { next: null, keyTrusted: true };
+  const { linkDigest: _digest, linkStable: _stable, shellSignerDigest: _signer, ...kept } = bound;
+  return {
+    next: {
+      ...current,
+      controllers: current.controllers.map((entry) => (entry === bound ? kept : entry)),
+    },
+    keyTrusted: false,
+  };
 }

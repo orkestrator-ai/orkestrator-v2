@@ -1282,6 +1282,17 @@ describe("Machine settings", () => {
       expectDomAbsent(within(row("Build box")).queryByTestId("link-refused"));
     });
 
+  test("an older machine asks about work in transit, and what to check afterwards", async () => {
+    const { accepted } = installRefusing(["work-in-transit"]);
+    await renderPage();
+    fireEvent.click(await repairButton(within(row("Build box"))));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    expect(dialog.getByText(/Update Orkestrator on Build box first/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Repair link" }));
+    expect(await screen.findByText(/check that it arrived/)).toBeTruthy();
+    expect(accepted).toEqual([[], ["work-in-transit"]]);
+  });
+
   test("a repair that failed says why and can be tried again", async () => {
     const { failure } = installRefusing();
     failure.error = new Error("Repairing the link of Build box stopped halfway.");

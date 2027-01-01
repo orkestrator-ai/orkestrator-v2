@@ -2693,8 +2693,8 @@
       "access": "internal",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
-      "resultDigest": "sha256:aa7139c89bb947adfc43947339dd7904a40cf06ee2741871c7e9bea859f42573"
+      "argsDigest": "sha256:301c3b508ec448b7d3693378b984131c2902c0b87a7c9aba497aa322bb1c5938",
+      "resultDigest": "sha256:41d1b622228ecf6d4ab06c8c5bf3a30d60e54824b2fba6377262906251bf1325"
     },
     "detach_controller_here": {
       "domain": "nodes",

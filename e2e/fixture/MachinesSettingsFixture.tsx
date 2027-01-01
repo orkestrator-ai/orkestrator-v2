@@ -74,8 +74,8 @@ const savedSync = new URLSearchParams(window.location.search).get("savedSync");
 const reconnecting = new URLSearchParams(window.location.search).has("reconnecting");
 const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 
-// `?refused` (or `&refused=remote-access-key,ticket-changes`: what a repair
-// ends): the other machine does not recognise this command node's link until
+// `?refused` (or `&refused=remote-access-key,ticket-changes,work-in-transit`:
+// what a repair ends): the other machine does not recognise this command node's link until
 // it is repaired.
 const refusedMode = new URLSearchParams(window.location.search).get("refused");
 const repairEnds = (refusedMode ?? "").split(",").filter(Boolean);

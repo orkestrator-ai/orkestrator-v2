@@ -147,6 +147,8 @@ export interface TestNode {
   requests: Array<{ path: string; command?: string; events?: string; cursor?: string }>;
   /** Advertise `public-action-relay` (false: a leaf from before node routing). */
   publicActionRelay: boolean;
+  /** Advertise `node-link-release` (false: a leaf from before it, which a repair detaches). */
+  linkRelease: boolean;
   /** Advertise `coded-invoke-bodies` and decode gzip invoke bodies as a gateway does. */
   codedInvokeBodies?: boolean;
   /** Each invoke body as it arrived: its coding and its bytes on the wire and decoded. */
@@ -365,6 +367,7 @@ export class TestNodeNetwork {
       invokeBodies: [],
       requests: [],
       publicActionRelay: true,
+      linkRelease: true,
       online: true,
       portal,
       commands: new Map(),
@@ -435,6 +438,7 @@ export class TestNodeNetwork {
         "summary-reads": 1,
         "node-attachment": 1,
         ...(node.publicActionRelay ? { "public-action-relay": 1 } : {}),
+        ...(node.linkRelease ? { "node-link-release": 1 } : {}),
         ...(node.codedInvokeBodies ? { "coded-invoke-bodies": 1 } : {}),
       },
       profile: node.storage.profile,

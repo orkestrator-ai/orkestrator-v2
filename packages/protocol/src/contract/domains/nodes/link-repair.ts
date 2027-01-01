@@ -10,9 +10,14 @@
  * What repairing a node's link ends there, and the user has to agree to:
  *
  * - `remote-access-key`: the key its user trusted for this command node's shells;
- * - `ticket-changes`: ticket changes made there that this node could not collect.
+ * - `ticket-changes`: ticket changes made there that this node could not collect;
+ * - `work-in-transit`: messages agents send and ticket changes made there in the
+ *   moment between detaching and attaching again.
+ *
+ * The last two are only for a node without the `node-link-release` capability:
+ * any other one stays attached while its link proof is replaced.
  */
-export type NodeLinkRepairLoss = "remote-access-key" | "ticket-changes";
+export type NodeLinkRepairLoss = "remote-access-key" | "ticket-changes" | "work-in-transit";
 
 /** `repair_node_link`. Nothing changed on the node unless the outcome is `repaired`. */
 export interface NodeLinkRepairResult {

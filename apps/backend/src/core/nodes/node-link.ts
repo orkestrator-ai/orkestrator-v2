@@ -10,6 +10,7 @@ import {
   LINK_HEADER,
   LINK_STABLE_HEADER,
   linkProofDigest,
+  readableDiagnostics,
 } from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
@@ -92,7 +93,7 @@ export async function codedInvokeBody(json: string): Promise<Buffer | null> {
 export const NODE_HELLO_TIMEOUT_MS = 10_000;
 export const NODE_INVOKE_TIMEOUT_MS = 60_000;
 export const NODE_HEARTBEAT_MS = 30_000;
-/** The leaf has no command node until this is answered, so give up sooner than on other commands. */
+/** The leaf is between two bindings until this is answered, so give up sooner than on other commands. */
 const REBIND_TIMEOUT_MS = 20_000;
 const MAX_INVOKE_RESPONSE_BYTES = 64 * 1024 * 1024;
 /** Commands whose answer has a published bound far below the generic ceiling. */
@@ -259,6 +260,7 @@ export class NodeLink {
   private running = false;
   private connecting: Promise<void> | null = null;
   private connectingAttempt = 0;
+  private rebindRun: Promise<void> | null = null;
 
   constructor(record: NodeRecord, deps: NodeLinkDeps) {
     this.record = record;
@@ -383,30 +385,81 @@ export class NodeLink {
   }
 
   /**
-   * The user's Repair link: detach from the leaf, which clears the proof it is
-   * bound to, and attach again with this command node's own. Both go over the
-   * live route, so the leaf has no command node for one round trip only. The
-   * leaf gives a holder of its token no other way to replace a binding.
+   * The user's Repair link: clear the proof the leaf is bound to and attach
+   * again with this command node's own, both over the live route.
    *
-   * Once the detach may have run, any failure reconnects, and connecting
-   * attaches again. Nothing is sent before the proof is known: an attachment
-   * without one would leave the binding open to the next client that offers one.
+   * A leaf that advertises `node-link-release` stays attached meanwhile, so
+   * mail, ticket changes and transfers there keep their destination. It answers
+   * `key-trusted`, with nothing changed, when that would end a trusted key and
+   * `endTrustedKey` is not set. An older leaf has to detach, and has no command
+   * node for one round trip. Neither gives a holder of the leaf's token a way to
+   * replace a binding that detaching and attaching did not.
+   *
+   * `epoch` is the connection the caller checked; on any other one nothing is
+   * sent. Nothing is sent before the proof is known either: an attachment
+   * without one would leave the binding open to the next client that offers
+   * one. Once the leaf may have let go, any failure reconnects, and connecting
+   * attaches again.
    */
-  async rebind(): Promise<void> {
-    if (!(await this.linkProof()))
+  async rebind(
+    options: { epoch?: number; endTrustedKey?: boolean } = {},
+  ): Promise<"rebound" | "key-trusted"> {
+    const proof = await this.linkProof();
+    if (!proof)
       throw new NodeUnavailableError("This machine is still starting. Try again in a moment.");
     const { active, token } = this.liveRoute();
-    const { baseUrl } = active.opened;
+    if (options.epoch !== undefined && options.epoch !== this.epoch)
+      throw new NodeUnavailableError(
+        `The connection to ${this.label()} changed. Nothing was changed there. Try again in a moment.`,
+      );
+    const run = this.replaceBinding(active, token, proof, options.endTrustedKey === true);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.rebindRun = settled;
     try {
-      const { selfId } = this.deps;
-      await this.request(
+      return await run;
+    } finally {
+      if (this.rebindRun === settled) this.rebindRun = null;
+    }
+  }
+
+  /** Settles, never rejecting, once a running {@link rebind} sends nothing more. */
+  get rebinding(): Promise<void> | null {
+    return this.rebindRun;
+  }
+
+  private async replaceBinding(
+    active: ActiveRoute,
+    token: string,
+    proof: string,
+    endTrustedKey: boolean,
+  ): Promise<"rebound" | "key-trusted"> {
+    const { baseUrl } = active.opened;
+    // A heartbeat that the leaf answers in between says "not attached", which
+    // would drop this connection. Outdate one in flight and start again after.
+    this.attempt += 1;
+    this.clearTimers();
+    try {
+      const released = await this.request<{ detached: boolean; keyTrusted?: boolean }>(
         baseUrl,
         token,
         "detach_controller",
-        { controllerId: selfId },
+        {
+          controllerId: this.deps.selfId,
+          ...(hasBackendCapability(active.hello, BACKEND_CAPABILITIES.nodeLinkRelease)
+            ? { linkOnly: true, linkDigest: linkProofDigest(proof), endTrustedKey }
+            : {}),
+        },
         { active, timeoutMs: REBIND_TIMEOUT_MS },
       );
-      const attached = await this.attach(baseUrl, token, REBIND_TIMEOUT_MS);
+      if (released?.keyTrusted) {
+        if (this.active === active) this.scheduleHeartbeat();
+        return "key-trusted";
+      }
+      // `active`: a link stopped, forgotten or rerouted by now attaches nothing.
+      const attached = await this.attach(baseUrl, token, { active, timeoutMs: REBIND_TIMEOUT_MS });
       if (attached.state.status !== "attached")
         throw new NodeUnavailableError(attached.message ?? "The node refused the attachment.");
       if (this.active !== active)
@@ -420,16 +473,21 @@ export class NodeLink {
         });
       }
       throw new Error(
-        `Repairing the link of ${this.label()} stopped halfway. It is attached again as soon as it can be reached; then check its logs.`,
+        this.running
+          ? `Repairing the link of ${this.label()} stopped halfway. It is attached again as soon as it can be reached; then check its logs.`
+          : `Repairing the link of ${this.label()} stopped, because this machine disconnected from it.`,
         { cause: error },
       );
     }
-    // The leaf dropped what it kept for the old attachment (inherited settings,
-    // a transferred GitHub login), so this counts as a new connection.
+    // The leaf dropped what belonged to the old binding (on an older leaf also
+    // inherited settings and a transferred GitHub login), so this counts as a
+    // new connection.
     this.epoch += 1;
     this.github.invalidate();
     this.setState("connected");
     if (this.record.workerGitHub !== undefined) void this.github.sync();
+    this.scheduleHeartbeat();
+    return "rebound";
   }
 
   /** What the leaf last said about this command node's proof. */
@@ -765,7 +823,7 @@ export class NodeLink {
   private async attach(
     baseUrl: string,
     token: string,
-    timeoutMs?: number,
+    options: { timeoutMs?: number; active?: ActiveRoute } = {},
   ): Promise<{ state: NodeAttachmentState; mode?: NodeMode; message?: string }> {
     const info = await this.deps.attachInfo();
     const proof = await this.linkProof();
@@ -781,7 +839,7 @@ export class NodeLink {
           // In the signed body, so a trusted key vouches for this proof only.
           ...(proof ? { linkDigest: linkProofDigest(proof) } : {}),
         },
-        { proof, ...(timeoutMs ? { timeoutMs } : {}) },
+        { ...options, proof },
       );
       if (typeof result?.linkAccepted === "boolean") this.noteLink(!result.linkAccepted);
       return {
@@ -954,7 +1012,9 @@ export class NodeLink {
         throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
       if (proof && command === "attach_controller") this.proofOffered = true;
-      if (command === "get_node_diagnostics") this.noteLink(false);
+      // An answer nobody can read does not show that the link works.
+      if (command === "get_node_diagnostics" && readableDiagnostics(payload.result))
+        this.noteLink(false);
       return payload.result as T;
     } catch (error) {
       if (

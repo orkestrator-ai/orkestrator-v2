@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AttachControllerResult } from "@orkestrator/protocol/command-nodes";
+import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { CONTROLLER_HEADER, SHELL_KEY_HEADER } from "@orkestrator/protocol/command-nodes";
-import { unknownCommand } from "@orkestrator/protocol/contract/errors";
+import type { NodeLinkRepairLoss } from "@orkestrator/protocol/contract/domains/nodes";
+import { unknownCommand, unsupportedVersion } from "@orkestrator/protocol/contract/errors";
 import {
   BRIDGE_AUTHORITY_HEADER,
   mintBridgeAuthorityKeyPair,
@@ -75,12 +77,23 @@ function repairOf(world: World, overrides: Partial<NodeLinkRepairDeps> = {}) {
     selfId: async () => SELF as never,
     link: async () => world.link,
     ticketChangesWaiting: async () => false,
+    ticketChangesQueued: async () => false,
+    holdTicketSync: async () => {
+      calls.push("hold");
+      return () => void calls.push("resume");
+    },
     collectMail: async () => void calls.push("mail"),
-    syncTickets: async () => void calls.push("tickets"),
     ...overrides,
   });
   return { calls, run: (accepted?: unknown) => repair.repair("bk_leaf", accepted) };
 }
+
+/** A leaf from before `node-link-release`: a repair has to detach there. */
+function older(world: World) {
+  world.network.nodes.get("leaf")!.linkRelease = false;
+  delete world.link.hello!.capabilities[BACKEND_CAPABILITIES.nodeLinkRelease];
+}
+const IN_TRANSIT: NodeLinkRepairLoss[] = ["work-in-transit"];
 
 const refused = (world: World) => world.link.view.linkRefused === true;
 const keyState = async (world: World) =>
@@ -104,15 +117,38 @@ describe("repairing a refused link", () => {
     await expect(world.link.invoke("get_node_diagnostics", {})).rejects.toThrow();
     const { storage } = world.network.nodes.get("desk")!;
     const before = structuredClone(storage.registry);
+    // What routes a worker's mail and keeps its queued changes: never without this command node.
+    const attached: boolean[] = [];
+    const attach = world.commands.get("attach_controller")!;
+    world.commands.set("attach_controller", (...args) => {
+      attached.push(world.leaf.listControllers().some((entry) => entry.controllerId === SELF));
+      return attach(...args);
+    });
     const { calls, run } = repairOf(world);
     expect(await run()).toEqual({ outcome: "repaired", ends: [] });
+    expect(attached).toEqual([true]);
     expect(refused(world)).toBe(false);
     expect(await world.link.invoke("get_node_diagnostics", {})).toBeDefined();
     expect(world.link.connected).toBe(true);
     expect(await reads(world, SELF, LOST_PROOF)).toBe(false);
     expect(storage.registry.nodes).toEqual(before.nodes);
-    // Mail is collected before the gap, and once more after it.
-    expect(calls).toEqual(["mail", "tickets", "mail"]);
+    // Nothing there was interrupted, so nothing is collected or held.
+    expect(calls).toEqual([]);
+  }, 15_000);
+
+  test("an older leaf is detached only once the user agrees to the gap, with tickets held across it", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    older(world);
+    const seen = watch(world);
+    const { calls, run } = repairOf(world);
+    expect(await run()).toEqual({ outcome: "confirm", ends: IN_TRANSIT });
+    expect(seen).not.toContain("detach_controller");
+    expect(calls).toEqual([]);
+    expect(await run(IN_TRANSIT)).toEqual({ outcome: "repaired", ends: IN_TRANSIT });
+    expect(seen.filter((command) => command === "detach_controller")).toHaveLength(1);
+    expect(refused(world)).toBe(false);
+    expect(calls).toEqual(["mail", "hold", "mail", "resume"]);
   }, 15_000);
 
   test("another command node's binding there is not touched", async () => {
@@ -162,14 +198,59 @@ describe("repairing a refused link", () => {
   test("ticket changes that could not be collected, or read, are the user's to give up", async () => {
     const world = await pair(undefined, false);
     await bindToLostProof(world);
+    older(world);
     const unread = async () => {
       throw new Error("unreadable");
     };
     for (const ticketChangesWaiting of [async () => true, unread]) {
       const { run } = repairOf(world, { ticketChangesWaiting });
-      expect(await run()).toEqual({ outcome: "confirm", ends: ["ticket-changes"] });
+      expect(await run(IN_TRANSIT)).toEqual({
+        outcome: "confirm",
+        ends: ["ticket-changes", "work-in-transit"],
+      });
     }
     expect(refused(world)).toBe(true);
+  }, 15_000);
+
+  test("what appears on an older leaf while its mail is collected is asked about, not dropped", async () => {
+    for (const late of ["ticket-changes", "remote-access-key"]) {
+      const world = await pair(undefined, false);
+      await bindToLostProof(world);
+      older(world);
+      const seen = watch(world);
+      let queued = false;
+      const { calls, run } = repairOf(world, {
+        ticketChangesQueued: async () => queued,
+        collectMail: async () => {
+          if (late === "ticket-changes") queued = true;
+          else
+            world.commands.set("get_remote_access", async () => ({
+              machines: [{ id: SELF, key: { state: "trusted" } }],
+            }));
+        },
+      });
+      const result = await run(IN_TRANSIT);
+      expect(result.outcome).toBe("confirm");
+      expect(result.ends.map(String).sort()).toEqual([late, "work-in-transit"].sort());
+      expect(seen).not.toContain("detach_controller");
+      expect(calls).toEqual(["hold", "resume"]);
+    }
+  }, 30_000);
+
+  test("a key trusted after the check is kept by the leaf itself, until the user agrees", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world, mintBridgeAuthorityKeyPair());
+    const real = world.commands.get("get_remote_access")!;
+    // What the check read a moment before the leaf's user trusted the key.
+    world.commands.set("get_remote_access", async () => ({
+      machines: [{ id: SELF, key: { state: "new" } }],
+    }));
+    const { run } = repairOf(world);
+    expect(await run()).toEqual({ outcome: "confirm", ends: ["remote-access-key"] });
+    expect(await keyState(world)).toBe("trusted");
+    expect(world.link.connected).toBe(true);
+    world.commands.set("get_remote_access", real);
+    expect((await run(["remote-access-key"])).outcome).toBe("repaired");
   }, 15_000);
 });
 
@@ -220,12 +301,84 @@ describe("nothing is detached", () => {
       expect(seen).not.toContain("detach_controller");
     }, 15_000);
 
+  for (const [name, answer] of [
+    ["is empty", () => undefined],
+    ["names no machine", () => ({ machines: [] })],
+    [
+      "has a state this version does not know",
+      () => ({ machines: [{ id: SELF, key: { state: "revoked" } }] }),
+    ],
+    [
+      "refuses the version",
+      () => {
+        throw unsupportedVersion({
+          domain: "nodes",
+          range: { min: 2, max: 2 },
+          command: "get_remote_access",
+        });
+      },
+    ],
+  ] as const)
+    test(`when the answer about trusted keys ${name}`, async () => {
+      const world = await pair(undefined, false);
+      await bindToLostProof(world, mintBridgeAuthorityKeyPair());
+      const seen = watch(world);
+      world.commands.set("get_remote_access", async () => answer());
+      await expect(repairOf(world).run()).rejects.toThrow(
+        /Nothing was changed.*Update Orkestrator/,
+      );
+      expect(seen).not.toContain("detach_controller");
+      expect(await keyState(world)).toBe("trusted");
+    }, 15_000);
+
+  test("when its logs cannot be read, and the refusal still shows", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const seen = watch(world);
+    world.commands.set("get_node_diagnostics", async () => ({ version: "2.50.0" }));
+    await expect(repairOf(world).run()).rejects.toThrow(/cannot read. Nothing was changed/);
+    expect(seen).not.toContain("detach_controller");
+    expect(refused(world)).toBe(true);
+  }, 15_000);
+
+  test("when the link reconnected with a working binding while mail was collected", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    older(world);
+    let seen: string[] = [];
+    const { run } = repairOf(world, {
+      collectMail: async () => {
+        world.link.stop("connecting");
+        await bearer(world, "detach_controller", { controllerId: SELF });
+        await world.link.start();
+        seen = watch(world);
+      },
+    });
+    expect(await run(IN_TRANSIT)).toEqual({ outcome: "not-needed", ends: [] });
+    expect(seen).not.toContain("detach_controller");
+  }, 15_000);
+
+  test("when a ticket sync with the machine does not end in time", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    older(world);
+    const seen = watch(world);
+    const { run } = repairOf(world, {
+      holdTicketSync: async () => {
+        throw new Error("timed out");
+      },
+    });
+    await expect(run(IN_TRANSIT)).rejects.toThrow("Tickets are still being synced");
+    expect(seen).not.toContain("detach_controller");
+  }, 15_000);
+
   test("by a second repair of the same machine while one runs", async () => {
     const world = await pair(undefined, false);
     await bindToLostProof(world);
+    older(world);
     const held = Promise.withResolvers<boolean>();
     const { run } = repairOf(world, { ticketChangesWaiting: () => held.promise });
-    const first = run();
+    const first = run(IN_TRANSIT);
     await expect(run()).rejects.toThrow("already being repaired");
     held.resolve(false);
     expect((await first).outcome).toBe("repaired");
@@ -235,6 +388,7 @@ describe("nothing is detached", () => {
 test("a leaf from before the refusal code, remote access and the attach answer is repaired too", async () => {
   const world = await pair(undefined, false);
   await bindToLostProof(world);
+  older(world);
   const real = new Map(world.commands);
   world.commands.set("get_remote_access", async () => {
     throw unknownCommand("get_remote_access");
@@ -252,26 +406,74 @@ test("a leaf from before the refusal code, remote access and the attach answer i
     )) as AttachControllerResult;
     return answer;
   });
-  expect((await repairOf(world).run()).outcome).toBe("repaired");
+  expect((await repairOf(world).run(IN_TRANSIT)).outcome).toBe("repaired");
   expect(refused(world)).toBe(false);
 }, 15_000);
 
-for (const step of ["detach_controller", "attach_controller"])
-  test(`when the answer to ${step} is lost, the next connection attaches by itself`, async () => {
+for (const [step, leaf] of [
+  ["detach_controller", "current"],
+  ["attach_controller", "current"],
+  ["detach_controller", "older"],
+  ["attach_controller", "older"],
+] as const)
+  test(`when a ${leaf} leaf's answer to ${step} is lost, the next connection attaches by itself`, async () => {
     const world = await pair(undefined, false);
     await bindToLostProof(world);
+    if (leaf === "older") older(world);
     const real = world.commands.get(step)!;
     world.commands.set(step, async (...args) => {
       world.commands.set(step, real);
       if (step === "detach_controller") await real(...args);
       throw new Error("lost");
     });
-    await expect(repairOf(world).run()).rejects.toThrow("stopped halfway");
+    await expect(repairOf(world).run(IN_TRANSIT)).rejects.toThrow("stopped halfway");
     await waitUntil(() => world.link.connected, "the link to attach again");
     expect(await world.link.invoke("get_node_diagnostics", {})).toBeDefined();
     expect(refused(world)).toBe(false);
     expect(await repairOf(world).run()).toEqual({ outcome: "not-needed", ends: [] });
   }, 15_000);
+
+for (const leaf of ["current", "older"])
+  test(`a machine forgotten during its repair stays detached (${leaf} leaf)`, async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    if (leaf === "older") older(world);
+    const seen = watch(world);
+    const reached = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const real = world.commands.get("detach_controller")!;
+    world.commands.set("detach_controller", async (...args) => {
+      world.commands.set("detach_controller", real);
+      const result = await real(...args);
+      reached.resolve();
+      await answer.promise;
+      return result;
+    });
+    const repair = repairOf(world)
+      .run(IN_TRANSIT)
+      .catch((error: Error) => error.message);
+    await reached.promise;
+    const forgotten = world.network.nodes.get("desk")!.service.forgetNode({ nodeId: "bk_leaf" });
+    await waitUntil(() => !world.link.connected, "the link to stop");
+    answer.resolve();
+    expect(await forgotten).toEqual({ forgotten: true, detached: true });
+    expect(await repair).toContain("disconnected from it");
+    expect(seen).not.toContain("attach_controller");
+    expect(world.leaf.listControllers()).toEqual([]);
+  }, 15_000);
+
+test("logs that cannot be read after the repair are an error, not a success", async () => {
+  for (const unusable of [null, {}, { capturedAt: "2027-01-01T00:00:00Z", logs: [] }]) {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const attach = world.commands.get("attach_controller")!;
+    world.commands.set("attach_controller", (...args) => {
+      world.commands.set("get_node_diagnostics", async () => unusable);
+      return attach(...args);
+    });
+    await expect(repairOf(world).run()).rejects.toThrow(/cannot read. Its link was attached again/);
+  }
+}, 30_000);
 
 test("a client that takes the binding during the repair is reported, not accepted", async () => {
   const world = await pair(undefined, false);

@@ -540,8 +540,9 @@ export class NodeCoordination {
       selfId: () => nodes.selfIdentity(),
       link: (nodeId) => nodes.repairableLink(nodeId),
       ticketChangesWaiting: (link) => this.ticketSync.changesWaiting(link, link.nodeId),
+      ticketChangesQueued: (link) => this.ticketSync.changesQueued(link),
+      holdTicketSync: (nodeId, timeoutMs) => this.ticketSync.hold(nodeId, timeoutMs),
       collectMail: (nodeId) => this.collector.collect(nodeId),
-      syncTickets: (nodeId) => this.ticketSync.sync(nodeId),
     });
     this.linearSync = new NodeLinearSync({
       selfId: () => nodes.selfIdentity(),

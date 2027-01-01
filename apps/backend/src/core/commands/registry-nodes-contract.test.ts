@@ -167,3 +167,13 @@ test("repair_node_link hands over the machine and what the user agreed to end", 
   );
   expect(input).toEqual(["bk_a", ["remote-access-key"]]);
 });
+
+test("detach_controller with linkOnly releases the link and detaches nothing", async () => {
+  const input = await received(
+    "detach_controller",
+    { controllerId: "bk_a", linkOnly: true, linkDigest: "d", endTrustedKey: "yes" },
+    (releaseControllerLink) => ({ nodes: { releaseControllerLink } }),
+    { detached: false, keyTrusted: true },
+  );
+  expect(input).toEqual([{ controllerId: "bk_a", linkDigest: "d", endTrustedKey: false }]);
+});

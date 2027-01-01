@@ -279,16 +279,55 @@ test("a leaf bound to an older command node's lost proof names the repair, and a
       body: "The build finished.",
     });
 
+    // A second command node of the same leaf. A result sent while the link is
+    // between its two proofs must not go there.
+    const other = "bk_other" as never;
+    await nodes.leaf.invoke("attach_controller", {
+      controllerId: other,
+      displayName: "Other",
+      portalOrigins: [],
+    });
+    await leafMail.recordOrigin("env-worker", {
+      controllerId: controllerId as never,
+      coordinatorEnvironmentId: "coordinator:c1:conv-1",
+      coordinatorTabId: "coord-tab",
+    });
+    const router = (nodes.leaf as unknown as { context: CommandContext }).context.storage
+      .nodeMailRouter!;
+    const sender = { fromEnvironmentId: "env-worker", fromTabId: "tab-1" };
+    const real = nodes.leaf.invoke.bind(nodes.leaf);
+    const destinations: unknown[] = [];
+    const attaching = spyOn(nodes.leaf, "invoke").mockImplementation((async (
+      ...args: Parameters<typeof real>
+    ) => {
+      if (args[0] === "attach_controller") {
+        const destination = await router.route({ ...sender, toEnvironmentId: "coordinator" });
+        destinations.push(destination?.controllerId);
+        await router.enqueue(destination!, {
+          ...sender,
+          requestId: "result-2",
+          body: "The tests passed.",
+        });
+      }
+      return real(...args);
+    }) as typeof nodes.leaf.invoke);
+
     expect(
       await nodes.command().invoke<NodeLinkRepairResult>("repair_node_link", { nodeId }),
     ).toEqual({ outcome: "repaired", ends: [] });
+    attaching.mockRestore();
+    expect(destinations).toEqual([controllerId]);
+    expect((await leafMail.collect(other, 0)).items).toEqual([]);
     const read = expect.objectContaining({ nodeId });
     expect(await answer(nodes.command(), { nodeId })).toEqual(read);
     expect((await view()).connection.linkRefused).toBeUndefined();
     expect(await stored()).toEqual(before);
     room = true;
     await coordinationOf(nodes.command()).collector.collect(nodeId as never);
-    expect(results).toEqual([expect.stringContaining("The build finished.")]);
+    expect(results).toEqual([
+      expect.stringContaining("The build finished."),
+      expect.stringContaining("The tests passed."),
+    ]);
     expect((await leafMail.collect(controllerId as never, 0)).items).toEqual([]);
     deliveries.mockRestore();
 

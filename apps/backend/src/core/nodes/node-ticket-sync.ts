@@ -22,6 +22,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { TicketSyncStorage } from "../storage/index.js";
 import { pairNodeProjects, type NodeProjectPair } from "./node-project-pairs.js";
 import { linkDomainApi, type EnvelopeLink } from "./node-domain-clients.js";
+import { runWithTimeout } from "../abortable-timing.js";
 
 const log = createLogger("nodes");
 
@@ -128,6 +129,8 @@ const MAX_ROUNDS = 200;
 export class NodeTicketSync {
   private readonly running = new Map<string, Promise<NodeTicketSyncResult>>();
   private readonly again = new Set<string>();
+  /** Nodes whose sync is held, with the one sync that follows ({@link hold}). */
+  private readonly holds = new Map<string, Promise<NodeTicketSyncResult>>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly delays = new Map<string, number>();
   private readonly pendingProjects = new Map<string, ReturnType<typeof setTimeout>>();
@@ -180,6 +183,11 @@ export class NodeTicketSync {
    */
   async changesWaiting(link: EnvelopeLink, nodeId: string): Promise<boolean> {
     await this.sync(nodeId);
+    return this.changesQueued(link);
+  }
+
+  /** {@link changesWaiting} without a sync first, for while one is held. */
+  async changesQueued(link: EnvelopeLink): Promise<boolean> {
     const api = ticketSyncApi(link);
     if (!api) return true;
     const batch = await api.collectOutbox({
@@ -188,6 +196,35 @@ export class NodeTicketSync {
       features: Object.values(TICKET_SYNC_FEATURES),
     });
     return !Array.isArray(batch?.items) || batch.items.length > 0;
+  }
+
+  /**
+   * Keeps this node's syncs from running across a detach and an attachment. One
+   * that read its cursor before the detach and applied after it would leave the
+   * leaf with that cursor for copies it has just released, and nothing would be
+   * sent for them again. Waits for a running sync to end, and rejects, holding
+   * nothing, when that takes longer than `timeoutMs`. Call the result to let
+   * syncs run again: one starts at once, for whatever was asked meanwhile.
+   */
+  async hold(nodeId: string, timeoutMs: number): Promise<() => void> {
+    if (this.holds.has(nodeId)) throw new Error("This node's ticket sync is already held.");
+    const released = Promise.withResolvers<void>();
+    this.holds.set(
+      nodeId,
+      released.promise.then(() => this.sync(nodeId)),
+    );
+    const release = () => {
+      this.holds.delete(nodeId);
+      released.resolve();
+    };
+    const running = this.running.get(nodeId);
+    try {
+      if (running) await runWithTimeout(() => running, { timeoutMs });
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return release;
   }
 
   /** Every connected node, for a periodic reconcile. */
@@ -212,6 +249,8 @@ export class NodeTicketSync {
     if (this.disposed) {
       return Promise.resolve({ nodeId, state: "error", applied: 0, conflicts: 0, sent: 0 });
     }
+    const held = this.holds.get(nodeId);
+    if (held) return held;
     const running = this.running.get(nodeId);
     if (running) {
       this.again.add(nodeId);
@@ -248,6 +287,7 @@ export class NodeTicketSync {
         };
         if (
           !this.again.has(nodeId) ||
+          this.holds.has(nodeId) ||
           this.disposed ||
           result.state !== "in-sync" ||
           result.waiting

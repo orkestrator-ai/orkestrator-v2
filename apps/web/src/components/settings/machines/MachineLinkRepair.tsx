@@ -35,6 +35,8 @@ function endsText(loss: string, name: string): string {
     return `Remote access: ${name} forgets the key it trusts for this command node. Agent shells open there end.`;
   if (loss === "ticket-changes")
     return `Tickets: changes made on ${name} that this command node could not collect are lost.`;
+  if (loss === "work-in-transit")
+    return `Work in transit: for a moment ${name} has no command node. A message an agent sends then can go to another command node or stay on ${name}, and a ticket changed there then is not sent here. Update Orkestrator on ${name} first to avoid this.`;
   return `Something on ${name} that this version cannot name. Update Orkestrator here to see what.`;
 }
 
@@ -47,6 +49,8 @@ function againText(loss: string, node: NodeView): string {
       : `Remote access: in the desktop app on ${name}, open Settings → Remote access and choose Trust key.`;
   if (loss === "ticket-changes")
     return `Tickets: make the changes that were lost on ${name} again.`;
+  if (loss === "work-in-transit")
+    return `Work in transit: if an agent on ${name} was reporting a result just now, check that it arrived.`;
   return `Check the settings of ${name}.`;
 }
 
@@ -146,8 +150,8 @@ export function useLinkRepair(onChanged: () => void): LinkRepair & { dialog: Rea
             {confirming
               ? "Its settings, environments and running work stay. This ends:"
               : step === "done"
-                ? "Set this up again:"
-                : "This may have ended already. Set it up again if so:"}
+                ? "Check or set up again:"
+                : "This may have ended already. Check it, or set it up again:"}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="list-disc space-y-1.5 pl-5 text-sm [overflow-wrap:anywhere] text-zinc-200">

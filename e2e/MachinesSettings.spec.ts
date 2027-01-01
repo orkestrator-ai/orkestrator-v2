@@ -601,7 +601,7 @@ for (const width of [390, 1280]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/machines-settings?machine=node&refused=remote-access-key");
+    await page.goto("/machines-settings?machine=node&refused=remote-access-key,work-in-transit");
     const row = page.getByTestId("machine-row").nth(1);
     const button = row.getByRole("button", { name: /^Repair link to/ });
     await expect(button).toBeVisible();
@@ -617,6 +617,7 @@ for (const width of [390, 1280]) {
     await repair.click();
     const confirm = page.getByRole("alertdialog");
     await expect(confirm).toContainText("forgets the key it trusts");
+    await expect(confirm).toContainText("for a moment");
     await expect(confirm.getByRole("button", { name: "Cancel" })).toBeInViewport();
     // Cancelling ends nothing and leaves the settings open.
     await page.keyboard.press("Escape");
@@ -626,6 +627,7 @@ for (const width of [390, 1280]) {
     await repair.click();
     await confirm.getByRole("button", { name: "Repair link" }).click();
     await expect(confirm).toContainText("choose Trust key");
+    await expect(confirm).toContainText("check that it arrived");
     await confirm.getByRole("button", { name: "Done" }).click();
     await expect(settings.getByLabel("Backend log", { exact: true })).toBeVisible();
     await expect(settings.getByTestId("link-refused")).toBeHidden();

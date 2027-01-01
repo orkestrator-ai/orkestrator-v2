@@ -9,7 +9,7 @@ import {
   type ShellProof,
 } from "./remote-access-authority.js";
 import { createHmac } from "node:crypto";
-import type { DiagnosticsLink } from "./diagnostics-link.js";
+import { releaseLink, type DiagnosticsLink, type LinkRelease } from "./diagnostics-link.js";
 import { changeWorkerGitHub } from "./worker-github.js";
 import {
   assertAdoptableEntry,
@@ -217,6 +217,9 @@ export class NodeService {
   private readonly interactiveStarts = new Map<BackendId, Promise<void> | null>();
   private lastMode: NodeMode | null = null;
   private readonly changeListeners = new Set<() => void>();
+  private readonly linkReleaseListeners = new Set<(controllerId: BackendId) => void>();
+  /** Repairs still running on links that were removed: a detach goes after them. */
+  private readonly endingRepairs = new Map<BackendId, Promise<void>>();
   private readonly detachListeners = new Set<(controllerId: BackendId) => void>();
   private changeQueued = false;
   /** Leaf side: settings handed down by attached command nodes. */
@@ -296,6 +299,15 @@ export class NodeService {
   subscribe(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
+  }
+
+  /**
+   * A command node's link proof and trusted key were released for its user's
+   * Repair link. It is still attached, so what waits for it here stays.
+   */
+  onControllerLinkReleased(listener: (controllerId: BackendId) => void): () => void {
+    this.linkReleaseListeners.add(listener);
+    return () => this.linkReleaseListeners.delete(listener);
   }
 
   /** A command node detached from this node (by itself or by the user here). */
@@ -424,6 +436,13 @@ export class NodeService {
       if (!nodes.some((node) => node.nodeId === nodeId)) {
         link.stop();
         this.links.delete(nodeId);
+        const { rebinding } = link;
+        if (rebinding) {
+          this.endingRepairs.set(nodeId, rebinding);
+          void rebinding.then(() => {
+            if (this.endingRepairs.get(nodeId) === rebinding) this.endingRepairs.delete(nodeId);
+          });
+        }
       }
     }
     for (const node of nodes) {
@@ -459,8 +478,9 @@ export class NodeService {
    * and before that only by a proof signed with the controller's trusted key
    * (`attachController`): a second client holding the same gateway bearer can
    * claim the public controller ID, but not the link's proof. The digest is kept with
-   * the attachment, so a leaf restart does not reopen it, and detaching (the
-   * user, or the command node forgetting this node) clears it for re-pairing.
+   * the attachment, so a leaf restart does not reopen it. Detaching (the user, or
+   * the command node forgetting this node) and a link repair
+   * (`releaseControllerLink`) clear it for re-pairing.
    */
   admitsDiagnostics(link: DiagnosticsLink): boolean {
     const id = link.controllerId;
@@ -692,6 +712,24 @@ export class NodeService {
     await this.clearOrphanedWorkerGitHub();
     await this.inheritedSettings.forget(controllerId);
     return { detached: result.detached };
+  }
+
+  /** `detach_controller` with `linkOnly` ({@link releaseLink}). */
+  async releaseControllerLink(
+    release: LinkRelease,
+  ): Promise<{ detached: false; keyTrusted?: true }> {
+    const { controllerId } = release;
+    if (!isBackendId(controllerId)) throw new Error("Expected controllerId to be a node identity.");
+    const result = await this.storage.nodes.mutateNodeAttachments((current) => {
+      const { next, keyTrusted } = releaseLink(current, release);
+      return { next, result: { value: next ?? current, released: next !== null, keyTrusted } };
+    });
+    this.attachments = result.value;
+    if (result.released) {
+      this.shellAuthority.detach(controllerId);
+      for (const listener of this.linkReleaseListeners) listener(controllerId);
+    }
+    return { detached: false, ...(result.keyTrusted ? { keyTrusted: true as const } : {}) };
   }
 
   listControllers(): ControllerView[] {
@@ -2183,6 +2221,8 @@ export class NodeService {
       await this.discardPendingDetach(nodeId);
       return false;
     }
+    // An attachment a repair has in flight must not land after this detach.
+    await this.endingRepairs.get(nodeId);
     const selfId = await this.self();
     const detachLink = this.oneShotLink({
       nodeId,

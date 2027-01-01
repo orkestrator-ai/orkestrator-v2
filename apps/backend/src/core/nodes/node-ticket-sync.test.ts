@@ -8,6 +8,8 @@ import {
 import { seedStore, readStoredValue } from "../storage/test-support.js";
 import { emptyKanbanSyncStore, journalTicketOp } from "../storage/kanban-sync.js";
 import { createProject } from "../storage/service.js";
+import { NodeLinkRepair, type RepairableLink } from "./node-link-repair.js";
+import { waitUntil } from "./node-network-test-support.js";
 import { cleanupFleets, COMMAND_ID, fleet, LEAF_ID } from "./node-ticket-sync-test-support.js";
 
 /**
@@ -1005,4 +1007,101 @@ test("changes still queued on a leaf after a sync are reported, since a detach t
 
   const incompatible = await fleet({ domains: { "ticket-sync": { min: 9, max: 9 } } });
   expect(await incompatible.sync.changesWaiting(incompatible.link, LEAF_ID)).toBe(true);
+});
+
+test("a sync still running when an older leaf's link is repaired leaves no ticket behind", async () => {
+  const f = await fleet();
+  const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Ship it", "");
+  await f.sync.sync(LEAF_ID);
+  // A sync that has read the leaf's cursor and not yet applied what follows it.
+  await f.command.kanban.updateKanbanTask(ticket.id, { title: "Ship it now" });
+  const apply = Promise.withResolvers<void>();
+  const invoke = f.link.invoke;
+  let applying = false;
+  f.link.invoke = (async (...args: Parameters<typeof invoke>) => {
+    if (args[0] === "apply_ticket_sync" && !applying) {
+      applying = true;
+      await apply.promise;
+    }
+    return invoke(...args);
+  }) as typeof invoke;
+
+  let attachedAgain = false;
+  const link = {
+    nodeId: LEAF_ID,
+    displayName: "Leaf machine",
+    connected: true,
+    hello: f.link.hello,
+    view: { state: "connected", epoch: 1 },
+    invoke: async (command: string) => {
+      if (command === "get_remote_access") return { machines: [{ id: COMMAND_ID }] };
+      if (!attachedAgain) throw Object.assign(new Error("No."), { code: "node-diagnostics-link" });
+      return {
+        nodeId: LEAF_ID,
+        capturedAt: "2027-01-01T12:00:00Z",
+        version: "2.50.0",
+        buildCommit: null,
+        uptimeSeconds: 1,
+        freeMemoryBytes: 1,
+        freeDiskBytes: null,
+        logs: [],
+        truncated: false,
+        failures: [],
+      };
+    },
+    rebind: async () => {
+      // What a detach does on the leaf.
+      await f.leaf.ticketSync.forgetTicketSyncController(COMMAND_ID);
+      attachedAgain = true;
+      return "rebound" as const;
+    },
+  } as unknown as RepairableLink;
+  const repair = new NodeLinkRepair({
+    selfId: async () => COMMAND_ID as never,
+    link: async () => link,
+    ticketChangesWaiting: async () => false,
+    ticketChangesQueued: () => f.sync.changesQueued(f.link),
+    holdTicketSync: (nodeId, timeoutMs) => f.sync.hold(nodeId, timeoutMs),
+    collectMail: async () => {
+      if (!attachedAgain) void f.sync.sync(LEAF_ID);
+    },
+  }).repair(LEAF_ID, ["work-in-transit"]);
+  await waitUntil(() => applying, "the sync to reach the leaf");
+  expect(attachedAgain).toBe(false);
+  apply.resolve();
+  expect((await repair).outcome).toBe("repaired");
+
+  await f.sync.sync(LEAF_ID);
+  expect(await f.leafTicket(ticket.id)).toMatchObject({
+    title: "Ship it now",
+    sync: { replica: { controllerId: COMMAND_ID } },
+  });
+  await f.leaf.kanban.updateKanbanTask(ticket.id, { title: "Changed on the leaf" });
+  await f.sync.sync(LEAF_ID);
+  expect((await f.commandTicket(ticket.id))?.title).toBe("Changed on the leaf");
+});
+
+test("a held sync waits for the release, and a hold that cannot start holds nothing", async () => {
+  const f = await fleet();
+  await f.command.kanban.addKanbanTask(f.commandProject.id, "Ship it", "");
+  const release = await f.sync.hold(LEAF_ID, 1_000);
+  await expect(f.sync.hold(LEAF_ID, 1_000)).rejects.toThrow("already held");
+  const held = f.sync.sync(LEAF_ID);
+  expect(f.sync.sync(LEAF_ID)).toBe(held);
+  expect(f.received).toEqual([]);
+  release();
+  expect((await held).state).toBe("in-sync");
+  expect(f.received).toContain("apply_ticket_sync");
+
+  const answer = Promise.withResolvers<void>();
+  const invoke = f.link.invoke;
+  f.link.invoke = (async (...args: Parameters<typeof invoke>) => {
+    await answer.promise;
+    return invoke(...args);
+  }) as typeof invoke;
+  const running = f.sync.sync(LEAF_ID);
+  await expect(f.sync.hold(LEAF_ID, 10)).rejects.toThrow();
+  answer.resolve();
+  expect((await running).state).toBe("in-sync");
+  expect((await f.sync.sync(LEAF_ID)).state).toBe("in-sync");
 });

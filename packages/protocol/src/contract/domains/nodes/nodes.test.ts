@@ -62,10 +62,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("nodes definitions", () => {
-  it("defines the domain's 64 commands once each, at version 1", () => {
+  it("defines the domain's 65 commands once each, at version 1", () => {
     const names = NODES_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(64);
-    expect(new Set(names).size).toBe(64);
+    expect(names).toHaveLength(65);
+    expect(new Set(names).size).toBe(65);
     expect(nodesDomain).toMatchObject({ name: "nodes", version: 1, min: 1 });
     for (const def of NODES_COMMANDS) {
       expect(def.domain).toBe(nodesDomain);

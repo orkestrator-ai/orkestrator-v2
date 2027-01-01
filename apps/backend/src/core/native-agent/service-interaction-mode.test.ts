@@ -11,6 +11,10 @@ import {
   INTERACTIVE_INTERACTION_INSTRUCTION,
   TASK_INTERACTION_INSTRUCTION,
 } from "@orkestrator/protocol/environment-interaction";
+import {
+  providerFailureRetryRequestId,
+  PROVIDER_FAILURE_RETRY_PROMPT,
+} from "@orkestrator/protocol/provider-failures";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { AmbiguousPromptDispatchError, type ProviderStatus } from "../agent-provider-contract.js";
@@ -405,6 +409,124 @@ describe("startup launch interaction mode", () => {
       };
       expect(await sent({ mode: "plan" })).toBeUndefined();
       expect(await sent({ mode: "build" })).toBe(true);
+    });
+  });
+
+  test("mail nobody typed builds in a tab a person set to Plan, and their choice stays", async () => {
+    for (const [mark, expected] of [
+      [{}, { mode: "build", preventPlanMode: true }],
+      // Mail the user wrote is their own turn, so it follows their choice.
+      [{ queuedByPerson: true }, { mode: "plan", preventPlanMode: undefined }],
+    ] as const) {
+      const { provider, send } = providerStub({ agent: "claude" });
+      await withService({}, { provider }, async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:manual",
+        };
+        const session = await service.ensureSession(identity);
+        await storage.updateNativeAgentSessionControls(session.key, session.providerSessionId, {
+          mode: "plan",
+        });
+        const options = () => {
+          const sent = send.mock.calls.at(-1)![2] as { mode?: string; preventPlanMode?: boolean };
+          return { mode: sent.mode, preventPlanMode: sent.preventPlanMode };
+        };
+
+        expect(
+          await service.dispatchMailInject({
+            ...identity,
+            ...mark,
+            prompt: "New mail",
+            requestId: "mail",
+          }),
+        ).toMatchObject({ outcome: "accepted" });
+        expect(options()).toEqual(expected);
+        const saved = await storage.getNativeAgentSession(session.key);
+        expect(saved?.controls?.mode).toBe("plan");
+        expect(saved?.lastDispatchedTurn?.mode).toBe(expected.mode);
+
+        await service.dispatchPrompt({
+          ...identity,
+          userInteraction: true,
+          requestId: "typed",
+          prompt: "Plan the next step",
+        });
+        expect(options()).toEqual({ mode: "plan", preventPlanMode: undefined });
+      });
+    }
+  });
+
+  test("Retry in a tab set to Plan repeats a coordinator's failed Build as a guarded Build", async () => {
+    let failed = false;
+    const { provider, send } = providerStub({
+      agent: "claude",
+      sessionStateSnapshot: async () =>
+        failed
+          ? {
+              status: "error",
+              phase: "error",
+              error: "It failed.",
+              failedTurn: { id: "failure-1", occurredAt: "2026-11-19T10:00:00.000Z" },
+            }
+          : { status: "idle", phase: "idle" },
+      transcriptSnapshot: async () => ({
+        messages: [
+          {
+            id: "user-1",
+            role: "user",
+            content: "Fix it",
+            parts: [{ type: "text", content: "Fix it" }],
+            createdAt: "2026-11-19T09:00:00.000Z",
+          },
+        ],
+        freshness: "current",
+      }),
+    } as unknown as Partial<NativeAgentRuntimeProvider>);
+    await withService({}, { provider }, async ({ service, storage }) => {
+      const identity = {
+        environmentId: "env-1",
+        agent: "claude" as const,
+        logicalSessionKey: "env-env-1:manual",
+      };
+      const session = await service.ensureSession(identity);
+      await storage.updateNativeAgentSessionControls(session.key, session.providerSessionId, {
+        mode: "plan",
+      });
+      await service.dispatchPrompt({
+        ...identity,
+        requestId: "coordinator",
+        prompt: "Fix it",
+        mode: "build",
+      });
+      failed = true;
+      const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+      if (state.status !== "snapshot") throw new Error("expected a snapshot");
+      const row = state.value.terminalMessages?.[0] as { id: string; createdAt: string };
+      // Retry sends the mode the composer shows: the person's Plan.
+      expect(
+        await service.dispatchIntent({
+          ...identity,
+          requestId: providerFailureRetryRequestId(row.id, row.createdAt),
+          failureSessionId: session.providerSessionId,
+          prompt: PROVIDER_FAILURE_RETRY_PROMPT,
+          userInteraction: true,
+          mode: "plan",
+        }),
+      ).toMatchObject({ outcome: "accepted" });
+      expect(send.mock.calls.at(-1)![2]).toMatchObject({ mode: "build", preventPlanMode: true });
+
+      failed = false;
+      await service.dispatchPrompt({
+        ...identity,
+        userInteraction: true,
+        requestId: "typed",
+        prompt: "Plan the next step",
+      });
+      const typed = send.mock.calls.at(-1)![2] as { mode?: string; preventPlanMode?: boolean };
+      expect(typed.mode).toBe("plan");
+      expect(typed.preventPlanMode).toBeUndefined();
     });
   });
 

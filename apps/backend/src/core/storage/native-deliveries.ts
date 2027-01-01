@@ -17,10 +17,13 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import {
   nativeAgentSessionWithControls,
+  queuedByPerson,
   queuedQuestionAttempt,
   queuedQuestionSelections,
 } from "../native-agent/index.js";
+import { turnPreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import type {
+  Environment,
   IncompleteTurnNotice,
   PersistedNativeAgentPendingDispatch,
   PersistedNativeAgentPendingSteer,
@@ -33,6 +36,7 @@ import {
   type WaitingSteerEvidence,
   parkedWaitingSteer,
   steeredByPerson,
+  steerSentByPerson,
   waitingSteerQueueItem,
   waitingSteersHaveRoom,
   withWaitingSteer,
@@ -135,6 +139,24 @@ export type NativeAgentDispatchOutcome =
       /** Recorded under the session's persisted notice field; `null` clears it. */
       incompleteTurnNotice?: IncompleteTurnNotice | null;
     };
+
+/**
+ * Whether a queued message's own turn would carry the plan mode guard. Most
+ * senders leave that to the dispatch (`native-agent/plan-mode-guard.ts`), which
+ * a steer never reaches, so the same rule is asked here. A person's message
+ * follows the turn they steer it into.
+ */
+function queuedTurnIsGuarded(
+  message: Record<string, unknown>,
+  environment: Pick<Environment, "interactionMode"> | null,
+): boolean {
+  if (message.preventPlanMode === true) return true;
+  if (!environment || message.mode === "plan" || message.planModeEnabled === true) return false;
+  return (
+    !queuedByPerson(message) &&
+    turnPreventsPlanMode({ interactionMode: environment.interactionMode, byPerson: false })
+  );
+}
 
 /**
  * What `admit` answers: control changes to record with the send, nothing, or
@@ -784,6 +806,7 @@ export class NativeAgentDeliveries {
         throw new PendingNativeAgentDispatchError(session.pendingDispatch.requestId);
       if (session.pendingSteer)
         throw new PendingNativeAgentSteerError(session.pendingSteer.requestId);
+      const environment = await this.repos.projects.getEnvironment(session.environmentId);
       return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
         const queueKey = `${session.agent}\0${session.logicalSessionKey}`;
         // Announced below, once the session holds the receipt as well.
@@ -823,11 +846,12 @@ export class NativeAgentDeliveries {
               ) {
                 throw new Error("This queued item cannot be steered");
               }
-              // An automated Build request (Resolve) is guarded against Plan
-              // per turn. Steered into a turn without that guard it would run
-              // unguarded and never get its own dispatch, so it waits for one.
+              // An automated Build request (Resolve, a coordinator's or the
+              // CLI's prompt) is guarded against Plan per turn. Steered into a
+              // turn without that guard it would run unguarded and never get
+              // its own dispatch, so it waits for one.
               if (
-                message.preventPlanMode === true &&
+                queuedTurnIsGuarded(message, environment) &&
                 (session.lastDispatchedTurn?.preventPlanMode !== true ||
                   session.lastDispatchedTurn.mode === "plan")
               ) {
@@ -965,7 +989,7 @@ export class NativeAgentDeliveries {
     // Saved with the settlement intent: afterwards the queue has let the message go.
     const byPerson =
       settlement === "applied" &&
-      (session.pendingSteer!.origin === "user" ||
+      (steerSentByPerson(session.pendingSteer!) ||
         steeredByPerson(this.steerQueueMessage(session, requestId)));
     if (byPerson && session.lastDispatchedTurn) {
       session = {

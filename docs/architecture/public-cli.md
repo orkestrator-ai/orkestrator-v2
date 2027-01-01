@@ -707,8 +707,9 @@ never replaced.
   ([the rule](agent-engines.md#plan-mode-and-unattended-turns)). `--mode plan`
   plans where it did before. Without `--mode` a prompt takes the mode a person
   set in the tab, and an agent's own earlier switch only in an Interactive
-  environment. A steer that misses its turn counts as a person's, as the
-  composer's does.
+  environment. A steer counts as automated too. One that misses its turn becomes
+  a turn that cannot plan outside an Interactive environment, also in a tab a
+  person set to Plan.
 - Responses mean **submitted**. The receipt's `dispatch` is
   `accepted | rejected | unknown`; `execution` is
   `pending | running | waiting-for-input | completed | failed | cancelled | interrupted | unknown | unsupported`.

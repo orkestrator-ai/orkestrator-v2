@@ -30,8 +30,9 @@ const item = {
   reasoningEffort: "high",
   fastMode: true,
   includeLocalSettings: false,
+  fromPerson: true,
 };
-const tail = { id: "tail", text: "Next task" };
+const tail = { id: "tail", text: "Next task", fromPerson: true };
 
 type Context = Parameters<Parameters<typeof withService>[1]>[0];
 async function fixture(
@@ -711,9 +712,63 @@ describe("steering around an automated Build request", () => {
     });
   });
 
+  test("a prompt no person sent waits for its own turn too, and goes out guarded", async () => {
+    await fixture(async ({ service, storage, perform, send }) => {
+      // What the public CLI leaves in the queue behind a person's turn: a
+      // Build prompt with no mark of its own.
+      const automated = {
+        id: "automated",
+        requestId: "automated",
+        text: "From a script",
+        mode: "build",
+      };
+      await activeTurn(storage, false);
+      await storage.savePromptQueue(queueKey, identity.environmentId, [automated]);
+      await expect(
+        service.steerQueuedPrompt({ ...identity, messageId: automated.id }),
+      ).rejects.toThrow("runs as its own Build turn");
+      expect(perform).not.toHaveBeenCalled();
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([automated]);
+
+      // A person's message in the same place still joins the turn.
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, tail);
+      expect(await service.steerQueuedPrompt({ ...identity, messageId: tail.id })).toEqual({
+        outcome: "applied",
+      });
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([automated]);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  test("that prompt's own turn carries the guard", async () => {
+    await fixture(async ({ service, storage, setProviderStatus, send }) => {
+      await storage.savePromptQueue(queueKey, identity.environmentId, [
+        { id: "automated", requestId: "automated", text: "From a script", mode: "build" },
+      ]);
+      setProviderStatus("idle");
+      await service.drainPromptQueueForSession(identity);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0]?.[2]).toMatchObject({ mode: "build", preventPlanMode: true });
+    });
+  });
+
+  test("where nothing is guarded, a prompt no person sent steers as before", async () => {
+    await fixture(async ({ service, storage, perform }) => {
+      await storage.updateEnvironment(identity.environmentId, { interactionMode: "interactive" });
+      await activeTurn(storage, false);
+      await storage.savePromptQueue(queueKey, identity.environmentId, [
+        { id: "automated", requestId: "automated", text: "From a script", mode: "build" },
+      ]);
+      expect(await service.steerQueuedPrompt({ ...identity, messageId: "automated" })).toEqual({
+        outcome: "applied",
+      });
+      expect(perform).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test("a turn that ran in Plan is not a guarded one, whatever its record asked for", async () => {
     await fixture(async ({ service, storage, perform }) => {
-      // Automated mail into a tab a person set to Plan: the turn plans.
+      // A goal started in a tab a person set to Plan: its turns plan.
       await storage.dispatchNativeAgentPromptOnce(key, "active-turn", async () => ({
         dispatched: true as const,
         mode: "plan" as const,
@@ -813,6 +868,7 @@ describe("steering a queued prompt whose attachments are named by path", () => {
       { name: "shot.png", path: shotPath },
     ]),
     attachments: [{ type: "image", path: shotPath, filename: "shot.png" }],
+    fromPerson: true,
   };
 
   test("steers the text, path block included", async () => {
@@ -839,7 +895,7 @@ describe("steering a queued prompt whose attachments are named by path", () => {
 });
 
 describe("steering a queued prompt behind the head", () => {
-  const later = { id: "later", text: "Then this" };
+  const later = { id: "later", text: "Then this", fromPerson: true };
   type Run = Parameters<typeof fixture>[0];
   // The fixture queues [item, tail]; add a third so `tail` sits in the middle.
   const withMiddle = (run: Run) =>

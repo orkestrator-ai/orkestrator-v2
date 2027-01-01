@@ -5,6 +5,11 @@ import type { ReviewMutation } from "@orkestrator/protocol/contract/domains/git"
 import { createEnvironment, StorageService } from "../storage/service.js";
 import { withTemporaryStorage } from "../storage/test-support.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/session-key.js";
+import { NativeAgentService } from "../native-agent/service.js";
+import {
+  createProviderStub,
+  refusingInvoke,
+} from "../native-agent/service-projection-test-support.js";
 import type { CommandContext } from "./context.js";
 import { getReview, getReviewIfChanged, updateReview, sendReview } from "./diff-review.js";
 
@@ -144,6 +149,8 @@ test("inactive delivery checks live content, settles only the sent revision and 
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       preserveSessionMode: true,
+      // The person who sent the comments is the turn's sender.
+      fromPerson: true,
       requireProviderSessionId: "provider",
     });
     const prompt = (messages[0] as { text: string }).text;
@@ -162,6 +169,34 @@ test("inactive delivery checks live content, settles only the sent revision and 
       expect((await reopened.getPromptQueue(queue))?.messages ?? []).toHaveLength(0);
     } finally {
       reopened.close();
+    }
+  }));
+test("comments a person sent go out as their turn, free to plan", () =>
+  withTemporaryStorage(async (storage) => {
+    const { id, ctx, send, queue } = await fixture(storage);
+    await storage.updateEnvironment(id, {
+      environmentType: "local",
+      worktreePath: "/tmp/diff-review",
+      status: "running",
+      setupScriptsComplete: true,
+    });
+    await sendReview(ctx, send);
+    const stub = createProviderStub("claude");
+    const service = new NativeAgentService(storage, refusingInvoke, {
+      provider: async () => stub.provider,
+    });
+    try {
+      await service.drainPromptQueueForSession({
+        environmentId: id,
+        agent: "claude",
+        logicalSessionKey: queue.slice("claude\0".length),
+      });
+      expect(stub.send).toHaveBeenCalledTimes(1);
+      expect(stub.send.mock.calls[0]![1]).toContain("keep the fallback");
+      expect(stub.send.mock.calls[0]![2].preventPlanMode).toBeUndefined();
+    } finally {
+      await service.shutdown();
+      storage.close();
     }
   }));
 test("a stale session leaves a retriable receipt and the original review", () =>

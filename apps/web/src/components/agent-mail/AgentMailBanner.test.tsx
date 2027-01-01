@@ -641,6 +641,7 @@ describe("AgentMailBanner", () => {
   for (const [placement, placementReason, text] of [
     ["inject-held", "hourly-limit", "Delivery paused: hourly limit · resumes on its own"],
     ["pending-inject", "retrying", "Delivery was refused · retrying automatically"],
+    ["pending-inject", "plan-mode", "Delivery waits while this tab is in Plan mode"],
     [
       "pending-inject",
       "verifying",

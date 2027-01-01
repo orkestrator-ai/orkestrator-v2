@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { continuedTurnFields, withPlanModeGuard } from "./plan-mode-guard.js";
+import { continuedTurnFields, turnExecutionMode, withPlanModeGuard } from "./plan-mode-guard.js";
 import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
 
 type Context = Parameters<typeof withPlanModeGuard>[1];
@@ -74,6 +74,54 @@ describe("withPlanModeGuard", () => {
     expect(retry(false)).toBe(false);
     expect(retry(true, { interactionMode: "interactive" })).toBe(true);
     expect(retry(false, { interactionMode: "task" })).toBe(true);
+  });
+
+  test("Retry of a guarded Build turn builds, whatever mode the composer shows", () => {
+    const retry = (lastTurn: Context["lastTurn"]) =>
+      withPlanModeGuard(
+        {
+          environmentId: "env-1",
+          agent: "claude",
+          logicalSessionKey: "env-env-1:tab",
+          prompt: "Continue",
+          requestId: "retry",
+          userInteraction: true,
+          mode: "plan",
+        },
+        { environment: {}, lastTurn, failureRetry: true, commandName: undefined },
+      );
+    const failed = { requestId: "failed" };
+    expect(retry({ ...failed, mode: "build", preventPlanMode: true })).toMatchObject({
+      mode: "build",
+      preventPlanMode: true,
+    });
+    // A turn that planned, or one a person could plan in, is retried as shown.
+    expect(retry({ ...failed, mode: "plan", preventPlanMode: true }).mode).toBe("plan");
+    const own = retry({ ...failed, mode: "build" });
+    expect(own.mode).toBe("plan");
+    expect(own.preventPlanMode).toBeUndefined();
+  });
+});
+
+describe("turnExecutionMode", () => {
+  const guard = { preventPlanMode: true } as const;
+
+  test("a guarded turn nobody sent builds in a tab saved in Plan", () => {
+    expect(turnExecutionMode(guard, "plan", false)).toBe("build");
+    expect(turnExecutionMode(guard, "build", false)).toBe("build");
+    expect(turnExecutionMode(guard, undefined, false)).toBeUndefined();
+  });
+
+  test("a person's turn, a goal's and an unguarded one keep the saved Plan", () => {
+    expect(turnExecutionMode({ ...guard, userInteraction: true }, "plan", false)).toBe("plan");
+    expect(turnExecutionMode({ ...guard, queuedByPerson: true }, "plan", false)).toBe("plan");
+    expect(turnExecutionMode(guard, "plan", true)).toBe("plan");
+    expect(turnExecutionMode({}, "plan", false)).toBe("plan");
+  });
+
+  test("a mode the turn names wins", () => {
+    expect(turnExecutionMode({ ...guard, mode: "plan" }, "build", false)).toBe("plan");
+    expect(turnExecutionMode({ mode: "build" }, "plan", false)).toBe("build");
   });
 });
 

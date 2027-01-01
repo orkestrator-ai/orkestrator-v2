@@ -1,4 +1,8 @@
-import { tmuxTabPreventsPlanMode } from "./plan-mode.js";
+import {
+  PLAN_MODE_GUARD_FILES,
+  TmuxSubmitHeldByPlanModeError,
+  tmuxTabPreventsPlanMode,
+} from "./plan-mode.js";
 import { CLAUDE_NO_PLAN_MODE_ARG } from "@orkestrator/protocol/terminal-agent-launch";
 import { createHash } from "node:crypto";
 import { reviewTailLine } from "./review-tail.js";
@@ -336,28 +340,53 @@ export class TmuxSession {
    * `submit` for a prompt: it carries the project's notes when this
    * conversation does not hold the current ones. A slash command parses its
    * whole text, so it goes as it is and the next prompt carries them.
+   *
+   * `preventPlanMode`: no person sent it, so Claude may not enter plan mode on
+   * the turn it starts (`plan-mode.ts`).
    */
   async submitWithProjectNotes(
     storage: NotesStorage,
     text: string,
     stillEligible?: () => boolean,
+    options: { preventPlanMode?: boolean } = {},
   ): Promise<void> {
     // One lock over the question, the read and the send: a prompt sent
     // meanwhile waits its turn and finds the notes delivered.
     await this.inputMutex.runExclusive(async () => {
       const prompt = text.trim();
+      const send = (framed: string) =>
+        options.preventPlanMode
+          ? this.submitGuardedUnlocked(framed, stillEligible)
+          : this.submitTurnUnlocked(framed, stillEligible);
       if (!prompt || prompt.startsWith("/")) {
-        await this.submitTurnUnlocked(text, stillEligible);
+        await send(text);
         if (CLEARING_COMMAND.test(prompt)) await this.projectNotes.cleared();
         return;
       }
       const notes = await this.projectNotes.plan(storage);
-      await this.submitTurnUnlocked(
-        notes.section ? withNotesFrame(text, notes.section) : text,
-        stillEligible,
-      );
+      await send(notes.section ? withNotesFrame(text, notes.section) : text);
       await notes.sent();
     });
+  }
+
+  private async submitGuardedUnlocked(text: string, stillEligible?: () => boolean): Promise<void> {
+    // The pane is the truth. One that cannot be read falls back to the mode
+    // last seen in it or in the transcript.
+    const pane = await this.capturePane().catch(() => "");
+    if ((permissionModeFromPane(pane) ?? this.permissionMode) === "plan") {
+      throw new TmuxSubmitHeldByPlanModeError();
+    }
+    if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
+    const armed = `${this.sessionHookPaths.sessionDir}/${PLAN_MODE_GUARD_FILES.armed}`;
+    await this.backend.writePrivateFile(armed, "");
+    try {
+      await this.submitTurnUnlocked(text, stillEligible);
+    } catch (error) {
+      // Only a draft's refusal proves nothing was typed. After any other
+      // failure the prompt may still start, and then it needs its guard.
+      if (error instanceof TmuxSubmitHeldByDraftError) await this.backend.removeFile(armed);
+      throw error;
+    }
   }
 
   /**

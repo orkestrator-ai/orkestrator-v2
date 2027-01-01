@@ -5,7 +5,7 @@ import type { AgentMailMailboxSnapshot } from "@orkestrator/protocol/agent-mail"
 import { agentMailStore } from "@/stores/agentMailStore";
 import { environmentStore } from "@/stores/environmentStore";
 import type { Environment } from "@/types";
-import { agentMailStatus, useAgentMailEnvironmentName } from "./agent-mail-ui";
+import { agentMailStatus, deliverNowNotice, useAgentMailEnvironmentName } from "./agent-mail-ui";
 import { appCommandStore } from "@/test/app-command-store";
 
 describe("agentMailStatus", () => {
@@ -24,6 +24,14 @@ describe("agentMailStatus", () => {
     expect(agentMailStatus({ ...stored, ackedAt: "now" }, { canPull: false }).label).toBe(
       "handled",
     );
+  });
+});
+
+describe("deliverNowNotice", () => {
+  test("says a tab in Plan mode is what holds the message", () => {
+    expect(
+      deliverNowNotice({ placement: "pending-inject", placementReason: "plan-mode" })?.title,
+    ).toBe("This tab is in Plan mode");
   });
 });
 

@@ -3279,7 +3279,9 @@ A prompt environment a coordinator launches has a kind, the same
   `launch_job` writes says to work without plan mode, as a Task's opening prompt
   does.
 - **Terminal tabs.** `launch_terminal` starts Claude without the tool that enters
-  plan mode under the same rule, and a tmux tab keeps that through restarts.
+  plan mode under the same rule, and a tmux tab keeps that through restarts. Mail
+  into a tmux tab a person opened is guarded for the turn it starts, and waits
+  while that tab is in Plan.
 - **A person still can.** The guard stops only the agent's own switch. A turn
   whose mode a person set to Plan in the tab plans as before.
 - **Task and plan together are refused.** `conversationMode: "plan"` with a Task
@@ -3292,8 +3294,9 @@ A prompt environment a coordinator launches has a kind, the same
   ask for Build outside Interactive environments, so they never take the Plan a
   person left selected in that tab. Their choice stays for their own prompts. In
   an Interactive environment both use the tab's mode. OpenCode has profiles
-  instead of a mode, so outside a Task its tab keeps its own. Mail names no mode:
-  in a tab a person set to Plan it still plans.
+  instead of a mode, so outside a Task its tab keeps its own. Mail names no mode
+  and builds too outside Interactive environments, except mail the user wrote,
+  which follows the tab.
 - **Other machines.** A node that predates the kinds would ignore them, so a
   launch or fork there is refused, before anything runs, with the advice to
   update it (hello capability `coordinator-worker-plans`). So are `launch_job`

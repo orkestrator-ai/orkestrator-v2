@@ -348,6 +348,49 @@ describe("AgentMailService", () => {
     }
   });
 
+  test("a tmux delivery is told whose mail it types", async () => {
+    for (const [sender, queuedByPerson] of [
+      [{ kind: "user" }, true],
+      [{ kind: "tab", environmentId: "sender", projectId: "project", tabId: "agent" }, undefined],
+    ] as const) {
+      const { storage, dataDir } = await fixture();
+      await replaceRecipientTab(storage, "claude-tmux");
+      const inputs: Array<{ queuedByPerson?: boolean }> = [];
+      const service = new AgentMailService(
+        storage,
+        {
+          reconcileMailInject: async () => "unknown",
+          sessionActivitySnapshot: () => "unknown",
+          dispatchMailInject: async (input) => ({
+            outcome: "accepted",
+            requestId: input.requestId,
+          }),
+        },
+        {
+          dispatchMailInject: async (input) => {
+            inputs.push(input);
+            return { outcome: "accepted" };
+          },
+        },
+      );
+      try {
+        await storage.sendAgentMail(sender, {
+          requestId: "one",
+          toEnvironmentId: "recipient",
+          toTabId: "agent",
+          body: "Please look.",
+        });
+        await service.init();
+        await service.drainInjects();
+        expect(inputs).toHaveLength(1);
+        expect(inputs[0]!.queuedByPerson).toBe(queuedByPerson);
+      } finally {
+        await service.shutdown();
+        await fs.rm(dataDir, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("startup returns a proven-unsent interrupted injection to the automatic drain", async () => {
     const { storage, dataDir } = await fixture();
     const message = await storage.sendAgentMail(

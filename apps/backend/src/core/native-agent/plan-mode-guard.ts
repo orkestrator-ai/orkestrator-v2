@@ -24,19 +24,58 @@ export function withPlanModeGuard(
   },
 ): DispatchNativeAgentPromptInput {
   const { environment } = context;
-  if (!environment || input.mode === "plan" || input.preventPlanMode) return input;
+  if (!environment) return input;
+  // Retry sends what the composer shows, and that can be the Plan a person left
+  // selected for their own prompts. A guarded Build turn is retried as one.
+  const inherited =
+    context.failureRetry &&
+    context.lastTurn?.preventPlanMode === true &&
+    context.lastTurn.mode !== "plan";
+  if (inherited) {
+    return {
+      ...input,
+      preventPlanMode: true,
+      ...(input.mode === "plan" ? { mode: "build" as const } : {}),
+    };
+  }
+  if (input.mode === "plan" || input.preventPlanMode) return input;
   // A sender that runs `/plan` asked for a plan by name. A Task refuses it still.
   const asksForPlan = /^\/?plan$/i.test(context.commandName ?? "");
-  const inherited = context.failureRetry && context.lastTurn?.preventPlanMode === true;
-  const byPerson =
-    input.userInteraction === true ||
-    input.queuedByPerson === true ||
-    context.failureRetry ||
-    asksForPlan;
-  return inherited ||
-    turnPreventsPlanMode({ interactionMode: environment.interactionMode, byPerson })
+  const byPerson = sentByPerson(input) || context.failureRetry || asksForPlan;
+  return turnPreventsPlanMode({ interactionMode: environment.interactionMode, byPerson })
     ? { ...input, preventPlanMode: true }
     : input;
+}
+
+function sentByPerson(
+  input: Pick<DispatchNativeAgentPromptInput, "userInteraction" | "queuedByPerson">,
+): boolean {
+  return input.userInteraction === true || input.queuedByPerson === true;
+}
+
+/**
+ * The mode a turn runs in. One that names none takes the session's own, except
+ * a guarded turn no person sent: Plan saved there is a person's choice for
+ * their own prompts, so the turn builds and the choice stays saved. Ask with
+ * the session's controls as read under its lease.
+ *
+ * A goal never changes the mode it was started in (docs/architecture/goals.md).
+ */
+export function turnExecutionMode(
+  input: Pick<
+    DispatchNativeAgentPromptInput,
+    "mode" | "preventPlanMode" | "userInteraction" | "queuedByPerson"
+  >,
+  sessionMode: DispatchNativeAgentPromptInput["mode"],
+  goalContinuation: boolean,
+): DispatchNativeAgentPromptInput["mode"] {
+  if (input.mode !== undefined) return input.mode;
+  return sessionMode === "plan" &&
+    input.preventPlanMode === true &&
+    !sentByPerson(input) &&
+    !goalContinuation
+    ? "build"
+    : sessionMode;
 }
 
 /**

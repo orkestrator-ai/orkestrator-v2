@@ -1,5 +1,6 @@
 import {
   AGENT_MAIL_HOURLY_LIMIT_REASON,
+  AGENT_MAIL_PLAN_MODE_REASON,
   agentMailAwaitingAgent,
   isAgentMailBudgetHeld,
   type AgentMailMessageSummary,
@@ -94,6 +95,11 @@ export function deliverNowNotice(
       return {
         title: "Delivery is still waiting",
         description: "Click outside the message box to allow delivery and keep your draft.",
+      };
+    case AGENT_MAIL_PLAN_MODE_REASON:
+      return {
+        title: "This tab is in Plan mode",
+        description: "It will be delivered once the tab leaves Plan mode.",
       };
     default:
       return {

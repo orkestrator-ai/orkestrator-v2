@@ -640,6 +640,7 @@ export function asNativeAgentSessionAction(value: unknown): NativeAgentSessionAc
         ...(raw.interrupt === true ? { interrupt: true } : {}),
         ...(onMissedTurn ? { onMissedTurn } : {}),
         ...(turnRequestId ? { turnRequestId } : {}),
+        ...(raw.automated === true ? { automated: true } : {}),
         ...(expectedRunId ? { expectedRunId } : {}),
       };
     }

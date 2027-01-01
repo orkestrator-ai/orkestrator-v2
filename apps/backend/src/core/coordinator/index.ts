@@ -152,6 +152,8 @@ export {
   pipelineWorkerRun,
   readPipelineWorker,
 } from "./pipeline-worker-runs.js";
+export { standingWakeHost } from "./standing-wake-host.js";
+export { CoordinatorStandingWakes, type StandingWakeSession } from "./standing-wakes.js";
 export type { CoordinatorWorkReadings } from "./work-readings.js";
 export { registerCoordinatorSuborkActions } from "./subork-actions.js";
 export { coordinatorCallerTurnOrigin } from "./turn-origin.js";

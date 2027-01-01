@@ -42,3 +42,8 @@
 - **Stress:** in `apps/backend`,
   `bun test ./src/core/transcript-artifacts/preview-supervisor.test.ts --preload ../../tests/setup-node.ts -t "stdout framing" --rerun-each=5`
   passed 15 of 15 in 9.4 s.
+
+A second branch found and fixed the same fault the same day. Its measurements: the
+whole-line search cost 1.8 to 2.1 s of the backend's event loop for a line at the
+limit, about 0.1 s after the fix; with `--core 13 --burners 4` the case failed 4 of
+4 before and passed 24 of 24 after. It added a case that bounds the CPU time.

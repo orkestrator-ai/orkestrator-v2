@@ -176,6 +176,8 @@ export interface BrowserPreviewManagerOptions {
   stability?: { deadlineMs: number; quietMs: number };
   /** Wait before a result capture's unstable-region sample (tests shorten it). */
   unstableSampleDelayMs?: number;
+  /** How long a capture waits for the frame that shows the selection (tests shorten it). */
+  selectedFrame?: { deadlineMs: number; retryMs: number };
   now?: () => number;
 }
 
@@ -273,6 +275,7 @@ export class BrowserPreviewManager {
         : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
+      ...(options.selectedFrame ? { selectedFrame: options.selectedFrame } : {}),
       ...(options.unstableSampleDelayMs !== undefined
         ? { unstableSampleDelayMs: options.unstableSampleDelayMs }
         : {}),

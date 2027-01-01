@@ -36,6 +36,7 @@ import {
   type TerminalFrames,
   withTerminalRouteDiagnostics,
 } from "./relayed-events-failure";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 /**
  * Local windows watch a loopback leaf through their own gateway streams.
@@ -188,6 +189,7 @@ test("main takes a node's relayed events only for the windows listening", async 
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);

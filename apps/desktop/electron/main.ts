@@ -178,6 +178,7 @@ import {
   agentToolsPortForRuntime,
   chromiumSwitchesForRuntime,
   hiddenWindowsForRuntime,
+  opensDevToolsForRuntime,
   previewRetentionTimingForRuntime,
   runtimeProfileFromEnvironment,
 } from "./runtime-profile.js";
@@ -1191,7 +1192,7 @@ async function createWindow(
       ...mainWindowRendererSource(),
       title: `${productName} — ${activeConnection?.name ?? "Local"}`,
       partition: rendererPartitionForWindow(slot, activeConnectionId, useLegacyDefaultSession),
-      openDevTools: !hiddenWindows,
+      openDevTools: opensDevToolsForRuntime(runtimeFlavor),
       hash: coordinatorProjectId
         ? new URLSearchParams({ coordinatorProject: coordinatorProjectId }).toString()
         : undefined,
@@ -1245,7 +1246,7 @@ function startupWindowDependencies(
         ...mainWindowRendererSource(),
         title: productName,
         partition,
-        openDevTools: !hiddenWindows,
+        openDevTools: opensDevToolsForRuntime(runtimeFlavor),
         query,
         beforeLoad,
       }),

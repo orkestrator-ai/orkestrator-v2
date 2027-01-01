@@ -198,7 +198,15 @@ export function installGraphAgentExecutor(input: GraphAgentWiringInput): GraphAg
       );
       if (!found) return null;
       const { run, activation } = found;
-      if (activation.state !== "running" && activation.state !== "awaiting-human") return null;
+      // `admitting` counts: a pass saves `running` only once every call it made
+      // has returned, and by then the agent has had its prompt for a while. The
+      // baseline and the worktree are journaled before that prompt is sent.
+      if (
+        activation.state !== "admitting" &&
+        activation.state !== "running" &&
+        activation.state !== "awaiting-human"
+      )
+        return null;
       const node = run.plan.nodes.find((entry) => entry.id === activation.nodeId);
       if (node?.kind !== "agent") return null;
       return {

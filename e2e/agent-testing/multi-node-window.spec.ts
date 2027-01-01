@@ -75,6 +75,7 @@ import {
 import { gateway, loginUrl, repositoryRoot } from "./scope-proof-support";
 import { focusedWebContentsUrls, trackWebContentsFocus } from "./webcontents-focus";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 const test = mergeTests(browserTest, electronTest);
 
@@ -365,6 +366,7 @@ async function openDesktopSurface(topology: Topology): Promise<Surface> {
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
         VITE_ORKESTRATOR_PROFILE_FLAVOR: "agent-test",
       },
     });

@@ -21,6 +21,10 @@ import {
   coordinatorRuntimeId,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
+import {
+  standingWakeNotice,
+  standingWakeStopText,
+} from "@orkestrator/protocol/coordinator-standing-wake";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -57,7 +61,8 @@ import { toClientEnvironment } from "./terminal.js";
  * alerts and the app icon's badge read too.
  *
  * It cannot see a question an agent only wrote in its reply: nothing marks
- * one, so only a coordinator can say. `docs/architecture/coordinator.md`
+ * one, except that a coordinator with a standing instruction can say that
+ * everything left needs the user. `docs/architecture/coordinator.md`
  * ("What waits on the user") lists the rest.
  */
 
@@ -407,6 +412,22 @@ class Collector {
           since: null,
         });
       this.raised(projectId, environmentId, where);
+      const standing = standingWakeNotice(conversation, Date.now());
+      if (standing && conversation.role !== "side") {
+        const { notice } = standing;
+        this.add({
+          id: `standing:${environmentId}`,
+          projectId,
+          ...where,
+          kind: "waiting",
+          title:
+            notice.kind === "needs-user"
+              ? `Everything left needs you: ${notice.text}`
+              : `The coordinator stopped. ${standingWakeStopText(notice.reason, notice.wakes)}`,
+          since: time(notice.at),
+          blocking: true,
+        });
+      }
       if (!conversation.agent || !coordinatorConversationRunnable(workspace, conversation))
         continue;
       sessions.push({

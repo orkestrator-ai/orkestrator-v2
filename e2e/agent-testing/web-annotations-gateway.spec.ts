@@ -51,6 +51,7 @@ import {
   FIXTURE_VIEWPORT,
   ROUTE_VARIANTS,
   TEST_IDS,
+  cancelAnnotationRequest,
   focusAnnotationDraft,
   stopAnnotationDraftRenewals,
   startFixtureServer,
@@ -438,10 +439,9 @@ test("overlapping batches from two clients reserve all-or-none and survive reloa
     expect(held.dispatchConfirmedAt).toBeNull();
 
     // Cancel releases every reservation; the other batch can then be sent.
-    await first.invoke(C.requestCancel, {
+    await cancelAnnotationRequest(first.invoke, {
       environmentId: first.environmentId,
       requestId: winner.id,
-      expectedRevision: held.revision,
     });
     await expect
       .poll(async () => (await getRequest(first.invoke, first, winner.id)).state, {
@@ -460,11 +460,9 @@ test("overlapping batches from two clients reserve all-or-none and survive reloa
       bodyHash: retry.bodyHash,
     });
     expect(resent.request.reservation).toBe(true);
-    const latest = await getRequest(first.invoke, first, resent.request.id);
-    await first.invoke(C.requestCancel, {
+    await cancelAnnotationRequest(first.invoke, {
       environmentId: first.environmentId,
       requestId: resent.request.id,
-      expectedRevision: latest.revision,
     });
     await second.page.context().close();
   } finally {
@@ -564,12 +562,7 @@ async function materializedRequest(setup: Setup, requestId: string) {
 
 /** Cancel a held request and delete its notes: the evidence becomes collectable. */
 async function settleAndDelete(setup: Setup, requestId: string, annotationIds: string[]) {
-  const held = await getRequest(setup.invoke, setup, requestId);
-  await setup.invoke(C.requestCancel, {
-    environmentId: setup.environmentId,
-    requestId,
-    expectedRevision: held.revision,
-  });
+  await cancelAnnotationRequest(setup.invoke, { environmentId: setup.environmentId, requestId });
   await expect
     .poll(async () => (await getRequest(setup.invoke, setup, requestId)).state, {
       timeout: 15_000,

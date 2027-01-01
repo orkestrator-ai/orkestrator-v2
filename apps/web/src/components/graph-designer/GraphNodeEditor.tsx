@@ -111,8 +111,10 @@ export function GraphNodeEditor({
   node: GraphNodeSpec;
   diagnostics: readonly GraphCompileDiagnostic[] | undefined;
 }) {
-  const { template, edit, select, command, projectId } = useGraphEditor();
+  const { template, compile, edit, select, command, projectId } = useGraphEditor();
   const editNode = useGraphNodeEdit(node.id);
+  // A node just added has no compile result until the next one, a moment later.
+  const checked = compile?.template?.nodes.some((entry) => entry.id === node.id) ?? false;
   const Icon = GRAPH_NODE_KIND_ICONS[node.kind];
   const loop = graphLoopOf(template, node.id);
   return (
@@ -181,7 +183,14 @@ export function GraphNodeEditor({
             </ul>
           </FormSection>
         </details>
-      ) : null}
+      ) : (
+        // Holds the row's place: the compile lands while the user is already
+        // working in the form, and a row appearing then moved it under the
+        // pointer and lost the click (flake 1311).
+        <p className="text-xs text-muted-foreground">
+          {checked ? "No issues to check" : "Not checked for issues yet"}
+        </p>
+      )}
       <FormSection title="Node" className="[&>header]:hidden">
         <TextField
           label="Label"

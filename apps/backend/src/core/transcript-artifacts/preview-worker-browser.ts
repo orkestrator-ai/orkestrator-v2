@@ -18,7 +18,6 @@ import type { WorkerCapture, WorkerResult } from "./preview-worker-protocol.js";
 
 /** The only URL a preview page may load; `.invalid` never resolves. */
 export const PREVIEW_DOCUMENT_URL = "https://artifact-preview.invalid/document";
-export const PREVIEW_ORIGIN = "https://artifact-preview.invalid";
 
 export class JobFailure extends Error {
   constructor(
@@ -314,6 +313,119 @@ export async function isolatedContext(
     });
   });
   return context;
+}
+
+/** Reports what the document was refused, and returns the failure that goes with it. */
+export function prohibitedAccess(result: WorkerResult): JobFailure {
+  const entries = Object.entries(result.blockedRequests);
+  const count = entries.reduce((sum, [, value]) => sum + value, 0);
+  result.diagnostics.push({
+    severity: "error",
+    code: "prohibited_resource",
+    message: `Blocked ${count} prohibited resource, navigation or dialog attempt${count === 1 ? "" : "s"} (${entries
+      .map(([key, value]) => `${key}: ${value}`)
+      .join(", ")})`,
+  });
+  return new JobFailure(
+    "policy_denied",
+    "The document attempted prohibited network, navigation or dialog access",
+    "network",
+  );
+}
+
+/**
+ * Reports a document that navigates to a favicon address. Playwright takes every
+ * request for a URL ending in `/favicon.ico` for the browser's own probe: it
+ * aborts it before any route or request event, a document's navigation included.
+ * So the navigation goes nowhere, but only the DevTools protocol shows it.
+ */
+async function watchFaviconNavigations(
+  context: BrowserContext,
+  page: Page,
+  refused: (leavesPage: boolean) => void,
+): Promise<void> {
+  const session = await context.newCDPSession(page);
+  const { frameTree } = await session.send("Page.getFrameTree");
+  session.on("Network.requestWillBeSent", (event) => {
+    // A navigation is the request that loads its own document.
+    if (event.type !== "Document" || event.requestId !== event.loaderId) return;
+    if (!event.request.url.endsWith("/favicon.ico")) return;
+    refused(event.frameId === frameTree.frame.id);
+  });
+  await session.send("Network.enable");
+}
+
+/**
+ * An isolated context that serves one prepared interactive document, once, from
+ * memory and under its own CSP. Add init scripts to `context` before `open`.
+ */
+export async function preparedDocumentContext(
+  browser: Browser,
+  profile: ArtifactPreviewProfile,
+  result: WorkerResult,
+  document: { preparedDocument: string; contentSecurityPolicy: string },
+): Promise<{
+  context: BrowserContext;
+  open: () => Promise<Page>;
+  /** False when the document was refused a navigation of its own before it had loaded. */
+  load: (page: Page, timeoutMs: number) => Promise<boolean>;
+}> {
+  let served = false;
+  let mainPage: Page | undefined;
+  // A document that tries to leave before it has loaded never loads once that
+  // is refused, so its load is not worth waiting for.
+  const leftWhileLoading = Promise.withResolvers<void>();
+  const context = await isolatedContext(browser, profile, result.blockedRequests, async (route) => {
+    const request = route.request();
+    const navigatesPage =
+      request.isNavigationRequest() &&
+      mainPage !== undefined &&
+      request.frame() === mainPage.mainFrame();
+    // One turn later, so a load reported just before it counts and the refusal
+    // below is in the blocked requests.
+    if (served && navigatesPage) setImmediate(leftWhileLoading.resolve);
+    if (
+      !served &&
+      navigatesPage &&
+      request.url() === PREVIEW_DOCUMENT_URL &&
+      request.method() === "GET"
+    ) {
+      served = true;
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy": document.contentSecurityPolicy,
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+        body: document.preparedDocument,
+      });
+      return true;
+    }
+    return false;
+  });
+  return {
+    context,
+    open: async () => {
+      const page = await context.newPage();
+      mainPage = page;
+      await watchFaviconNavigations(context, page, (leavesPage) => {
+        increment(result.blockedRequests, "navigation");
+        if (leavesPage) setImmediate(leftWhileLoading.resolve);
+      });
+      return page;
+    },
+    load: async (page, timeoutMs) => {
+      const load = page
+        .goto(PREVIEW_DOCUMENT_URL, { waitUntil: "load", timeout: timeoutMs })
+        .then(() => true);
+      const loaded = await Promise.race([load, leftWhileLoading.promise.then(() => false)]);
+      if (!loaded) load.catch(() => undefined);
+      return loaded;
+    },
+  };
 }
 
 /** Init script: records the runtime's ready message (a presentation signal only). */

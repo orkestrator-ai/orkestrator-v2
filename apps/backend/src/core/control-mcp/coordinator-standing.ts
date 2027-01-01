@@ -29,14 +29,14 @@ export function registerStandingInstructionTool(
     {
       title: "Save or finish the standing instruction",
       description:
-        'The user\'s "keep going" request, shown to them and in every turn. save: only in a turn the user started, when their own message asks for ongoing work; a new one replaces the old. finish: any turn, when it is done.',
+        'The user\'s "keep going" request, shown to them and in every turn. save: only in a turn the user started, when their own message asks for ongoing work; a new one replaces the old. finish: any turn, when it is done. needs_user: any turn, when everything left needs the user; no wake until something changes.',
       inputSchema: toolInput(
         Schema.Struct({
-          action: Schema.Literals(["save", "finish"]),
+          action: Schema.Literals(["save", "finish", "needs_user"]),
           text: Schema.optionalKey(
             describe(
               str({ min: 1, max: STANDING_INSTRUCTION_LIMITS.textMaxChars }),
-              "save: the user's own words.",
+              "save: the user's own words. needs_user: what they must decide.",
             ),
           ),
           summary: Schema.optionalKey(

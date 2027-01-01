@@ -32,13 +32,20 @@ helper_killed() {
     await finished
     if [ -f killat ]; then break; fi
     await_killed
-    docker crash "$serving"
+    # All helpers stop before any starts again: one that runs can remove or
+    # rename the other between two of these lines.
+    stop_here
+    set --
     for each in c.ork-worker-helper c.ork-worker-helper-next; do
       [ -f "$each" ] || continue
       read -r value _ <"$each"
-      docker crash "$value"
-      if [ "$then" = restart ]; then docker restart-policy "$value"; else docker stop "$value"; fi
+      set -- "$@" "$value"
     done
+    if [ "$then" = restart ]; then
+      docker restart-policy "$@"
+    else
+      for value in "$@"; do docker stop "$value"; done
+    fi
     if [ "$then" = host ]; then
       "$command" >output 2>&1 || abort "no recovery $when call $at"
     fi

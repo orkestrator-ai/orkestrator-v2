@@ -109,6 +109,97 @@ describe("request cards", () => {
     expect(await within(article).findByText("Request canceled. It was never sent.")).toBeTruthy();
   });
 
+  // The backend's observer revises a request for its own bookkeeping, at any
+  // moment between the panel's last read and the click (flake 9805).
+  test("a bookkeeping revision after the panel's read does not refuse Cancel", async () => {
+    const request = seedWithRequest("queued", { blockedReason: "compose-draft" });
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, {
+      ...request,
+      blockedReason: null,
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Cancel request" }));
+    expect(await within(article).findByText("Request canceled. It was never sent.")).toBeTruthy();
+    expect(
+      backend.callsOf("web_annotation_request_cancel").map(({ args }) => args.expectedRevision),
+    ).toEqual([request.revision, request.revision + 1]);
+  });
+
+  /** Revise the request again right after each of the next `times` reads of it. */
+  function reviseAfterReads(requestId: string, times: number) {
+    let left = times;
+    backend.overrides.set("web_annotation_request_get", () => {
+      const read = backend.requests.get(requestId)!;
+      if (left > 0) {
+        left -= 1;
+        backend.requests.set(requestId, { ...read, revision: read.revision + 1 });
+      }
+      return { request: read, results: [] };
+    });
+  }
+
+  test("a second bookkeeping revision before the retry does not refuse Cancel either", async () => {
+    const request = seedWithRequest("queued");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, { ...request, revision: request.revision + 1 });
+    reviseAfterReads(request.id, 1);
+    fireEvent.click(within(article).getByRole("button", { name: "Cancel request" }));
+    expect(await within(article).findByText("Request canceled. It was never sent.")).toBeTruthy();
+    expect(
+      backend.callsOf("web_annotation_request_cancel").map(({ args }) => args.expectedRevision),
+    ).toEqual([request.revision, request.revision + 1, request.revision + 2]);
+  });
+
+  test("Cancel gives up on a request that is revised before every retry", async () => {
+    const request = seedWithRequest("queued");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, { ...request, revision: request.revision + 1 });
+    reviseAfterReads(request.id, Number.POSITIVE_INFINITY);
+    fireEvent.click(within(article).getByRole("button", { name: "Cancel request" }));
+    expect(await within(article).findByText(/^This changed elsewhere/)).toBeTruthy();
+    expect(backend.callsOf("web_annotation_request_cancel")).toHaveLength(5);
+    expect(backend.requests.get(request.id)?.state).toBe("queued");
+  });
+
+  test("a request whose delivery became uncertain is not canceled by a stale Cancel", async () => {
+    const request = seedWithRequest("queued");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, {
+      ...request,
+      state: "unconfirmed",
+      blockedReason: null,
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Cancel request" }));
+    expect(await within(article).findByText(/^This changed elsewhere/)).toBeTruthy();
+    // The card now offers what fits an uncertain delivery instead of Cancel.
+    expect(await within(article).findByRole("button", { name: "Retry delivery" })).toBeTruthy();
+    expect(within(article).getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(article).queryByRole("button", { name: "Cancel request" }) === null).toBe(true);
+    expect(backend.callsOf("web_annotation_request_cancel")).toHaveLength(1);
+    expect(backend.requests.get(request.id)?.state).toBe("unconfirmed");
+  });
+
+  test("a request that started after the panel's read is not stopped by Cancel", async () => {
+    const request = seedWithRequest("queued");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, {
+      ...request,
+      state: "running",
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Cancel request" }));
+    expect(await within(article).findByText(/^This changed elsewhere/)).toBeTruthy();
+    expect(backend.callsOf("web_annotation_request_cancel")).toHaveLength(1);
+    expect(backend.requests.get(request.id)?.state).toBe("running");
+  });
+
   test("shows American spelling for a stored canceled request", async () => {
     seedWithRequest("cancelled", {
       cancelSource: "user",
@@ -157,6 +248,80 @@ describe("request cards", () => {
     expect(
       await within(reopened).findByText(/Stopping\. The current turn may still finish/),
     ).toBeTruthy();
+  });
+
+  test("a response revision while the request runs does not refuse Stop", async () => {
+    const request = seedWithRequest("running");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    // The agent streams: the backend stores its excerpt after the panel's read.
+    backend.requests.set(request.id, {
+      ...request,
+      response: {
+        text: "Adding the padding now.",
+        capturedAt: request.updatedAt,
+        provenance: "agent-reference",
+        truncated: false,
+      },
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Stop" }));
+    expect(
+      await within(article).findByText(/Stopping\. The current turn may still finish/),
+    ).toBeTruthy();
+    expect(
+      backend.callsOf("web_annotation_request_cancel").map(({ args }) => args.expectedRevision),
+    ).toEqual([request.revision, request.revision + 1]);
+    expect(backend.requests.get(request.id)?.state).toBe("cancelling");
+  });
+
+  test("a stale Stop joins a stop that another client already sent", async () => {
+    const request = seedWithRequest("running");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, {
+      ...request,
+      state: "cancelling",
+      cancelRequestedAt: request.updatedAt,
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Stop" }));
+    expect(
+      await within(article).findByText(/Stopping\. The current turn may still finish/),
+    ).toBeTruthy();
+    expect(
+      await within(article).findByText(WEB_ANNOTATION_REQUEST_STATE_LABELS.cancelling),
+    ).toBeTruthy();
+    // The card was read again: its Stop is now pending, not merely busy.
+    expect(within(article).getByRole<HTMLButtonElement>("button", { name: "Stop" }).disabled).toBe(
+      true,
+    );
+    // Only the refused cancel was sent, so the agent is not told to stop twice.
+    expect(
+      backend.callsOf("web_annotation_request_cancel").map(({ args }) => args.expectedRevision),
+    ).toEqual([request.revision]);
+    expect(backend.requests.get(request.id)?.revision).toBe(request.revision + 1);
+  });
+
+  test("a request that completed after the panel's read is not stopped by a stale Stop", async () => {
+    const request = seedWithRequest("running");
+    renderInAppCommandScope(<AnnotationHarness />);
+    const article = await card();
+    backend.requests.set(request.id, {
+      ...request,
+      state: "completed",
+      reservation: false,
+      settledAt: request.updatedAt,
+      revision: request.revision + 1,
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "Stop" }));
+    expect(await within(article).findByText(/^This changed elsewhere/)).toBeTruthy();
+    expect(
+      await within(article).findByText(WEB_ANNOTATION_REQUEST_STATE_LABELS.completed),
+    ).toBeTruthy();
+    expect(within(article).queryByRole("button", { name: "Stop" }) === null).toBe(true);
+    expect(backend.callsOf("web_annotation_request_cancel")).toHaveLength(1);
+    expect(backend.requests.get(request.id)?.state).toBe("completed");
   });
 
   test("needs-input deep-links to the chat to answer", async () => {

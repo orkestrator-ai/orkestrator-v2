@@ -62,7 +62,7 @@ Artifacts: `output/agent-testing/refusal-graph-owner/browser/`.
 No graph implementation, assertion, timeout or skip was changed; the cause
 remains unconfirmed.
 
-## Recurrence, beelink, 2026-11-06
+## Recurrence, a 16-core x64 Linux machine, 2026-11-06
 
 In run 6 of the to-do 4222 task 3 qualification (`mise run test:agent:browser:isolated`,
 credential-free Codex profile, branch based on `main` at `e6c3da899`, one worker,
@@ -195,3 +195,37 @@ Base `c98f6d378`, Linux arm64, Bun 1.5.0.
 --headless` could not start it here: `electron: error while loading shared
 libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
 here says whether it still fails.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+**A new failure, reproduced and fixed.** 1 of 18 runs timed out filling `Id` for the
+"Open pull request" node: its "Identifier and description" section was still closed
+after the click that opens it. The trace shows the draft's live compile landing during
+that click. It added "3 issues to check" above the form, the row moved between press
+and release, and the click was lost. The same can happen to a person who clicks within
+a moment of adding a node.
+
+- **Fix:** `GraphNodeEditor.tsx` always shows that row ("Not checked for issues yet",
+  "No issues to check" or the count), so nothing below it moves. A new case in
+  `GraphNodeEditor.test.tsx` fails on the old code.
+- **After it:** 20 of 20 at a load average of up to 96, with `graph-designer-editing.spec.ts --repeat-each=10
+  --workers=1 --retries=0` on two profiles at once.
+
+**Still open.** The undo symptom was a race in the test, fixed on 2026-12-08. The other
+one, a connection made in the dialog that was missing from the graph (2026-11-13), did
+not recur, and this fix does not explain it: the dialog's buttons do not move when the
+compile lands. The dialog, the store's edit and the compile step were read and no path
+that loses the edit was found. Needs the saved graph straight after that step in a
+failing run.
+
+## Recurrence and fix (2026-12-31, stays open)
+
+At `fba42df33`, load average about 160, the case failed at a new step: the designer was
+not visible 30 s after the click on "Graphs" (line 87), and its panel was empty. `main` at
+`e8955630f` failed the same way beside a passing run with the fix. The cause was the
+suite's own module route, which is now cheaper:
+[10725](10725-graph-node-click-outside-the-canvas.md), "the suite's module route made
+every load slow". The connection missing on 2026-11-13 is a different failure, did not
+recur, and keeps this case open.

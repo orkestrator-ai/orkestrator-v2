@@ -1336,10 +1336,10 @@ ORKESTRATOR_TEST_DOCKER_PREVIEW_IMAGE=orkestrator-v2:latest \
   mise run test:logged -- --name preview-docker -- mise run test:preview:docker
 
 # Real Chromium, Firefox and WebKit against private preview origins.
-# Install the engines once: mise exec -- bunx playwright install chromium firefox webkit
-# On Linux that Playwright does not support (Arch), WebKit lacks ICU 74, libxml2 2.9
-# and flite: run mise run test:preview:webkit-libs, then prefix the command with the
-# PLAYWRIGHT_BROWSERS_PATH it prints (checksummed Ubuntu libraries, no system change).
+# The task installs the pinned engines first. On Linux without apt (Arch), WebKit
+# lacks ICU 74, libxml2 2.9 and flite, so it also prepares and uses the private
+# directory of mise run test:preview:webkit-libs (checksummed Ubuntu libraries, no
+# system change). With PLAYWRIGHT_BROWSERS_PATH set it installs nothing and uses that.
 # Add the Vite variable for HMR and the Next.js one for the app-router fixture
 # (installed copies of test-fixtures/preview-vite and test-fixtures/preview-next);
 # --project=firefox or --grep can narrow the run.
@@ -2884,9 +2884,12 @@ resource guesses for exact root-directory commands.
 This repository declares its aggregate commands in
 `.orkestrator-test-scheduler.json`. They reserve their constituent groups and
 publish bounded scheduling state through a private per-command channel, avoiding
-double reservations. `cooperativeCommands` lists eligible alternatives, not a
-checklist. `commandProfiles[command].covers` explicitly declares overlapping
-coverage: when both commands appear, the worker runs the covering command once,
+double reservations. Entries match a command's whole text, so an aggregate run
+through `test:logged` needs its own entry and profile for each `--name`. With an
+unlisted name the inner runner refuses to start (exit 75) and runs no test.
+`cooperativeCommands` lists eligible alternatives, not a checklist.
+`commandProfiles[command].covers` explicitly declares overlapping coverage: when
+both commands appear, the worker runs the covering command once,
 then records the redundant entry as skipped with its covering command ID. Failed
 coverage remains incomplete. Coverage is deduplicated only when the covering
 command also depends on the required prerequisites and no dependency cycle is
@@ -3055,6 +3058,18 @@ exited. On a host shared with other builds, `/private/tmp` gains
 the owner PID's working directory while it is alive. For an exited owner,
 compare its `node-compile-cache` entries with your own run's: Node keys them
 by script path, so another checkout's directory shares none.
+
+A test that writes hundreds of megabytes or more does not use the temporary
+directory. On Linux
+`/tmp` is often a tmpfs with a limit per user that `statfs` does not report, and
+one test that reaches it fails that user's other tests too (flake 10818), or
+fails itself when other work has filled it (flake 10967). Use
+`createLargeTempDir` from `tests/large-temp-dir.ts` and tell it how many bytes the
+test needs: it makes a PID-named directory in `/var/tmp`, or in the temporary
+directory when `/var/tmp` has too little room and the temporary directory is on
+disk, and removes what a killed run left there. When no place has the room the
+test fails; it must not return early, which would count as a pass. On such a host,
+name a directory with room in `ORKESTRATOR_TEST_LARGE_TMPDIR`.
 
 A test removes a temporary directory it made itself, after whatever holds the
 directory open has finished, and awaits the removal so the process cannot exit
@@ -3280,7 +3295,8 @@ unchanged code would have passed it too. Work in this order:
      ```
 
      `mise run test:contention -- [--core N] [--burners K] [--duration S] -- <command>`
-     is the same runner. It propagates the command's exit status and prints
+     is the same runner. One core is too little for a spec that starts the
+     whole app; `--cores 8-15 --burners 8` shares a range of cores instead. It propagates the command's exit status and prints
      one summary line (core, burners, elapsed, exit). Without `taskset`
      (macOS) the burners run unpinned and it says the condition is weaker.
 2. **Show the fix passes under the same condition.** Rerun the same

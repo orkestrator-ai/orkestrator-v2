@@ -390,6 +390,46 @@ test("a credential-free run reads nothing from the host installation unless aske
   );
 });
 
+test("named specs are repeated in one profile without retries", async () => {
+  const { specs, repeatEach, profileArgs } = splitSpecArguments([
+    "graph-designer-editing.spec.ts",
+    "--host-seed",
+    "--spec",
+    "e2e/agent-testing/web-annotations-gateway.spec.ts",
+    "--repeat-each",
+    "6",
+  ]);
+  expect(profileArgs).toEqual(["--host-seed"]);
+  expect(repeatEach).toBe(6);
+
+  const f = await fixture();
+  expect(await runIsolatedBrowser({ ...f, root: repositoryRoot, specs, repeatEach })).toBe(0);
+  const events = await f.events();
+  const runs = events.filter((event) => event.task === "playwright");
+  // The two specs belong to different parts of the suite, yet share a profile.
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.args.slice(4)).toEqual([
+    "e2e/agent-testing/graph-designer-editing.spec.ts",
+    "e2e/agent-testing/web-annotations-gateway.spec.ts",
+    "--repeat-each=6",
+    "--retries=0",
+    "--workers=1",
+  ]);
+  expect(runs[0]!.elsewhere).toBeNull();
+  expect(events.filter((event) => event.task === "dev:test")).toHaveLength(1);
+  expectEveryProfileReset(events);
+});
+
+test("a repeated run needs the specs to repeat and a sensible count", () => {
+  expect(splitSpecArguments(["--headless"])).toEqual({ specs: [], profileArgs: ["--headless"] });
+  expect(() => splitSpecArguments(["--spec"])).toThrow("--spec needs the name");
+  expect(() => splitSpecArguments(["--repeat-each", "2"])).toThrow("needs the specs to repeat");
+  for (const times of ["0", "two", "1000", ""])
+    expect(() => splitSpecArguments(["graph-run-view", "--repeat-each", times])).toThrow(
+      "whole number",
+    );
+});
+
 test("a one-shot run cannot opt out of headless", async () => {
   expect(() => isolatedProfileArguments(["--no-headless"])).toThrow("Unsupported");
   // Passing the flag the runner already adds is harmless.
@@ -576,16 +616,23 @@ test("a profile that says it is ready but is not seen as live names the process"
 
 test("a startup timeout says only what it can tell about a process it did not see", () => {
   const recorded = 1_700_000_000_000;
-  const reason = (pid: number, started: number | null) =>
+  const reason = (
+    pid: number,
+    started: number | null,
+    identity?: { recorded: string; now: string | null },
+  ) =>
     startupTimeoutMessage(
       "qa",
       {
         status: "ready",
         live: { vite: true, electron: true, backend: true },
         pids: { launcher: pid },
-        processStartTimes: { launcher: recorded },
+        processStartTimes: {
+          launcher: recorded,
+          ...(identity ? { linuxIdentities: { launcher: identity.recorded } } : {}),
+        },
       },
-      () => started,
+      { startTimeOf: () => started, identityOf: () => identity?.now ?? null },
     ).replace(/^.*not seen as live: launcher /, "");
   const running = `(PID ${process.pid} runs`;
   // `ps` failing says nothing about whether the process exited.
@@ -594,8 +641,19 @@ test("a startup timeout says only what it can tell about a process it did not se
     expect(reason(process.pid, started)).toBe(
       `${running} and matches its record now, although the last status did not see it)`,
     );
-  expect(reason(process.pid, recorded - 1_000)).toBe(
-    `${running}; its start time differs from the recorded one by 1000 ms)`,
+  for (const apart of [1_500, 2_000])
+    expect(reason(process.pid, recorded - apart)).toBe(
+      `${running}; its start time differs from the recorded one by ${apart} ms)`,
+    );
+  // A recorded identity decides alone: a clock correction moves the start time.
+  expect(reason(process.pid, recorded - 2_000, { recorded: "boot:1", now: "boot:1" })).toBe(
+    `${running} and matches its record now, although the last status did not see it)`,
+  );
+  expect(reason(process.pid, recorded, { recorded: "boot:1", now: "boot:201" })).toBe(
+    `(PID ${process.pid} now belongs to another process than the recorded one)`,
+  );
+  expect(reason(process.pid, recorded, { recorded: "boot:1", now: null })).toBe(
+    `${running}, but its identity could not be read)`,
   );
   expect(reason(fakePid(1), recorded)).toBe(`(PID ${fakePid(1)} is not running)`);
 });

@@ -36,7 +36,9 @@ timeouts, cache behavior, or failure artifacts.
   real external requests, so keep prompts and mutations scoped to the seeded
   fixture and never place secrets in logs or artifacts. Managed toolchains are
   provisioned separately, for every platform by default, so Cursor and Grok —
-  which have no PATH fallback — are launchable; `--agent-platforms` narrows it.
+  which have no PATH fallback — are launchable; `--agent-platforms` narrows it,
+  and `--agent-platforms none` downloads no tool at all, for a check that needs
+  no agent.
 - Do not assume ports, profile paths, browser URLs, or process IDs. Discover them
   through `dev:status --json` on every run.
 - Sign the browser in with `mise run dev:login --profile <profile>` and open
@@ -65,10 +67,10 @@ mise run test:agent:design:isolated
 Each task creates a unique disposable profile, starts `dev:test` concurrently,
 polls `dev:status --json` until all runtime processes are ready, runs Playwright,
 and stops/resets the profile in `finally`. Startup is bounded to two minutes,
-each Playwright run to twenty-five minutes, and each cleanup command to 45 seconds.
+each Playwright run to forty minutes, and each cleanup command to 45 seconds.
 
 The full browser suite is split into parts that run side by side, each in
-its own profile with the whole twenty-five minutes. The profiles start one after
+its own profile with the whole forty minutes. The profiles start one after
 another, because each startup compiles into the same checkout.
 `BROWSER_SUITE_PARTS` (`apps/desktop/scripts/dev/isolated-browser.ts`) lists the
 heavy specs per part, balanced by measured run time; one more part runs every
@@ -96,6 +98,18 @@ A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one
 profile.
 
+To run a few specs repeatedly, for example to show that a fixed flake stays
+fixed, name them and add `--repeat-each`. They run without
+retries in one disposable profile, for up to an hour in all. To do it on a busy
+machine, put the contention runner in front with a range of cores
+([Reproduce before fixing](testing-guide.md#reproduce-before-fixing)):
+
+```bash
+bun scripts/test-under-contention.ts --cores 8-15 --burners 8 -- \
+  mise run test:agent:browser:isolated -- \
+  graph-designer-editing.spec.ts graph-run-view.spec.ts --repeat-each 6
+```
+
 **Tool downloads are not startup time.** A fresh profile downloads its pinned
 tools before Electron. While it does, `dev:status --json` reports `toolDownload`
 (the tools, bytes received and bytes in all), and the runner stops the startup
@@ -103,6 +117,15 @@ clock and prints the progress every 30 seconds. The download has its own limits:
 the launcher fails when nothing arrives for 60 seconds, and the runner after
 three minutes without a new byte or 30 minutes in all. Each failure names the
 tool and how far it got or why it stopped.
+
+**A clock correction does not stop a profile.** `dev:status`, `dev:stop` and the
+runner recognise a profile's processes by PID and start. On Linux that start is
+recorded as the boot id and the ticks since boot
+(`processStartTimes.linuxIdentities` in `status.json`), which a correction does
+not change, and it must match exactly before anything is signalled. macOS, and a
+profile started by a checkout that records no identity, compare the start time
+to within a second (flake
+[10712](../tests/flaky-tests/electron-and-desktop/10712-profile-launcher-lost-after-clock-correction.md)).
 
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
@@ -214,11 +237,15 @@ trace; the run's result does not change.
 
 The browser suite's specs therefore take `test` from
 `e2e/agent-testing/browser-test.ts` rather than `@playwright/test`. Its
-`context` fixture fetches every loopback script and stylesheet through
-Playwright (`route.fetch()`), which no interface change aborts, and keeps them
+`context` fixture fetches every loopback script and stylesheet with the test
+process's own `fetch`, which no interface change aborts, and keeps them
 in memory for that context, because routing turns Chromium's HTTP cache off and
 refetching every module on each reload made reloaded pages miss their
-assertions on a loaded host. Navigations, commands and event streams still go
+assertions on a loaded host. It does not use `route.fetch()`: a view can load
+over 600 modules, and Playwright records every call as a step, which made the
+test process the slowest part of a load
+([10725](../tests/flaky-tests/web-ui/10725-graph-node-click-outside-the-canvas.md)).
+Navigations, commands and event streams still go
 through Chromium; a `goto` or `reload` that Chromium aborted with
 `net::ERR_NETWORK_CHANGED` gets up to three attempts in all (two retries). A
 one-shot login navigation mints a fresh link after a network abort. A spec that
@@ -1276,8 +1303,8 @@ launcher prints when this mode is on and why.
 - **macOS** has no Ozone, so Electron runs normally with
   `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS=1`: the app takes the `accessory`
   activation policy (no Dock icon, no menu bar, never the active app), every
-  window it constructs is hidden (`hidden-windows.ts`), and the development
-  DevTools window stays closed. The keychain is already mocked for every
+  window it constructs is hidden (`hidden-windows.ts`), and no DevTools window
+  opens, as for every agent-test profile. The keychain is already mocked for every
   agent-test profile on macOS. Only an agent-test profile honours the variable,
   and the launcher sets or clears it itself. Native message and error dialogs
   are answered as cancelled without opening UI or a host window. The
@@ -1488,7 +1515,7 @@ profiles above all, which use it by default) each get a different port
 without passing numbers around.
 
 - Every launcher given a port, exact or `auto`, records a claim naming its
-  profile and its own PID and start time in
+  profile and its own PID and process start in
   `<development root>/agent-tools-port-claims/<port>.json`, before Electron
   and the bridges compile. Another profile's start therefore sees the port as
   taken during the minute or so before the first backend binds it, which a
@@ -2106,7 +2133,7 @@ mise run test:logged -- --name packaged-security -- bunx playwright test \
 The hostile environment also sets `ORKESTRATOR_RENDERER_DEV_SERVER_URL`.
 The check authenticates an HTTP request to the disposable backend gateway and
 requires that the hostile server receives no requests. Separate cases copy the
-shipping package into private temporary storage and verify that a changed asar
+shipping package into a private directory (`/var/tmp` on Linux) and verify that a changed asar
 header aborts with an integrity error (macOS only) and that replacing
 `app.asar` with an executable `resources/app` directory never runs its marker
 (macOS/Linux). The source package is never modified; copied packages and their
@@ -2182,14 +2209,22 @@ recorded results are in
 The specs in `playwright.electron.config.ts` (`mise run test:agent:electron`)
 launch their own Electron rather than a profile's, and most assert on a real
 window, so `dev:test --headless` and `ORKESTRATOR_AGENT_TEST_HEADLESS` do not
-apply to them. They use whatever display they are given. On a shared Linux host
-give them a disposable one, because the signed-in user's would receive the
-windows. `xvfb-run` sets only `DISPLAY`, so on a Wayland desktop also remove
-`WAYLAND_DISPLAY`, or Electron can still choose the session's compositor:
+apply to them. On a Linux Wayland desktop the task starts them on a private
+Xvfb display (`scripts/test-agent-electron.sh`), because the signed-in user's
+desktop would receive the windows and changes the result: Wayland ignores
+`window.blur()`, and a tiling compositor resizes the windows. A Linux shell with
+neither `DISPLAY` nor `WAYLAND_DISPLAY`, such as one under a backend that started
+before anyone signed in, gets the private display too. Without
+`xvfb-run` it says so and uses the desktop, if there is one. On Linux it also gives them a
+network of their own, described
+[below](#the-electron-specs-private-network). It also builds the backend and
+renderer that the local gateway transport spec starts. An X-only `DISPLAY` is
+used as given. A direct `bunx playwright test --config …` skips the wrapper, so
+give it a display yourself (`xvfb-run` sets only `DISPLAY`):
 
 ```bash
 env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT \
-  xvfb-run -a mise run test:agent:electron
+  xvfb-run -a bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts
 ```
 
 beelink is the fleet's Linux display host for these specs. The user
@@ -2213,14 +2248,18 @@ the initial title loads, that no window or Dock icon is visible. It passed
 10 of 10 runs that way on `arktech-mini` on 2026-12-06 (2181, "Terminal
 resume on macOS").
 
-With neither `DISPLAY` nor `WAYLAND_DISPLAY` the run stops before its first
+A direct run, or one without `xvfb-run`, that has neither `DISPLAY` nor
+`WAYLAND_DISPLAY` stops before its first
 launch and says this (`electron-display-setup.ts`), rather than letting every
 spec report a launch timeout. The Wayland rendering case in
-`electron-main.spec.ts` skips unless `WAYLAND_DISPLAY` is set, so it does not
-run under that command. The packaged-app specs are always headless on Linux (see
+`electron-main.spec.ts` skips unless `WAYLAND_DISPLAY` is set, so it runs only
+with `ORKESTRATOR_AGENT_TEST_ELECTRON_DISPLAY=desktop`, which keeps the
+session's display. Use that only on a Wayland display of your own: flake
+[9813](../tests/flaky-tests/electron-and-desktop/9813-wayland-fractional-scale-capture-one-pixel-wider.md)
+records how a user's desktop fails it. The packaged-app specs are always headless on Linux (see
 [Packaged-app Electron spec](#packaged-app-electron-spec)).
 
-CI runs that same command, over the whole suite, in
+CI runs `mise run test:agent:electron` under its own `xvfb-run`, over the whole suite, in
 `.github/workflows/electron-qualification.yml`: weekly on the container live
 qualification's schedule (Mondays 04:17 UTC), on demand (`workflow_dispatch`),
 and on pull requests that change the workflow, `playwright.electron.config.ts`
@@ -2254,7 +2293,9 @@ its `waitForTitle(window, title)` (`e2e/agent-testing/electron-startup-recovery.
 That reloads a window only when its startup failed and that window's own
 console holds both a failed module import and the network-change abort, at
 most three times, and records each recovery as a `startup-recovery`
-annotation and a `[startup-recovery]` line. Cases about startup failure itself
+annotation and a `[startup-recovery]` line. The renderer holds its failed-import
+line until its log vocabulary has loaded, so a failure that shows an abort alone
+is watched for up to 15 s before it counts as another failure. Cases about startup failure itself
 (`renderer-log-boundary-electron.spec.ts`, the missing-preload case in
 `electron-main.spec.ts`) keep Playwright's plain title wait, and a `file:`
 renderer needs none. Startup recovery does not cover a later lazy load. The
@@ -2310,30 +2351,38 @@ Electron from the production bundles, so build them first
 without them the relaunched window closes at start because `backend/main.js`
 is missing.
 
+#### The Electron specs' private network
+
 On a host where other work creates and removes Docker networks, the
 Vite-served renderer of these specs loses its modules to
-[2340](../tests/flaky-tests/aggregate-validation-runs/2340-chromium-network-changed-under-docker-churn.md).
-The local cases of the annotation spec pass inside a loopback-only network
-namespace, nested so Electron runs under your own uid rather than as namespace
-root:
+[2340](../tests/flaky-tests/aggregate-validation-runs/2340-chromium-network-changed-under-docker-churn.md),
+at start or at any later lazy load. On Linux `mise run test:agent:electron`
+therefore runs them through `scripts/loopback-network.ts --caller-user`: a
+network with nothing but loopback, in a user namespace nested once more so that
+Electron runs under your own uid rather than as namespace root. It says so in a
+`[loopback-network]` line, or names the reason when the host refuses, and
+`ORKESTRATOR_E2E_HOST_NETWORK=1` turns it off. A spec in this suite must not
+need the internet or a port outside the namespace. The task keeps the host's
+network for a `DISPLAY` that names a host (SSH forwarding) and for the
+container cases below.
+
+A direct `bunx playwright test` skips the wrapper, so put it in front:
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 \
-  unshare -rn sh -c "ip link set lo up && exec unshare --user --map-user=$(id -u) \
-  --map-group=$(id -g) mise run test:logged -- --name annotations-electron -- \
+  mise run test:logged -- --name annotations-electron -- \
+  bun scripts/loopback-network.ts --caller-user -- \
   bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts \
-  web-annotations-electron.spec.ts --workers=1"
+  web-annotations-electron.spec.ts --workers=1
 ```
 
-The double quotes matter: `$(id -u)` must expand in your shell, before the
-outer `unshare` maps you to root.
-
-Its container cases (`ORKESTRATOR_AGENT_TEST_ELECTRON_CONTAINER=1`) cannot use
-the namespace, because container ports are published in the host's. Run them
-in the host namespace: the spec's launcher reloads a startup that lost its
-modules to `ERR_NETWORK_CHANGED` (`waitForRendererStart`, above),
-which is enough for those two cases but not for the whole spec, whose later
-lazy loads can still be aborted. When automatic Docker pools are exhausted,
+The annotation spec's container cases
+(`ORKESTRATOR_AGENT_TEST_ELECTRON_CONTAINER=1`) cannot use the namespace,
+because container ports are published in the host's. With that variable set the
+task leaves the specs in the host namespace: the spec's launcher reloads a
+startup that lost its modules to `ERR_NETWORK_CHANGED` (`waitForRendererStart`,
+above), which is enough for those two cases but not for the whole spec, whose
+later lazy loads can still be aborted. When automatic Docker pools are exhausted,
 put `apps/desktop/scripts/dev/docker-qualification-bin` first on `PATH`, as the
 isolated Docker runner does.
 The spec's `desktop captures of the gateway spec's targets match the recording it
@@ -2408,22 +2457,23 @@ are never shown.
 
 Anything attached to a page over the DevTools protocol makes Electron main do
 that page's DevTools work. Playwright holds a session on every page with its
-network domain enabled, and a development window (`ELECTRON_DEV=1`) also opens
-a detached DevTools window (`window.ts`). Every load, response and stream chunk
-the page receives then becomes a DevTools event that main's `CrBrowserMain`
+network domain enabled. A development window (`ELECTRON_DEV=1`) also opens a
+detached DevTools window, but not in an agent-test profile
+(`opensDevToolsForRuntime`): that panel's own commands can crash a page a test is
+loading (flake 10267). There, **Help → Open Developer Tools** opens it once
+[debug logging](../architecture/logging.md) is on. Every load, response and stream chunk the page receives becomes a DevTools event that main's `CrBrowserMain`
 receives (`blink.mojom.DevToolsSessionHost`) and its
 `Chrome_DevToolsHandlerThread` writes to the client. A page that gets its data
 over the network, such as a window on the direct local transport, pays this.
 One that gets it over IPC, as on the relay, hardly does. So the main-process
 CPU that `local-gateway-transport-electron.spec.ts` records is good for
-comparing runs of that spec under the same instrumentation. It closes the
-development DevTools windows before it measures, but it cannot detach
-Playwright.
+comparing runs of that spec under the same instrumentation. It makes sure no
+DevTools window is open before it measures, but it cannot detach Playwright.
 
 `local-gateway-transport-cpu-electron.spec.ts` measures main with no DevTools
 client. It starts Electron with only main's Node inspector (`--inspect=0`,
-which sees main's JavaScript and none of the pages). It then closes the
-development DevTools windows, drives the pages with `executeJavaScript`, and
+which sees main's JavaScript and none of the pages). It then checks that no
+DevTools window is open, drives the pages with `executeJavaScript`, and
 mounts the real terminal view in both windows. Each load verifies its marker
 in each xterm buffer after measuring delivery. A resource `PerformanceObserver`
 tracks activity beyond the browser timing buffer and requires three quiet
@@ -2911,7 +2961,9 @@ results (2026-11-10): pre-acceptance dispatch window":
 A spec that restarts a profile builds the launcher's arguments with
 `devTestRestartArgs` (`e2e/agent-testing/profile-restart-args.ts`): a
 credential-free profile records an empty credential list, which the launcher
-would otherwise read as "every host credential".
+would otherwise read as "every host credential", and one started with
+`--agent-platforms none` an empty platform list, which it would read as "every
+platform".
 
 ### Live conditional reads (loopback models)
 
@@ -5452,8 +5504,8 @@ no startup or prune operation for it is still running.
 - A missing toolchain affects nested agents, not credential-free fixture/server
   testing. Use `--credential-source <name>` when a test should expose only one
   provider, or `--no-agent-credentials` for signed-out behavior.
-- `dev:stop` validates launcher PID start time and reports surviving owned
-  processes; it never kills by executable name or port.
+- `dev:stop` checks that each recorded PID is still the recorded process, and
+  reports surviving owned processes; it never kills by executable name or port.
 - If reset refuses the target, do not bypass the sentinel or path check. Inspect
   `profile.json` and choose the intended named profile.
 

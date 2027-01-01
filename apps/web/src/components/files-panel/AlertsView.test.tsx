@@ -100,6 +100,30 @@ test("an alert on an unavailable machine stays unread until it can be opened", (
   expect(alerts().counts["needs-you"]).toBe(0);
 });
 
+test("a stopped coordinator opens its project's coordinator on its machine", () => {
+  setMobileViewport(false);
+  setLeafAvailable(true);
+  alerts().reconcile(
+    () => true,
+    [
+      {
+        nodeId: leaf,
+        machine: "Build machine",
+        title: "Coordinator stopped: no new work",
+        subtitle: "app",
+        target: { kind: "coordinator", projectId: "p", stoppedAt: "2027-01-01T03:00:00.000Z" },
+      },
+    ],
+  );
+  renderInAppCommandScope(<AlertsView />);
+  fireEvent.click(screen.getByText("Coordinator stopped: no new work"));
+  expect(useRemoteWorkspaceStore.getState().requests[leaf]?.request).toMatchObject({
+    projectId: "p",
+    boardTab: "coordinator",
+  });
+  expect(alerts().counts["needs-you"]).toBe(0);
+});
+
 test("on mobile a row click closes the panel it was opened from", () => {
   setMobileViewport(true);
   setLeafAvailable(true);

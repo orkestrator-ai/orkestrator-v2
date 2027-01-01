@@ -79,6 +79,13 @@ const SOURCES: AlertSource[] = [
     since: ago(26),
     target: { kind: "deletion", environmentId: "old-checkout", failedAt: "old-checkout-failure" },
   },
+  {
+    nodeId: null,
+    title: "Coordinator stopped: no new work",
+    subtitle: "docs · woken 3 times",
+    since: ago(12),
+    target: { kind: "coordinator", projectId: "docs", stoppedAt: "docs-stop" },
+  },
   work("finished", "Agent finished", "webapp", "billing-export", 5),
   work("finished", "Agent finished", "docs", "release-notes", 40, "Mac mini"),
 ];
@@ -91,6 +98,7 @@ const READS: Record<string, AttentionReads> = {
     accounts: read,
     automations: read,
     deletions: read,
+    coordinators: read,
     unavailable: [],
   },
   empty: {
@@ -98,6 +106,7 @@ const READS: Record<string, AttentionReads> = {
     accounts: read,
     automations: read,
     deletions: read,
+    coordinators: read,
     unavailable: [],
   },
   loading: UNREAD_ATTENTION,
@@ -106,6 +115,7 @@ const READS: Record<string, AttentionReads> = {
     accounts: { loading: false, failed: ["this machine"] },
     automations: { loading: false, failed: ["this machine"] },
     deletions: { loading: false, failed: ["this machine"] },
+    coordinators: { loading: false, failed: ["this machine"] },
     unavailable: [],
   },
   partial: {
@@ -113,6 +123,7 @@ const READS: Record<string, AttentionReads> = {
     accounts: read,
     automations: read,
     deletions: read,
+    coordinators: read,
     unavailable: [],
   },
   unavailable: {
@@ -120,6 +131,7 @@ const READS: Record<string, AttentionReads> = {
     accounts: read,
     automations: read,
     deletions: read,
+    coordinators: read,
     unavailable: [{ nodeId: leaf, name: "Mac mini", disabled: false }],
   },
 };

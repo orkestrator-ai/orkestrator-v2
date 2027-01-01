@@ -1302,7 +1302,8 @@ button):
     over every machine. It leaves out accounts, the tab the message was sent
     from, machines that are not connected and alerts that lead to no tab
     (setup approval, an environment's own failure, work no tab owns, what an
-    automation reported, a deletion that did not finish). An
+    automation reported, a deletion that did not finish, a coordinator that
+    stopped). An
     agent's wait whose tab the owner has not named yet is kept: it opens the
     environment, then the tab. If the first choice was settled or its machine
     dropped while the message was sending, the next one chosen opens instead.
@@ -1323,6 +1324,11 @@ button):
     a failure as well ([environment-deletion.md](environment-deletion.md#telling-the-user)).
     Its record is gone, so it is read from the machine's cleanup records, opens
     nothing (a click shows its full text) and is no environment for the app icon.
+  - A project coordinator that is no longer woken although its standing
+    instruction is active is a failure too, read per machine with
+    `list_stopped_coordinators`
+    ([coordinator.md](coordinator.md#waking-an-idle-coordinator)). A click opens
+    the coordinator. It is no environment for the app icon either.
   - The title bar shows the Needs you count. The app icon shows how many
     environments, over every machine, have a question or a failure that
     counts, each once; accounts belong to a machine and are left out.

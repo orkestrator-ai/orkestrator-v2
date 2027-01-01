@@ -19,6 +19,13 @@ export const MODULE_IMPORT_FAILED = "Failed to fetch dynamically imported module
 export const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 export const STARTUP_FAILED_TEXT = "Orkestrator couldn’t connect";
 export const DEFAULT_STARTUP_RELOADS = 3;
+/**
+ * How long a shown failure with an abort but no failed import is watched before
+ * it counts as another failure. Chromium reports an abort at once, but the
+ * renderer writes its `renderer.load-failed` line only after its log vocabulary,
+ * a module it also loads from Vite, has loaded or failed (`deferLogVocabulary`).
+ */
+export const HELD_LOG_WAIT_MS = 15_000;
 
 export type StartupStep = "ready" | "wait" | "reload" | "fail";
 
@@ -29,6 +36,8 @@ export interface StartupObservation {
   consoleLines: readonly string[];
   reloads: number;
   maxReloads: number;
+  /** Whether the renderer may still be holding the line that names the failure. */
+  logMayBeHeld?: boolean;
 }
 
 /** Whether a failed start is the renderer losing its modules to a host network change. */
@@ -42,7 +51,10 @@ export function isNetworkChangedStartupFailure(consoleLines: readonly string[]):
 export function nextStartupStep(observation: StartupObservation): StartupStep {
   if (observation.titleMatches) return "ready";
   if (!observation.failureShown) return "wait";
-  if (!isNetworkChangedStartupFailure(observation.consoleLines)) return "fail";
+  if (!isNetworkChangedStartupFailure(observation.consoleLines)) {
+    const aborted = observation.consoleLines.some((line) => line.includes(NETWORK_CHANGED));
+    return aborted && observation.logMayBeHeld ? "wait" : "fail";
+  }
   return observation.reloads < observation.maxReloads ? "reload" : "fail";
 }
 
@@ -177,17 +189,21 @@ export async function waitForRendererStart(
   let consoleLines: string[] = [];
   let reloads = 0;
   let lastTitle = "";
+  let failureShownAt: number | null = null;
   while (now() < deadline) {
     // A navigation in progress has no title to read yet.
     lastTitle = await window.title().catch(() => "");
     const failureShown = await window.failureShown().catch(() => false);
     consoleLines.push(...window.drainConsole());
+    if (!failureShown) failureShownAt = null;
+    else failureShownAt ??= now();
     const step = nextStartupStep({
       titleMatches: typeof title === "string" ? lastTitle === title : title.test(lastTitle),
       failureShown,
       consoleLines,
       reloads,
       maxReloads,
+      logMayBeHeld: failureShownAt !== null && now() - failureShownAt < HELD_LOG_WAIT_MS,
     });
     if (step === "ready") return reloads;
     if (step === "fail") {
@@ -203,6 +219,7 @@ export async function waitForRendererStart(
       // Drop the failed load's lines before reloading, so the next decision
       // reads only what the reloaded page reports.
       consoleLines = [];
+      failureShownAt = null;
       window.drainConsole();
       await window.reload().catch(() => undefined);
       continue;

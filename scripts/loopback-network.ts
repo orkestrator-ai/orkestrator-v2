@@ -26,6 +26,10 @@
  * checkout's fixture server, and the run fails before a test starts. Inside
  * the namespace every port is free, so nothing is set there; a person's own
  * run keeps the default so it can reuse a server they left running.
+ *
+ * `--caller-user` (before `--`) runs the command as the caller's own uid and
+ * gid instead of uid 0, in a second user namespace inside the first. Electron
+ * needs it: Chromium refuses to start its sandbox as root.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
@@ -35,6 +39,19 @@ export const HOST_NETWORK_ENV = "ORKESTRATOR_E2E_HOST_NETWORK";
 /** `unshare` and `sh` exec in place, so the process is the command itself. */
 const NAMESPACE_ARGS = ["--user", "--map-root-user", "--net"];
 const RAISE_LOOPBACK = 'ip link set lo up && exec "$@"';
+
+export interface CallerUser {
+  uid: number;
+  gid: number;
+}
+
+/** Only uid 0 may raise loopback, so the caller's ids come back one namespace further in. */
+const callerUserArgs = ({ uid, gid }: CallerUser) => [
+  "unshare",
+  "--user",
+  `--map-user=${uid}`,
+  `--map-group=${gid}`,
+];
 
 export interface LoopbackPlan {
   command: string;
@@ -87,9 +104,11 @@ export function classifyIsolationProbe(result: {
 }
 
 /** Whether this host can create an unprivileged network namespace and raise its loopback, and if not why. */
-export function probeNetworkIsolation(): IsolationProbe {
+export function probeNetworkIsolation(user?: CallerUser): IsolationProbe {
+  const raise = ["ip", "link", "set", "lo", "up"];
+  const args = user ? ["sh", "-c", RAISE_LOOPBACK, "sh", ...callerUserArgs(user), "true"] : raise;
   return classifyIsolationProbe(
-    spawnSync("unshare", [...NAMESPACE_ARGS, "ip", "link", "set", "lo", "up"], {
+    spawnSync("unshare", [...NAMESPACE_ARGS, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "ignore", "pipe"],
       timeout: PROBE_TIMEOUT_MS,
@@ -107,6 +126,8 @@ export function loopbackNamespacePlan(
     platform: NodeJS.Platform;
     env: Record<string, string | undefined>;
     probe: () => IsolationProbe;
+    /** Run the command as this user rather than uid 0. */
+    user?: CallerUser;
   },
 ): LoopbackPlan {
   const [program, ...rest] = command;
@@ -124,22 +145,38 @@ export function loopbackNamespacePlan(
   if (!probe.ok) return host(probe.reason);
   return {
     command: "unshare",
-    args: [...NAMESPACE_ARGS, "sh", "-c", RAISE_LOOPBACK, "sh", program, ...rest],
+    args: [
+      ...NAMESPACE_ARGS,
+      "sh",
+      "-c",
+      RAISE_LOOPBACK,
+      "sh",
+      ...(options.user ? callerUserArgs(options.user) : []),
+      program,
+      ...rest,
+    ],
     isolated: true,
   };
 }
 
 export const REVIEW_VALIDATION_ENV = "ORKESTRATOR_REVIEW_VALIDATION";
 
-/** Splits `--free-port NAME ... -- command...` into its options and the command. */
+/** Splits `[--caller-user] [--free-port NAME ...] -- command...` into its options and the command. */
 export function parseLoopbackArgs(argv: readonly string[]): {
   freePorts: string[];
+  callerUser: boolean;
   command: string[];
 } {
   const freePorts: string[] = [];
+  let callerUser = false;
   let index = 0;
   while (index < argv.length && argv[index] !== "--") {
     const option = argv[index]!;
+    if (option === "--caller-user") {
+      callerUser = true;
+      index += 1;
+      continue;
+    }
     if (option !== "--free-port") break;
     const name = argv[index + 1];
     if (!name || !/^[A-Z_][A-Z0-9_]*$/.test(name))
@@ -148,7 +185,7 @@ export function parseLoopbackArgs(argv: readonly string[]): {
     index += 2;
   }
   if (argv[index] === "--") index += 1;
-  return { freePorts, command: argv.slice(index) };
+  return { freePorts, callerUser, command: argv.slice(index) };
 }
 
 /**
@@ -177,11 +214,13 @@ export function freeLoopbackPort(): Promise<number> {
 }
 
 if (import.meta.main) {
-  const { freePorts, command } = parseLoopbackArgs(process.argv.slice(2));
+  const { freePorts, callerUser, command } = parseLoopbackArgs(process.argv.slice(2));
+  const user = callerUser ? { uid: process.getuid!(), gid: process.getgid!() } : undefined;
   const plan = loopbackNamespacePlan(command, {
     platform: process.platform,
     env: process.env,
-    probe: probeNetworkIsolation,
+    probe: () => probeNetworkIsolation(user),
+    ...(user ? { user } : {}),
   });
   if (plan.isolated)
     console.error("[loopback-network] running in a private loopback-only network namespace");

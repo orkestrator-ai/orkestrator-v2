@@ -1122,11 +1122,15 @@ test("timer storage failures at the failure limit are caught and later recover",
 
 test("automatic dispatch preparation retries wait for the poll interval", async () => {
   const attempts: number[] = [];
+  const startedAt = Date.now();
   const w = await world({
     environmentType: "container",
     service: {
       autoAdvance: true,
       pollIntervalMs: 80,
+      // The retry budget also ends after five poll intervals of elapsed time, 400 ms here.
+      // One slow disk commit can use that up, so its clock stands still; the timer does not.
+      now: () => startedAt,
       assertAgentToolsReachable: async () => {
         attempts.push(Date.now());
         if (attempts.length <= 2)
@@ -1135,6 +1139,7 @@ test("automatic dispatch preparation retries wait for the poll interval", async 
     },
   });
   await w.ask({ targets: [{ agent: "codex" }], prompt: "Look." });
+  await eventually(() => attempts.length >= 3);
   await eventually(async () => (await w.mail()).length === 1);
   expect(attempts.length).toBeGreaterThanOrEqual(3);
   expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(60);

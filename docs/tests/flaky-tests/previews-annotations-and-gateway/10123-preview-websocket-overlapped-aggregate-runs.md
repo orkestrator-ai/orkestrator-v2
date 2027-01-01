@@ -1,7 +1,7 @@
 # Preview websocket: failed under two overlapped aggregate runs
 
 - **ID:** 10123
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-06
 
 File: `packages/protocol/src/node/preview-websocket.test.ts`. The failing
@@ -16,7 +16,7 @@ counted recurrence.
   3004), base `5124c9a58` (`main`), tested commit `04809f4ec`. The branch
   changes only the root test group's preloads and the aggregate runner; it
   does not touch `packages/protocol`.
-- **Original command:** the item's V-1 experiment, repeat 1 of 3, on beelink2
+- **Original command:** the item's V-1 experiment, repeat 1 of 3, on a 16-core x64 Linux machine
   (16 cores, 62 GiB): two complete default-tier aggregates started 5 s apart
   from two worktrees of the same commit, each
   `ORKESTRATOR_TEST_SKIP_GUARDS=1 ORKESTRATOR_TEST_ALLOW_CONCURRENT=1 bun scripts/run-logged.ts --show-output -- bun scripts/test-all.ts`,
@@ -128,3 +128,19 @@ was the same test is unknown.
   passed, 20 pass, 0 fail, 15.14 s.
 - **Not retained:** which of the test's four `refusal(...)` calls was waiting,
   and the socket event order. The cause is unknown.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** a fault in the test's server. `deflateServer` did not end its socket
+  after the client's close frame, so every refused connection waited the client's
+  full 2 s close limit. The case makes four, about 8 s in all: over Bun's 5 s
+  default when the package's setup preload is missing, as in both recorded runs.
+- **Fix:** the server ends the socket when the close frame arrives, as a real one
+  does. No budget changed.
+- **Reproduced:** yes — without the preload the old case timed out at 5,011 ms.
+- **Stress:** the whole file without the preload passes in 1.2 to 1.4 s (20 pass);
+  400 of 400 with `bun scripts/test-under-contention.ts --core 12 --burners 6`.
+- **Not known:** the 2026-12-06 failure kept no test name or message, so it
+  cannot be matched to this cause.

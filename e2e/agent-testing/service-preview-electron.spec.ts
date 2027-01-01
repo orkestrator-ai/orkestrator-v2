@@ -62,6 +62,7 @@ import { prepareFixtureRepository } from "../../apps/desktop/scripts/dev/fixture
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 import { startPreviewFixture, type PreviewFixture } from "../../test-fixtures/preview-app/server";
 import { recordProcessOutput, withElectronDiagnostics } from "./electron-diagnostics";
+import { waitForGitHubCliDialog } from "./electron-startup-dialogs";
 import { startElectronSpecBackend } from "./electron-spec-environment";
 import {
   bundleElectron,
@@ -77,6 +78,7 @@ import {
   probeInteractiveShell,
   servePackagedInteractiveArtifact,
 } from "./packaged-interactive-artifact";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 const templateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
 const BOUNDS = { x: 0, y: 0, width: 960, height: 640 };
@@ -647,6 +649,7 @@ test.beforeAll(async () => {
       VITE_DEV_HOST: "127.0.0.1",
       VITE_DEV_PORT: String(rendererPort),
       VITE_ORKESTRATOR_PROFILE: profile.id,
+      ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
     },
   });
   ownProcessGroup(vite);
@@ -1818,7 +1821,8 @@ test("the picker, service dialog, diagnostics and Cmd/Ctrl+L work from the keybo
   await expect(page.getByRole("menu")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
-  expect((await focused()).label).toBe("Preview service svc-a");
+  // Radix returns focus on a timer after the menu has left the page (flake 9807).
+  await expect(page.getByRole("button", { name: "Preview service svc-a" })).toBeFocused();
 
   const options = page.getByRole("button", { name: "Preview options" });
   await options.focus();
@@ -3074,6 +3078,10 @@ test("a remote terminal link opens the native localhost forward in a separate br
     try {
       await second.evaluate(
         async ({ environmentId, url }) => {
+          // Brings xterm's stylesheet, as every terminal the app shows does. Left to
+          // the app's idle preload, it could land between the hover and the click.
+          const componentPath = "/src/components/terminal/PersistentTerminal.tsx";
+          await import(componentPath);
           const factoryPath = "/src/lib/terminal-xterm.ts";
           const { createXtermTerminal } = await import(factoryPath);
           const terminalPath = "/src/stores/terminalPortalStore.ts";
@@ -3128,24 +3136,21 @@ test("a remote terminal link opens the native localhost forward in a separate br
       // Two things in the new window can take the hover (flake 2390). "GitHub
       // CLI Not Found" opens there once its host-tool check finishes
       // (`dismissStartupDialogs`), and the modal turns off pointer events on
-      // the page, so a hover or link click it interrupts is lost. And until
-      // xterm's stylesheet applies, its screen sits lower, so a point measured
-      // then misses it. Wait for the dialog (a page-side wait, which the
-      // dismiss handler does not race) and its dismissal, then hover a freshly
-      // measured point until xterm shows the link. xterm looks for a link only
-      // when the pointer enters another cell, and asks afresh only on another
-      // row, so each try comes from the row below: repeating the same point
-      // could never bring back a hover it had lost.
-      await second
-        .waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll("button")).some(
-              (button) => button.textContent?.trim() === "Continue without GitHub CLI",
-            ),
-          undefined,
-          { timeout: 15_000 },
-        )
-        .catch(() => undefined);
+      // the page, so a hover or link click it interrupts is lost. And when
+      // xterm's stylesheet applies, its screen moves up: a hover from before
+      // that is dropped, and the click then lands on the cell xterm saw last,
+      // so it opens nothing. Check the stylesheet is in, wait for the dialog (a
+      // page-side wait, which the dismiss handler does not race) and its
+      // dismissal, then hover a freshly measured point until xterm shows the
+      // link. xterm looks for a link only when the pointer enters another cell,
+      // and asks afresh only on another row, so each try comes from the row
+      // below: repeating the same point could never bring back a hover it had
+      // lost.
+      await expect(second.locator("#external-preview-terminal .xterm-viewport")).toHaveCSS(
+        "position",
+        "absolute",
+      );
+      await waitForGitHubCliDialog(second);
       await expect(second.getByRole("dialog")).toHaveCount(0, { timeout: 30_000 });
       const hoverLink = () =>
         expect(async () => {

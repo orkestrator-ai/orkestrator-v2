@@ -488,6 +488,7 @@ export interface AgentMailMessage {
   injectedAt?: string;
   /** Delivered by steering it into the recipient's running turn (Deliver now). */
   injectedVia?: "steer";
+  /** The dispatch it is sent under; once delivered, the one that carried its batch. */
   injectRequestId?: string;
   ackedAt?: string;
   userSeenAt?: string;

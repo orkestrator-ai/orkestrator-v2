@@ -25,6 +25,12 @@ describe("devTestRestartArgs", () => {
     expect(parsed.agentPlatforms).toEqual(["claude", "codex"]);
   });
 
+  test("a profile started with --agent-platforms none comes back without any tool", () => {
+    expect(relaunched({ credentialSources: [], agentPlatforms: [] }).agentPlatforms).toEqual([]);
+    // Only a record without the field takes the launcher's default.
+    expect(relaunched({ credentialSources: [] }).agentPlatforms).not.toEqual([]);
+  });
+
   test("a profile started with --no-host-seed comes back without host seeding", () => {
     const parsed = relaunched({
       credentialSources: [],

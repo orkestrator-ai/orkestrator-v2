@@ -103,3 +103,30 @@ artifacts were read for this resolution.
 | 47639200085 | 2026-12-06 | pull request | `da1dbace33` | passed |
 | 47649684107 | 2026-12-06 | pull request | `009ff3685c` | passed |
 | 47853451976 | 2026-12-07 | weekly schedule on `main` | `1ab38ccb2b` | passed |
+
+## Recurrence and second resolution (2026-12-31)
+
+`mise run test:agent:electron` in the Test step of `flaky-app-tests-10c342c8be06-r1`
+at `01c704c19`, merge base `fdc1f5c3e`, on a 16-core x64 Linux machine, beside
+`mise run test` and other projects' builds. The same test failed at line 775:
+after `Escape`, `expect(shortcutsDialog).toHaveCount(0)` still found the dialog
+30 s later.
+94 passed, 2 failed (the other is
+[10845](10845-startup-handoff-renderer-build-timeout.md)), 7 skipped.
+`mise run flaky:recurrence -- 9815 --base fdc1f5c3e --registry-ref origin/main`
+reported a real recurrence.
+
+- **Root cause:** the same alert, one step later. The trace shows `Escape`
+  pressed at 14.36 s, and the startup-dialog handler finding `Continue without
+  GitHub CLI` 0.17 s after it. The alert had opened over the shortcuts dialog
+  and took the key. The handler then dismissed the alert with the dispatched
+  click of the first fix, and the shortcuts dialog stayed open, focused. The
+  handlers run only for locator actions and assertions, so they cannot protect a
+  raw `keyboard.press`.
+- **Fix:** the test waits for the alert to open and be dismissed before it
+  opens the shortcuts dialog (`waitForGitHubCliDialog` in
+  `e2e/agent-testing/electron-startup-dialogs.ts`, the wait that resolved
+  [2390](../previews-annotations-and-gateway/2390-remote-terminal-link-hover-new-window.md),
+  now shared). No assertion or timeout changed.
+- **Reproduced:** no; the trace of the failed run is the evidence.
+- **Stress:** none run.

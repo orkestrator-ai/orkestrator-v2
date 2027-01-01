@@ -329,3 +329,10 @@ Keep open. On a failing run capture whether focus reached Pricing, whether
 it expanded, when `design_hierarchy` started and finished, and which rows
 were mounted. The tree pins the focused row even outside the virtual window,
 so seeing Pricing alone would not establish whether its child was loaded.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not examined: a component browser spec outside the whole-app suites this sweep
+covered.

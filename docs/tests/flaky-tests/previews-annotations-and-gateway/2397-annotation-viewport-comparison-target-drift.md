@@ -27,3 +27,10 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The comparison passed in `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay'` (2 passed, 1 unrelated pixel failure). The viewport-only step returned [viewport] and same-target. Need the before and after target identities and rectangles on a mismatch.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The comparison passed in two whole runs of the owner. Not reproduced here, and no cause is established. Needs both
+captures' target rectangles from a mismatch.

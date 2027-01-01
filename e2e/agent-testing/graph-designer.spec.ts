@@ -2,6 +2,7 @@ import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-war
 import { ensureProjectExpanded, sidebarEnvironmentRow } from "./sidebar-project";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
 import { expect, test, type Page } from "./browser-test";
+import type { Locator } from "@playwright/test";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,6 +18,12 @@ import { invokeRequestBody, invokeResultOf } from "./invoke-request";
  */
 
 test.use({ actionTimeout: 15_000 });
+/**
+ * For the first action after a load, and for a view whose code loads when it is
+ * first opened: the development server's modules can keep a busy page from
+ * drawing for 14 s. The limit the suite gives its other waits.
+ */
+const LOAD_WAIT_MS = 30_000;
 test.beforeEach(async ({ page }) => {
   const withoutClaude = page.getByRole("button", { name: "Continue without Claude", exact: true });
   await page.addLocatorHandler(withoutClaude, (button) => button.click());
@@ -33,6 +40,21 @@ function devJson(command: string, profile: string) {
 async function openEnvironment(page: Page, projectName: string, environmentName: string) {
   await ensureProjectExpanded(page, projectName);
   await page.getByText(environmentName, { exact: true }).first().click();
+}
+
+/**
+ * Clicks a node of the open graph after "Fit View", as a person would who
+ * cannot see it. A long graph opens on its start, with later nodes outside the
+ * canvas: Playwright then scrolls the canvas to reach one, React Flow scrolls
+ * straight back, and on a slow page the click lands on something else (flake
+ * 10725). The fitted canvas is scaled, so rounding leaves a node that is wholly
+ * in view a hair under a ratio of 1.
+ */
+async function clickGraphNode(designer: Locator, id: string): Promise<void> {
+  await designer.getByRole("button", { name: "Fit View" }).click();
+  const node = designer.locator(`.react-flow__node[data-id="${id}"]`);
+  await expect(node).toBeInViewport({ ratio: 0.99 });
+  await node.click();
 }
 
 test("Graphs designer shows built-ins, imports JSON and pins diagnostics", async ({
@@ -139,7 +161,7 @@ test("Graphs designer shows built-ins, imports JSON and pins diagnostics", async
     await page.screenshot({ path: testInfo.outputPath("01-built-in.png") });
 
     // Inspect a node by click, then move with the keyboard in topological order.
-    await designer.locator('.react-flow__node[data-id="review"]').click();
+    await clickGraphNode(designer, "review");
     const inspector = designer.locator("[data-graph-inspector]");
     await expect(inspector.getByRole("heading", { name: "Review" })).toBeVisible();
     await expect(inspector.locator("[data-graph-enforcement-matrix]")).toBeVisible();
@@ -331,10 +353,12 @@ test("switching graphs off persists across reload and keeps an open designer usa
     await page
       .getByRole("button", { name: new RegExp(`^${project.name}`) })
       .first()
-      .click();
+      .click({ timeout: LOAD_WAIT_MS });
     await dismissSidebarTooltip(page, project.name);
     await page.getByRole("tab", { name: "Kanban", exact: true }).click();
-    await page.getByText("Graphs switch-off regression", { exact: true }).hover();
+    await page
+      .getByText("Graphs switch-off regression", { exact: true })
+      .hover({ timeout: LOAD_WAIT_MS });
     await page
       .getByRole("button", { name: "Task actions for Graphs switch-off regression", exact: true })
       .click();
@@ -373,7 +397,7 @@ test("switching graphs off persists across reload and keeps an open designer usa
     await expect(page.getByRole("button", { name: "Graphs", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Run graph…", exact: true })).toHaveCount(0);
     // The tab stays mounted and interactive immediately after disabling.
-    await designer.locator('.react-flow__node[data-id="review"]').click();
+    await clickGraphNode(designer, "review");
     await expect(
       designer
         .locator("[data-graph-inspector]")

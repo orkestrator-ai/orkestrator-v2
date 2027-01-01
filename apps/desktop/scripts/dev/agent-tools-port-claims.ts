@@ -33,6 +33,8 @@ export type AgentToolsPortOwner = {
   /** The launcher's PID and start time: the claim lives as long as it does. */
   pid: number;
   startTime: number;
+  /** The launcher's exact Linux identity; see `processMatches`. */
+  identity?: string;
 };
 
 type Claim = AgentToolsPortOwner & { version: 1; port: number };
@@ -40,7 +42,7 @@ type Claim = AgentToolsPortOwner & { version: 1; port: number };
 export type AgentToolsPortClaimOptions = {
   developmentRoot: string;
   owner: AgentToolsPortOwner;
-  /** Whether a claim's launcher is still running; defaults to a PID and start-time match. */
+  /** Whether a claim's launcher is still running; defaults to a PID and start match. */
   isLive?: (owner: AgentToolsPortOwner) => boolean;
   /** Throws when something already listens on the port; defaults to {@link assertAgentToolsPortFree}. */
   checkFree?: (port: number) => Promise<void>;
@@ -176,7 +178,8 @@ export async function chooseAgentToolsPort(
 
 async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Promise<ClaimOutcome> {
   const isLive =
-    options.isLive ?? ((owner: AgentToolsPortOwner) => processMatches(owner.pid, owner.startTime));
+    options.isLive ??
+    ((owner: AgentToolsPortOwner) => processMatches(owner.pid, owner.startTime, owner.identity));
   const checkFree = options.checkFree ?? assertAgentToolsPortFree;
   const directory = agentToolsPortClaimsDir(options.developmentRoot);
   const recheckDirectory = captureWorktreePathIdentity(directory);
@@ -271,6 +274,7 @@ function parseClaim(raw: string): Claim | null {
       typeof value.profile === "string" &&
       Number.isSafeInteger(value.pid) &&
       typeof value.startTime === "number" &&
+      (value.identity === undefined || typeof value.identity === "string") &&
       Number.isSafeInteger(value.port)
     ) {
       return value as Claim;

@@ -265,7 +265,10 @@ never recorded). It lists:
   whose files could not all be removed, failed agent
   turns, coordinators that failed to start, and builds that failed or that the
   supervisor paused (the newest build of each environment, unless its pull
-  request is merged or closed).
+  request is merged or closed);
+- project coordinators whose [standing instruction](#waking-an-idle-coordinator)
+  is active but that are no longer woken, and those that said everything left
+  needs the user (the title then holds what they said).
 
 Titles come from the pending request's own summary, which leaves out secret
 questions, forms, links and plans. Errors and shell prompts get fixed titles
@@ -296,8 +299,9 @@ stop is one item; a failure of any other agent or source there is still listed.
 A failure is gone once the same work succeeds
 ([unread-attention.md](unread-attention.md)). The pane
 also lists setup approvals, credential requests, interaction cards and shell
-prompts. It leaves out coordinator approvals, coordinator conversations and
-failed or paused builds, and adds signed-out accounts and finished work.
+prompts. It leaves out coordinator approvals, coordinator conversations
+(except one that [stopped](#waking-an-idle-coordinator)) and failed or paused
+builds, and adds signed-out accounts and finished work.
 
 It cannot see a question an agent only wrote in its reply or marked with
 `mark_question`, a signed-out provider account, a failed review, or a question
@@ -3689,8 +3693,9 @@ coordinator that can delegate:
 While Authorized merge is Autonomous the rule names that as a further sign that
 the user wants progress without being asked. It grants nothing new: Authorized
 merge, deletions, account switches and every other approval stay as they are.
-Nothing in the backend enforces the rule or wakes a coordinator that went idle
-with work left (a later ticket, ork-1323, adds the wake).
+The rule itself is only text. While a stored standing instruction is active, the
+backend also [wakes a coordinator](#waking-an-idle-coordinator) that went idle
+with nothing due to wake it.
 
 #### The stored standing instruction
 
@@ -3704,12 +3709,12 @@ optional, so no migration is needed and an older backend ignores it.
 
 - One instruction per main conversation; a new save replaces it and keeps the
   original `savedAt`. `sourceTurnStartedAt` names the user message it came from.
-  The wake ticket reads whether it is active, since when and from which message.
 - Only a turn the user started may save or widen it. A mail, status or timer
   turn is refused with the reason, because its text is untrusted
   (`set_coordinator_standing_instruction` checks `lastTurnOrigin`, the status
   flag, the scheduler's `turnOrigin` and `userTurnActive`). Any turn may mark it
-  `finish`. A save in the turn during which the user cleared it is refused too:
+  `finish`, or say with `needs_user` and `text` that everything left needs the
+  user. A save in the turn during which the user cleared it is refused too:
   the clear is newer than the message that turn acts on. A later user turn may
   save again.
 - `endsAt` (a future time within a year) ends it by the clock: after it, the
@@ -3741,8 +3746,82 @@ optional, so no migration is needed and an older backend ignores it.
 - It grants no permission: Authorized merge, deletions, releases and account
   switches work as before. A new main after Change agent does not inherit it.
 
+#### Waking an idle coordinator
+
+A main coordinator with an active standing instruction that ends its turn with
+nothing running is woken by the backend, so it starts the next work or says why
+it cannot (`coordinator/standing-wakes.ts`). The wake is a backend notice in the
+coordinator's mailbox. It says that it is automatic, repeats the whole instruction
+as the user's quoted words, lists up to 10 open items that wait for someone, and
+asks for one of three things: start the next work, `finish` the instruction, or
+say with `needs_user` what the user must decide. It needs nobody's approval and
+grants no permission.
+
+It is sent only when all of this holds:
+
+- the instruction is active, the workspace is ready, and agent messaging is on
+  and not paused;
+- the conversation is idle, with no draft, no mail on its way, no helper
+  (`ask_agents`) or `/goal` at work, and its mailbox is neither muted nor Off.
+  Mail held for a person, or for a worker to finish, is not on its way;
+- the pending-work reading was complete and names nothing that is sure to wake
+  it. An unreadable one sends nothing. It is read again just before the wake is
+  recorded, because work can start while the account is asked about. Work that is
+  stopped, quiet or in doubt does not hold the wake; it is listed in it;
+- the user did not stop the newest turn. Such a conversation waits for its next
+  turn. Background work the session left running holds a wake for at most 30
+  minutes, because a server or a watcher never reports.
+
+| Value | Set to | Why |
+| --- | --- | --- |
+| Idle time before each wake in a row | 2, 10, 30 minutes | Two minutes lets work that just started register and lets notices that are held for seconds arrive. The longer waits give a passing fault time to clear. |
+| Wakes in a row without new work | 3 | A fourth would not help, and the user hears of it within the hour. |
+| Time after a service start before the first wake | 2 minutes | Kept mail is delivered and the observers look first. |
+| Asking a full or signed-out account again, or any account while the next try is spaced out | 10 minutes, or its reset if sooner | The user may switch accounts before the reset, and each read goes to the provider. |
+| Next try after a wake whose turn could not run | 30 minutes, then 1, 2 and 4 hours | Used only while nothing says that there is room again. "Has room" does not count if the failed wake was sent on that same reading. |
+
+- The sweep is the coordinator repair job's, once a minute; there is no timer of
+  its own. So a wake comes up to two sweeps after its wait.
+- The count, the waits and the stop are in `CoordinatorConversation.standingWake`
+  (`packages/protocol/src/coordinator-standing-wake.ts`), tied to the
+  instruction's `id`. A restart carries them on, and a new save starts again. The
+  field is optional, so no migration is needed.
+- A wake is recorded before it is sent. A crash in between loses one wake and
+  never sends two.
+- New work, a user message or a changed instruction starts the count again. New
+  work is a launch, a request to a worker, a started fix run, a conflict
+  resolution or a publication since the last wake. A timer or a followed pull
+  request alone is none, or a wake that only sets a timer would repeat for ever.
+- After `needs_user` no wake follows until a later turn ends. Work started after
+  it was said takes it back.
+- A used-up account (one whose next turn would be paid as extra usage included)
+  or a signed-out one holds the wake. A wake whose turn failed for that reason,
+  or that was never delivered, is taken off the count. Only the wake's own turn
+  decides: delivered mail keeps the request id of the dispatch that carried it
+  (`injectRequestId`), and that turn's end is read before other mail starts the
+  next one (`beforeMail`), because most providers tell it only until then.
+- A wake can wait in the mail queue, for the hourly limit or a retry. The queue
+  asks again before it starts a turn, and drops the wake (`expired`,
+  `superseded`) if the instruction ended or changed, the user wrote, or another
+  turn ran meanwhile (`standingWakeMailObsolete`). A wake dropped this way is not
+  counted.
+- The wakes share one status budget key per coordinator, so the unattended wake
+  budget and the hourly limit apply. A wake held over the unattended budget ends
+  the waking, with the reason `wake-budget`.
+
+After the last wake the record is marked `stopped`. The owner answers
+`list_stopped_coordinators` with the project, the time, the reason and the
+instruction's end time if it has one, never the user's words, and each window shows one alert per stop
+(`StoppedCoordinatorAlertObserver.tsx`) that opens the coordinator. The strip
+with the instruction says the same, or what the coordinator said the user must
+decide; that case is no alert, because the coordinator's own reply said it. A
+user message ends both at once, and so does the end time: no event tells of that,
+so the window reads again when it passes.
+
+#### How the other texts agree
+
 The async contract, the `nextStep` of delegation results and the
-[status notices](#status-wakes) agree with it: start what else can run, then
+[status notices](#status-wakes) agree with the rule: start what else can run, then
 finish the turn. Side agents, which launch nothing, do not get the rule.
 Orkestrator's main conversation gets its own form
 (`ORKESTRATOR_STANDING_WORK_RULE`, `coordinator/location.ts`): it can delegate
@@ -5996,6 +6075,11 @@ guarantee, not by one end-to-end scenario replayed per platform:
 - work on a forgotten, handed-over, unregistered or long-unreachable node:
   `coordinator/node-release.test.ts`; the release hooks:
   `nodes/node-service.test.ts`, `nodes/node-handover.test.ts`
+- wakes of an idle coordinator with a standing instruction (the whole path with
+  a scripted agent, waits, count, resets, accounts, budgets, restart):
+  `coordinator/standing-wakes.test.ts`; what they ask about a live session:
+  `coordinator/standing-wake-host.test.ts`; the alert:
+  `StoppedCoordinatorAlertObserver.test.tsx`
 - status wakes (ownership, one wake per settled transition per resource kind,
   coalescing, budgets, restart, bounds): `coordinator/status-wakes.test.ts`;
   graph runs: `graph/run-coordinator-status.test.ts`,

@@ -399,7 +399,10 @@ readiness (`render_timeout`), an endless `requestAnimationFrame` animation
 (completes normally) and huge canvases (`worker-memory` / `renderer-crash`).
 Each ended within its deadline, the process tree or container was verified
 gone, nothing stayed running or quarantined, and the next calculator job
-passed. `preview-escape.test.ts` seeds canaries (an environment variable of
+passed. A document that navigates itself before it has loaded ends at once with
+`policy_denied`, in a preview and in a PDF print alike: once that navigation is refused Chromium never fires its
+`load`, so waiting would only end in `render_timeout`.
+`preview-escape.test.ts` seeds canaries (an environment variable of
 the backend process, a file in a fake `HOME`, and a session cookie from a
 local "application" server) and tries images, CSS, fonts, scripts,
 fetch/XHR, WebSocket, beacon, workers, EventSource, iframe, `<object>`,

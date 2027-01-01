@@ -1,7 +1,7 @@
 # Chromium private-origin Vite HMR update not applied within 5 s
 
 - **ID:** 2881
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-02
 - **Test:** `[chromium] Vite HMR updates the page in the browser without a reload`
 - **File:** `e2e/preview/private-origin.spec.ts:961`
@@ -30,10 +30,26 @@ fixture with a polling watcher (`apps/backend/src/preview-vite-fixture.ts`;
 see the 2026-12-09 section of [1303](1303-vite-hmr-preview-fails-alone.md)),
 which removes macOS FSEvents delivery as a cause. This observation used the
 same branch and fixture copy as [2880](2880-chromium-preview-ipv6-app-script-not-run.md),
-which ran on beelink (Linux), where Vite watches through inotify, so that
+which ran on a 16-core x64 Linux machine, where Vite watches through inotify, so that
 change does not explain it. On this Mac (macOS 27.2) the case passed 3 of 3
 before and 3 of 3 after the change with `--repeat-each 3` on Chromium.
 
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Vite 7.3.6 in a temporary fixture copy, Chromium, three HMR and three IPv6 passes. `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/tmp.0yPWXGrB6P/vite mise run test:logged -- --name private --show-output -- bunx playwright test --config e2e/preview/playwright.preview.config.ts --project=chromium private-origin --repeat-each=3 --grep 'IPv6-only|Vite HMR updates'` No missed update. Need watcher delivery and WebSocket frame timings for a failing run.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** a race in the test. The page's `data-loaded` marker is set by the app's
+  script, while Vite's client opens its WebSocket on its own. The test edited the
+  file as soon as it saw the marker. Traces of failing runs show the edit about
+  25 ms before `[vite] connected.`; Vite sends an update only to connected
+  clients, so the page never got it.
+- **Fix:** the test waits for the `[vite] connected.` console message before it
+  edits the file. No wait was lengthened.
+- **Reproduced:** yes — 2 of 10 failed on Chromium before the change.
+- **Stress:** `bunx playwright test --config e2e/preview/playwright.preview.config.ts private-origin` with
+  `--grep "Vite HMR" --workers=1 --retries=0`: 30 of 30 on Chromium and 15 of
+  15 on Firefox.

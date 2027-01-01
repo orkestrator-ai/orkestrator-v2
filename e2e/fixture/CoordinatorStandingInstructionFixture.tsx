@@ -1,12 +1,14 @@
 import { useState } from "react";
 import type { CoordinatorStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
+import type { StandingWakeNotice } from "@orkestrator/protocol/coordinator-standing-wake";
 import { CoordinatorStandingInstructionStrip } from "../../apps/web/src/components/projects/CoordinatorStandingInstruction";
 
 /**
  * The strip above a main coordinator's transcript. The app has one theme
  * (dark), so there is no light variant. `?ended` shows an instruction whose end
- * time passed, `?condition` one with an end in words. Clear removes it, as the
- * backend does for the user's clear.
+ * time passed, `?condition` one with an end in words, `?stopped` one whose
+ * coordinator is no longer woken and `?needs-user` one that waits for the user.
+ * Clear removes it, as the backend does for the user's clear.
  */
 const savedAt = "2027-01-01T00:10:00.000Z";
 
@@ -30,6 +32,18 @@ function fixtureInstruction(params: URLSearchParams): CoordinatorStandingInstruc
   return { ...base, endsAt: new Date(Date.now() + 6 * 3_600_000).toISOString() };
 }
 
+function fixtureNotice(params: URLSearchParams): StandingWakeNotice | undefined {
+  const at = new Date(Date.now() - 20 * 60_000).toISOString();
+  if (params.has("stopped")) return { kind: "stopped", at, reason: "no-new-work", wakes: 3 };
+  if (params.has("needs-user"))
+    return {
+      kind: "needs-user",
+      at,
+      text: "Five pull requests are ready to merge, and ticket 12 needs your choice between the two layouts.",
+    };
+  return undefined;
+}
+
 export function CoordinatorStandingInstructionFixture() {
   const params = new URLSearchParams(window.location.search);
   const [instruction, setInstruction] = useState<CoordinatorStandingInstruction | null>(() =>
@@ -40,6 +54,7 @@ export function CoordinatorStandingInstructionFixture() {
       {instruction ? (
         <CoordinatorStandingInstructionStrip
           instruction={instruction}
+          notice={fixtureNotice(params)}
           busy={false}
           onClear={() => setInstruction(null)}
         />

@@ -15,6 +15,7 @@ import {
 } from "@orkestrator/protocol/graphs/run";
 import {
   TEST_TICKET,
+  fakeAgentTools,
   graphAgentWorld,
   toolContent,
   turnSlots,
@@ -220,6 +221,48 @@ describe("competing implementations", () => {
     expect(JSON.stringify(refused)).toContain("worktree_changed");
     expect(JSON.stringify(refused)).toContain("scratch.txt");
     expect(latest(run, "implement", "sample.1").state).toBe("complete");
+  });
+
+  test("uncommitted work submitted while the branch's step is still being admitted is refused too", async () => {
+    const h = await harness();
+    const launched = await launch(h);
+    const early: Array<{
+      state: string;
+      path: string | undefined;
+      answer: Record<string, unknown>;
+    }> = [];
+    let dirtied = "";
+    // The agent has its prompt, but the send has not returned to the pass.
+    h.world.provider.beforeSend = async (turn) => {
+      const directory = WORKTREE.exec(turn.prompt)?.[1];
+      if (!directory?.endsWith("sample.1")) return;
+      dirtied = FakeBranchRepo.relative(directory);
+      const worktree = h.branches().worktrees.get(dirtied)!;
+      h.branches().commitIn(dirtied);
+      worktree.dirty = ["scratch.txt"];
+      const answer = await fakeAgentTools(turn.options.agentMcp!).call("submit_notes", {
+        resultKey: turnSlots(turn).notes,
+        result: { text: "Implemented, with a file left over" },
+      });
+      const activation = latest(await h.world.run(launched.id), "implement", "sample.1");
+      early.push({
+        state: activation.state,
+        path: activation.worktree?.path,
+        answer: toolContent(answer),
+      });
+      // The turn then goes on: it commits and submits again.
+      worktree.dirty = [];
+    };
+    const run = await h.world.drive(launched.id);
+    expect(early).toHaveLength(1);
+    // Only the branch's own worktree is dirty, so the check has to know it by now.
+    expect(early[0]).toMatchObject({ state: "admitting", path: dirtied });
+    expect(early[0]!.answer.ok).toBe(false);
+    expect(JSON.stringify(early[0]!.answer)).toContain("worktree_changed");
+    expect(JSON.stringify(early[0]!.answer)).toContain("scratch.txt");
+    expect(run.status).toBe("complete");
+    expect(latest(run, "implement", "sample.1").state).toBe("complete");
+    expect(h.submissions.every((submission) => submission.ok === true)).toBe(true);
   });
 
   test("restarting the winning branch runs it in a fresh worktree and selects again over the old choice", async () => {

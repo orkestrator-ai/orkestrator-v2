@@ -15,12 +15,20 @@ export type MenuSourceContext = {
  * Resolve the context that owns desktop commands. Native focus is authoritative
  * when Electron reports it; the most recently recorded focus is only a fallback
  * for window managers that temporarily report no focused BrowserWindow.
+ *
+ * While focus moves between two windows, both can report it: on Linux the new
+ * window's `focus` event comes before the old one's `blur`, and
+ * getFocusedWindow may still answer with the old one. The recorded window is
+ * the later of the two, so it wins while it reports focus itself.
  */
 export function resolveFocusedWindowContext<Context extends MenuSourceContext>(
   contexts: ReadonlyMap<number, Context>,
   focusedWindow: MenuSourceWindow | null | undefined,
   lastFocusedWindowId: number | null,
 ): Context | null {
+  const recorded =
+    lastFocusedWindowId === null ? null : (contexts.get(lastFocusedWindowId) ?? null);
+  if (recorded && !recorded.window.isDestroyed() && recorded.window.isFocused()) return recorded;
   // getFocusedWindow can return the window whose DevTools has focus even
   // when the host window is not key (notably on a shared macOS desktop).
   // Do not let that stale candidate override an explicit Window-menu choice.
@@ -29,7 +37,7 @@ export function resolveFocusedWindowContext<Context extends MenuSourceContext>(
       if (context.window === focusedWindow) return context;
     }
   }
-  return lastFocusedWindowId === null ? null : (contexts.get(lastFocusedWindowId) ?? null);
+  return recorded;
 }
 
 /**

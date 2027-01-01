@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { AgentActivityState, Environment, EnvironmentType } from "@/types";
 import { agentActivityStore } from "@/stores/agentActivityStore";
 import { claimSidebarAction, releaseSidebarAction } from "@/stores/sidebarActionStore";
@@ -15,9 +15,11 @@ import {
   resetChangeProjectionStore,
   unknownCount,
 } from "@/components/files-panel/change-projection-test-fixture";
+import { HOVER_TOOLTIP_OPEN_DELAY_MS } from "@/components/ui/hover-tooltip";
 import { EnvironmentItem } from "./EnvironmentItem";
 import { appCommandStore } from "@/test/app-command-store";
 import { invoke } from "@/lib/native/backend";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import { mockToastSuccess } from "../../../../../tests/mocks/sonner";
 import { mockWritePendingText, mockWriteText } from "../../../../../tests/mocks/clipboard";
 
@@ -673,5 +675,31 @@ describe("EnvironmentItem initial prompt copy (UI-performance item 2005)", () =>
     fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
     await screen.findByRole("menuitem", { name: "Copy environment ID" });
     expect(screen.queryByRole("menuitem", { name: "Copy initial prompt" }) === null).toBe(true);
+  });
+});
+
+describe("EnvironmentItem tooltip", () => {
+  // Flake 11038: dismissing the "Copied environment ID" toast with the mouse
+  // gives focus back to the row, and its tooltip then covered the next row.
+  test("the tooltip opens for keyboard focus, not for focus a mouse action gave back", () => {
+    const openDelay = installControlledTimeout(HOVER_TOOLTIP_OPEN_DELAY_MS, {
+      label: "row tooltip",
+    });
+    try {
+      renderItem(environmentFixture({ environmentType: "containerized" }));
+      const row = screen.getByRole("button", { name: /Pulsing icon/ });
+      const matches = spyOn(row, "matches").mockReturnValue(false);
+      fireEvent.focus(row);
+      expect(matches).toHaveBeenCalledWith(":focus-visible");
+      expect(openDelay.pendingCount()).toBe(0);
+
+      matches.mockReturnValue(true);
+      fireEvent.focus(row);
+      act(() => void openDelay.advance());
+      expect(screen.getByText("Restricted network")).toBeTruthy();
+      matches.mockRestore();
+    } finally {
+      openDelay.restore();
+    }
   });
 });

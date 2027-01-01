@@ -20,6 +20,14 @@ describe("test-under-contention argument parsing", () => {
     ).toEqual({ core: 3, burners: 2, durationSeconds: 40, command: ["true"] });
   });
 
+  test("reads a range of cores", () => {
+    expect(parseArguments(["--cores", "8-15", "--burners=8", "--", "true"])).toEqual({
+      cores: { first: 8, last: 15 },
+      burners: 8,
+      command: ["true"],
+    });
+  });
+
   test("starts the command at the first non-option when Bun dropped the separator", () => {
     expect(parseArguments(["bun", "test", "--rerun-each=5"]).command).toEqual([
       "bun",
@@ -39,6 +47,9 @@ describe("test-under-contention argument parsing", () => {
     [["--duration", "0", "--", "true"], /--duration must be at least 1/],
     [["--duration"], /--duration needs a whole number, got nothing/],
     [["--bogus", "--", "true"], /Unknown option --bogus/],
+    [["--cores", "8", "--", "true"], /--cores needs a range such as 8-15, got 8/],
+    [["--cores", "9-8", "--", "true"], /--cores needs a range/],
+    [["--core", "1", "--cores", "1-2", "--", "true"], /cannot be combined/],
     [["--burners", "2"], /No command given/],
     [["--"], /No command given/],
   ])("rejects %j", (argv, message) => {

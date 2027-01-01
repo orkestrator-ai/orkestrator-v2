@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
+import { createLargeTempDir } from "../../../../../tests/large-temp-dir.js";
 import type { TransferDestination } from "./ends.js";
 import {
   failure,
@@ -91,16 +92,13 @@ describe("copying", () => {
   });
 
   test("a sparse file past 4 GiB arrives whole", async () => {
-    // Sparse at the source only; the engine writes every byte, so keep it to
-    // a file system with room.
-    const { bavail, bsize } = await import("node:fs/promises").then((fs) =>
-      fs.statfs(fixture.root),
-    );
     const size = 4 * 1024 * MIB + 5 * MIB + 3;
-    if (bavail * bsize < size * 1.5) {
-      console.warn("Skipped: not enough free space for a file past 4 GiB.");
-      return;
-    }
+    // Sparse at the source only; the engine writes every byte, so keep it to
+    // a file system with room, and off a `/tmp` other tests share. Without such
+    // a place this fails: returning early would pass with nothing copied.
+    const root = createLargeTempDir("ork-large-file-transfer-", size * 1.5);
+    await fixture.dispose();
+    fixture = new TransferFixture(root);
     writeFileSync(from("huge"), noise(MIB));
     truncateSync(from("huge"), size);
     appendFileSync(from("huge"), "end");

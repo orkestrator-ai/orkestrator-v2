@@ -998,9 +998,17 @@ test("Vite HMR updates the page in the browser without a reload", async () => {
   const original = await readFile(labelFile, "utf8");
   const context = await newContext();
   const page = await context.newPage();
+  // Vite sends an update only to clients already connected and keeps none for
+  // later ones, and its client connects after the page has rendered. An edit
+  // made before that is never applied, with or without a preview (flake 2881).
+  const hotUpdatesConnected = page.waitForEvent("console", {
+    predicate: (message) => message.text() === "[vite] connected.",
+  });
+  hotUpdatesConnected.catch(() => undefined);
   try {
     await signIn(page, "vite");
     await expect(page.locator("#app")).toHaveText("preview-vite v1");
+    await hotUpdatesConnected;
     await page.evaluate(() => ((window as unknown as { marker: string }).marker = "same-document"));
     await writeFile(labelFile, 'export const label = "preview-vite v2";\n');
     await expect(page.locator("#app")).toHaveText("preview-vite v2");

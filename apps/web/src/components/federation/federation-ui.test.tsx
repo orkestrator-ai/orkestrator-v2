@@ -600,7 +600,7 @@ describe("CL-05: machine identity visual rules", () => {
       expect(badge.textContent).toContain("3");
 
       await act(async () => {
-        fireEvent.focus(screen.getByRole("button", { name: /^feature, on Machine A/ }));
+        screen.getByRole("button", { name: /^feature, on Machine A/ }).focus();
       });
       const machineLine = await screen.findByTestId("environment-tooltip-machine");
       expect(machineLine.textContent).toBe("On Machine A");

@@ -109,6 +109,16 @@ function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boole
     useAutomationNoticeStore.getState().show(row);
     return true;
   }
+  // Its transcript says what it did last, and a message there sets it going.
+  if (target.kind === "coordinator") {
+    openMachineWorkspace({
+      connectionId: nodeId ?? "",
+      projectId: target.projectId,
+      boardTab: "coordinator",
+      title: row.title,
+    });
+    return true;
+  }
   openAttentionWork({
     nodeId,
     projectId: target.projectId,

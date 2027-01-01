@@ -27,6 +27,7 @@ import { startPreviewFixture } from "../../../test-fixtures/preview-app/server.t
 import { defaultProbeFamily } from "./core/previews/index.js";
 import { createPreviewHarness } from "./core/previews/test-support.js";
 import { OrkestratorGateway } from "./gateway.js";
+import { startIpv6OnlyFixture } from "./preview-ipv6-fixture-test-support.js";
 import { PreviewPublicationManager } from "./preview-publication.js";
 import { startPreviewVite, type PreviewViteServer } from "./preview-vite-fixture.js";
 import { certificates, TEST_PREVIEW_DOMAIN } from "./preview-test-pki.js";
@@ -62,13 +63,7 @@ const pool = await startPreviewFixture({ marker: "browser-pool" });
 const poolAlt = await startPreviewFixture({ marker: "browser-pool-alt" });
 // An IPv6-only target: bound to `::1` alone, registered with `auto` so the
 // real resolver has to fall back from 127.0.0.1 to ::1.
-let ipv6: Awaited<ReturnType<typeof startPreviewFixture>> | null = null;
-let ipv6Unavailable: string | null = null;
-try {
-  ipv6 = await startPreviewFixture({ marker: "browser-ipv6", host: "::1" });
-} catch (error) {
-  ipv6Unavailable = `no IPv6 loopback: ${error instanceof Error ? error.message : String(error)}`;
-}
+const { fixture: ipv6, unavailable: ipv6Unavailable } = await startIpv6OnlyFixture("browser-ipv6");
 const fixtures: Record<string, Awaited<ReturnType<typeof startPreviewFixture>>> = {
   app: fixture,
   other,

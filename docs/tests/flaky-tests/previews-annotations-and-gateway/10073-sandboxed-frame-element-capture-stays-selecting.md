@@ -26,7 +26,7 @@ The click inside the sandboxed frame never produced a selection before the
 poll gave up, so the capture was still `selecting`.
 
 The runner's automatic rerun of the owning file alone passed (4.7 s, "PASSED
-ALONE … likely a load flake"). Locally on 2026-11-26 (beelink2, Linux,
+ALONE … likely a load flake"). Locally on 2026-11-26 (Linux,
 headless) `bun test tests/browser-preview-frame-targets.integration.test.ts`
 from `apps/desktop` passed: 13 pass, 0 fail.
 
@@ -127,3 +127,12 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Both Chromium owners passed together under contention, 165/165 across five runs per file. `NODE_ENV=test mise run test:logged -- --name frames --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./tests/browser-preview-frame-targets.integration.test.ts ./tests/browser-preview-shadow-text.integration.test.ts --parallel=2 --rerun-each=5` The sandboxed clicks passed 5/5. Need event delivery and frame hit-test evidence on the CI system Chrome build when selection stalls.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The owner passed 3 of 3 with two busy processes on its core, with Playwright's
+Chromium. It has failed only in CI with the runner's own Chrome. The selection code
+in the page was read and shows no path that drops a delivered click. Needs the
+click record this test already keeps, from a CI failure.

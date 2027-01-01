@@ -248,7 +248,7 @@ sender as "Project coordinators" and warns that the text is untrusted.
 | `inject_failed` | Only after automatic recovery gave up: an ambiguous dispatch the journal never settled, or a tmux dispatch with no journal. UI can retry |
 | `undeliverable` | Recipient gone or superseded |
 | `bounced` | Policy refusal (muted inbound, messaging disabled, …) |
-| `expired` | Past retention, or queued for a build pipeline worker that ended (`worker-finished`, `worker-failed`, `worker-cancelled`); its sender is told |
+| `expired` | Past retention, or queued for a build pipeline worker that ended (`worker-finished`, `worker-failed`, `worker-cancelled`); its sender is told. `superseded`: a notice that only rides along and that a newer report replaced, or a [standing wake](coordinator.md#waking-an-idle-coordinator) that no longer applied |
 
 **Receipts are two bits.** `userSeenAt` is the human opening the inbox.
 `ackedAt` is the agent calling `ack_message` (or `reply_message`, which acks

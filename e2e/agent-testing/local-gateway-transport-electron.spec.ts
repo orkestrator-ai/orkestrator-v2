@@ -276,10 +276,10 @@ async function countRelay(app: ElectronApplication): Promise<void> {
 }
 
 /**
- * A development window opens a detached DevTools window (`window.ts`), which
- * records every network load and stream chunk of its page and costs main a
- * DevTools message for each. A shipped window has none, so the measured loads
- * run without them (#1894).
+ * An open DevTools window records every network load and stream chunk of its
+ * page and costs main a DevTools message for each. A shipped window has none,
+ * and an agent-test profile opens none by itself (`opensDevToolsForRuntime`);
+ * this makes sure the measured loads run without one (#1894).
  */
 async function closeDevTools(app: ElectronApplication): Promise<void> {
   await closeDevToolsWindows(app);

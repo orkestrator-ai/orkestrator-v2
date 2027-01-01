@@ -1,7 +1,7 @@
 # Windows native menu: Electron closes after DevTools opens
 
 - **ID:** 9929
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-10
 
 Test: `Help offers Open Developer Tools only while a renderer has debug logging on`
@@ -203,3 +203,17 @@ The other specs that closed DevTools directly in an evaluate now defer it too.
 `local-gateway-transport-cpu-electron.spec.ts` (a bare inspector client) and
 `service-preview-electron.spec.ts` (a view, not a window) call `setImmediate`
 themselves. `git grep closeDevTools -- e2e` finds no direct close.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** as established on 2026-12-22: DevTools was closed inside the evaluate that
+  Electron was still answering.
+- **Fix:** `1ef257996` (2026-12-22). No change here.
+- **Reproduced:** yes on Linux, on 2026-12-22 (above); no on Windows.
+- **Stress:** this case's own rule was several Windows passes with the fix.
+  `Native menu (windows-latest)` passed in the fully green runs 51482378946,
+  51864862898, 51878922078, 51880171816, 51883004007 and 51910563818 (2026-12-24
+  to 26), and in 51647047856, 52586182189 and 52640600597, whose red mark is a
+  cancelled macOS job. On this host the owner passed 5 of 5.

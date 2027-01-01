@@ -330,7 +330,7 @@ function standingInstructionLine(
     `Standing instruction (the user's, since ${savedAt}${end ? `, ${end}` : ""}): ${JSON.stringify(bounded(summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars))}. ` +
     `Their words: ${JSON.stringify(bounded(text, STANDING_INSTRUCTION_LIMITS.contextTextChars))}. ` +
     (workerControls
-      ? `Keep working through it; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish.\n`
+      ? `Keep working through it; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish; when only the user can go on, needs_user.\n`
       : `Keep working through it as far as you can here; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish if you have that tool.\n`)
   );
 }

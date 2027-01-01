@@ -102,6 +102,8 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2027-01-01: 109 tools and 114,810 bytes with resume_multi_review too
 // (docs/architecture/coordinator.md, "Resuming a paused Multi Review").
 // clear_worker_goal became pause_worker_goal with `clear` to make room for it.
+// 2027-01-01: 114,950 bytes once standing_instruction took `needs_user` too
+// (docs/architecture/coordinator.md, "Waking an idle coordinator").
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

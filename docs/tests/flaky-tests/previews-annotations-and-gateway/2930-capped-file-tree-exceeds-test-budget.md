@@ -6,18 +6,18 @@
 - **Test:** `capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
 - **File:** `e2e/agent-testing/browser-gateway.spec.ts:751`
 - **Revision:** environment-terminology branch `rename-environment-kinds-fbee095fc40a-r1` (`9940fb04a`, then `619c7476d`), and detached `origin/main` at `d7cdfaa8b`. The branch changes no file-tree, gateway or e2e code.
-- **Original command:** `mise run test:agent:browser:isolated` (review preparation), arktech-mini (macOS), worktree on the external `/Volumes/Lexar` volume.
+- **Original command:** `mise run test:agent:browser:isolated` (review preparation), a Mac (macOS), worktree on an external volume.
 - **Failure:** `Test timeout of 120000ms exceeded`, at a different step each time: `cap-source.ts` visibility at line 900 (branch, preparation); expanding `build` at line 838 via line 892 (main, isolated suite).
 - **Reruns, the case alone** (`ORKESTRATOR_AGENT_TEST_PROFILE=<profile> mise run test:logged -- --name <name> -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts -g "capped file tree"`, three times each against fresh `--fixture --no-agent-credentials` profiles):
   - Branch (`ek-filetree-br`): passed in 123.3 s; timed out in 127.2 s (line 898, `inactive.o`); timed out in 126.4 s (line 895, the cap notice).
   - `origin/main` (`ek-filetree-main`): timed out in 127.8 s (line 897); failed in 121.2 s (line 838, `build` not visible); passed in 119.3 s.
 - **Assessment:** intermittent on both branch and target branch by the registry's rule, with the same one-in-three pass rate. Passing runs take 119–123 s against the config's 120 s `timeout`, so the journey (5,100 files written into the worktree, two reloads, a viewport change) consumes the whole budget on this host, and whichever step is running when the budget expires reports the failure. No implementation, assertion, timeout or skip changed.
 - **Evidence:** per-run `results.json` copies under `output/agent-testing/env-kinds-review-fix/filetree/` in the terminology worktree (git-ignored).
-- **Recurrence, beelink (Linux), 2026-11-03,** on the branch for to-do [2181](../../../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md), based on `main` at `4d9ff8690`, against a `dev:test --headless` profile with one worker. It failed in the whole file (`bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/browser-gateway.spec.ts --workers=1`; 12 passed, 11 skipped, 2 failed) and again alone (`-g "capped file tree"` with one other case), both with a new symptom: `Could not load folder.` not visible within the assertion's 5 s at line 864, not the 120 s test timeout. Alone it then passed once on a control profile with only `--ozone-platform=headless`, and three of three with `--repeat-each=3` at about 83 s each on a profile with the full headless switches. The switches therefore do not explain it. The passing runs did not press the 120 s budget on this host, so the budget is not the whole story. Load average was about 7 at the control run; it was not recorded at the two failures.
-- **Root cause and fix, 2026-11-04.** Two budgets were too small for this journey. The 120 s test budget is the original symptom: passing runs on arktech-mini took 119–123 s. The 5 s assertion is the symptom on beelink. In the failed isolated run at `b16b51da1`, the first `folder.load-failed` was logged 95 ms after that assertion began, but the page's next one was logged 17.5 s after its 500 response, 4 ms after the assertion failed, with the failure snapshot showing `Loading folder…`. The assertion itself took 17.7 s rather than 5 s, which is consistent with a stalled renderer (the page showed host CPU at 100%), so its last check came before the page had handled a response it had already received. The fix gives this case a 240 s test budget and 30 s for each tree assertion once the rows exist. No assertion was removed. What the page was doing during the stall was not investigated.
-- **Verification.** `-g "capped file tree" --repeat-each=3 --workers=1` on a `--headless --fixture` profile on beelink passed 3 of 3 at 81–84 s. It was not rerun on arktech-mini; reopen this if it recurs there inside the new budget.
-- **Recurrence, beelink, 2026-11-06.** Run 6 of the to-do 4222 task 3 qualification (isolated suite, one worker, load average about 60 while a component suite ran beside it, with Docker network churn) failed this case after 146 s at the 30 s wait for the `hidden.o` row (line 975). Its trace has no `net::ERR_NETWORK_CHANGED`. It passed in the other six full runs that night (runs 1, 3 to 5 and 7; in run 2 its page lost its modules to churn before the fix). Not rerun alone; the host was far busier than in the 2026-11-04 verification, so this is the same load sensitivity rather than a new cause.
-- **Recurrence, beelink, 2026-11-13 (reopened).** Base `17d28238c` (contains fix `d3479c9e84`; `mise run flaky:recurrence` said reopen), branch `remove-dead-bridge-be98778b92d1-r1`, which changes no file-tree code. It edits one other test in this spec (line 621 calls `changes_refresh`). Two `mise run test:agent:browser:isolated` runs failed this case, each at a different step. In review preparation at `1a4d2f06a`, `fresh.o` was not visible within 30 s at line 977 (the run was then killed at 88 of 185). At `98ff78d0f`, at load about 40 to 90, it hit the 240 s test budget at line 923: the startup "Checking Docker availability..." overlay of `App.tsx` intercepted the projects-drawer click, while the page showed a machine copy saved three minutes earlier, still refreshing. That run finished 54 passed, 2 failed and 129 skipped; its 240 s trace also exceeded the artifact sanitizer's 64 MiB limit at teardown. Against a fresh `--fixture --headless --no-agent-credentials --no-host-seed --agent-platforms codex` profile at load about 7, `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/browser-gateway.spec.ts:845 --workers=1` passed, twice (2.1 min the second time). The stalls track host load and backend responsiveness. The cause was not found.
+- **Recurrence, a 16-core x64 Linux machine, 2026-11-03,** on the branch for to-do [2181](../../../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md), based on `main` at `4d9ff8690`, against a `dev:test --headless` profile with one worker. It failed in the whole file (`bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/browser-gateway.spec.ts --workers=1`; 12 passed, 11 skipped, 2 failed) and again alone (`-g "capped file tree"` with one other case), both with a new symptom: `Could not load folder.` not visible within the assertion's 5 s at line 864, not the 120 s test timeout. Alone it then passed once on a control profile with only `--ozone-platform=headless`, and three of three with `--repeat-each=3` at about 83 s each on a profile with the full headless switches. The switches therefore do not explain it. The passing runs did not press the 120 s budget on this host, so the budget is not the whole story. Load average was about 7 at the control run; it was not recorded at the two failures.
+- **Root cause and fix, 2026-11-04.** Two budgets were too small for this journey. The 120 s test budget is the original symptom: passing runs on the Mac took 119–123 s. The 5 s assertion is the symptom on the Linux host. In the failed isolated run at `b16b51da1`, the first `folder.load-failed` was logged 95 ms after that assertion began, but the page's next one was logged 17.5 s after its 500 response, 4 ms after the assertion failed, with the failure snapshot showing `Loading folder…`. The assertion itself took 17.7 s rather than 5 s, which is consistent with a stalled renderer (the page showed host CPU at 100%), so its last check came before the page had handled a response it had already received. The fix gives this case a 240 s test budget and 30 s for each tree assertion once the rows exist. No assertion was removed. What the page was doing during the stall was not investigated.
+- **Verification.** `-g "capped file tree" --repeat-each=3 --workers=1` on a `--headless --fixture` profile on a 16-core x64 Linux machine passed 3 of 3 at 81–84 s. It was not rerun on the Mac; reopen this if it recurs there inside the new budget.
+- **Recurrence, a 16-core x64 Linux machine, 2026-11-06.** Run 6 of the to-do 4222 task 3 qualification (isolated suite, one worker, load average about 60 while a component suite ran beside it, with Docker network churn) failed this case after 146 s at the 30 s wait for the `hidden.o` row (line 975). Its trace has no `net::ERR_NETWORK_CHANGED`. It passed in the other six full runs that night (runs 1, 3 to 5 and 7; in run 2 its page lost its modules to churn before the fix). Not rerun alone; the host was far busier than in the 2026-11-04 verification, so this is the same load sensitivity rather than a new cause.
+- **Recurrence, a 16-core x64 Linux machine, 2026-11-13 (reopened).** Base `17d28238c` (contains fix `d3479c9e84`; `mise run flaky:recurrence` said reopen), branch `remove-dead-bridge-be98778b92d1-r1`, which changes no file-tree code. It edits one other test in this spec (line 621 calls `changes_refresh`). Two `mise run test:agent:browser:isolated` runs failed this case, each at a different step. In review preparation at `1a4d2f06a`, `fresh.o` was not visible within 30 s at line 977 (the run was then killed at 88 of 185). At `98ff78d0f`, at load about 40 to 90, it hit the 240 s test budget at line 923: the startup "Checking Docker availability..." overlay of `App.tsx` intercepted the projects-drawer click, while the page showed a machine copy saved three minutes earlier, still refreshing. That run finished 54 passed, 2 failed and 129 skipped; its 240 s trace also exceeded the artifact sanitizer's 64 MiB limit at teardown. Against a fresh `--fixture --headless --no-agent-credentials --no-host-seed --agent-platforms codex` profile at load about 7, `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/browser-gateway.spec.ts:845 --workers=1` passed, twice (2.1 min the second time). The stalls track host load and backend responsiveness. The cause was not found.
 
 ## Triage note (2026-11-15)
 
@@ -86,7 +86,7 @@ Trace overhead alone cannot account for this. The three failures span rendering 
 
 ## Recurrence on 2026-12-26
 
-Linux (beelink2), base `d3980183a`, branch
+Linux, base `d3980183a`, branch
 `targeted-test-selection-20ceba31e09f-r1`, which changes no file-tree, renderer
 or gateway code. The Test step of a build ran
 `mise run test:agent:browser:isolated` with one worker three times, at
@@ -99,7 +99,7 @@ the failure now looks steady rather than intermittent.
 
 ## Recurrence on 2026-12-29
 
-Linux (beelink2), base `c18ccd245`, branch `lost-turn-error-e78634de9bea-r1` at
+Linux, base `c18ccd245`, branch `lost-turn-error-e78634de9bea-r1` at
 `967eb9622`, which changes no file-tree, renderer or gateway code. The Test step
 of a build ran `mise run test:agent:browser:isolated` once, with its three parts
 side by side. `Could not load folder.` was not visible within 30 s at
@@ -128,7 +128,7 @@ again exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
 
 ## Third recurrence on 2026-12-29
 
-Linux (beelink2), base `eedb54fee`, branch `agent-stop-reason-a33ab1c96c6f-r1`
+Linux, base `eedb54fee`, branch `agent-stop-reason-a33ab1c96c6f-r1`
 at `0a9644c39`, which changes no file-tree, files-panel or gateway code. The
 Test step of a build ran `mise run test:agent:browser:isolated` once.
 `Could not load folder.` appeared, then the 240 s budget expired at
@@ -153,7 +153,7 @@ The trace exceeded the 64 MiB sanitizer bound. The case was not rerun alone.
 
 ## Fifth recurrence on 2026-12-29, with a cause for the Retry symptom
 
-Linux (beelink), base `b32f25617`, commit `5278908c8`, a branch that changes only
+Linux, base `b32f25617`, commit `5278908c8`, a branch that changes only
 the isolated suites' launcher, its test and docs. The Test step of a build ran
 `mise run test:agent:browser:isolated` (three shards, one worker each). This case
 hit its 240 s budget at `retry.focus()`, `e2e/agent-testing/browser-gateway.spec.ts:971`,
@@ -181,7 +181,7 @@ The case was not rerun alone.
 
 ## Sixth recurrence on 2026-12-29
 
-Linux (beelink), base `377ca41c7`, commit `c99f117b8`, the branch of the fifth.
+Linux, base `377ca41c7`, commit `c99f117b8`, the branch of the fifth.
 The check before the merge ran `mise run test:agent:browser:isolated` (three
 shards, one worker each). `Could not load folder.` was not visible within 30 s
 at `e2e/agent-testing/browser-gateway.spec.ts:969`. In the failure snapshot
@@ -272,6 +272,47 @@ case was not rerun alone on that commit.
   the pause the old steps passed 5 of 5. Dismissing the dialog over an open drawer
   left the drawer open, so that is not the cause.
 - **Stress:** none. The whole case was not run with this fix when it was written.
+
+## Recurrence on 2026-12-30, measured (reopened)
+
+**These measurements are of older code.** Every run in this section used a base
+without #3129 (`71df45594`, merged 2026-12-31), which draws only the file rows
+near the view (`apps/web/src/components/files-panel/FileTreeList.tsx`). The last
+section has the later failures and why the case is resolved.
+
+A shared Linux host (x86_64, 16 cores), base `8bc654a5b`, which contains the
+fixes above.
+
+- **Observed:** `mise run test:agent:browser:isolated` in a build's Test step at
+  `4eea8dfbe`: `fresh.o` was not visible within 30 s after the rename. Both
+  `build` and `.turbo` still said "Loading folder…", and `hidden.o` was listed.
+- **Alone:** `-g "capped file tree" --repeat-each=5` on two `--headless --fixture`
+  profiles side by side, load average 40 to 100: 9 of 10 passed. The failure was
+  `inactive.o` not visible within 30 s, after `build` was closed and opened again.
+- **Cause of that one, from its trace:** the page, not the backend. The backend
+  answered every read in that stretch within 23 ms, apart from one group of four
+  that took 0.35 s. After the answer for `build` the page needed 23.4 s before it
+  asked for `.turbo`. It had that answer, with `inactive.o`, 4 ms later and still
+  did not show the row in the 6.6 s that were left. The recorded failure looks
+  the same but has no trace, so it is only likely to be this.
+- **What the page spends it on**, measured in the page at a load average of about
+  90, with 10,055 buttons in the document: opening the folder again and showing the
+  nested row took 7.9 and 8.7 s by itself, and 18.8 and 20.8 s while Playwright
+  looked for a button by its role, as each wait of the test does. One such lookup
+  took 6.6 s on average. The test's tracing adds to that.
+- **Not a case for a longer wait.** The app built a row for every file, visible or
+  not. Drawing only the visible rows should shorten both parts; #3129 now does
+  that, and its effect on this case has not been measured. Finding rows inside
+  the panel by something cheaper than a role lookup over the whole page would
+  shorten the second.
+- **Not changed here:** the spec was out of bounds for this work, and the tree's
+  rendering was a change of its own, made separately in #3129.
+- **Repeated later the same day:** the same command on two profiles side by side,
+  load average 55 to 97. 9 of 10 passed at `ea7848b39` and 9 of 10 at `20b7bdc9b`
+  (base `fdc1f5c3e`). One failure was `build` itself: a single role lookup did not
+  return within 30 s (`Received: undefined`). The other was `fresh.o`, with both
+  folders at "Loading folder…" and `hidden.o` still listed, as in the recorded
+  failure. Its trace was over the sanitizer's 64 MiB limit and was not kept.
 
 ## Recurrence on 2026-12-31 (reopened)
 

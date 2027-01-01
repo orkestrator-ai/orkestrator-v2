@@ -93,6 +93,43 @@ describe("what a started build's checks need of its machine", () => {
     ]);
   });
 
+  test("a project's many names do not hide a missing built-in, and the rest is unknown", async () => {
+    const own = Array.from({ length: 40 }, (_, index) => `tool${index}`);
+    const needs = () => ({
+      needs: [],
+      checks: [
+        { when: ["buildx"], needs: own.slice(0, 32) },
+        { when: ["build ."], needs: own.slice(32) },
+      ],
+      problem: null,
+    });
+    const answer = () => ({
+      ...snapshot,
+      machine: {
+        ...machine,
+        canRun: [...machine.canRun, ...own.map((name) => ({ name, state: "present" }))].slice(
+          0,
+          37,
+        ),
+      },
+    });
+    const { result, calls } = ask("- `docker buildx build .`", { needs, answer });
+    const { checksNeed } = await result;
+    expect(calls.at(-1)!.args.lookFor).toEqual(own.slice(0, 32));
+    expect(checksNeed!.missing!.map(({ name }) => name)).toEqual(["docker buildx"]);
+    expect(checksNeed!.unknown!.map(({ name }) => name)).toEqual(own.slice(32));
+  });
+
+  test("a project lookup that hangs leaves time to ask the machine", async () => {
+    const { result } = ask("- `docker buildx ls`", {
+      needs: () => new Promise<never>(() => undefined),
+      timeoutMs: 400,
+    });
+    expect((await result).checksNeed!.missing).toEqual([
+      { name: "docker buildx", check: "docker buildx ls" },
+    ]);
+  });
+
   test("says nothing when nothing is needed or missing, or the build runs in a container", async () => {
     const none = ask("- `./check.sh`");
     expect(await none.result).toEqual({});

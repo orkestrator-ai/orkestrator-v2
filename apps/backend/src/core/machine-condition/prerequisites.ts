@@ -37,6 +37,18 @@ const MACOS_ONLY: ReadonlySet<string> = new Set([
 ]);
 const BUILT_IN: ReadonlySet<string> = new Set(Object.values(PREREQUISITES));
 
+/**
+ * What of `names` one read has to ask for, and how many of them go beyond its
+ * limit. A machine answers the built-in list unasked, so only the entries that
+ * it leaves out where they do not apply are asked for, and those first.
+ */
+export function namesToLookFor(names: Iterable<string>): { lookFor: string[]; beyond: number } {
+  const own = [...new Set(names)].filter((name) => !BUILT_IN.has(name) || MACOS_ONLY.has(name));
+  own.sort((left, right) => Number(MACOS_ONLY.has(right)) - Number(MACOS_ONLY.has(left)));
+  const lookFor = own.slice(0, MACHINE_CONDITION_BOUNDS.lookFor);
+  return { lookFor, beyond: own.length - lookFor.length };
+}
+
 const PROBE_TIMEOUT_MS = 4_000;
 /** How long one caller waits; a probe may run more than one command. */
 const ANSWER_TIMEOUT_MS = 5_000;

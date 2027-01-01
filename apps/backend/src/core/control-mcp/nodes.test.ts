@@ -44,6 +44,7 @@ function harness(
     /** What a leaf answers the commands Settings reads, for one without the setup part. */
     older?: Record<string, unknown>;
     machineNeeds?: unknown;
+    diagnosticsTimeoutMs?: number;
   } = {},
 ) {
   const tools = new Map<string, Handler>();
@@ -145,11 +146,12 @@ function harness(
         return undefined as T;
     }
   };
-  registerNodeTools(server as never, invoke, {
-    projectId: "p-self",
-    coordinatorId: "c1",
-    conversationId: "conv-1",
-  });
+  registerNodeTools(
+    server as never,
+    invoke,
+    { projectId: "p-self", coordinatorId: "c1", conversationId: "conv-1" },
+    { diagnosticsTimeoutMs: options.diagnosticsTimeoutMs },
+  );
   const call = async (name: string, input: Record<string, unknown> = {}) =>
     (await tools.get(name)!(input)).structuredContent;
   return { tools, descriptions, calls, routed, call };
@@ -506,6 +508,8 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
         belongsTo: [
           { kind: "environment", id: "aaaaaaaabbbb", name: null, state: "gone" },
           { kind: "environment", id: "e2", name: "for someone@example.org", state: "exists" },
+          // From a machine that does not check what stands in for an id.
+          { kind: "test-profile", id: "someone@example.org", name: null, state: "gone" },
         ],
       },
     ];
@@ -536,6 +540,34 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       projectNeedsProblem: problem,
     });
     expect(routed[0]!.args).not.toHaveProperty("lookFor");
+  });
+
+  test("a project read that hangs is given up in time to ask the machine", async () => {
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine },
+      machineNeeds: new Promise(() => undefined),
+      diagnosticsTimeoutMs: 400,
+    });
+    expect(await call("get_node_diagnostics", { nodeId: "bk_leaf" })).toMatchObject({
+      machine,
+      projectNeedsProblem: expect.stringContaining("in time"),
+    });
+    expect(routed).toHaveLength(1);
+  });
+
+  test("names beyond what one read looks up are said, not dropped", async () => {
+    const own = Array.from({ length: 40 }, (_, index) => `tool${index}`);
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine },
+      machineNeeds: {
+        needs: own.slice(0, 20),
+        checks: [{ when: ["x"], needs: own.slice(20) }],
+        problem: null,
+      },
+    });
+    const { projectNeedsProblem } = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    expect(projectNeedsProblem).toContain("8 more");
+    expect(routed[0]!.args.lookFor).toEqual(own.slice(0, 32));
   });
 
   test("only the filters given are routed", async () => {

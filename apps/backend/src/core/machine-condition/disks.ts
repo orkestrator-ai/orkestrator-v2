@@ -61,9 +61,10 @@ interface Volume {
   freeBytes: number | null;
 }
 
+/** Null: which folder it is could not be found out, so its volume is unknown. */
 export interface DiskFolders {
-  data: string;
-  environments: string;
+  data: string | null;
+  environments: string | null;
 }
 
 const unescaped = (text: string) =>
@@ -114,26 +115,41 @@ const MAC_DISK = "disk";
 /**
  * `ioreg`'s block storage drivers. macOS reports the time writes took (in
  * nanoseconds), but not how long a disk was busy. It does not say which one
- * holds an APFS volume either, so more than one active disk is unknown.
+ * holds an APFS volume either, so with more than one disk, an idle one
+ * included, nothing is known about any.
  */
 export function parseDarwinDrivers(text: string): Map<string, DiskCounters> {
-  const drivers = [...text.matchAll(/"Statistics" = \{([^}]*)\}/g)].flatMap((match) => {
-    const figure = (name: string) => {
-      const value = new RegExp(`"${name} \\(Write\\)"=(\\d+)`).exec(match[1]!)?.[1];
-      return value === undefined ? null : Number(value);
-    };
-    const writes = figure("Operations");
-    const time = figure("Total Time");
-    return writes && time !== null ? [{ writes, writeMs: time / 1e6, busyMs: null }] : [];
-  });
-  return new Map(drivers.length === 1 ? [[MAC_DISK, drivers[0]!]] : []);
+  const drivers = [...text.matchAll(/"Statistics" = \{([^}]*)\}/g)];
+  if (drivers.length !== 1) return new Map();
+  const figure = (name: string) => {
+    const value = new RegExp(`"${name} \\(Write\\)"=(\\d+)`).exec(drivers[0]![1]!)?.[1];
+    return value === undefined ? null : Number(value);
+  };
+  const time = figure("Total Time");
+  return new Map([
+    [
+      MAC_DISK,
+      { writes: figure("Operations"), writeMs: time === null ? null : time / 1e6, busyMs: null },
+    ],
+  ]);
+}
+
+/**
+ * `df -P <folder>` on macOS: the local disk, or null for a volume that is on
+ * none, such as a network share.
+ */
+export function parseDarwinVolume(text: string): string | null {
+  return /^\/dev\/disk\d/.test(text.trim().split("\n").at(-1)!) ? MAC_DISK : null;
 }
 
 const systemProbes = (): DiskProbes => ({
   platform: process.platform,
   now: Date.now,
   diskOf: async (folder) => {
-    if (process.platform === "darwin") return MAC_DISK;
+    if (process.platform === "darwin") {
+      const { stdout } = await runCommand("/bin/df", ["-P", folder], { timeoutMs: 1_500 });
+      return parseDarwinVolume(stdout);
+    }
     if (process.platform !== "linux") return null;
     const mount = mountSource(await readFile("/proc/self/mountinfo", "utf8"), folder);
     if (!mount) return null;
@@ -246,20 +262,28 @@ export class DiskReader {
     const newest = all.at(-1)?.endMs ?? now;
     const end = now - newest <= MAX_GAP_MS && newest <= now ? newest : now;
     return MACHINE_WINDOWS.map(({ window, seconds }) => {
-      const samples = all.filter((s) => s.endMs > end - seconds * 1_000 && s.endMs <= end);
+      const start = end - seconds * 1_000;
+      const samples = all.filter((s) => s.endMs > start && s.endMs <= end);
+      const length = (s: DiskSample) => s.endMs - s.startMs;
+      // Of the sample that began before the window, only its share inside it counts.
       const sum = (read: (sample: DiskSample) => number | null) => {
-        const values = samples.map(read).filter((value) => value !== null);
+        const values = samples.flatMap((s) => {
+          const value = read(s);
+          const inside = s.endMs - Math.max(s.startMs, start);
+          return value === null ? [] : [value * (inside / length(s))];
+        });
         return values.length ? values.reduce((total, value) => total + value, 0) : null;
       };
-      const covered = samples.reduce((total, s) => total + s.endMs - s.startMs, 0);
       const busy = sum((s) => s.busyMs);
+      // Time in which the disk did not say whether it was busy is no idle time.
+      const known = sum((s) => (s.busyMs === null ? null : length(s)));
       const writes = sum((s) => s.writes);
       const writeMs = sum((s) => s.writeMs);
       return {
         window,
-        coveredSeconds: Math.min(seconds, Math.round(covered / 1_000)),
+        coveredSeconds: Math.round((sum(length) ?? 0) / 1_000),
         busyPercent:
-          busy === null ? null : Math.min(100, Math.round((busy / covered) * 1_000) / 10),
+          busy === null || !known ? null : Math.min(100, Math.round((busy / known) * 1_000) / 10),
         // Nothing written says nothing about how long a write takes.
         writeMs: !writes || writeMs === null ? null : Math.round((writeMs / writes) * 10) / 10,
       };
@@ -273,7 +297,9 @@ export class DiskReader {
         within<Volume>(
           this.probes.timeoutMs ?? READ_TIMEOUT_MS,
           async () => {
-            const folder = await existing(folders[holds]);
+            const named = folders[holds];
+            if (named === null) throw new Error("Which folder this is could not be found out.");
+            const folder = await existing(named);
             const [space, disk] = await Promise.all([
               this.probes.space(folder),
               this.probes.diskOf(folder).catch(() => null),

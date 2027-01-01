@@ -82,7 +82,7 @@ function reasonOf(error: unknown): Reason {
 
 function why(reason: Reason, timeoutMs: number): string {
   return reason === "timeout"
-    ? `that machine did not answer within ${timeoutMs / 1000} seconds. It may be busy; try again.`
+    ? `that machine did not answer within ${Math.round(timeoutMs / 100) / 10} seconds. It may be busy; try again.`
     : REASONS[reason];
 }
 
@@ -123,6 +123,7 @@ function withoutIdentity(snapshot: NodeDiagnostics): NodeDiagnostics {
             name: redactIdentity(entry.name),
             belongsTo: entry.belongsTo.map((owner) => ({
               ...owner,
+              id: owner.id && redactIdentity(owner.id),
               name: owner.name && redactIdentity(owner.name),
             })),
           })),

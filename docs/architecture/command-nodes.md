@@ -1179,20 +1179,28 @@ A project names further programs and libraries under `machine` in
 [its rules file](test-step.md#what-a-machine-must-have). The coordinator's tool
 passes those names on as `lookFor`. A name is looked up in `PATH`, in the usual
 tool folders and in the loader's list, and anything but a plain file name is
-refused.
+refused. One read looks up at most 32 names, and `projectNeedsProblem` says how
+many more there are. Reading the rules file gets three seconds of the read's own
+limit. When that is not enough, the machine is asked without the names and
+`projectNeedsProblem` says so.
 
 **Disks.** Linux counts in `/proc/diskstats`. The whole disk is measured, because
 another partition keeps it just as busy. macOS reports how long writes took but
 not how long a disk was busy, and not which of several disks holds a volume: its
-`busyPercent` is always null, and `writeMs` is null when more than one disk was
-written to. Volumes without a device of their own, such as a network share, have
-no activity. The counters are read once a minute by the
+`busyPercent` is always null, and `writeMs` is null on a Mac with more than one
+disk, an idle one included. Volumes without a device of their own, such as a
+network share, have no activity. Of a reading that began before a window only the
+part inside it counts, and time in which a disk reported nothing is not counted as
+idle. A folder that cannot be found out leaves its own volume unknown. The counters are read once a minute by the
 [load job](recurring-work.md) (B29) and kept in memory, so after a restart
 `coveredSeconds` is small.
 
 **Processes.** The name is the program's file name. Arguments, folders and
 environment variables are read only to tell whom a process belongs to, and are
-never in the answer, and neither is a user name.
+never in the answer, and neither is a user name. Where the program cannot be told
+from its arguments the name is `process`. A process that was already running but
+is missing from the first of the two listings is left out, because its use over
+that second is not known.
 Each `belongsTo` entry has a `kind`: `environment`, `test-profile`, or
 `orkestrator` for what the backend runs for itself. Its `state` is:
 
@@ -1205,17 +1213,24 @@ Each `belongsTo` entry has a `kind`: `environment`, `test-profile`, or
 The owner is found from the recorded server processes, the container, the working
 folder, the program's own folder and `ORKESTRATOR_ENVIRONMENT_ID`, of the process
 and of what started it. Only when none of these says anything do paths in its
-arguments count. On macOS the variable is not read, so a left-over process that
+arguments count, and only for an environment or a profile that is there: what
+such a path names otherwise is not repeated. An id from a variable or a container's
+label counts only in the form Orkestrator gives its ids. Each container is looked
+up once a read. On macOS the variable is not read, so a left-over process that
 changed its folder and lost its parent has no owner there. A list is used again
 for 15 seconds.
 
 **When a build starts.** `start_build_pipeline` compares what the ticket's checks
 need with the chosen machine (`control-mcp/build-machine-needs.ts`) and adds
 `checksNeed` to its answer: what is `missing` and what is `unknown`, each with the
-check that needs it. The needs come from the project's rules and from the tools a
-check names, such as `docker buildx`, `playwright` or `cargo`. This is done after
-the start, within six seconds. It never refuses, delays or fails one. A build in a
-container is not compared, because a container has its own programs.
+check that needs it. The needs come from the project's rules and from the program
+each command starts, such as `docker buildx`, `playwright` or `cargo`. A tool's name
+in a path, an argument or a line that is no command counts only through a project's
+rule. So a missing entry is a strong hint that a check will fail, not a proof. This
+is done after the start, within six seconds. It never refuses, delays or fails one.
+A build in a container is not compared, because a container has its own programs.
+What counts is where the build runs: one that reuses an environment has that
+environment's type, whatever the call asked for.
 
 **Older machines.** A leaf from before this part ignores the arguments, and
 `missing` says that the machine did not send it. At a build's start its needs are

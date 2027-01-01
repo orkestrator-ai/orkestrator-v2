@@ -643,8 +643,8 @@ export function registerProjectCommands(
   register(getProjectSetupRequirementsCommand, ({ projectId }, context) =>
     readProjectSetupRequirements(projectId, context),
   );
-  register(getProjectMachineNeedsCommand, ({ projectId }, context) =>
-    readProjectMachineNeeds(projectId, context),
+  register(getProjectMachineNeedsCommand, ({ projectId }, context, invocation) =>
+    readProjectMachineNeeds(projectId, context, undefined, invocation?.signal),
   );
 
   register(getConfigCommand, (args, { storage }) =>

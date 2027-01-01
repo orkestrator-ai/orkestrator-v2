@@ -1,5 +1,4 @@
 import { NODE_LOG_LIMITS } from "@orkestrator/protocol/contract/domains/nodes";
-import { MACHINE_CONDITION_BOUNDS } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import type { ProjectMachineNeeds } from "@orkestrator/protocol/contract/domains/projects";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -10,8 +9,10 @@ import { Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
+import { runWithTimeout, WorkTimeoutError } from "../abortable-timing.js";
 import { APP_VERSION, BUILD_COMMIT } from "../constants.js";
-import { readMachineDiagnostics } from "./node-diagnostics-read.js";
+import { namesToLookFor, PROJECT_NEEDS_TIMEOUT_MS } from "../machine-condition/index.js";
+import { NODE_DIAGNOSTICS_TIMEOUT_MS, readMachineDiagnostics } from "./node-diagnostics-read.js";
 import { readNodeMachineLoad, readOwnMachineLoad } from "./machine-load.js";
 import {
   compactMessages,
@@ -72,6 +73,8 @@ const WRITE = {
   openWorldHint: true,
 };
 const MAX_TRANSCRIPT_MESSAGES = 100;
+const NEEDS_TOO_SLOW =
+  "This project's rules file could not be read in time, so the names it lists were not looked up.";
 
 const nodeIdSchema = describe(str({ trim: true, min: 1, max: 200 }), "A nodeId from list_nodes.");
 
@@ -368,13 +371,32 @@ export function registerNodeTools(
       const own = nodeId === undefined || nodeId === self.nodeId;
       // Its own machine is no cross-node work, so a leaf's coordinator may read it too.
       if (!own) assertNotLeaf(self);
-      // The project's own names are an extra: without them the rest still answers.
-      const needs = await invoke<ProjectMachineNeeds>("get_project_machine_needs", {
-        projectId: scope.projectId,
-      }).catch(() => null);
-      const lookFor = [
-        ...new Set(needs ? [...needs.needs, ...needs.checks.flatMap((check) => check.needs)] : []),
-      ].slice(0, MACHINE_CONDITION_BOUNDS.lookFor);
+      // The project's own names are an extra: without them the rest still
+      // answers, so they get a short part of the one deadline.
+      const timeoutMs = options.diagnosticsTimeoutMs ?? NODE_DIAGNOSTICS_TIMEOUT_MS;
+      const started = Date.now();
+      const needs = await runWithTimeout(
+        (signal) =>
+          invoke<ProjectMachineNeeds>(
+            "get_project_machine_needs",
+            { projectId: scope.projectId },
+            { signal },
+          ),
+        { timeoutMs: Math.min(PROJECT_NEEDS_TIMEOUT_MS, timeoutMs / 2) },
+      ).catch((error: unknown): ProjectMachineNeeds => ({
+        needs: [],
+        checks: [],
+        problem: error instanceof WorkTimeoutError ? NEEDS_TOO_SLOW : null,
+      }));
+      const { lookFor, beyond } = namesToLookFor([
+        ...needs.needs,
+        ...needs.checks.flatMap((check) => check.needs),
+      ]);
+      const needsProblem =
+        needs.problem ??
+        (beyond
+          ? `One read looks up at most ${lookFor.length} of a project's names, so ${beyond} more in its rules file were not looked up.`
+          : null);
       const snapshot = await readMachineDiagnostics(
         invoke,
         own ? null : nodeId,
@@ -386,12 +408,12 @@ export function registerNodeTools(
           ...(regex === undefined ? {} : { regex }),
           ...(heartbeats === undefined ? {} : { heartbeats }),
         },
-        options.diagnosticsTimeoutMs,
+        timeoutMs - (Date.now() - started),
       );
       return result({
         nodeId: nodeId ?? self.nodeId,
         ...snapshot,
-        ...(needs?.problem ? { projectNeedsProblem: needs.problem } : {}),
+        ...(needsProblem ? { projectNeedsProblem: needsProblem } : {}),
       });
     },
   );

@@ -22,6 +22,11 @@ import { PREREQUISITES } from "./prerequisites.js";
 const RULES_FILE = ".orkestrator-change-tests.json";
 const MAX_RULES = 50;
 const MAX_WHEN = 20;
+/**
+ * How long a reader of a machine waits for the project's names. Git may hang on
+ * a slow disk, and the machine has to be asked all the same.
+ */
+export const PROJECT_NEEDS_TIMEOUT_MS = 3_000;
 
 const NOTHING: ProjectMachineNeeds = { needs: [], checks: [], problem: null };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -85,7 +90,8 @@ export function parseProjectMachineNeeds(text: string): ProjectMachineNeeds {
 export async function readProjectMachineNeeds(
   projectId: string,
   context: Pick<CommandContext, "storage">,
-  readBlob: GitBlobReader = gitFileReader(RULES_FILE),
+  readBlob?: GitBlobReader,
+  signal?: AbortSignal,
 ): Promise<ProjectMachineNeeds> {
   const project = await context.storage.getProject(projectId);
   if (!project) throw new Error(`Project not found: ${projectId}`);
@@ -95,27 +101,34 @@ export async function readProjectMachineNeeds(
   };
   if (!project.localPath) return unread;
   const { defaultBranch } = await context.storage.getRepositoryConfig(projectId);
-  const text = await readDefaultBranchConfigText(project.localPath, defaultBranch, readBlob);
+  const text = await readDefaultBranchConfigText(
+    project.localPath,
+    defaultBranch,
+    readBlob ?? gitFileReader(RULES_FILE, { unreadable: "throw", signal }),
+  ).catch(() => null);
   return text === null ? unread : parseProjectMachineNeeds(text);
 }
 
 const P = PREREQUISITES;
-/** Words in a check that say by themselves what it needs. */
-const SPOKEN: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
-  [/\bdocker[ -]compose\b/i, [P.docker, P.compose]],
-  [/\bdocker\s+buildx\b|\bbuildx\b/i, [P.docker, P.buildx]],
-  [/\bdocker\b/i, [P.docker]],
-  [/\bxcodebuild\b/i, [P.xcodeTools, P.xcodeSetup]],
-  [/\bxcrun\b/i, [P.xcodeTools]],
-  [/\belectron\b/i, [P.electron, P.display]],
-  [/\bcypress\b/i, [P.electron]],
-  [/\bchromium\b|\bpuppeteer\b/i, [P.chromium]],
-  [/\bfirefox\b/i, [P.firefox]],
-  [/\bwebkit\b/i, [P.webkit]],
-];
-/** Playwright without a browser's name may use any it installs; Chromium is its default. */
-const PLAYWRIGHT = /\bplaywright\b/i;
-const NAMES_BROWSER = /\bfirefox\b|\bwebkit\b/i;
+/** Programs that a check may start, and what each needs besides itself. */
+const TOOLS: Readonly<Record<string, readonly string[]>> = {
+  docker: [P.docker],
+  "docker-compose": [P.docker, P.compose],
+  "docker-buildx": [P.docker, P.buildx],
+  xcodebuild: [P.xcodeTools, P.xcodeSetup],
+  xcrun: [P.xcodeTools],
+  electron: [P.electron, P.display],
+  cypress: [P.electron],
+  chromium: [P.chromium],
+  puppeteer: [P.chromium],
+  firefox: [P.firefox],
+};
+const DOCKER_PLUGINS: Readonly<Record<string, string>> = { compose: P.compose, buildx: P.buildx };
+/** Playwright's own option for a browser; a project there is usually named after one. */
+const PLAYWRIGHT_BROWSER = /--(?:project|browser)[= ]("[^"]*"|'[^']*'|\S+)/gi;
+/** What a line may start with before the program that does the work. */
+const LAUNCHERS =
+  /^(?:(?:\w+=\S*|env|time|sudo|xvfb-run|npx|bunx|pnpx|bun x|npm exec|pnpm (?:exec|dlx)|yarn(?: dlx| exec)?|(?:uv|poetry|pipenv) run|python3? -m)\s+(?:-\S+\s+)*)+/;
 
 /** Programs a machine brings along. One a project installs for itself is not among them. */
 const TOOLCHAINS = new Set(
@@ -126,37 +139,61 @@ const TOOLCHAINS = new Set(
   ).split(" "),
 );
 
-/** The program each part of a command line starts. */
-function programsOf(command: string): string[] {
-  return command.split(/&&|\|\||[;|\n]/).flatMap((part) => {
-    const words = part.trim().split(/\s+/);
-    const program = words.find((word) => !/^\w+=/.test(word) && word !== "env" && word !== "time");
-    return program && TOOLCHAINS.has(program) ? [program] : [];
-  });
+/** Each command of a command line. */
+const partsOf = (command: string) =>
+  command.split(/&&|\|\||[;|\n]/).map((part) => part.trim().replace(/\s+/g, " "));
+
+/** The program a command starts, when it is one a machine brings along. */
+function toolchainOf(part: string): string[] {
+  const program = part
+    .split(" ")
+    .find((word) => !/^\w+=/.test(word) && word !== "env" && word !== "time");
+  return program && TOOLCHAINS.has(program) ? [program] : [];
 }
 
-/** What the ticket's checks need, each with the first check that needs it. */
+/**
+ * What the program a command starts needs. Its arguments are not read for
+ * tools: a test file named after Docker needs no Docker.
+ */
+function toolNeedsOf(part: string): readonly string[] {
+  const [first = "", ...words] = part.replace(LAUNCHERS, "").split(" ");
+  const program = /(?:^|\/)\.?bin\/([\w.-]+)$/.exec(first)?.[1] ?? first;
+  if (program === "playwright") {
+    const named = [...part.matchAll(PLAYWRIGHT_BROWSER)].map((match) => match[1]!).join(" ");
+    const other = [
+      ...(/firefox/i.test(named) ? [P.firefox] : []),
+      ...(/webkit|safari/i.test(named) ? [P.webkit] : []),
+    ];
+    // Without a browser's name it may use any it installs; Chromium is its default.
+    return other.length && !/chrom|edge/i.test(named) ? other : [P.chromium, ...other];
+  }
+  if (!Object.hasOwn(TOOLS, program)) return [];
+  const subcommand = program === "docker" && words.find((word) => !word.startsWith("-"));
+  return subcommand && Object.hasOwn(DOCKER_PLUGINS, subcommand)
+    ? [...TOOLS[program]!, DOCKER_PLUGINS[subcommand]!]
+    : TOOLS[program]!;
+}
+
+/**
+ * What the ticket's checks need, each with the first check that needs it. All of
+ * it: a caller that asks a machine keeps to the limit with `namesToLookFor`.
+ */
 export function needsOfChecks(
   checks: Pick<TicketChecks, "commands" | "refused" | "notRunnable">,
   project: Pick<ProjectMachineNeeds, "checks">,
 ): Map<string, string> {
   const needs = new Map<string, string>();
   const add = (names: readonly string[], check: string) => {
-    for (const name of names)
-      if (!needs.has(name) && needs.size < MACHINE_CONDITION_BOUNDS.lookFor) needs.set(name, check);
+    for (const name of names) if (!needs.has(name)) needs.set(name, check);
   };
-  const lines = [
-    ...checks.commands,
-    ...checks.refused.map(({ text }) => text),
-    ...checks.notRunnable.map(({ text }) => text),
-  ];
-  for (const line of lines) {
+  const commands = [...checks.commands, ...checks.refused.map(({ text }) => text)];
+  // A line that is no command says nothing by itself; a project's rule may know it.
+  for (const line of [...commands, ...checks.notRunnable.map(({ text }) => text)]) {
     const text = line.toLowerCase();
     for (const rule of project.checks)
       if (rule.when.some((words) => text.includes(words.toLowerCase()))) add(rule.needs, line);
-    for (const [said, names] of SPOKEN) if (said.test(line)) add(names, line);
-    if (PLAYWRIGHT.test(line) && !NAMES_BROWSER.test(line)) add([P.chromium], line);
   }
-  for (const command of checks.commands) add(programsOf(command), command);
+  for (const command of commands) add(partsOf(command).flatMap(toolNeedsOf), command);
+  for (const command of checks.commands) add(partsOf(command).flatMap(toolchainOf), command);
   return needs;
 }

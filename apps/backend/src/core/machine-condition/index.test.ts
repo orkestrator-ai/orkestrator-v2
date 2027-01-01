@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { MachineDisk } from "@orkestrator/protocol/contract/domains/nodes";
 
+import { DiskReader } from "./disks.js";
 import { MachineConditionReader, type MachineConditionSources } from "./index.js";
 
 const disk: MachineDisk = {
@@ -12,7 +13,7 @@ const disk: MachineDisk = {
 
 const reader = (more: Partial<MachineConditionSources> = {}) =>
   new MachineConditionReader({
-    folders: async () => ({ data: "/d", environments: "/e" }),
+    folders: { data: async () => "/d", environments: async () => "/e" },
     owners: async () => ({ environments: [], worktreeRoots: [], profilesFolder: null }),
     longestWrite: (windowMs) => (windowMs === 300_000 ? null : 6_100.04),
     longestPause: (windowMs) => ({ lagMs: 4_200.06, coveredMs: Math.min(windowMs, 120_000) }),
@@ -39,13 +40,26 @@ describe("a machine's condition", () => {
     expect(pauses[0]).toMatchObject({ longestPauseMs: null, coveredSeconds: 61 });
   });
 
-  test("folders that cannot be found out cost only the disks", async () => {
-    const read = await reader({
-      folders: async () => {
-        throw new Error("no settings");
-      },
-    }).read();
-    expect(read).toMatchObject({ disks: [], canRun: [{ name: "git" }] });
+  test("a folder that cannot be found out costs only its own volume", async () => {
+    const disks = new DiskReader({
+      diskOf: async () => null,
+      counters: async () => new Map(),
+      space: async () => ({ volume: "1", sizeBytes: 10, freeBytes: 1 }),
+    });
+    const unknown = async () => {
+      throw new Error("no settings");
+    };
+    const data = async () => "/";
+    const one = await reader({ disks, folders: { data, environments: unknown } }).read();
+    expect(one.disks).toEqual([
+      expect.objectContaining({ holds: ["data"], sizeBytes: 10, freeBytes: 1 }),
+      expect.objectContaining({ holds: ["environments"], sizeBytes: null, freeBytes: null }),
+    ]);
+    const none = await reader({ disks, folders: { data: unknown, environments: unknown } }).read();
+    expect(none).toMatchObject({
+      canRun: [{ name: "git" }],
+      disks: [{ freeBytes: null }, { freeBytes: null }],
+    });
   });
 
   test("processes are read once for callers close together, and again after a failure", async () => {

@@ -10,6 +10,8 @@ import { getWorktreeBaseDir, resolveEnvironmentWorktreeRoot } from "../worktrees
 import { MachineConditionReader, type OwnerSources } from "./index.js";
 
 const INSPECT_TIMEOUT_MS = 2_000;
+/** The form of `dockerOwnerNamespace`. */
+const OWNER_NAMESPACE = /^[0-9a-f]{16}$/;
 
 /** The reader for this backend, from its own records and folders. */
 export function createMachineCondition(
@@ -17,10 +19,10 @@ export function createMachineCondition(
 ): MachineConditionReader {
   const dataDir = context.storage.getDataDir();
   return new MachineConditionReader({
-    folders: async () => ({
-      data: dataDir,
-      environments: await resolveEnvironmentWorktreeRoot(context),
-    }),
+    folders: {
+      data: async () => dataDir,
+      environments: () => resolveEnvironmentWorktreeRoot(context),
+    },
     owners: async (): Promise<OwnerSources> => {
       const [environments, root] = await Promise.all([
         context.storage.readEnvironmentsSnapshot(),
@@ -55,7 +57,8 @@ export function createMachineCondition(
             { timeoutMs: INSPECT_TIMEOUT_MS },
           );
           const [environmentId = "", owner = ""] = stdout.trim().split("\t");
-          return environmentId && owner
+          // Any image can carry these labels. Only what Orkestrator writes counts.
+          return environmentId && OWNER_NAMESPACE.test(owner)
             ? { environmentId, ours: owner === dockerOwnerNamespace(dataDir) }
             : null;
         },

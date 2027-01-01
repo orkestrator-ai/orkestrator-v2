@@ -84,28 +84,43 @@ export function setupCommandsHash(commands: readonly string[]): string {
 
 export type GitBlobReader = (projectPath: string, ref: string) => Promise<string | null>;
 
+export interface GitFileReaderOptions {
+  /**
+   * What a file that Git fails to read counts as. By default one that is not
+   * there: for `orkestrator-ai.json` the default branch then runs no setup.
+   * With `throw` only a file that is really absent does.
+   */
+  unreadable?: "absent" | "throw";
+  signal?: AbortSignal;
+  run?: (
+    command: string,
+    args: string[],
+    options: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<{ stdout: string }>;
+}
+
 /** Reads `ref:<file>`: `null` when there is no such ref, `""` when it has no such file. */
 export const gitFileReader =
-  (file: string): GitBlobReader =>
+  (
+    file: string,
+    { unreadable = "absent", signal, run = runCommand }: GitFileReaderOptions = {},
+  ): GitBlobReader =>
   async (projectPath, ref) => {
-    const exists = await runCommand(
-      "git",
-      [...HARDENED_GIT, "-C", projectPath, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
-      { timeoutMs: 10_000 },
-    ).then(
+    const git = (...args: string[]) =>
+      run("git", [...HARDENED_GIT, "-C", projectPath, ...args], { timeoutMs: 10_000, signal });
+    const exists = await git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`).then(
       () => true,
       () => false,
     );
     if (!exists) return null;
-    return runCommand(
-      "git",
-      [...HARDENED_GIT, "-C", projectPath, "cat-file", "blob", `${ref}:${file}`],
-      { timeoutMs: 10_000 },
-    ).then(
-      ({ stdout }) => stdout,
-      // For `orkestrator-ai.json` that means the default branch runs no setup.
-      () => "",
-    );
+    try {
+      return (await git("cat-file", "blob", `${ref}:${file}`)).stdout;
+    } catch (error) {
+      if (unreadable === "absent") return "";
+      const { stdout } = await git("ls-tree", "--full-tree", "--name-only", ref, "--", file);
+      if (stdout.trim()) throw error;
+      return "";
+    }
   };
 const readConfigBlob = gitFileReader(ORKESTRATOR_PROJECT_CONFIG);
 

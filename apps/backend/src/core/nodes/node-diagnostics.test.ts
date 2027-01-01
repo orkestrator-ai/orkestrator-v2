@@ -503,6 +503,14 @@ test("what the machine can run and its disks need no proof; its processes do", a
   expect(await readNodeDiagnostics({}, context, invoke)).not.toHaveProperty("machine");
 });
 
+test("an owner's id is scrubbed as its name is", async () => {
+  const { context } = await fixture();
+  const owner = { kind: "test-profile", id: "me@example.org", name: null, state: "gone" };
+  withCondition(context, async () => [{ ...busy, belongsTo: [owner] }]);
+  const { processes } = await readNodeDiagnostics({ machine: true }, context, invoke);
+  expect(processes![0]!.belongsTo).toEqual([{ ...owner, id: "[address]" }]);
+});
+
 test("asked only for the machine, it reads no log and no process, and says so", async () => {
   const { file, context } = await fixture();
   await writeFile(file, `${stamp} private line\n`);

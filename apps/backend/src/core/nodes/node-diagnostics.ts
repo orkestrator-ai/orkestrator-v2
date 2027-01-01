@@ -534,6 +534,7 @@ export async function readNodeDiagnostics(
           name: label(entry.name),
           belongsTo: entry.belongsTo.map((owner) => ({
             ...owner,
+            id: owner.id && label(owner.id),
             name: owner.name && label(owner.name),
           })),
         })) ?? null)

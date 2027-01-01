@@ -113,6 +113,14 @@ describe("the busiest processes", () => {
     expect(programName("MainThread", "/opt/tools/bun (deleted)")).toBe("bun");
     expect(programName("claude", "/x/versions/2.1.3")).toBe("claude");
     expect(programName("/Users/me/run")).toBe("run");
+    // Kernel threads, whose names hold a slash themselves.
+    expect(programName("kworker/u16:2+events")).toBe("kworker");
+    expect(programName("ksoftirqd/0")).toBe("ksoftirqd");
+    expect(programName("npm run build --prefix /Users/me/secret")).toBe("npm");
+    expect(programName("/usr/bin/node --x /Users/me/secret")).toBe("node");
+    expect(programName("/Applications/My App.app/Contents/MacOS/Tool")).toBe("Tool");
+    // Where the program cannot be told from an argument, neither is given.
+    expect(programName("/usr/bin/node src/secret")).toBe("process");
     expect(programName("a\u0000b")).toBe("process");
     expect(programName("", "")).toBe("process");
   });
@@ -137,11 +145,12 @@ describe("the busiest processes", () => {
     });
     let reads = 0;
     const entry = { pid, ppid: 1, memoryBytes: null, name: "cc" };
+    const startedAtMs = Date.now();
     const found = await readBusyProcesses(owners, {
       list: async () =>
         reads++ === 0
-          ? [{ ...entry, cpuMs: 900_000, readAt: 0, startedAtMs: 1 }]
-          : [{ ...entry, cpuMs: 40, readAt: 50, startedAtMs: 2 }],
+          ? [{ ...entry, cpuMs: 900_000, readAt: 0, startedAtMs: startedAtMs - 3_600_000 }]
+          : [{ ...entry, cpuMs: 40, readAt: 50, startedAtMs }],
       facts: async () => new Map(),
       wait: () => new Promise((resolve) => setTimeout(resolve, 50)),
       selfPid: SELF,
@@ -149,6 +158,63 @@ describe("the busiest processes", () => {
     expect(found).toHaveLength(1);
     expect(found![0]!.coresUsed).toBeGreaterThan(0);
     expect(found![0]!.coresUsed).toBeLessThanOrEqual(0.9);
+  });
+
+  /** Two listings of these processes, a second apart. */
+  const between = async (before: ListedProcess[], after: ListedProcess[]) => {
+    const owners = await ProcessOwners.from({
+      environments: [],
+      worktreeRoots: [],
+      profilesFolder: null,
+    });
+    let reads = 0;
+    return readBusyProcesses(owners, {
+      list: async () => (reads++ === 0 ? before : after),
+      facts: async () => new Map(),
+      wait: () => new Promise((resolve) => setTimeout(resolve, 20)),
+      selfPid: SELF,
+    });
+  };
+
+  test("an old process that the first listing missed has no rate, and hides nobody's", async () => {
+    const at = (pid: number, cpuMs: number, readAt: number, startedAtMs = STARTED) => ({
+      pid,
+      ppid: 1,
+      cpuMs,
+      readAt,
+      startedAtMs,
+      memoryBytes: null,
+      name: "worker",
+    });
+    const [busy, missed, fresh] = [fakePid(60), fakePid(61), fakePid(62)];
+    const hourAgo = Date.now() - 3_600_000;
+    const found = await between(
+      [at(busy, 50_000, 0, hourAgo)],
+      [
+        // The system may round the same start to the next second.
+        at(busy, 51_000, 1_000, hourAgo + 1_000),
+        at(missed, 900_000, 1_000, hourAgo),
+        at(fresh, 5, 1_000, Date.now()),
+      ],
+    );
+    expect(found!.map(({ pid }) => pid).sort()).toEqual([busy, fresh]);
+    expect(found!.find(({ pid }) => pid === busy)!.coresUsed).toBe(1);
+    expect(await between([], [at(missed, 900_000, 1_000, hourAgo)])).toBeNull();
+  });
+
+  test("one core is one core in each system's own units", async () => {
+    const pid = fakePid(70);
+    const linux = (ticks: number, readAt: number) => {
+      const fields = ["R", "1", ...Array(9).fill("0"), ticks, "0", ...Array(6).fill("0"), "300"];
+      return [parseProcStat(`${pid} (cc) ${fields.join(" ")} 0`, STARTED, readAt)!];
+    };
+    const mac = (time: string, readAt: number) =>
+      parseDarwinPs(`${pid} 1 2048 ${time} Fri Jan  1 09:00:00 2027     /usr/bin/cc`, readAt);
+    for (const found of [
+      await between(linux(5_000, 0), linux(5_100, 1_000)),
+      await between(mac("1:02.50", 0), mac("1:03.50", 1_000)),
+    ])
+      expect(found).toEqual([expect.objectContaining({ pid, name: "cc", coresUsed: 1 })]);
   });
 
   test("reads this machine without naming this test's folder or arguments", async () => {
@@ -201,6 +267,59 @@ describe("whom a process belongs to", () => {
     ])
       expect(await owner(facts, { environments })).toEqual([kept]);
     expect(await owner({ cwd: "/w/kept-not" }, { environments })).toEqual([]);
+  });
+
+  test("a recorded server is known by its pid alone, unless another program has it now", async () => {
+    // The pid `machine` gives its first process.
+    const environments = [environment({ claudeBridgePid: fakePid(10) })];
+    const server = { cwd: "/", args: ["bun", "/opt/claude-bridge/dist/index.js"] };
+    expect(await owner(server, { environments })).toEqual([kept]);
+    expect(await owner({ cwd: "/", args: ["vim", "notes"] }, { environments })).toEqual([]);
+    const other = [environment({ claudeBridgePid: fakePid(11) })];
+    expect(await owner(server, { environments: other })).toEqual([]);
+  });
+
+  test("text that is no id is not repeated, wherever it stands for one", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "profiles-"));
+    folders.push(root);
+    await writeFile(path.join(root, "private-notes"), "x");
+    await mkdir(path.join(root, "private@example.org"));
+    const containerId = "e".repeat(64);
+    const labelled = (environmentId: string) => ({
+      profilesFolder: root,
+      containerEnvironment: async () => ({ environmentId, ours: false }),
+    });
+    for (const facts of [
+      { cwd: "/", args: ["tail", `--file=${root}/private@example.org/log`] },
+      { cwd: "/", args: ["tail", `${root}/private-notes`] },
+      { cwd: "/", args: ["tail", `${root}/private-folder/log`] },
+      { cwd: path.join(root, "private@example.org") },
+      { cwd: "/", environmentId: "private-name" },
+      { containerId },
+    ])
+      expect(await owner(facts, { sources: labelled("/home/private/folder") })).toEqual([]);
+  });
+
+  test("a container is looked up once, however many processes and ancestors it has", async () => {
+    const containerId = "f".repeat(64);
+    let lookups = 0;
+    const { read } = await machine({
+      processes: Array.from({ length: 6 }, (_, index) => ({
+        cores: 1,
+        containerId,
+        ppid: index ? fakePid(9 + index) : 1,
+      })),
+      sources: {
+        containerEnvironment: async () => {
+          lookups += 1;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return { environmentId: GONE, ours: true };
+        },
+      },
+    });
+    const found = await read();
+    expect(found!.map(({ belongsTo }) => belongsTo)).toEqual(Array(6).fill([gone]));
+    expect(lookups).toBe(1);
   });
 
   test("the process that started it decides when it says nothing itself", async () => {
@@ -315,6 +434,7 @@ describe("the systems' own forms", () => {
     const text = [
       "  501     1   2048   1:02.50 Fri Jan  1 09:00:00 2027     /Applications/My App.app/Contents/MacOS/My App",
       "  502   501     10 1-02:03:04 Fri Jan  1 09:00:00 2027     /usr/bin/yes",
+      "  503     1     10   0:01.00 Fri Jan  1 09:00:00 2027     npm run build --prefix /Users/me/secret-project",
       "nonsense",
     ].join("\n");
     expect(parseDarwinPs(text, 3)).toEqual([
@@ -328,6 +448,7 @@ describe("the systems' own forms", () => {
         name: "My",
       },
       expect.objectContaining({ pid: 502, cpuMs: 93_784_000, name: "yes" }),
+      expect.objectContaining({ pid: 503, name: "npm" }),
     ]);
     expect(parseLsofFolders("p501\nfcwd\nn/w/kept\np502\nfcwd\nn/\n")).toEqual(
       new Map([

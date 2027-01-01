@@ -20,6 +20,8 @@ const FACTS_TIMEOUT_MS = 1_500;
 const TICKS_PER_SECOND = 100;
 /** Less than this is not what keeps a machine busy. */
 const LEAST_CORES = 0.01;
+/** Start times are known to the second, and the two listings may round them differently. */
+const START_PRECISION_MS = 1_000;
 
 export interface ListedProcess {
   pid: number;
@@ -43,19 +45,35 @@ export interface ProcessProbes {
   selfPid: number;
 }
 
+/** Folders of a program's own path that hold a space, unlike one that an argument follows. */
+const SPACED_FOLDER = /^Application Support$|\.(?:app|appex|bundle|framework|xpc)$/;
+
 /**
- * A file name only. A process can call itself anything, its whole command line
- * included, so everything from the first space or colon on is dropped.
+ * The program in what a process calls itself. That can be anything, its whole
+ * command line included, so only a path at the start is read as one, and where
+ * it cannot be told from its arguments nothing is.
  */
+function reportedProgram(reported: string): string {
+  const word = (text: string) => text.split(/[\s:=]/)[0]!;
+  // A kernel thread's name holds a slash too: `kworker/u16:2`.
+  if (!/^\.{0,2}\//.test(reported)) return word(reported).split("/")[0]!;
+  const folders = reported.split(/\s+(?=[-/])/)[0]!.split("/");
+  const file = folders.pop()!;
+  return folders.some((folder) => /\s/.test(folder) && !SPACED_FOLDER.test(folder))
+    ? ""
+    : word(file);
+}
+
+/** A file name only, without arguments, folders or what follows a colon. */
 export function programName(reported: string, executable?: string | null): string {
-  const base = (text: string) =>
-    text
-      .replace(/ \(deleted\)$/, "")
-      .split("/")
-      .at(-1)!;
-  const file = executable ? base(executable) : "";
+  const file = executable
+    ? executable
+        .replace(/ \(deleted\)$/, "")
+        .split("/")
+        .at(-1)!
+    : "";
   // Some programs are installed under a file named after their version.
-  const name = file && !/^v?\d+(?:\.\d+)+/.test(file) ? file : base(reported.split(/[\s:=]/)[0]!);
+  const name = file && !/^v?\d+(?:\.\d+)+/.test(file) ? file : reportedProgram(reported);
   return /^[\w.+()[\]-]{1,64}$/.test(name) ? name : "process";
 }
 
@@ -165,8 +183,8 @@ export function parseDarwinPs(text: string, readAt: number): ListedProcess[] {
         readAt,
         startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : null,
         memoryBytes: Number(rss) * 1_024,
-        // The whole path, which may hold spaces.
-        name: command!.split("/").at(-1)!.split(" ")[0]!,
+        // The whole path, which may hold spaces, or what the process calls itself.
+        name: programName(command!),
       },
     ];
   });
@@ -242,26 +260,38 @@ function lineage(pid: number, parents: ReadonlyMap<number, number>): number[] {
   return line;
 }
 
+/** The same pid can name another process by now. */
+function sameStart(before: ListedProcess, after: ListedProcess): boolean {
+  if (before.startedAtMs === null || after.startedAtMs === null)
+    return before.startedAtMs === after.startedAtMs;
+  return Math.abs(before.startedAtMs - after.startedAtMs) <= START_PRECISION_MS;
+}
+
 /** The busiest first. Null where this system cannot be asked. */
 export async function readBusyProcesses(
   owners: ProcessOwners,
   probes: ProcessProbes | null = systemProcessProbes(),
 ): Promise<BusyProcess[] | null> {
   if (!probes) return null;
+  const sampledFromMs = Date.now();
   const before = new Map((await probes.list()).map((entry) => [entry.pid, entry]));
+  // Without a first listing nothing can be measured.
+  if (!before.size) return null;
   const startedAt = performance.now();
   await probes.wait(PROCESS_SAMPLE_MS);
   const after = await probes.list();
   const waited = performance.now() - startedAt;
   if (!after.length) return null;
   const busiest = after
-    .map((entry) => {
+    .flatMap((entry) => {
       const then = before.get(entry.pid);
-      // The same pid can name another process by now.
-      const same = then?.startedAtMs === entry.startedAtMs ? then : undefined;
+      const same = then && sameStart(then, entry) ? then : undefined;
+      // Only what started during the sample used all its time in it. An older
+      // one that the first listing missed has no known rate.
+      if (!same && (entry.startedAtMs ?? -Infinity) < sampledFromMs - START_PRECISION_MS) return [];
       const elapsed = same ? entry.readAt - same.readAt : waited;
       const used = entry.cpuMs - (same?.cpuMs ?? 0);
-      return { ...entry, cores: elapsed > 0 ? used / elapsed : 0 };
+      return [{ ...entry, cores: elapsed > 0 ? used / elapsed : 0 }];
     })
     .filter(({ cores }) => cores >= LEAST_CORES)
     .sort((left, right) => right.cores - left.cores || left.pid - right.pid)

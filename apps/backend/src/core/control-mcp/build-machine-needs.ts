@@ -6,13 +6,19 @@ import { Schema } from "effect";
 
 import { runWithTimeout } from "../abortable-timing.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
-import { needsOfChecks } from "../machine-condition/index.js";
+import {
+  namesToLookFor,
+  needsOfChecks,
+  PROJECT_NEEDS_TIMEOUT_MS,
+} from "../machine-condition/index.js";
 import { redactIdentity } from "../nodes/index.js";
 import { buildTicketChecks } from "../test-selection/index.js";
 
 /** Short: the build has started, and its answer must not be lost waiting for this. */
 export const BUILD_NEEDS_TIMEOUT_MS = 6_000;
 const MAX_CHECK_TEXT = 200;
+/** Names one answer lists as unknown; a project's rules can hold far more. */
+const MAX_UNKNOWN = 20;
 
 interface Need {
   name: string;
@@ -30,6 +36,15 @@ export interface ChecksNeed {
 }
 
 const STARTED = "The build started all the same. ";
+
+/** The list cut to what an answer holds, and what to say about the rest. */
+function listed(unknown: Need[]): { unknown: Need[]; more: string } {
+  const beyond = unknown.length - MAX_UNKNOWN;
+  return {
+    unknown: unknown.slice(0, MAX_UNKNOWN),
+    more: beyond > 0 ? ` ${beyond} more names are unknown too and are left out here.` : "",
+  };
+}
 
 /**
  * What the ticket's checks need and the chosen machine lacks, for the answer
@@ -61,14 +76,21 @@ export async function checksNeedOf(
       async (signal) => {
         const checks = buildTicketChecks(build.pipeline);
         needs = needsOfChecks(checks, { checks: [] });
-        const project = await invoke<ProjectMachineNeeds>(
-          "get_project_machine_needs",
-          { projectId: build.projectId },
-          { signal },
+        // A slow checkout must leave time to ask the machine.
+        const project = await runWithTimeout(
+          (short) =>
+            invoke<ProjectMachineNeeds>(
+              "get_project_machine_needs",
+              { projectId: build.projectId },
+              { signal: AbortSignal.any([signal, short]) },
+            ),
+          { timeoutMs: Math.min(PROJECT_NEEDS_TIMEOUT_MS, timeoutMs / 2) },
         ).catch(() => null);
         if (project) needs = needsOfChecks(checks, project);
         if (!needs.size) return {};
-        const args = { machine: true, machineOnly: true, lines: 1, lookFor: [...needs.keys()] };
+        // A name beyond the limit is not asked for, and so stays unknown.
+        const { lookFor } = namesToLookFor(needs.keys());
+        const args = { machine: true, machineOnly: true, lines: 1, lookFor };
         const answer =
           build.nodeId === null
             ? await invoke<unknown>("get_node_diagnostics", args, { signal })
@@ -94,28 +116,29 @@ export async function checksNeedOf(
           });
         }
         if (!missing.length && !unknown.length) return {};
+        const rest = listed(unknown);
         return {
           checksNeed: {
             ...(missing.length ? { missing } : {}),
-            ...(unknown.length ? { unknown } : {}),
+            ...(unknown.length ? { unknown: rest.unknown } : {}),
             note: `${STARTED}${
               missing.length
-                ? "The checks named in missing cannot pass on this machine until it has what they need: tell the user, or build on a machine that has it."
+                ? "What the checks need was worked out from their text. Those named in missing will probably not pass on this machine until it has it: tell the user, or build on a machine that has it."
                 : "Whether this machine has what is in unknown could not be found out."
-            }`,
+            }${rest.more}`,
           },
         };
       },
       { timeoutMs },
     );
   } catch {
-    return needs.size
-      ? {
-          checksNeed: {
-            unknown: [...needs.keys()].map(need),
-            note: `${STARTED}That machine did not say in time what it can run, or its Orkestrator is too old to.`,
-          },
-        }
-      : {};
+    if (!needs.size) return {};
+    const { unknown, more } = listed([...needs.keys()].map(need));
+    return {
+      checksNeed: {
+        unknown,
+        note: `${STARTED}That machine did not say in time what it can run, or its Orkestrator is too old to.${more}`,
+      },
+    };
   }
 }

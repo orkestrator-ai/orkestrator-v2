@@ -1111,6 +1111,50 @@ describe("workflows on a node", () => {
     }
   });
 
+  test("a build that reuses an environment is compared by that one's type", async () => {
+    const ticket = {
+      title: "Build",
+      description: "## Checks\n- `docker buildx build .`",
+      acceptanceCriteria: "",
+      comments: [],
+      images: [],
+    };
+    for (const [asked, started] of [
+      [undefined, "containerized"],
+      ["containerized", "local"],
+    ] as const) {
+      const { tool, routed } = await setup({
+        answers: {
+          start_controller_build_pipeline: (args: Record<string, unknown>) =>
+            pipelineSnapshot("", "p-leaf", [], {
+              id: "pipeline-leaf",
+              environmentType: started,
+              taskSnapshot: ticket,
+              coordinatorLaunchId: String(args.coordinatorLaunchId),
+            }),
+          get_node_diagnostics: () => {
+            throw new Error("no");
+          },
+        },
+      });
+      const answer = await tool("start_build_pipeline", {
+        requestId: "build-reusing",
+        nodeId: "bk_leaf",
+        taskId: "t1",
+        taskTitle: "Build",
+        taskSnapshot: ticket,
+        existingEnvironmentId: "leaf-env",
+        ...(asked ? { environmentType: asked } : {}),
+        baseBranch: "main",
+        baseCommit: BASE,
+      });
+      expect(answer.isError).toBe(false);
+      const compared = routed.some(({ command }) => command === "get_node_diagnostics");
+      expect(compared).toBe(started === "local");
+      expect("checksNeed" in answer.structuredContent!).toBe(started === "local");
+    }
+  });
+
   test("a repeat that has to send its build again checks the base first", async () => {
     let contained = true;
     const { run, scope, world, context, routed, loseNext, associations } = await setup({

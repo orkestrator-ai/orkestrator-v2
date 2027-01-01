@@ -7,6 +7,7 @@ import {
   DiskReader,
   mountSource,
   parseDarwinDrivers,
+  parseDarwinVolume,
   parseDiskstats,
   type DiskCounters,
   type DiskProbes,
@@ -74,6 +75,48 @@ describe("disk activity", () => {
       freeBytes: 12,
       activity: [{ coveredSeconds: 60, busyPercent: null, writeMs: 5 }, {}],
     });
+  });
+
+  test("of a reading that began before the window only the part inside it counts", async () => {
+    const { reader, step, read } = await fixture();
+    await reader.sample();
+    await step(59_999, 59_999, 10, 10_000);
+    for (let more = 0; more < 5; more += 1) await step(59_999, 0, 10, 0);
+    // Six readings end in the five minutes, but the busy one lies before them.
+    expect((await read())[0]!.activity).toEqual([
+      { window: "5m", coveredSeconds: 300, busyPercent: 0, writeMs: 0 },
+      { window: "1h", coveredSeconds: 360, busyPercent: 16.7, writeMs: 166.7 },
+    ]);
+  });
+
+  test("time before a disk's counters moved is not counted as idle", async () => {
+    const { reader, state, step, read } = await fixture();
+    state.counters = { busyMs: null, writes: null, writeMs: null };
+    await reader.sample();
+    for (let minute = 0; minute < 3; minute += 1) await step(MINUTE, 0, 0, 0);
+    state.counters = { busyMs: 0, writes: 0, writeMs: 0 };
+    // From nothing to a first figure is no measured time either.
+    await step(MINUTE, 0, 0, 0);
+    await step(MINUTE, 30_000, 10, 100);
+    expect((await read())[0]!.activity[0]).toEqual({
+      window: "5m",
+      coveredSeconds: 300,
+      busyPercent: 50,
+      writeMs: 10,
+    });
+  });
+
+  test("a volume on no local disk gets none of the disk's figures", async () => {
+    let asked = 0;
+    const { reader, step, read } = await fixture({
+      // As on a Mac whose environments are on a network share.
+      diskOf: async () => (++asked % 2 ? "8:0" : null),
+      space: async () => ({ volume: String(asked), sizeBytes: 1_000, freeBytes: 12 }),
+    });
+    await reader.sample();
+    await step(MINUTE, 30_000, 10, 100);
+    const figures = (await read()).map(({ activity }) => activity[0]!.writeMs);
+    expect(figures.sort()).toEqual([10, null]);
   });
 
   test("nothing written says nothing about how long a write takes", async () => {
@@ -155,13 +198,28 @@ describe("the systems' own forms", () => {
     expect(mountSource(mounts, "/database")).toEqual({ id: "0:20", source: "overlay" });
   });
 
-  test("macOS: write times of the one disk, and nothing when several are in use", () => {
+  test("macOS: write times of the one disk, and nothing when there are several", () => {
     const driver = (writes: number, time: number) =>
       `+-o IOBlockStorageDriver  <class IOBlockStorageDriver>\n    {\n      "Statistics" = {"Operations (Write)"=${writes},"Latency Time (Write)"=0,"Total Time (Write)"=${time},"Operations (Read)"=9}\n    }\n`;
     expect([...parseDarwinDrivers(driver(4, 8_000_000)).values()]).toEqual([
       { writes: 4, writeMs: 8, busyMs: null },
     ]);
-    expect(parseDarwinDrivers(driver(4, 8_000_000) + driver(0, 0)).size).toBe(1);
+    // The idle one may be the one that holds the volume asked about.
+    expect(parseDarwinDrivers(driver(4, 8_000_000) + driver(0, 0)).size).toBe(0);
     expect(parseDarwinDrivers(driver(4, 1) + driver(5, 1)).size).toBe(0);
+    expect(parseDarwinDrivers("").size).toBe(0);
+  });
+
+  test("macOS: only a volume of a local disk has the disk's figures", () => {
+    const volume = (source: string) =>
+      parseDarwinVolume(
+        `Filesystem 512-blocks Used Available Capacity Mounted on\n${source} 100 50 50 50% /Volumes/x\n`,
+      );
+    expect([...parseDarwinDrivers('"Statistics" = {"Operations (Write)"=1}').keys()]).toEqual([
+      volume("/dev/disk3s5")!,
+    ]);
+    expect(volume("//guest@server.example/share")).toBeNull();
+    expect(volume("server.example:/export")).toBeNull();
+    expect(parseDarwinVolume("")).toBeNull();
   });
 });

@@ -13,12 +13,17 @@ import { ProcessOwners, type OwnerSources } from "./process-owners.js";
 import { readBusyProcesses } from "./processes.js";
 import { remembered, within } from "./remembered.js";
 
-export { PREREQUISITES } from "./prerequisites.js";
+export { namesToLookFor, PREREQUISITES } from "./prerequisites.js";
 export type { OwnerSources } from "./process-owners.js";
-export { needsOfChecks, readProjectMachineNeeds } from "./project-needs.js";
+export {
+  needsOfChecks,
+  PROJECT_NEEDS_TIMEOUT_MS,
+  readProjectMachineNeeds,
+} from "./project-needs.js";
 
 export interface MachineConditionSources {
-  folders: () => Promise<DiskFolders>;
+  /** Each is asked for by itself, so that one that fails costs only its own volume. */
+  folders: Record<keyof DiskFolders, () => Promise<string>>;
   owners: () => Promise<OwnerSources>;
   /** The longest storage write of the last `windowMs`, null when nothing was written. */
   longestWrite: (windowMs: number) => number | null;
@@ -34,6 +39,7 @@ export interface MachineConditionSources {
 const PROCESSES_TIMEOUT_MS = 8_000;
 const KEEP_PROCESSES_MS = 15_000;
 const SAMPLE_TIMEOUT_MS = 5_000;
+const FOLDER_TIMEOUT_MS = 2_000;
 
 const roundedMs = (ms: number | null | undefined) =>
   ms === null || ms === undefined ? null : Math.round(ms * 10) / 10;
@@ -66,12 +72,16 @@ export class MachineConditionReader {
   async read(lookFor: readonly string[] = []): Promise<MachineCondition> {
     const [canRun, disks] = await Promise.all([
       this.prerequisites.read(lookFor),
-      this.sources.folders().then(
-        (folders) => this.disks.read(folders),
-        () => [],
-      ),
+      this.folders().then((folders) => this.disks.read(folders)),
     ]);
     return { canRun, disks, pauses: this.pauses() };
+  }
+
+  private async folders(): Promise<DiskFolders> {
+    const find = (holds: keyof DiskFolders) =>
+      within<string | null>(FOLDER_TIMEOUT_MS, this.sources.folders[holds], null);
+    const [data, environments] = await Promise.all([find("data"), find("environments")]);
+    return { data, environments };
   }
 
   private pauses(): MachineCondition["pauses"] {

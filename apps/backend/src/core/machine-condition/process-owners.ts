@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ProcessOwner } from "@orkestrator/protocol/contract/domains/nodes";
 import { MACHINE_CONDITION_BOUNDS } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
+import { normalizeRuntimeProfileId } from "@orkestrator/protocol/node/runtime-profile-status";
 import {
   environmentRootPids,
   mapWithConcurrency,
@@ -36,6 +37,21 @@ const WORKTREE_NAME = /-\d{8}-\d{6}-([0-9a-f]{12})$/;
 const MAX_PROFILES = 200;
 const MAX_ROOTS = 8;
 const MAX_WORKTREES = 1_000;
+
+/**
+ * An environment's id, whole or as a worktree folder's name ends. A variable or
+ * a container's label can hold any text, and only this form of it is repeated.
+ */
+const ENVIRONMENT_ID = /^[0-9a-f]{8}(?:[0-9a-f]{4}|(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+/** Whether a profile can have this name: a path may hold anything in its place. */
+function isProfileId(name: string): boolean {
+  try {
+    return normalizeRuntimeProfileId(name) === name;
+  } catch {
+    return false;
+  }
+}
 
 const shortId = (id: string) => id.replaceAll("-", "").slice(0, 12).toLowerCase();
 
@@ -88,7 +104,10 @@ interface Profile {
 
 async function readProfiles(folder: string | null): Promise<Profile[]> {
   if (!folder) return [];
-  const ids = (await readdir(folder).catch(() => [])).slice(0, MAX_PROFILES);
+  const ids = (await readdir(folder, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory() && isProfileId(entry.name))
+    .map(({ name }) => name)
+    .slice(0, MAX_PROFILES);
   return Promise.all(
     ids.map(async (id) => {
       const own = path.join(folder, id);
@@ -126,6 +145,9 @@ function absolute(values: ReadonlyArray<string | null | undefined>): string[] {
 
 /** Whom a process belongs to, from what Orkestrator has recorded and what is on the disk. */
 export class ProcessOwners {
+  /** One lookup a container: most of a container's processes share their ancestors. */
+  private readonly containers = new Map<string, Promise<ProcessOwner | null>>();
+
   private constructor(
     private readonly sources: OwnerSources,
     private readonly profiles: readonly Profile[],
@@ -153,10 +175,7 @@ export class ProcessOwners {
     const self = line.findIndex(({ pid }) => pid === selfPid);
     // What started this Orkestrator says nothing about what it started.
     const below = self < 0 ? line : line.slice(0, self + 1);
-    const addPaths = async (read: (facts: ProcessFacts) => string[]) => {
-      for (const owner of this.fromPaths(below.flatMap(read))) add(await owner);
-    };
-    await addPaths(placesOf);
+    for (const owner of this.fromPaths(below.flatMap(placesOf), true)) add(await owner);
     for (const facts of below) {
       const recorded = this.sources.environments.find((environment) =>
         environmentRootPids(environment, [
@@ -165,7 +184,7 @@ export class ProcessOwners {
       );
       if (recorded) add(this.known(recorded));
       if (facts.containerId) {
-        const owner = await this.fromContainer(facts.containerId);
+        const owner = await this.ofContainer(facts.containerId);
         if (owner) add(owner);
       }
     }
@@ -178,11 +197,13 @@ export class ProcessOwners {
       if (known) add(this.known(known));
     }
     // Weaker: any program can be told to look at a folder of somebody else's.
-    if (!owners.size) await addPaths(argumentPathsOf);
+    if (!owners.size)
+      for (const owner of this.fromPaths(below.flatMap(argumentPathsOf), false)) add(await owner);
     // A test profile's environments are its own affair, not ones missing here.
     if (![...owners.values()].some(({ kind }) => kind === "test-profile")) {
       for (const id of named) {
-        if (!this.byId(id)) add(this.unknown(id, this.live.has(shortId(id))));
+        if (!this.byId(id) && ENVIRONMENT_ID.test(id))
+          add(this.unknown(id, this.live.has(shortId(id))));
       }
     }
     if (!owners.size && self >= 0)
@@ -203,7 +224,14 @@ export class ProcessOwners {
     return this.sources.environments.find((environment) => shortId(environment.id) === shortId(id));
   }
 
-  private fromPaths(paths: readonly string[]): Array<Promise<ProcessOwner> | ProcessOwner> {
+  /**
+   * `places`: the process is there, so a profile that is not any more was
+   * removed. In an argument the same path may name anything, and is not repeated.
+   */
+  private fromPaths(
+    paths: readonly string[],
+    places: boolean,
+  ): Array<Promise<ProcessOwner> | ProcessOwner> {
     const found: Array<Promise<ProcessOwner> | ProcessOwner> = [];
     const seen = new Set<string>();
     for (const target of new Set(paths)) {
@@ -214,17 +242,18 @@ export class ProcessOwners {
       const profile = this.profiles.find(({ folders }) =>
         folders.some((folder) => isInside(folder, target)),
       );
-      const goneProfile =
-        !profile && this.sources.profilesFolder && childOf(this.sources.profilesFolder, target);
+      const inProfiles =
+        this.sources.profilesFolder && childOf(this.sources.profilesFolder, target);
+      const goneProfile = !profile && places && inProfiles && isProfileId(inProfiles);
       if (profile || goneProfile) {
         found.push({
           kind: "test-profile",
-          id: profile?.id ?? (goneProfile as string),
+          id: profile?.id ?? inProfiles,
           name: null,
           state: profile ? "exists" : "gone",
         });
       }
-      if (environment || profile || goneProfile) continue;
+      if (environment || profile || inProfiles) continue;
       for (const { id, folder } of worktreesOn(target)) {
         if (seen.has(id)) continue;
         seen.add(id);
@@ -239,6 +268,15 @@ export class ProcessOwners {
     return found;
   }
 
+  private ofContainer(containerId: string): Promise<ProcessOwner | null> {
+    let owner = this.containers.get(containerId);
+    if (!owner) {
+      owner = this.fromContainer(containerId);
+      this.containers.set(containerId, owner);
+    }
+    return owner;
+  }
+
   private async fromContainer(containerId: string): Promise<ProcessOwner | null> {
     const recorded = this.sources.environments.find(
       (environment) => environment.containerId && containerId.startsWith(environment.containerId),
@@ -247,6 +285,9 @@ export class ProcessOwners {
     const made = await this.sources.containerEnvironment?.(containerId).catch(() => null);
     if (!made) return null;
     const known = this.byId(made.environmentId);
-    return known ? this.known(known) : this.unknown(made.environmentId, !made.ours);
+    if (known) return this.known(known);
+    return ENVIRONMENT_ID.test(made.environmentId)
+      ? this.unknown(made.environmentId, !made.ours)
+      : null;
   }
 }

@@ -905,10 +905,15 @@ when the change edits it; an edit cannot waive the change's own tests
   in any case. Such a name may also be one of the general list. A build that
   starts on a machine without it says so in its answer.
 
+One read of a machine looks up at most 32 names, those of `needs` first. More in
+all are reported to the coordinator, and a build's answer lists them as unknown.
+Names of the general list do not count towards it.
+
 A name is the plain file name of a program or a library. It is looked up and
 never run. The default branch of the command node's own checkout counts, without
-a fetch, so a branch cannot change it for itself. A mistake in this part is told
-to the coordinator (`projectNeedsProblem`) and leaves the other rules as they are.
+a fetch, so a branch cannot change it for itself. A mistake in this part, or a file
+that Git could not read, is told to the coordinator (`projectNeedsProblem`) and
+leaves the other rules as they are.
 
 ## Running it
 

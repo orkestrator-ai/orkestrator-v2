@@ -520,7 +520,11 @@ export function registerCoordinatorWorkflowTools(
         checksNeedOf(invoke, {
           projectId: coordinatorScope.projectId,
           nodeId: target?.nodeId ?? null,
-          environmentType: input.environmentType,
+          // A build that reuses an environment runs in that one's type, whatever was asked for.
+          environmentType:
+            typeof record.environmentType === "string"
+              ? record.environmentType
+              : input.environmentType,
           pipeline: {
             taskSnapshot: input.taskSnapshot,
             ...record,

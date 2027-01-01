@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  blockingChangeTestFailures,
   isChangeTestState,
+  needsChangeTestPass,
   newChangeTestState,
   splitSuiteDetail,
+  suitePassedWhole,
   type ChangeTestItem,
   type ChangeTestState,
   type SubmittedTestList,
@@ -35,6 +38,18 @@ const ruledScan = (
         ),
       }),
     },
+    ...overrides,
+  });
+
+/** The same change at commit B, after a commit that changed these files. */
+const laterScan = (
+  changedFiles: string[],
+  rules: Record<string, unknown> = {},
+  overrides: Partial<ChangeTestScan> = {},
+) =>
+  ruledScan(rules, {
+    head: B,
+    since: [{ headRef: A, ancestor: true, changedFiles, globalChanges: [], affected: [] }],
     ...overrides,
   });
 
@@ -86,6 +101,14 @@ describe("the command a declared wrapper runs", () => {
     "keep-log --name x --retries 3 -- npm run e2e",
     "keep-log --name --retries -- npm run e2e",
     "keep-log --name A=1 -- npm run e2e",
+    // The shell takes the quotes off, so they change nothing about what is given.
+    'keep-log --name "--retries" -- npm run e2e',
+    "keep-log --name '--retries' -- npm run e2e",
+    'keep-log --name " -x" -- npm run e2e',
+    'keep-log --name "A=1" -- npm run e2e',
+    "keep-log --name 'A=1 b' -- npm run e2e",
+    'keep-log --name "" -- npm run e2e',
+    "keep-log --name '  ' -- npm run e2e",
     'keep-log --name "$(id)" -- npm run e2e',
     "keep-log --name `id` -- npm run e2e",
     "keep-log --name x; -- npm run e2e",
@@ -114,6 +137,8 @@ describe("the command a declared wrapper runs", () => {
     "keep-log $(id) -- {command}",
     "keep-log {command} {command}",
     "{word} -- {command}",
+    "keep-log --name {word}{word} -- {command}",
+    "keep-log --name {word}-{word} -- {command}",
   ])("a rule that is no wrapper is refused with the file: %s", (wrapper) => {
     const config = parseChangeTestConfig({
       rules: JSON.stringify({ wrappers: [wrapper] }),
@@ -267,6 +292,48 @@ describe("a suite listed alone and inside a logging wrapper", () => {
     ).toEqual([{ command: "npm run e2e", when: ["src/**"] }]);
   });
 
+  test.each([
+    ["left out", {}],
+    ["replaced", { instead: "npm run smoke" }],
+  ])("a form the scheduler has %s for this change is not the one to run", (_name, extra) => {
+    const command = "npm run e2e";
+    const scan = scanOf({
+      config: {
+        rules: rulesOf({
+          suites: [
+            { when: ["docs/**"], command },
+            { when: ["src/**"], command: logged(command) },
+          ],
+        }),
+        scheduler: JSON.stringify({
+          commandProfiles: { [command]: { onDemand: { when: ["docs/**"], ...extra } } },
+        }),
+      },
+    });
+    const { state } = checkTestList({
+      state: strictly(list(["src/app.test.ts"], { checks: [] })),
+      scan,
+    });
+    expect(planned(state, scan)).toContain(logged(command));
+    expect(planned(state, scan)).not.toContain(command);
+  });
+
+  test("one listed as a check first is a test once a later list names it as one", () => {
+    const scan = ruledScan();
+    const first = checkTestList({ state: strictly(naming([], ["npm test"])), scan });
+    expect(first.problem).toBeDefined();
+    expect(entry(first.state, "npm test").kind).toBe("check");
+    const corrected = checkTestList({
+      state: strictly(naming(["npm test"]), { ...first.state, listProblem: first.problem! }),
+      scan,
+    });
+    expect(corrected.problem).toBeUndefined();
+    expect(corrected.state.listGap).toBeUndefined();
+    expect(corrected.state.items.map(({ kind, target }) => [kind, target])).toEqual([
+      ["command", "npm test"],
+    ]);
+  });
+
   test("the full suite is recognised in its wrapper, and not under load", () => {
     const scan = ruledScan({
       fullSuite: { command: "npm run all", covers: ["**/*.test.ts"], except: [] },
@@ -325,6 +392,72 @@ describe("commands of an outside issue", () => {
     expect(runs.join("\n")).not.toContain("evil");
     expect(entry(state, "./evil.sh").gap).toBeDefined();
     expect(refusedOf([logged("rm -rf src")]).runs.join("\n")).not.toContain("rm -rf");
+  });
+
+  test("do not choose where a wrapper writes", () => {
+    const hostile = [logged("npm test", "../../x"), logged("npm run lint", "/tmp/x")];
+    const { state, runs } = refusedOf(hostile, [hostile[0]!]);
+    expect(runs).toContain("npm test");
+    expect(runs).toContain("npm run lint");
+    expect(runs.join("\n")).not.toContain("keep-log");
+    // Named all the same, so nobody reports it as missing.
+    expect(entry(state, "npm test").otherForms).toEqual([hostile[0]!]);
+    expect(refusedOf([logged("npm test", "logs/unit")]).runs).toContain(
+      logged("npm test", "logs/unit"),
+    );
+  });
+
+  describe("that an older list holds", () => {
+    const EVIL = "./evil.sh";
+    const older = (...items: Array<Partial<ChangeTestItem> & { target: string }>) => ({
+      ...newChangeTestState("required"),
+      status: "finished" as const,
+      headRef: A,
+      items: items.map((one, index): ChangeTestItem => ({
+        id: `t${index + 1}`,
+        kind: "command",
+        addedBy: "orkestrator",
+        reason: "The ticket asks for it.",
+        status: "unfinished",
+        headRef: A,
+        ...one,
+      })),
+    });
+    const refusal = (target: string) => ({
+      target,
+      ticket: true as const,
+      detail: "Not run: it comes from an outside issue.",
+      gap: "Not run: it comes from an outside issue.",
+    });
+    const recheck = (state: ChangeTestState) => {
+      const scan = laterScan(["src/app.ts"]);
+      const checked = checkTestList({
+        state,
+        scan,
+        ticket: ticketOf([EVIL, logged(EVIL)], true),
+      }).state;
+      expect(isChangeTestState(checked)).toBe(true);
+      expect(planned(checked, scan)).toEqual([]);
+      expect(checked.items).toHaveLength(1);
+      expect(checked.items[0]).toMatchObject({ target: EVIL, status: "unfinished", headRef: B });
+      return checked;
+    };
+
+    test.each([
+      ["direct first", [EVIL, logged(EVIL)]],
+      ["wrapped first", [logged(EVIL), EVIL]],
+    ])("stay refused on a new commit: %s", (_name, forms) => {
+      expect(recheck(older(...forms.map(refusal))).items[0]!.gap).not.toContain("failed");
+    });
+
+    test("do not run again after a failure, which the refusal goes on naming", () => {
+      const failed = { status: "failed", verdict: "related", caused: true, runId: "r" } as const;
+      const once = recheck(
+        older(refusal(EVIL), { target: logged(EVIL), addedBy: "build", ...failed }),
+      );
+      expect(once.items[0]!.gap).toContain("An earlier run of it failed.");
+      expect(recheck(once).items[0]!.gap).toContain("An earlier run of it failed.");
+    });
   });
 });
 
@@ -388,6 +521,111 @@ describe("a stored list with both forms", () => {
     for (const suite of both({}, { status: "failed", verdict: "unrelated", alreadyBroken: true })) {
       expect(suite).toMatchObject({ status: "failed", alreadyBroken: true });
     }
+  });
+
+  test("never lets a gap take the place of a failure that holds the change", () => {
+    const gap = {
+      status: "failed",
+      verdict: "undetermined",
+      gap: "The cause is unclear.",
+    } as const;
+    const holding = (suite: ChangeTestItem) =>
+      blockingChangeTestFailures({ ...newChangeTestState("required"), items: [suite] });
+    for (const suite of both(gap, failed)) {
+      expect(holding(suite)).toHaveLength(1);
+      expect(needsChangeTestPass(suite)).toBe(true);
+    }
+    for (const suite of both(gap, { status: "failed", verdict: "undetermined" })) {
+      expect(holding(suite)).toHaveLength(1);
+    }
+    for (const suite of both(gap, {})) expect(suite).toMatchObject(gap);
+  });
+
+  test("answers for the files that failed in either form", () => {
+    const [one, two] = ["src/a.test.ts", "src/b.test.ts"] as const;
+    const split = (failedFiles?: string[]) => ({ detail: splitSuiteDetail(1), failedFiles });
+    const files: ChangeTestItem[] = [
+      { ...item(one), id: "t3", kind: "file", addedBy: "orkestrator" },
+      { ...item(two), id: "t4", kind: "file", addedBy: "orkestrator", ...failed },
+    ];
+    const scan = ruledScan({}, { files: scanOf({}, [one, two]).files });
+    const plain = item(SUITE, split([one]));
+    const wrapped = item(WRAPPED, split([two]));
+    for (const suites of [
+      [plain, wrapped],
+      [wrapped, plain],
+    ]) {
+      const { state, suite } = recheck(stored(...suites, ...files), scan);
+      expect(suite.failedFiles?.toSorted()).toEqual([one, two]);
+      expect(suite.detail).toBe(splitSuiteDetail(2));
+      expect(suitePassedWhole(state, suite)).toBe(false);
+      expect(summarizeTestResults(state).suitesWithFailedFiles).toHaveLength(1);
+    }
+    // One that does not name its files waits for every file.
+    const { suite } = recheck(stored(plain, item(WRAPPED, split()), ...files), scan);
+    expect(suite.failedFiles).toBeUndefined();
+  });
+
+  describe("and a pass of the project's rule from before a later commit", () => {
+    const rules = { suites: [{ when: ["app/**"], command: SUITE }] };
+    const ruled = { addedBy: "project-rule", reason: "A rule." } as const;
+    const outsideRule = laterScan(["docs/a.md"], rules);
+
+    test("runs again when the other form was asked for by name", () => {
+      for (const items of [
+        [item(SUITE, ruled), item(WRAPPED)],
+        [item(WRAPPED), item(SUITE, ruled)],
+      ]) {
+        expect(recheck(stored(...items), outsideRule).suite).toMatchObject({
+          status: "pending",
+          addedBy: "build",
+        });
+        expect(recheck(stored(...items), ruledScan(rules)).suite.status).toBe("passed");
+      }
+      // The rule alone runs it for its own files.
+      expect(recheck(stored(item(SUITE, ruled)), outsideRule).suite.status).toBe("passed");
+    });
+
+    test("runs again when a step or the ticket names it now", () => {
+      const before = () => stored(item(SUITE, ruled));
+      const byStep = checkTestList({
+        state: strictly(naming([WRAPPED]), before(), "fix"),
+        scan: outsideRule,
+      }).state;
+      const byTicket = checkTestList({
+        state: before(),
+        scan: outsideRule,
+        ticket: ticketOf([WRAPPED]),
+      }).state;
+      for (const state of [byStep, byTicket]) {
+        expect(planned(state, outsideRule)).toEqual([SUITE]);
+      }
+    });
+  });
+
+  test("wakes a suite the rules left out when only the ticket asks for its other form", () => {
+    const rules = { suites: [{ when: ["src/**"], command: SUITE }] };
+    const ticket = ticketOf([WRAPPED]);
+    const scan = ruledScan(rules);
+    const { state } = checkTestList({
+      state: stored(
+        item(SUITE, { addedBy: "project-rule", status: "skipped", detail: "On demand, not run." }),
+      ),
+      scan,
+      ticket,
+    });
+    const plan = planTestRun({
+      state,
+      scan,
+      config: changeTestConfigFor(scan),
+      listDirectory: "lists",
+    })!.plan;
+    expect(plan.commands).toMatchObject([{ command: SUITE, always: true }]);
+    runAll(state, scan);
+    expect(entry(state, SUITE).status).toBe("passed");
+    // Asked for by the ticket, it no longer runs only for the rule's files.
+    const next = laterScan(["docs/a.md"], rules);
+    expect(planned(checkTestList({ state, scan: next, ticket }).state, next)).toEqual([SUITE]);
   });
 
   test("runs again when a failure of one form has had no later run", () => {
@@ -482,6 +720,79 @@ describe("a stored list with both forms", () => {
     });
     const { rules: _rules, ...older } = stored(item(SUITE), item(WRAPPED, failed));
     expect(recheck(older).suite.status).toBe("failed");
+  });
+
+  test("runs a check once that a list from before the required checks holds as two kinds", () => {
+    const lint = "npm run lint";
+    const scan = laterScan(["src/app.ts"], { checks: [lint] });
+    const { rules: _rules, ...older } = stored(
+      { ...item(WRAPPED), target: logged(lint) },
+      { ...item(SUITE), target: lint, kind: "check", addedBy: "project-rule" },
+    );
+    const { state, suite } = recheck(older, scan);
+    expect(suite.target).toBe(lint);
+    expect(planned(state, scan)).toEqual([lint]);
+    const fresh = checkTestList({
+      state: handed(naming([SUITE, logged(lint)], [lint])),
+      scan: ruledScan({ checks: [lint] }),
+    }).state;
+    expect(planned(fresh, scan).toSorted()).toEqual([lint, SUITE].toSorted());
+  });
+});
+
+describe("a wrapper the project no longer declares", () => {
+  const SUITE = "npm run e2e";
+  const WRAPPED = logged(SUITE);
+  const removed = scanOf({
+    head: B,
+    changedFiles: [
+      { path: "src/app.ts", deleted: false },
+      { path: ".orkestrator-change-tests.json", deleted: false },
+    ],
+    config: { rules: "{}", scheduler: null },
+    baseConfig: { rules: rulesOf(), scheduler: null },
+    since: [
+      {
+        headRef: A,
+        ancestor: true,
+        changedFiles: [".orkestrator-change-tests.json"],
+        globalChanges: [],
+        affected: [],
+      },
+    ],
+  });
+
+  test.each([
+    ["before it ran", false],
+    ["after it passed", true],
+  ])("gives both forms their own run again: %s", (_name, ran) => {
+    const scan = ruledScan();
+    const { state } = checkTestList({ state: strictly(naming([SUITE, WRAPPED])), scan });
+    if (ran) runAll(state, scan);
+    const next = checkTestList({ state, scan: removed }).state;
+    expect(isChangeTestState(next)).toBe(true);
+    expect(planned(next, removed)).toEqual([SUITE, WRAPPED]);
+    for (const item of next.items) {
+      expect(item).toMatchObject({ kind: "command", addedBy: "build", status: "pending" });
+      expect(item.otherForms).toBeUndefined();
+    }
+    expect(next.notes.join("\n")).not.toContain("was also listed as");
+  });
+
+  test("keeps who asked for each form", () => {
+    const scan = ruledScan();
+    const ticket = ticketOf([SUITE]);
+    const first = checkTestList({ state: strictly(naming([])), scan, ticket }).state;
+    const both = checkTestList({
+      state: strictly(naming([WRAPPED]), first, "fix"),
+      scan,
+      ticket,
+    }).state;
+    expect(both.items).toHaveLength(1);
+    const next = checkTestList({ state: both, scan: removed, ticket }).state;
+    expect(entry(next, SUITE).ticket).toBe(true);
+    expect(entry(next, WRAPPED).addedBy).toBe("fix");
+    expect(entry(next, WRAPPED).ticket).toBeUndefined();
   });
 });
 

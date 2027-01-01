@@ -133,7 +133,7 @@ export function fixFindingsPrompt(
 /** Said only where a listed command was covered by another form of it. */
 const sameSuiteRule = (state: ChangeTestState): string =>
   state.items.some((item) => item.otherForms?.length)
-    ? " A command under `alsoCounted` runs the same suite as the entry it names, only in another form. That suite ran once, and its result is the command's result too: never report the command as missing or not run because of its form."
+    ? " A command under `alsoCounted` runs the same suite as the entry it names, only in another form. The entry stands for both, and whatever it says holds for the command too, whether it passed, failed, was skipped, is a gap or has no result yet. Report that same outcome for both: never say that either ran when the entry has no result, and never report the command as missing or not run because of its form."
     : "";
 
 /** The recorded results as an evidence frame, or a line saying there are none. */

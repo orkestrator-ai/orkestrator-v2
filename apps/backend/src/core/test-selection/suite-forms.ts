@@ -10,6 +10,8 @@ import {
   isPreExistingChangeTestFailure,
   isRefusedTicketCheck,
   isSplitSuite,
+  needsChangeTestPass,
+  splitSuiteDetail,
   type ChangeTestFailure,
   type ChangeTestItem,
 } from "@orkestrator/protocol/change-tests";
@@ -48,6 +50,53 @@ export function nameForm(
   }
 }
 
+/**
+ * Gives each other form of a stored entry that is not the same suite any more,
+ * because the project no longer declares its wrapper, an entry of its own again.
+ * Nothing says which form the stored pass is of, so none of them keeps it.
+ */
+export function separateForms(input: {
+  items: readonly ChangeTestItem[];
+  suiteIn: (command: string) => string;
+  kindOf: (item: ChangeTestItem, form: string) => ChangeTestItem["kind"];
+  /** Whether the ticket names this form. */
+  inTicket: (form: string) => boolean;
+  newId: () => string;
+  runAgain: (item: ChangeTestItem, reason: string) => ChangeTestItem;
+}): ChangeTestItem[] {
+  return input.items.flatMap((item) => {
+    if (item.kind === "file" || !item.otherForms) return [item];
+    const suite = input.suiteIn(item.target);
+    const apart = item.otherForms.filter((form) => input.suiteIn(form) !== suite);
+    if (apart.length === 0) return [item];
+    const same = item.otherForms.filter((form) => !apart.includes(form));
+    const left =
+      item.status === "passed"
+        ? input.runAgain(item, "The project's rules no longer say that its other form is the same.")
+        : { ...item };
+    if (same.length > 0) left.otherForms = same;
+    else delete left.otherForms;
+    return [
+      left,
+      ...apart.map((form): ChangeTestItem => {
+        const reason = `It was listed with \`${item.target}\`, and is not the same suite any more.`;
+        return {
+          id: input.newId(),
+          kind: input.kindOf(item, form),
+          target: form,
+          addedBy: item.addedBy,
+          reason:
+            reason.length <= CHANGE_TEST_LIMITS.reason
+              ? reason
+              : "It was listed as another form of a suite, and is not the same any more.",
+          status: "pending",
+          ...(item.ticket && input.inTicket(form) ? { ticket: true as const } : {}),
+        };
+      }),
+    ];
+  });
+}
+
 /** An entry as it is now, and as it was stored before its result was looked at again. */
 interface Form {
   item: ChangeTestItem;
@@ -63,15 +112,23 @@ const owesRun = ({ item, stored }: Form): boolean =>
   // Files failed in it, and its pass does not stand any more.
   (isSplitSuite(stored) && item.status === "pending");
 
-/** Whose result stands for the suite. A pass is never above a failure. */
+/** The rank of an entry that still has a failure to answer for by a run. */
+const OWES_RUN = 7;
+
+/**
+ * Whose result stands for the suite. A pass is never above a failure, and a
+ * failure that holds nothing, such as a gap, never above one that does.
+ */
 function rank(form: Form): number {
   const { item } = form;
   switch (item.status) {
     case "failed":
-      return isPreExistingChangeTestFailure(item) ? 5 : 7;
+      if (isPreExistingChangeTestFailure(item)) return 5;
+      if (item.gap) return 6;
+      return needsChangeTestPass(item) ? 9 : 8;
     case "pending":
       // One that never ran says nothing about the suite.
-      return owesRun(form) ? 6 : 1;
+      return owesRun(form) ? OWES_RUN : 1;
     case "passed":
       return isSplitSuite(item) ? 4 : 3;
     case "unfinished":
@@ -79,6 +136,19 @@ function rank(form: Form): number {
     case "skipped":
       return 0;
   }
+}
+
+/**
+ * Makes a split suite answer for the files that failed in any of its forms. When
+ * one of them does not name its files it waits for every file on the list.
+ */
+function joinFailedFiles(item: ChangeTestItem, items: readonly ChangeTestItem[]): void {
+  const split = items.filter((entry) => entry.status === "passed" && isSplitSuite(entry));
+  const files = new Set(split.flatMap((entry) => entry.failedFiles ?? []));
+  const named = split.every((entry) => entry.failedFiles);
+  if (named) item.detail = splitSuiteDetail(files.size);
+  if (named && files.size <= CHANGE_TEST_LIMITS.splitFiles) item.failedFiles = [...files];
+  else delete item.failedFiles;
 }
 
 /** The failing tests of all forms, or undefined when one of them has to answer as a whole. */
@@ -136,7 +206,7 @@ export function mergeSuiteForms(input: {
     const lead = forms.reduce((best, next) => (rank(next) > rank(best) ? next : best));
     let item: ChangeTestItem = { ...lead.item };
     // The pass is of one form, and another one still has a failure to answer for.
-    if (item.status !== "pending" && rank(lead) < 6) {
+    if (item.status !== "pending" && rank(lead) < OWES_RUN) {
       const open = forms.find((form) => form !== lead && owesRun(form));
       if (open)
         item = input.runAgain(
@@ -144,6 +214,7 @@ export function mergeSuiteForms(input: {
           `As \`${open.item.target}\` it has not passed since its last run.`,
         );
     }
+    if (item.status === "passed" && isSplitSuite(item)) joinFailedFiles(item, items);
     if (items.some((entry) => entry.caused)) {
       item.caused = true;
       const failures = failuresOf(items);

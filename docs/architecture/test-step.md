@@ -426,7 +426,9 @@ none by itself:
 ```
 
 - `{command}` is the command it runs, and always the last word. `{word}` stands for
-  one free word, such as the name of a log. Everything else has to match word for word.
+  one free word, such as the name of a log, and may be in a word only once. It may be
+  quoted, but it is never empty, an option or a `NAME=value`. Everything else has to
+  match word for word.
 - Declare only a command that changes nothing about what runs. One that adds load,
   repeats, filters, retries or an environment setting is another command.
 - A wrapper with an option has to be declared with that option, as a rule of its own.
@@ -442,27 +444,42 @@ What the one entry keeps:
 
 - **The form that runs** is the one the project's rules name (`checks`,
   `documentation.checks`, `suites`, `fullSuite`, then on-demand suites), else the one
-  listed first.
+  listed first. Unless the suite was asked for by name, a form the scheduler file
+  restricts to files this change leaves alone is passed over, because the worker would
+  skip it.
 - **The strongest source and its reason**: the ticket or a step before a project
   rule, and that before Orkestrator. A suite the ticket names in one form and a rule in
-  the other counts as asked for by the ticket.
+  the other counts as asked for by the ticket. So it also runs again for every change,
+  and not only for the files of that rule.
 - **The other forms** (`otherForms`). The notes name them, and the results Fix, Verify
   and the pull request read list them under `alsoCounted`, so none is called missing.
+  They share whatever the entry says, also that it was skipped or has no result.
 
 `unwrapped` in `wrappers.ts` is the one place that compares commands. The full suite,
 static checks, on-demand rules, time limits, refused commands of a ticket and the
 comparison with the target branch before a merge all ask it. A refused command is
-refused in every form.
+refused in every form: an entry of it that an older list holds is never run again, and
+the refusal says so when its last run failed. A wrapped command of an outside issue runs
+without its wrapper when a free word is anything but a plain name or a path inside the
+repository, so an issue cannot choose where a log is written.
 
 **A stored list with both forms**, from an older version, is merged when it is next
 checked (`suite-forms.ts`):
 
 | The two entries | The one that is left |
 | --- | --- |
-| A failure at this commit, and anything else | Failed |
+| A failure at this commit that the change may have to answer for, and anything else | Failed |
+| A [gap](#test-gaps) or a failure of the target branch, and a failure that no later run of that form answered | Runs again |
+| A gap or a failure of the target branch, and anything else | That failure |
 | A pass, and a failure that no later run of that form answered | Runs again |
 | A pass that holds at this commit, and a form that never ran or gave no result | Passed |
+| A suite asked for by name, and a rule's pass from before a later change | Runs again |
+| Files failed in both, and are entries of their own | Passed but for the files of both |
 | Neither has a result | Waits for its run |
+
+**When the project no longer declares a wrapper**, the forms it joined are entries of
+their own again at the next check. Each has the source of the entry they shared, and
+none keeps its pass, because nothing says which form that was of.
 
 An older version reads such a list as usual and ignores `otherForms`.
 

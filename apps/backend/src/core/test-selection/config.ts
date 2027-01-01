@@ -65,6 +65,11 @@ export interface ChangeTestConfig {
   wrappers: string[];
   /** On-demand suites from `commandProfiles`, without a second form that adds nothing. */
   onDemand: ChangeTestSuiteRule[];
+  /**
+   * Every command the worker skips or replaces when none of these files changed,
+   * unless it was asked for by name.
+   */
+  restricted: ChangeTestSuiteRule[];
   /** Whether the project states any rule of its own in its rules file. */
   declared: boolean;
   problem?: string;
@@ -78,6 +83,7 @@ const EMPTY: ChangeTestConfig = {
   timeLimits: [],
   wrappers: [],
   onDemand: [],
+  restricted: [],
   declared: false,
 };
 
@@ -99,20 +105,22 @@ function section(value: unknown, name: string): Record<string, unknown> {
   return value;
 }
 
-/** Suites whose `onDemand.when` rule may match. */
-function onDemandSuites(profiles: unknown): ChangeTestSuiteRule[] {
-  if (!record(profiles)) return [];
-  const rules: ChangeTestSuiteRule[] = [];
+/** Suites whose `onDemand.when` rule may match, and every command with such a rule. */
+function onDemandSuites(profiles: unknown): Pick<ChangeTestConfig, "onDemand" | "restricted"> {
+  const onDemand: ChangeTestSuiteRule[] = [];
+  const restricted: ChangeTestSuiteRule[] = [];
+  if (!record(profiles)) return { onDemand, restricted };
   for (const [command, profile] of Object.entries(profiles)) {
     if (!record(profile) || !record(profile.onDemand)) continue;
-    // With `instead` the rule only permits a broader run of a suite the
-    // project otherwise runs normally, so a match does not ask for it.
-    if (profile.onDemand.instead !== undefined) continue;
     const when = profile.onDemand.when;
     if (!Array.isArray(when) || !when.every((entry) => word(entry))) continue;
-    rules.push({ command, when: when as string[] });
+    const rule = { command, when: when as string[] };
+    restricted.push(rule);
+    // With `instead` the rule only permits a broader run of a suite the
+    // project otherwise runs normally, so a match does not ask for it.
+    if (profile.onDemand.instead === undefined) onDemand.push(rule);
   }
-  return rules;
+  return { onDemand, restricted };
 }
 
 /** Leaves out a wrapped suite whose own command has a rule for all the same files. */
@@ -172,16 +180,22 @@ export function editedRuleFiles({ changedFiles }: Pick<ChangeTestScan, "changedF
 }
 
 function readRules(sources: ChangeTestConfigSources): ChangeTestConfig {
-  let onDemand: ChangeTestSuiteRule[] = [];
+  let scheduled = onDemandSuites(undefined);
   let schedulerProblem: string | undefined;
   try {
     if (sources.scheduler !== null) {
-      onDemand = onDemandSuites(section(JSON.parse(sources.scheduler), "the file").commandProfiles);
+      scheduled = onDemandSuites(
+        section(JSON.parse(sources.scheduler), "the file").commandProfiles,
+      );
     }
   } catch (error) {
     schedulerProblem = unread(SCHEDULER_RULES_FILE, error);
   }
-  const base = { ...EMPTY, onDemand, ...(schedulerProblem ? { problem: schedulerProblem } : {}) };
+  const base = {
+    ...EMPTY,
+    ...scheduled,
+    ...(schedulerProblem ? { problem: schedulerProblem } : {}),
+  };
   if (sources.rules === null) return base;
   try {
     const rules = section(JSON.parse(sources.rules), "the file");

@@ -118,6 +118,20 @@ describe("the pull request stage's test results", () => {
     expect(text).toContain("never report the command as missing or not run because of its form");
   });
 
+  test.each([
+    { status: "skipped", detail: "On demand, not run: no changed file matches it." },
+    { status: "pending", runId: undefined, commandId: undefined, headRef: undefined },
+  ] as const)("does not say that a suite with other forms ran when it is $status", async (item) => {
+    const pipeline = build();
+    Object.assign(pipeline.changeTests!.items[0]!, item, {
+      otherForms: ["keep-log -- cargo test"],
+    });
+    const text = await prompt(pipeline);
+    expect(text).toContain("keep-log -- cargo test: same suite as cargo test");
+    expect(text).not.toContain("suite ran once");
+    expect(text).toContain("never say that either ran when the entry has no result");
+  });
+
   test("says why no test ran instead of calling it a pass", async () => {
     const text = await prompt(
       build({

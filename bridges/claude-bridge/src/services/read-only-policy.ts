@@ -152,7 +152,6 @@ const READ_ONLY_COMMANDS = Object.freeze(
     "nl",
     "od",
     "paste",
-    "printf",
     "pwd",
     "readlink",
     "realpath",
@@ -210,10 +209,18 @@ const MUTATING_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   // A program read from a file or a module can print the environment unseen
   // (`jqReadsEnvironment`).
   ["jq", new Set(["-f", "--from-file", "-L", "--library-path", "--run-tests"])],
-  ["rg", new Set(["--hostname-bin", "--pre"])],
+  // `--search-zip` starts a decompressor; its `-z` is in `MUTATING_CLUSTERS`.
+  ["rg", new Set(["--hostname-bin", "--pre", "--search-zip"])],
   // `-T` puts temporary files where the model says; `--compress-program` runs one.
   ["sort", new Set(["-o", "--output", "-T", "--temporary-directory", "--compress-program"])],
 ]);
+
+/**
+ * One-letter flags of the same kind, for a program whose other one-letter
+ * options often carry a value (`-tzig`, `-g'*.gz'`): the flag alone, or after
+ * flags that take none.
+ */
+const MUTATING_CLUSTERS: ReadonlyMap<string, RegExp> = new Map([["rg", /^-[^-ABCEMTdefgjmrt]*z/]]);
 
 /**
  * Programs that write a positional argument rather than a flagged one.
@@ -854,7 +861,15 @@ const GIT_GLOBAL_FORM =
 
 /** The programs a refusal of another one names. */
 function programsThatRun(): string {
-  const programs = [...READ_ONLY_COMMANDS, "awk", "command -v", "git", "sed", "yq"].sort();
+  const programs = [
+    ...READ_ONLY_COMMANDS,
+    "awk",
+    "command -v",
+    "git",
+    "printf",
+    "sed",
+    "yq",
+  ].sort();
   return `These programs run: ${programs.join(", ")}.`;
 }
 
@@ -881,6 +896,10 @@ const PROGRAM_FORMS: ReadonlyMap<string, string> = new Map([
   [
     "jq",
     "Write the program in the command, as in `jq '.name' file.json`, without `env`, `$ENV`, `import` or `include`: this session does not print its environment.",
+  ],
+  [
+    "printf",
+    "`printf '%s\\n' text` works: the format first, with only `%s`, `%b`, `%c` or `%q` in it.",
   ],
   ["rg", "`rg <pattern> <path>` works without it."],
   ["sed", "These work: `sed -n '10,20p' file` and `sed -n '/first/,/last/p' file`."],
@@ -1209,13 +1228,16 @@ function isReadOnlyCommandStage(
       : { allowed: false, reason: refusals.form(program, args.join(" "), form) };
   }
   if (READ_ONLY_COMMANDS.has(program)) {
-    const writes = findFlag(args, MUTATING_ARGUMENTS.get(program) ?? new Set());
+    const cluster = MUTATING_CLUSTERS.get(program);
+    const writes =
+      findFlag(args, MUTATING_ARGUMENTS.get(program) ?? new Set()) ??
+      (cluster ? args.find((arg) => cluster.test(arg)) : undefined);
     if (writes !== undefined) {
       // A jq program file does not write; it can print what is not to be read.
       const reason = program === "jq" ? refusals.form : refusals.argument;
       return { allowed: false, reason: reason(program, writes, form) };
     }
-    const environment = program === "jq" ? args.find(jqReadsEnvironment) : undefined;
+    const environment = program === "jq" ? jqEnvironmentReader(args) : undefined;
     if (environment !== undefined) {
       return { allowed: false, reason: refusals.form(program, environment, form) };
     }
@@ -1228,13 +1250,44 @@ function isReadOnlyCommandStage(
   return { allowed: false, reason: refusals.program(program) };
 }
 
+/** jq's options without a value, and those with one or two. */
+const JQ_FLAGS =
+  /^(?:-[nRscrjaSCMehVb]+|--(?:null-input|raw-input|slurp|compact-output|raw-output0?|join-output|ascii-output|sort-keys|color-output|monochrome-output|tab|seq|stream|stream-errors|unbuffered|exit-status|args|jsonargs|binary|help|version))$/;
+const JQ_OPTION_VALUES: ReadonlyMap<string, number> = new Map([
+  ["--arg", 2],
+  ["--argjson", 2],
+  ["--indent", 1],
+  ["--rawfile", 2],
+  ["--slurpfile", 2],
+]);
+
 /**
- * Whether a jq argument may print the environment, which can hold a login:
- * `env` and `$ENV` do, and `import` and `include` load a program this does not
- * see. A field of that name (`.env`) is only a field.
+ * jq's program: its first operand. Undefined when an option before it is not
+ * one known here, whose value could be taken for the program.
  */
-function jqReadsEnvironment(arg: string): boolean {
-  return /(?<![\w.])(?:env|import|include)(?!\w)|\bENV\b/.test(arg);
+function jqProgram(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") return args[index + 1];
+    if (!arg.startsWith("-")) return arg;
+    const values = JQ_OPTION_VALUES.get(arg);
+    if (values !== undefined) index += values;
+    else if (!JQ_FLAGS.test(arg)) return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The jq argument that may print the environment, which can hold a login:
+ * `env` and `$ENV` do, and `import` and `include` load a program this does not
+ * see. A field of that name (`.env`) is only a field, and so is a file or value
+ * (`packages/env/package.json`) beside a program that is known.
+ */
+function jqEnvironmentReader(args: readonly string[]): string | undefined {
+  const program = jqProgram(args);
+  return (program === undefined ? args : [program]).find((arg) =>
+    /(?<![\w.])(?:env|import|include)(?!\w)|\bENV\b/.test(arg),
+  );
 }
 
 /** A `for-each-ref` field that asks gpg about a signature, in a format or a sort key. */
@@ -1246,6 +1299,7 @@ function refSignatureField(arg: string): boolean {
 const ONLY_FORMS: ReadonlyMap<string, (args: readonly string[]) => boolean> = new Map([
   ["awk", awkPrintsFields],
   ["command", commandNamesPrograms],
+  ["printf", printfPrintsText],
   ["sed", sedPrintsLines],
   ["yq", yqSelectsField],
 ]);
@@ -1255,6 +1309,21 @@ function commandNamesPrograms(args: readonly string[]): boolean {
   const [option, ...names] = args;
   return (
     option === "-v" && names.length > 0 && names.every((name) => /^[\w.+][\w.+-]*$/.test(name))
+  );
+}
+
+/**
+ * `printf` with a format that converts only text. Its `-v` sets a variable:
+ * `PATH` for the commands after it, or `a[$(…)]`, whose subscript bash runs.
+ * zsh evaluates a number (`%d`, a `*` width) as arithmetic, which runs the same
+ * subscript, so a format with one is refused too.
+ */
+function printfPrintsText(args: readonly string[]): boolean {
+  const [format] = args;
+  return (
+    format !== undefined &&
+    !format.startsWith("-") &&
+    /^(?:[^%]|%%|%-?\d*(?:\.\d+)?[sbcq])*$/.test(format)
   );
 }
 

@@ -645,7 +645,8 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "find*-fls*",
   "find*-fprint*",
   "find*-ok*",
-  "df*--s*",
+  // Not `--si`, which only changes the units.
+  "df*--sy*",
   "sort* -o*",
   "sort*--o*",
   "sort* -T*",
@@ -674,6 +675,8 @@ const OPENCODE_REVIEW_UNIQ_PATTERNS: readonly ReviewShellPattern[] = Object.free
   ["uniq * ?*", "deny"],
   ["uniq -* ?*", "allow"],
   ["uniq -* * ?*", "deny"],
+  // A lone `-` is the input, so this word is the output.
+  ["uniq - ?*", "deny"],
   ["uniq*\t*", "deny"],
   ["uniq*{*", "deny"],
   ["uniq*>*", "deny"],

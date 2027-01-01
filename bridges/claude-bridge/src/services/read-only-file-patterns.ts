@@ -10,8 +10,14 @@
  * simply not part of the command.
  *
  * A pattern may only list folders inside the checkout (links that lead out are
- * not followed), and both the entries read and the names produced are bounded.
- * One that matches nothing stays as written, as in bash.
+ * not followed), and the entries read, the names produced and the text brace
+ * lists and variables become are all bounded. One that matches nothing stays as
+ * written, as in bash.
+ *
+ * Names come in byte order, which is bash's own order only in the C locale: a
+ * shell in another language may put `b` before `A`. Its collation differs
+ * between systems, so it is not imitated; the names are the same, and the order
+ * judged is the order that runs.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
@@ -44,6 +50,8 @@ type PatternToken =
 /** Braces in one word, and words one brace list may become. */
 const MAX_BRACES = 64;
 const MAX_BRACE_WORDS = 256;
+/** Characters one command's variables and brace lists may become. */
+const MAX_EXPANDED_CHARACTERS = 64 * 1024;
 /** Directory entries one command's patterns may read, and names they may produce. */
 const MAX_PATTERN_ENTRIES = 20_000;
 const MAX_PATTERN_WORDS = 1_000;
@@ -54,18 +62,36 @@ export const unitText = (units: readonly WordUnit[]) => units.map(({ char }) => 
 const isLive = (unit: WordUnit | undefined, char: string) =>
   unit?.live === true && unit.char === char;
 
+/** How many more characters the variables and brace lists of one command may become. */
+export interface ExpansionBudget {
+  characters: number;
+}
+
+export const newExpansionBudget = (): ExpansionBudget => ({ characters: MAX_EXPANDED_CHARACTERS });
+
+const totalLength = (words: readonly WordUnit[][]) =>
+  words.reduce((total, word) => total + word.length, 0);
+
 /**
  * The words a word with brace lists becomes (`a.{ts,md}` is `a.ts` and
  * `a.md`), decided from its text alone. Braces without a comma are literal, as
- * in `HEAD@{1}`. A range (`{1..9}`) is refused.
+ * in `HEAD@{1}`. A range (`{1..9}`) is refused. The size of each result is
+ * checked against `budget` before it is built.
  */
-export function expandBraceLists(units: readonly WordUnit[]): WordUnit[][] | ShellRefusal {
+export function expandBraceLists(
+  units: readonly WordUnit[],
+  budget: ExpansionBudget,
+): WordUnit[][] | ShellRefusal {
   if (!units.some((unit) => isLive(unit, "{"))) return [[...units]];
   const text = unitText(units);
   const instead = "Write the words out, or quote the word when the braces are text.";
   if (units.filter((unit) => isLive(unit, "{")).length > MAX_BRACES) {
     return { construct: "a word with this many brace lists", instead };
   }
+  const tooLong = {
+    construct: "a brace list that becomes this much text",
+    instead: "Write fewer or shorter words, or split the command.",
+  };
   const expand = (part: readonly WordUnit[]): WordUnit[][] | ShellRefusal => {
     const open = part.findIndex((unit) => isLive(unit, "{"));
     if (open < 0) return [[...part]];
@@ -95,9 +121,12 @@ export function expandBraceLists(units: readonly WordUnit[]): WordUnit[][] | She
     }
     const bounds = [open, ...commas, close];
     const middles: WordUnit[][] = [];
+    let middleLength = 0;
     for (let index = 1; index < bounds.length; index += 1) {
       const words = expand(part.slice(bounds[index - 1]! + 1, bounds[index]));
       if (!Array.isArray(words)) return words;
+      middleLength += totalLength(words) + (commas.length > 0 ? 0 : 2 * words.length);
+      if (middleLength > budget.characters) return tooLong;
       middles.push(
         ...(commas.length > 0 ? words : words.map((word) => [part[open]!, ...word, part[close]!])),
       );
@@ -108,9 +137,15 @@ export function expandBraceLists(units: readonly WordUnit[]): WordUnit[][] | She
       return { construct: `a brace list of more than ${MAX_BRACE_WORDS} words`, instead };
     }
     const before = part.slice(0, open);
+    const length =
+      before.length * middles.length * rest.length +
+      middleLength * rest.length +
+      totalLength(rest) * middles.length;
+    if (length > budget.characters) return tooLong;
     return middles.flatMap((middle) => rest.map((after) => [...before, ...middle, ...after]));
   };
   const words = expand(units);
+  if (Array.isArray(words)) budget.characters -= totalLength(words);
   // The shell drops an empty unquoted word (`{a,}` is `a`).
   return Array.isArray(words) ? words.filter((word) => word.length > 0) : words;
 }
@@ -234,8 +269,8 @@ function insideOf(root: string, path: string): boolean {
 }
 
 /**
- * The names `pattern` matches from `directory`, sorted, or the pattern itself
- * when it matches none. `root` is the checkout no listing may leave.
+ * The names `pattern` matches from `directory`, in byte order, or the pattern
+ * itself when it matches none. `root` is the checkout no listing may leave.
  */
 export function expandFilePattern(
   pattern: ShellPattern,
@@ -261,12 +296,11 @@ export function expandFilePattern(
     .join("");
   const start = prefix.startsWith("/") ? prefix : `${directory}${sep}${prefix}`;
   const base = real(start);
-  if (!top || (base !== null && !insideOf(top, base))) {
-    return {
-      construct: `${construct} outside this checkout`,
-      instead: "Name the files exactly, or list the folder with `ls`.",
-    };
-  }
+  const outside = {
+    construct: `${construct} outside this checkout`,
+    instead: "Name the files exactly, or list the folder with `ls`.",
+  };
+  if (!top || (base !== null && !insideOf(top, base))) return outside;
   let found = base === null ? [] : [prefix];
   const pathOf = (word: string) => (word.startsWith("/") ? word : `${directory}${sep}${word}`);
   const tooMany = {
@@ -281,9 +315,14 @@ export function expandFilePattern(
       if (!isPattern(tokens[index]!)) {
         const path = pathOf(`${word}${name}`);
         // `a*/` keeps folders only; `a*/b` keeps those that hold a `b`.
-        if (name === "" ? isDirectory(path) : entryExists(path)) {
-          next.push(`${word}${name}${last ? "" : "/"}`);
+        if (name === "" ? !isDirectory(path) : !entryExists(path)) continue;
+        // The folder a pattern matched may be a link that leads out. `a*/`
+        // names only that folder, as `a*` does; `a*/b` looks inside it.
+        if (name !== "") {
+          const folder = real(pathOf(word));
+          if (!folder || !insideOf(top, folder)) return outside;
         }
+        next.push(`${word}${name}${last ? "" : "/"}`);
         continue;
       }
       const folder = real(pathOf(word === "" ? "." : word));
@@ -308,7 +347,7 @@ export function expandFilePattern(
   if (budget.words > MAX_PATTERN_WORDS || budget.characters > MAX_PATTERN_CHARACTERS) {
     return tooMany;
   }
-  return found.sort();
+  return found.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
 }
 
 function entryExists(path: string): boolean {

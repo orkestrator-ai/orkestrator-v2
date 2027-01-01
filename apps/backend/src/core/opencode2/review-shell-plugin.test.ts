@@ -67,6 +67,13 @@ describe("checkReviewShell", () => {
       "git status -uno",
       "rg -e fizz -g '*.ts' src",
       "rg -ebuzz src",
+      "echo a | uniq -",
+      "uniq -- a.txt",
+      "jq '.items[0]' a.json",
+      "jq .name packages/env/package.json include/a.json",
+      "jq -r --arg name env/x '.[$name]' src/*.json",
+      "git for-each-ref refs/heads/*",
+      "git for-each-ref --sort=refname --format='%(refname)' refs/tags/v*",
       "",
     ]) {
       expect({ command, refusal: refusal(command) }).toEqual({ command, refusal: null });
@@ -84,6 +91,14 @@ describe("checkReviewShell", () => {
     expect(refusal("cat a.txt >&2")).toBe("the redirection `>&2`");
     expect(refusal("sort -ro x a.txt")).toBe("sort with -ro");
     expect(refusal("uniq a.txt b.txt")).toContain("uniq with more than one");
+    expect(refusal("echo x | uniq - b.txt")).toContain("uniq with more than one");
+    expect(refusal("jq -n en?")).toBe("jq with the unquoted pattern en? (quote it)");
+    expect(refusal("jq .items[0] a.json")).toContain("unquoted pattern .items[0]");
+    // An unknown option may take a value, so every argument is read as the program.
+    expect(refusal("jq --new x env/a.json")).toContain("jq with env");
+    expect(refusal("jq . 'env'")).toContain("jq with env");
+    expect(refusal("git for-each-ref --format='%(sig'*")).toContain("for-each-ref with the unq");
+    expect(refusal("git log --pretty=%*")).toContain("quote it");
     expect(refusal("sed 5q a.txt")).toContain("sed");
     expect(refusal("git diff --output=x")).toBe("git with --output");
     expect(refusal("rg foo *.ts")).toContain("quote it");
@@ -137,6 +152,10 @@ describe("checkReviewShell", () => {
       // Only a bare digit names a stream.
       ["cat a2>/dev/null", "cat a2 >/dev/null"],
       ["cat '2'>/dev/null", "cat '2' >/dev/null"],
+      // An escaped space belongs to its word.
+      ["cat a\\ >/dev/null", "cat a\\  >/dev/null"],
+      ["cat a\\ \\ >/dev/null", "cat a\\ \\  >/dev/null"],
+      ["cat a\\   2>/dev/null b", "cat a\\  b 2>/dev/null"],
       ["sed -n 1,3p a.txt", "sed -n '1,3p' a.txt"],
       ['sed -n "3p" a.txt 2>/dev/null', "sed -n '3p' a.txt 2>/dev/null"],
     ] as const) {
@@ -271,6 +290,14 @@ echo two > a.txt; git commit -qam second`,
       command: expect.stringContaining(" GIT_CONFIG_COUNT=12 GIT_CONFIG_KEY_2=core.fsmonitor "),
     });
     expect("command" in verdict && verdict.command).not.toContain("GIT_CONFIG_KEY_0=");
+  });
+
+  test("an escaped space before a redirection still names the same file", async () => {
+    const root = await temporary();
+    await writeFile(path.join(root, "a "), "spaced\n");
+    await writeFile(path.join(root, "a"), "plain\n");
+    const ran = await shell(root, hardened("cat a\\  2>&1"));
+    expect(ran).toMatchObject({ out: "spaced\n", code: 0 });
   });
 
   test("runs none of the programs the checkout configures", async () => {

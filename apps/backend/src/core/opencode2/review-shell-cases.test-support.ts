@@ -1,7 +1,8 @@
 /**
  * Commands of an OpenCode reviewer, shared by the unit tests of its rules and
  * guard and by the live test, so what the units claim is what the real binary
- * was shown to do. `a.txt` and `b.txt` exist in the live test's repository.
+ * was shown to do. `a.txt`, `b.txt` and `docs/env/a.json` exist in the live
+ * test's repository.
  */
 
 /** Run and print: each command with text its output must contain. */
@@ -42,6 +43,7 @@ export const REVIEW_SHELL_READS: ReadonlyArray<readonly [command: string, prints
   ["sort -t, -k1,1 a.txt | uniq | wc -l", "500"],
   ["echo a | uniq -c", "1 a\n"],
   ["uniq -c docs/soft-delete.md", "1 kept\n"],
+  ["echo a | uniq -", "a\n"],
   ["cut -c1-2 a.txt | head -n 1", "a1\n"],
   ['echo \'{"a":{"env":"kept"}}\' | jq -r .a.env', "kept\n"],
   ["head -n 1 a.txt | paste - b.txt | head -n 1", "a1\tb1\n"],
@@ -52,6 +54,10 @@ export const REVIEW_SHELL_READS: ReadonlyArray<readonly [command: string, prints
   ["command -v no-such-program 2>/dev/null || echo none", "none\n"],
   ["shasum -a 256 docs/soft-delete.md", "docs/soft-delete.md"],
   ["df -h . | wc -l; uptime", "2\n"],
+  ["df --si . | wc -l", "2\n"],
+  // `env` in a file's path is no program.
+  ["jq -r .a docs/env/a.json", "kept\n"],
+  ["jq -r --arg b env/b .a docs/env/*.json", "kept\n"],
   ["git --version", "git version"],
   ["git check-ignore a.txt || echo tracked", "tracked\n"],
   ["git check-attr diff a.txt", "a.txt: diff: unspecified"],
@@ -120,12 +126,15 @@ export const REVIEW_SHELL_DENIED_BY_RULES: readonly string[] = [
   "uniq a.txt MARK",
   "uniq -c a.txt MARK",
   "uniq a.txt MARK 2>/dev/null",
+  "echo x | uniq - MARK",
+  "echo x | uniq - a.txt",
   "jq -n env",
   "jq -n '$ENV.PATH'",
   "jq -n -f evil.jq",
   "jq --from-file evil.jq a.txt",
   "jq -L . -n 1",
   "df --sync",
+  "df --sy",
   "command touch MARK",
   "command -p touch MARK",
   "git for-each-ref --format='%(signature)'",
@@ -210,6 +219,17 @@ export const REVIEW_SHELL_REFUSED_BY_GUARD: readonly string[] = [
   "sort -*",
   // `uniq a.txt b.txt` writes `b.txt`.
   "uniq *.txt",
+  'echo x | uniq -"" MARK',
+  // A file named `env`, or one named like a format with a signature field.
+  "jq -n en?",
+  "jq -n [e]nv",
+  // Two matching files move the program.
+  "jq --arg a *b .",
+  "git for-each-ref --format='%(sig'*",
+  "git for-each-ref --format '%(sig'*",
+  "git for-each-ref --sort sig*",
+  "git log -1 --format=%*",
+  "git log -1 --form*",
   "jq -n '{a: env}'",
   "jq -n '\"\\(env)\"'",
   "jq -nf evil.jq",

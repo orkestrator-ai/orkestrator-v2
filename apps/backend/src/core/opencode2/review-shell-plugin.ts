@@ -245,10 +245,12 @@ export function checkReviewShell(
         };
       }
       let from = index - stream.length;
-      if (words.length === 0) {
+      const last = words.at(-1);
+      if (!last) {
         return { refused: "a redirection in front of the program", instead: "Write it last." };
       }
-      while (/[ \t]/.test(command[from - 1] ?? "")) from--;
+      // Not into the word before it, which may end in an escaped space.
+      while (from > last.end && /[ \t]/.test(command[from - 1]!)) from--;
       const to = index + allowed[0].length;
       const text = merged ? "2>&1" : `${stream === "2" ? "2" : ""}>/dev/null`;
       redirection = { from, to, text };
@@ -347,6 +349,23 @@ export function checkReviewShell(
     jq: /^-[^-]*[fL]/,
     sort: /^-[^-]*[oT]/,
   };
+  /**
+   * Where jq's program is among its arguments: the first operand. -1 when an
+   * option before it is not one known here, whose value could be taken for it.
+   */
+  const jqProgram = (args: readonly Word[]) => {
+    const flags =
+      /^(?:-[nRscrjaSCMehVb]+|--(?:null-input|raw-input|slurp|compact-output|raw-output0?|join-output|ascii-output|sort-keys|color-output|monochrome-output|tab|seq|stream|stream-errors|unbuffered|exit-status|args|jsonargs|binary|help|version))$/;
+    for (let index = 0; index < args.length; index++) {
+      const { text } = args[index]!;
+      if (text === "--") return index + 1;
+      if (!text.startsWith("-")) return index;
+      if (/^--(?:arg|argjson|rawfile|slurpfile)$/.test(text)) index += 2;
+      else if (text === "--indent") index++;
+      else if (!flags.test(text)) return -1;
+    }
+    return -1;
+  };
   const range = "(?:\\d+|\\$)(?:,(?:\\d+|\\$))?p";
   const ranges = new RegExp(`^${range}(?:; *${range})*;?$`);
   let usesGit = false;
@@ -386,7 +405,8 @@ export function checkReviewShell(
       const [option, file, ...more] = args;
       if (
         more.length === 0 &&
-        (!file || option!.text.startsWith("-")) &&
+        // A lone `-` is the input, so a word after it is the output.
+        (!file || /^-./.test(option!.text)) &&
         args.every(({ text, prefix }) => prefix === undefined && !/\s/.test(text))
       ) {
         continue;
@@ -419,14 +439,42 @@ export function checkReviewShell(
     if (program === "echo" && args.some(({ text }) => text.includes("$"))) {
       return { refused: "echo with a $", instead: "Leave the $ out." };
     }
-    if (
-      program === "jq" &&
-      args.some(({ text }) => /(?<![\w.])(?:env|import|include)(?!\w)|\bENV\b/.test(text))
-    ) {
-      return { refused: "jq with env, $ENV, import or include", instead };
+    if (program === "jq") {
+      const at = jqProgram(args);
+      // A file of the checkout could be named like a program. After a fixed
+      // program a pattern gives only files or values.
+      const pattern = args.find(
+        ({ prefix }, index) => prefix !== undefined && (at < 0 || index <= at),
+      );
+      if (pattern) {
+        return { refused: `jq with the unquoted pattern ${pattern.text} (quote it)`, instead };
+      }
+      const reads = ({ text }: Word, index: number) =>
+        at < 0 || index === at
+          ? /(?<![\w.])(?:env|import|include)(?!\w)|\bENV\b/.test(text)
+          : // What the rules, which do not know the program's place, refuse anywhere.
+            /(?:^|\s)env(?:\s|$)|\$ENV/.test(text);
+      if (args.some(reads)) {
+        return { refused: "jq with env, $ENV, import or include", instead };
+      }
     }
-    if (subcommand === "for-each-ref" && args.some(({ text }) => text.includes("signature"))) {
-      return { refused: "git for-each-ref with a signature field, which runs gpg", instead };
+    if (subcommand === "for-each-ref") {
+      if (args.some(({ text }) => text.includes("signature"))) {
+        return { refused: "git for-each-ref with a signature field, which runs gpg", instead };
+      }
+      // A file could be named like a format or sort key with such a field, as an
+      // option or as the value of the one before it.
+      const pattern = args.find(
+        ({ prefix }, index) =>
+          prefix !== undefined &&
+          (/^(?:-|$)/.test(prefix) || /^-[^=]*$/.test(args[index - 1]?.text ?? "")),
+      );
+      if (pattern) {
+        return {
+          refused: `git for-each-ref with the unquoted pattern ${pattern.text} (quote it)`,
+          instead,
+        };
+      }
     }
     const key = `git ${subcommand}`;
     const refused = [
@@ -468,7 +516,14 @@ export function checkReviewShell(
         prefix !== undefined &&
         (abbreviated.includes(program)
           ? prefix === "" || prefix.startsWith("-")
-          : !paths && refused.some((option) => option.startsWith(prefix)))
+          : !paths &&
+            (refused.some((option) => option.startsWith(prefix)) ||
+              // A format a file name completes could hold `%G`.
+              (program === "git" &&
+                prefix.startsWith("-") &&
+                ["--format", "--pretty"].some((option) =>
+                  option.startsWith(prefix.split("=", 1)[0]!),
+                ))))
       ) {
         return {
           refused: `${program} with the unquoted pattern ${text} (quote it, or write ./${text})`,

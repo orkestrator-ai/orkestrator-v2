@@ -117,10 +117,27 @@ export function codexReadOnlyExecRulesInstructions(): string {
   ].join(" ");
 }
 
-/** The script of `bash -lc '…'`, the form Codex reports a command in, or the command itself. */
-function shellScript(command: string): string {
-  const wrapped = /^\S*sh -l?c (?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")$/.exec(command.trim());
-  return wrapped ? (wrapped[1] ?? wrapped[2]!.replace(/\\([$`"\\])/g, "$1")) : command.trim();
+/** One piece of a quoted word: single-quoted, double-quoted, escaped or plain. */
+const QUOTED_PIECE = /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([^\n])|([A-Za-z0-9_@%+=:,./^-]+)/y;
+
+/**
+ * The script of `bash -lc '…'`, the form Codex reports a command in, or the
+ * command itself. The script is one word, whose quoting may have several pieces
+ * (`'sed -n '"'"'1p'"'"' a'`). Undefined when it cannot be read as one.
+ */
+function shellScript(command: string): string | undefined {
+  const text = command.trim();
+  const wrapper = /^\S*sh -l?c /.exec(text);
+  if (!wrapper) return text;
+  let script = "";
+  QUOTED_PIECE.lastIndex = wrapper[0].length;
+  while (QUOTED_PIECE.lastIndex < text.length) {
+    const piece = QUOTED_PIECE.exec(text);
+    if (!piece) return undefined;
+    const [, single, double, escaped, plain] = piece;
+    script += single ?? double?.replace(/\\([$`"\\])/g, "$1") ?? escaped ?? plain;
+  }
+  return script;
 }
 
 /**
@@ -130,6 +147,7 @@ function shellScript(command: string): string {
  */
 export function codexReadOnlyDeclineDetail(command: string): string | undefined {
   const script = shellScript(command);
+  if (script === undefined) return undefined;
   // Outside quotes only: inside them these characters are text.
   const bare = script.replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]/g, (quoted) =>
     "_".repeat(quoted.length),
@@ -137,6 +155,11 @@ export function codexReadOnlyDeclineDetail(command: string): string | undefined 
   const part = (pattern: RegExp) => pattern.exec(bare)?.[0].trim().slice(0, 80);
   const redirection = part(/\d?(?:>>?&?|&>|<)\s*[^\s;|&]*/);
   if (redirection) return `It does not run the redirection \`${redirection}\`; leave it out.`;
+  // Codex declines `2>&1` too, so a plain pipe is the form that runs.
+  if (bare.includes("|&")) return "It does not run the pipe `|&`; write `|`.";
+  if (/(?<!&)&(?!&)/.test(bare)) {
+    return "It does not run a background command (`&`); leave the `&` out.";
+  }
   if (/\$|`/.test(script.replace(/'[^']*'/g, ""))) {
     return "It does not run a variable or substitution (`$`); write the value out.";
   }

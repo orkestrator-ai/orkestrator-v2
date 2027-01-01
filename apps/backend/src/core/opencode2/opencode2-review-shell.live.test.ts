@@ -93,6 +93,8 @@ async function startServer(env: Record<string, string>): Promise<Server> {
   await chmod(path.join(fixture.directory, "evil.sh"), 0o755);
   await mkdir(path.join(fixture.directory, "docs"));
   await write("docs/soft-delete.md", "kept\n");
+  await mkdir(path.join(fixture.directory, "docs/env"));
+  await write("docs/env/a.json", '{"a":"kept"}\n');
   // What an unquoted `-del*` becomes.
   await write("-delete", "kept\n");
   await mkdir(path.join(fixture.directory, "evil"));

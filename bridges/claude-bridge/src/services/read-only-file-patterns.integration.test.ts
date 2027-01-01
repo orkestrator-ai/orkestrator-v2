@@ -67,7 +67,7 @@ test("a pattern matches what bash matches", () => {
       })
         .stdout.toString()
         .split("\n")
-        // The order follows the machine's language, so only the set is compared.
+        // The order follows the shell's language (next test), so only the set is compared.
         .toSorted();
     expect({ words, allowed: verdict.allowed }).toEqual({ words, allowed: true });
     expect({ words, output: output(verdict.command ?? command) }).toEqual({
@@ -76,3 +76,22 @@ test("a pattern matches what bash matches", () => {
     });
   }
 }, 30_000);
+
+test("the names come in the order bash gives them in the C locale", () => {
+  const folder = join(root, "order");
+  mkdirSync(folder);
+  for (const name of ["b", "A", "c", "D", "_e", "é", "-f"]) writeFileSync(join(folder, name), "");
+  const command = "printf '%s\\n' *";
+  const verdict = isReadOnlyShellCommand(command, {
+    commandSandbox: "required",
+    role: "read-only",
+    cwd: folder,
+  });
+  const output = (script: string) =>
+    Bun.spawnSync(["bash", "--norc", "--noprofile", "-c", script], {
+      cwd: folder,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" },
+    }).stdout.toString();
+  expect(output(verdict.command!)).toBe("-f\nA\nD\n_e\nb\nc\né\n");
+  expect(output(command)).toBe(output(verdict.command!));
+});

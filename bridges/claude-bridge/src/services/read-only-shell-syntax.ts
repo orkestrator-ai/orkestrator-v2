@@ -24,6 +24,7 @@
  *   pattern** (`*`, `?`, `[a-z]`) is reported in `patterns`; the policy, which
  *   knows the folder, replaces it with the names it matches
  *   (`read-only-file-patterns.ts`).
+ *   What variables and brace lists become is bounded before it is built.
  * - **Redirection** only to `/dev/null` or between the two output streams,
  *   reported in `redirections` in one fixed spelling.
  * - **Refused unquoted**: any other redirection, background or `|&` (`&`),
@@ -42,6 +43,7 @@
 import {
   expandBraceLists,
   hasFilePattern,
+  newExpansionBudget,
   unitText,
   type ShellPattern,
   type ShellRefusal,
@@ -113,6 +115,7 @@ const REDIRECTION_FORM =
 export function parseReadOnlyShell(command: string): ShellParse {
   const items: ShellListItem[] = [];
   const variables = new Map<string, string>();
+  const expansionBudget = newExpansionBudget();
   // The operator the next item is joined by.
   let operator: ShellListOperator | undefined;
   let pipeline: string[][] = [];
@@ -171,7 +174,7 @@ export function parseReadOnlyShell(command: string): ShellParse {
         words.length === 0 && assigns !== undefined
           ? [word]
           : word.length
-            ? expandBraceLists(word)
+            ? expandBraceLists(word, expansionBudget)
             : [word];
       if (!Array.isArray(expanded)) return refuse(expanded.construct, expanded.instead);
       for (const units of expanded) {
@@ -286,6 +289,13 @@ export function parseReadOnlyShell(command: string): ShellParse {
       return fail(
         `the variable \`$${name}\`, which this command does not set`,
         `Write its value out, start with \`${name}=value;\`, or put a literal \`$\` in single quotes.`,
+      );
+    }
+    expansionBudget.characters -= value.length;
+    if (expansionBudget.characters < 0) {
+      return fail(
+        "variables that become this much text",
+        "Use them fewer times, or split the command.",
       );
     }
     add(value, false);

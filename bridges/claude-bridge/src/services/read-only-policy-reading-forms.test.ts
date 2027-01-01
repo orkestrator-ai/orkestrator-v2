@@ -32,6 +32,9 @@ beforeAll(() => {
   for (const name of ["-o", "--output=x", "-delete", "in.txt"]) {
     writeFileSync(join(checkout, "options", name), "fixture\n");
   }
+  // `-z` makes `rg` start a decompressor for the file beside it.
+  mkdirSync(join(checkout, "zipped"));
+  for (const name of ["-z", "a.gz"]) writeFileSync(join(checkout, "zipped", name), "fixture\n");
   writeFileSync(join(root, "data", "secret"), "fixture\n");
   symlinkSync(join(root, "data"), join(checkout, "linked"));
 });
@@ -78,11 +81,17 @@ describe("file patterns and brace lists", () => {
       "cd options && sort *",
       "cd options && find *",
       "cd options && git diff *",
+      "cd zipped && rg needle *",
       // `uniq` would write to the second file it is given.
       "uniq *.ts",
     ]);
     // The same names behind a folder are only files.
-    expectDecisions(true, ["sort options/*", "cd options && cat in*"]);
+    expectDecisions(true, [
+      "sort options/*",
+      "cd options && cat in*",
+      "cd zipped && rg needle ./*",
+      "rg needle zipped/*",
+    ]);
   });
 
   test("a pattern may not list outside the checkout, choose a program or follow an unsure `cd`", () => {
@@ -90,6 +99,10 @@ describe("file patterns and brace lists", () => {
       ["cat ../data/*", "outside this checkout"],
       ["cat /etc/*", "outside this checkout"],
       ["cat linked/*", "outside this checkout"],
+      // `linked` is matched by the pattern, and the rest of the word looks inside it.
+      ["cat */secret", "outside this checkout"],
+      ["cat link*/secret", "outside this checkout"],
+      ["cat ./*/secret", "outside this checkout"],
       ["cat src/*/../../../data/secret", "`..` after"],
       ["*.ts x", "as a program"],
       ["cd src; cat *.ts", "Join them with `&&`"],
@@ -101,6 +114,9 @@ describe("file patterns and brace lists", () => {
         reason: expect.stringContaining(reason),
       });
     }
+    // A link that leads out does not stop a pattern that finds nothing behind it.
+    expect(judge("cat */c.ts").command).toBe("cat src/c.ts");
+    expect(judge("ls -d l*/").command).toBe("ls -d linked/");
   });
 
   test("the protected data folder stays closed to a pattern's matches", async () => {
@@ -124,7 +140,8 @@ describe("file patterns and brace lists", () => {
         )) as { hookSpecificOutput?: { permissionDecision?: string } }
       ).hookSpecificOutput?.permissionDecision;
     expect(await decide("cat *.ts 2>/dev/null")).toBeUndefined();
-    // `linked` leads into the data folder; the pattern names it, the boundary refuses it.
+    // `linked` leads into the data folder: the pattern may not look inside it, and
+    // where it only names it, the boundary refuses it.
     expect(await decide("cat link*/secret")).toBe("deny");
     expect(await decide("grep -r x l*")).toBe("deny");
     expect(await decide("cat {a.ts,../data/secret}")).toBe("deny");
@@ -167,6 +184,14 @@ describe("the added programs", () => {
       "uniq -c a.ts",
       "jq .env.name package.json",
       `jq -r '.scripts | keys[]' package.json`,
+      // Only jq's program can read the environment, not a file or value named like it.
+      "jq .name packages/env/package.json",
+      "jq -r .name include/a.json import/b.json",
+      "jq -rn --arg env x --indent 2 '.[$x]'",
+      "rg -tzig needle src",
+      "rg -g '*.gz' --files",
+      "printf 'plain text\\n'",
+      "printf '%s: %-10s|%.3s %% %b\\n' a b c d",
     ]);
     expectDecisions(false, [
       "df --sync",
@@ -186,6 +211,23 @@ describe("the added programs", () => {
       "jq -L lib . a.json",
       `jq 'import "m" as m; .' a.json`,
       `jq 'include "m"; .' a.json`,
+      "jq -r --arg a b --indent 2 env a.json",
+      "jq -- env a.json",
+      // An option this does not know may take a value, so nothing is surely the program.
+      "jq --new x env",
+      "jq --new env/x .",
+      "rg -z needle a.gz",
+      "rg -iz needle a.gz",
+      "rg --search-zip needle a.gz",
+      // `-v` runs the subscript's command, or changes what later commands run.
+      "printf -v 'a[$(touch x)]' x",
+      "printf -v PATH /tmp/x; git log",
+      "printf -vPATH x",
+      "printf -- '%s' x",
+      // zsh evaluates a number as arithmetic, which runs the same subscript.
+      "printf '%d' 'a[$(touch x)]'",
+      "printf '%*s' 'a[$(touch x)]' x",
+      "printf",
     ]);
   });
 
@@ -236,6 +278,8 @@ describe("refusals", () => {
       ["bun test", "`bun`", "These programs run: awk, basename"],
       ["cat a.ts > b", "`> b`", "`2>/dev/null`"],
       ["command rm x", "`rm x`", "`command -v <program>`"],
+      ["printf -v PATH x", "`-v PATH x`", "`printf '%s\\n' text`"],
+      ["rg -z x a.gz", "`-z`", "`rg <pattern> <path>`"],
     ] as const) {
       const { reason } = judge(command);
       expect({ command, reason }).toEqual({ command, reason: expect.stringContaining(part) });

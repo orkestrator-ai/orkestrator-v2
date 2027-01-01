@@ -18,6 +18,7 @@ import {
   codexReadOnlyExecRulesInstructions,
   ensureCodexReadOnlyExecRules,
 } from "./codex-read-only-exec-rules.js";
+import { joinCommandArguments } from "./history/code-mode-commands.js";
 
 let home = "";
 beforeEach(() => {
@@ -73,6 +74,17 @@ describe("read-only exec-policy rules", () => {
       ["cat a.ts && (cd src; ls)", "subshell", "write the commands"],
       ["cat {a,b}.ts", "brace list", "names out"],
       ["rm -rf build", "`rm`", "these programs run"],
+      ["/bin/bash -lc 'cat a.ts |& wc -l'", "`|&`", "write `|`"],
+      ["/bin/bash -lc 'cat a.ts &'", "background command (`&`)", "leave the `&` out"],
+      ["cat a.ts & cat b.ts && pwd", "background command (`&`)", "leave the `&` out"],
+      // The script's quoting has several pieces.
+      [
+        joinCommandArguments(["/bin/bash", "-lc", "sed -n '1,80p' src/app.ts"]),
+        "`sed`",
+        "these programs run: basename",
+      ],
+      [`/bin/zsh -lc 'cat '"'"'a b'"'"' > x'`, "`> x`", "leave it out"],
+      ["/bin/bash -lc cat\\ src/\\*.ts", "`src/*.ts`", "`git ls-files`"],
     ] as const) {
       const detail = codexReadOnlyDeclineDetail(command);
       expect({ command, detail }).toEqual({ command, detail: expect.stringContaining(part) });
@@ -83,6 +95,12 @@ describe("read-only exec-policy rules", () => {
       "/bin/bash -lc 'cat review-package.json'",
       `/bin/bash -lc "grep -n 'a*b > c' src/app.ts | head -5"`,
       "git status --short; git rev-parse HEAD",
+      "cat a.ts && grep -n '|& x &' a.ts",
+      joinCommandArguments(["/bin/bash", "-lc", "grep -n 'a & b' src/app.ts"]),
+      // Not one script word: nothing certain can be said about it.
+      "/bin/bash -lc rm x",
+      "/bin/bash -lc 'rm x' y",
+      "/bin/bash -lc 'rm x",
       "",
     ]) {
       expect({ command, detail: codexReadOnlyDeclineDetail(command) }).toEqual({

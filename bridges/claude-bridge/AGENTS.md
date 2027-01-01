@@ -423,14 +423,14 @@ tool-name rule can separate `git log` from `git commit`, so `capabilityPolicy`'s
   (`du`/`sort`/`wc --files0-from`, `find -files0-from`, `file -f`) is refused
   by `shellCommandRefused` wherever the sandbox is not behind the hook.
 - **The program name is not the whole command.** A program that launches another
-  program does not belong in `READ_ONLY_COMMANDS` whatever it is called — `env`
-  is absent for that reason, and a path (`bin/cat`) names whatever the checkout
+  program does not belong in `READ_ONLY_COMMANDS` — `env` is absent for that
+  reason, and a path (`bin/cat`) names whatever the checkout
   put there, so programs run by bare name only. Where a reading tool has a
   writing flag, name it in `MUTATING_ARGUMENTS` (`find -delete`, `sort -o`).
   A one-letter flag there also matches
   inside a cluster or with its value attached (`-no out`, `-oout`). A tool that
   writes a positional (`uniq in out`) belongs in `POSITIONAL_LIMITS`, and one
-  safe only in a few forms (`awk`, `sed`, `yq`, `command -v`) in `ONLY_FORMS`.
+  safe only in a few forms (`awk`, `printf`, `sed`, `yq`, `command -v`) in `ONLY_FORMS`.
   Git subcommands whose effect depends on their arguments belong in
   `CONDITIONAL_GIT_SUBCOMMANDS`, not the flat read-only set: `branch`, `tag`,
   `remote` and `config` all read in one form and write in another.

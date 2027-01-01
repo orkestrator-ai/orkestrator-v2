@@ -1789,16 +1789,18 @@ the current folder, so the next attempt is not a guess.
 | --- | --- | --- | --- |
 | `cmp`, `cut`, `fold`, `nl`, `paste`, `shasum`, `true`, `uname`, `uptime` | runs | runs | No option writes a file or starts a program. |
 | `df` | runs | runs | Not `--sync`, which flushes every file system. |
+| `rg` | runs | runs | Not `--pre`, `--hostname-bin`, `-z` or `--search-zip`, which start another program. |
+| `printf` | text conversions only | refused | Only a format with `%s`, `%b`, `%c` or `%q`. `-v` sets a variable such as `PATH`, and bash runs a command written in its array subscript. zsh does the same for a number (`%d`, a `*` width). |
 | `sort` | runs | runs | Not `-o`, `-T` or `--compress-program` (nor `--files0-from` on OpenCode). A large input spills to the system's temporary folder, never to a path the command names. |
-| `uniq` | runs | one option and one file at most | A second file is written to. |
-| `jq` | runs | runs | Not `env`, `$ENV`, `import`, `include`, `-f` or `-L`: they print the environment, which can hold a login, or load a program nobody checked. The field `.env` is fine. |
+| `uniq` | runs | one option and one file at most | A second file is written to, also after a lone `-`, which is the input. |
+| `jq` | runs | runs | Not `env`, `$ENV`, `import`, `include`, `-f` or `-L`: they print the environment, which can hold a login, or load a program nobody checked. The field `.env` is fine, and so is a file path with such a part (`packages/env/package.json`). OpenCode refuses an unquoted pattern in or before the program, because a file named `env` would become the program. |
 | `command -v <name>` | runs | runs | Prints where a program is. Without `-v` it runs one. |
-| `git check-ignore`, `git check-attr`, `git for-each-ref`, `git --version` | runs | runs | Not a `signature` field of `for-each-ref`, which runs gpg. |
+| `git check-ignore`, `git check-attr`, `git for-each-ref`, `git --version` | runs | runs | Not a `signature` field of `for-each-ref`, which runs gpg, nor on OpenCode an unquoted pattern in its format or sort key, which a file name could complete to one. |
 | `sed -n '/a/,/b/p'` | runs | refused | Claude's policy reads the script. OpenCode's rules are text patterns and cannot tell a pattern from a `w` or `e` command, so only line numbers run there. |
 | `awk`, `yq` | field printing and line selection; field selectors | refused | Both are languages that write files and run programs, so only those forms are recognised. |
 | `2>/dev/null`, `>/dev/null`, `2>&1` | runs | runs, one in each command | They name no file. Any other target is refused. |
-| Unquoted file patterns (`*.ts`) | runs | runs | On Claude the hook replaces the pattern with the names it matches before the policy judges them, so a file named `-o` is judged as the option it would be, and a pattern lists only folders inside the checkout. OpenCode refuses one that could become an option. |
-| Brace lists (`{a,b}`), a literal `$`, `echo ===` | runs | the last two | Claude's hook writes the words out. OpenCode's rules match raw text, so a brace list is refused there. |
+| Unquoted file patterns (`*.ts`) | runs | runs | On Claude the hook replaces the pattern with the names it matches before the policy judges them, so a file named `-o` is judged as the option it would be, and a pattern looks only into folders inside the checkout, not through a link that leads out. The names come in byte order, as in the C locale, where a shell in another language may order them differently. OpenCode refuses one that could become an option. |
+| Brace lists (`{a,b}`), a literal `$`, `echo ===` | runs | the last two | Claude's hook writes the words out, up to 64 KiB of text from brace lists and variables in one command. OpenCode's rules match raw text, so a brace list is refused there. |
 
 Codex is different. In a container its fixed rules run a short list of programs,
 and one unquoted pattern or redirection declines the whole command; see "Codex

@@ -160,6 +160,19 @@ describe("brace lists, file patterns and redirections", () => {
     expect(parseReadOnlyShell(`echo ${"{".repeat(65)}`).refused).toBeDefined();
   });
 
+  test("what variables and brace lists become is bounded before it is built", () => {
+    const refused = (command: string) => parseReadOnlyShell(command).refused?.construct;
+    const value = "x".repeat(1_000);
+    // 256 words, which the word limit allows, of 1,008 characters each.
+    expect(refused(`D=${value}; echo $D${"{a,b}".repeat(8)}`)).toContain("a brace list that");
+    expect(refused(`D=${value}; echo {$D${"{a,b}".repeat(8)},c}`)).toContain("a brace list that");
+    expect(refused(`D=${value}; echo ${"$D".repeat(100)}`)).toContain("variables that become");
+    // The words and commands of one command share the budget.
+    expect(refused(`D=${value}; ${"echo $D; ".repeat(100)}`)).toContain("variables that become");
+    expect(refused(`echo ${`${value}{a,b,c,d} `.repeat(20)}`)).toContain("a brace list that");
+    expect(refused(`D=${value}; cat $D/{a,b}{c,d} $D`)).toBeUndefined();
+  });
+
   test("only an unquoted pattern is reported as one, and its text is kept", () => {
     expect(parse("cat a | grep -n x *.ts 'b*' c\\? [ab].md")).toEqual([
       {

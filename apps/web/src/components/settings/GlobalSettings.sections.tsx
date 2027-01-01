@@ -127,6 +127,11 @@ import { PlanUsageSection } from "./PlanUsageSection";
 import { AgentAccountsSection } from "./AgentAccountsSection";
 import { AgentSignInCard } from "./AgentSignInCard";
 import { OpenCodeProvidersSection } from "./OpenCodeProvidersSection";
+import type { OpenCodeProviderAuthSnapshot } from "@orkestrator/protocol/opencode-provider-auth";
+import {
+  openCodeProviderNeedingSignIn,
+  showOpenCodeProviderSignIn,
+} from "@/lib/opencode-provider-rows";
 import { isAgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import { useSettingsModelCatalog } from "./agent/useSettingsModelCatalog";
 import {
@@ -706,6 +711,18 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   const accountsChanged = useCallback(() => setAccountStatusToken((token) => token + 1), []);
   const [toolInstalls, setToolInstalls] = useState(0);
 
+  // What the sign-in section shows right now (null while it shows no rows), for
+  // the default-model warning below it, which links to one of them.
+  const [openCodeProviders, setOpenCodeProviders] = useState<OpenCodeProviderAuthSnapshot | null>(
+    null,
+  );
+  const openCodeDefaultModel = agentSettings.platforms?.opencode?.model;
+  const openCodeNeededProvider = openCodeProviderNeedingSignIn(
+    openCodeProviders,
+    openCodeDefaultModel,
+    catalog.opencode ?? [],
+  );
+
   const renderPlatform = (
     platform: AgentPlatform,
     extras?: React.ReactNode,
@@ -756,7 +773,15 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
                 />
               ) : null}
               {platform === "opencode" && !missing ? (
-                <OpenCodeProvidersSection onChanged={accountsChanged} />
+                <OpenCodeProvidersSection
+                  onChanged={accountsChanged}
+                  onSnapshot={setOpenCodeProviders}
+                  needed={
+                    openCodeNeededProvider && openCodeDefaultModel
+                      ? { providerId: openCodeNeededProvider.id, modelId: openCodeDefaultModel }
+                      : undefined
+                  }
+                />
               ) : null}
             </>
           )}
@@ -776,6 +801,14 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
         refreshModelsDisabled={platform === "opencode" && !catalogProjectId}
         modelCatalogScopeDescription={
           platform === "opencode" ? openCodeCatalogScopeDescription : undefined
+        }
+        missingModelSignIn={
+          platform === "opencode" && openCodeNeededProvider
+            ? {
+                providerLabel: openCodeNeededProvider.label,
+                onShow: () => showOpenCodeProviderSignIn(openCodeNeededProvider.id),
+              }
+            : undefined
         }
         showMcpServersLink
         renderSettingExplanation={(setting) => <SettingExplanation setting={setting} />}

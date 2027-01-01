@@ -374,7 +374,7 @@ export async function executeInEnvironment(
   script: string,
   payload: string,
   env: NodeJS.ProcessEnv,
-  limits: { maxOutputBytes?: number } = {},
+  limits: { maxOutputBytes?: number; timeoutMs?: number } = {},
 ): Promise<string> {
   const args = ["-e", script, payload];
   if (environment.environmentType === "local") {

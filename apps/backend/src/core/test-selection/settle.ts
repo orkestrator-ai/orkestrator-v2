@@ -52,6 +52,21 @@ import {
   MISSING_TOOL_LIMITATION,
   NO_TESTS_LIMITATION,
 } from "./missing-tool.js";
+import {
+  continuedCommand,
+  continuedDetail,
+  dropSettledPartials,
+  isOwed,
+  isSpent,
+  keepPartialRuns,
+  markContinued,
+  partialOf,
+  readContinuedRun,
+  renewPartialRuns,
+  unmarkContinued,
+  withListedFiles,
+} from "./partial-runs.js";
+import type { PlannedTestRun } from "./planner.js";
 import { keepPassesBesideSkips, skipCheckGoesOn } from "./skip-check.js";
 
 /** Runs a test that gives no result may have at one commit. */
@@ -131,6 +146,7 @@ function settle(
   delete item.alreadyBroken;
   delete item.detail;
   delete item.failedFiles;
+  delete item.continued;
   item.status = outcome.status;
   item.headRef = run.plan.headRef;
   item.runId = run.id;
@@ -954,12 +970,52 @@ export function judgeAgain(
   noteFailures(item, seen);
 }
 
+/**
+ * Settles the entries of a command that held only the tests they still needed. A failure
+ * there does not count yet, and neither does a time limit it reached with more tests done.
+ */
+function settleContinued(
+  state: ChangeTestState,
+  items: ChangeTestItem[],
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+  environment: string | undefined,
+): void {
+  const partial = partialOf(state, items[0]!)!;
+  const outcome = readContinuedRun(state, partial, result, run, report, environment);
+  const stopped = result.status === "incomplete";
+  const machineProblem =
+    stopped && requiresChangeTests(state) ? machineProblemOf(result, run, report) : undefined;
+  for (const item of items) {
+    const { timedOut } = item;
+    if (outcome.status !== "unfinished") {
+      const { status, continued, durationMs } = outcome;
+      const words = continuedDetail(continued);
+      const detail = status === "skipped" ? `${ALL_SKIPPED} ${words}` : words;
+      settle(item, result, run, { status, detail, durationMs });
+      item.continued = continued;
+      continue;
+    }
+    settle(item, result, run, { status: "unfinished", detail: outcome.detail, machineProblem });
+    if (timedOut) item.timedOut = timedOut;
+    if (!stopped || !TIMED_OUT.test(result.limitation?.trim() ?? "") || partial.whole) continue;
+    const spent = isSpent(state, item);
+    if (outcome.progressed && !spent) continue;
+    if (spent && timedOut) item.timedOut = { ...timedOut, runs: partial.runs };
+    noteTimeout(item, result, run, report);
+    // Another one would only go on past what it may have.
+    if (spent) item.timedOut!.runs = Math.max(item.timedOut!.runs, MAX_TIMED_OUT_RUNS);
+  }
+}
+
 /** Records that a run started for these entries. */
 export function markRunStarted(
   state: ChangeTestState,
   run: ReviewValidationRun,
   itemsByCommand: ReadonlyMap<string, string[]>,
   reason?: string,
+  planned: Partial<Pick<PlannedTestRun, "partable" | "continued">> & { environment?: string } = {},
 ): void {
   const items = new Map(state.items.map((item) => [item.id, item]));
   let started = 0;
@@ -979,6 +1035,7 @@ export function markRunStarted(
       }
     }
   }
+  for (const [commandId, unit] of planned.continued ?? []) markContinued(unit, run.id, commandId);
   state.status = "running";
   state.attempts += 1;
   state.runs = [
@@ -989,6 +1046,8 @@ export function markRunStarted(
       startedAt: run.startedAt,
       items: started,
       ...(reason ? { reason: clip(reason, CHANGE_TEST_LIMITS.note) } : {}),
+      ...(planned.environment ? { environment: planned.environment } : {}),
+      ...(planned.partable?.length ? { partable: planned.partable } : {}),
     },
   ].slice(-CHANGE_TEST_LIMITS.runs);
 }
@@ -1069,12 +1128,14 @@ function unstartedOf(
 
 /**
  * Applies a run that ended, however it ended: the results of finished
- * commands count, and the rest is recorded as unfinished.
+ * commands count, and the rest is recorded as unfinished. `environment` is what is
+ * installed and set up now, for a run that continued a file.
  */
 export function settleTestRun(
   state: ChangeTestState,
   run: ReviewValidationRun,
   reports: ReadonlyMap<string, ReviewValidationTestReport>,
+  environment?: string,
 ): void {
   const strict = requiresChangeTests(state);
   const entry = state.runs.find((candidate) => candidate.runId === run.id);
@@ -1082,8 +1143,12 @@ export function settleTestRun(
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
   let waited = false;
   for (const result of run.results) {
-    const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
+    const own = mine.filter(
+      (item) =>
+        (item.commandId ?? continuedCommand(state, item, run.id)) === result.id && !item.coveredBy,
+    );
     if (own.length === 0) continue;
+    const continues = own[0]!.commandId === undefined;
     const expired =
       capacityWaitOf(result, run) ??
       (endedEarly ? stillWaiting(result, run, entry.stillQueued) : undefined);
@@ -1092,6 +1157,7 @@ export function settleTestRun(
     const unstarted = expired ? undefined : unstartedOf(result, run);
     if (expired || unstarted) {
       waited = true;
+      unmarkContinued(state, run.id, result.id);
       const covering = new Set(own.map((item) => item.id));
       for (const item of mine) {
         if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
@@ -1101,7 +1167,15 @@ export function settleTestRun(
       continue;
     }
     const report = reports.get(result.id);
-    settleCommand(own, result, run, report, strict, state.cannotRunHere);
+    if (continues && result.status !== "skipped") {
+      settleContinued(state, own, result, run, report, environment);
+      continue;
+    }
+    // A wider command ran in its place, and that one ran all of it.
+    unmarkContinued(state, run.id, result.id);
+    const listed = withListedFiles(entry, result, own, report);
+    settleCommand(own, result, run, listed, strict, state.cannotRunHere);
+    keepPartialRuns(state, entry, result, own, report);
     noteRefusedSkips(own, result, report);
     if (TIMED_OUT.test(result.limitation?.trim() ?? "")) {
       for (const item of own) {
@@ -1139,7 +1213,11 @@ export function settleTestRun(
     0,
     CHANGE_TEST_LIMITS.notes,
   );
-  if (entry) entry.completedAt = run.completedAt ?? new Date().toISOString();
+  dropSettledPartials(state);
+  if (!entry) return;
+  entry.completedAt = run.completedAt ?? new Date().toISOString();
+  delete entry.partable;
+  delete entry.environment;
 }
 
 /**
@@ -1154,6 +1232,7 @@ function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => stri
     delete item.machineProblem;
     delete item.gap;
     delete item.besideSkip;
+    delete item.continued;
     if (item.coveredBy && !queued.has(item.coveredBy)) delete item.coveredBy;
   }
   return items.length;
@@ -1169,7 +1248,9 @@ const gaveNoResult = (item: ChangeTestItem): boolean =>
  * problem of the machine stopped runs once more, whatever the limit says, and
  * one that reached its time limit runs once more unchanged, and not again. A
  * file in doubt because another one skipped itself waits while that is checked,
- * and then runs again whatever the limit says: only its check used the tries up.
+ * and then runs again whatever the limit says: only its check used the tries up. So
+ * does one that has to go on, or to start over, after it was stopped partway
+ * (`partial-runs.ts`), which has a limit of its own.
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   const spent = state.attempts >= MAX_TEST_RUN_ATTEMPTS;
@@ -1184,13 +1265,21 @@ export function requeueUnfinished(state: ChangeTestState): number {
       gaveNoResult(item) &&
       !item.besideSkip &&
       !tooLong(item) &&
-      (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)),
+      (isOwed(state, item) ||
+        (!isSpent(state, item) &&
+          (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)))),
   );
   const goesOn = skipCheckGoesOn(state, new Set(open));
   const released = state.items.filter(
     (item) => gaveNoResult(item) && item.besideSkip !== undefined && !goesOn(item),
   );
-  for (const item of open) if (item.machineProblem) item.machineRetried = true;
+  for (const item of open) {
+    if (isOwed(state, item)) continue;
+    if (item.machineProblem) item.machineRetried = true;
+  }
+  const queued = new Set(open.map((item) => item.id));
+  for (const partial of state.partial ?? [])
+    if (partial.items.some((id) => queued.has(id))) delete partial.owed;
   return requeue([...open, ...released], (item) =>
     item.besideSkip
       ? SKIP_NO_REASON
@@ -1206,6 +1295,7 @@ export function requeueUnfinished(state: ChangeTestState): number {
 export function requeueForRetry(state: ChangeTestState): number {
   state.attempts = 0;
   clearCapacityStop(state);
+  renewPartialRuns(state);
   const items = state.items.filter(
     (item) =>
       (item.status === "unfinished" && item.runId !== undefined) ||

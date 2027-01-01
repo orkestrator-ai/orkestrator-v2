@@ -137,6 +137,44 @@ describe("test results", () => {
     });
   });
 
+  test("a file that went on after a stop counts the tests of both runs", () => {
+    const continued = {
+      runs: 1,
+      rest: 325,
+      total: 752,
+      kept: { passed: 425, skipped: 2 },
+    };
+    const entries = [
+      item("file", "a.test.ts", ["run-2", "c1"], { continued }),
+      item("file", "b.test.ts", ["run-1", "c1"]),
+    ];
+    const runs = [
+      run("run-1", [
+        command(
+          "c1",
+          counted(430, 0, 2, [
+            ["a.test.ts", 425, 0, 2],
+            ["b.test.ts", 5, 0, 0],
+          ]),
+        ),
+      ]),
+      run("run-2", [command("c1", counted(325, 0, 0, [["a.test.ts", 325, 0, 0]]))]),
+    ];
+    expect(testResults(state(entries), runs).tests).toEqual({
+      kind: "counted",
+      passed: 755,
+      failed: 0,
+      skipped: 2,
+      atLeast: false,
+    });
+    // The entries of one package share a command, and its tests count once.
+    const both = entries.map((one) => ({ ...one, runId: "run-2", continued }));
+    expect(testResults(state(both), runs.slice(1)).tests).toMatchObject({
+      passed: 750,
+      skipped: 2,
+    });
+  });
+
   test("a file at the root that ran again leaves its namesakes counted", () => {
     const results = testResults(
       state([

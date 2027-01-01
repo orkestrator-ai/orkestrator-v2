@@ -52,11 +52,12 @@ const INTERNAL = new Set([
   "status_review_validation",
   "cancel_review_validation",
   "scan_change_tests",
+  "list_change_tests",
 ]);
 
 const DOMAINS = [
   { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 50, version: 3 },
-  { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 34, version: 1 },
+  { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 35, version: 1 },
 ] as const;
 
 describe("pipelines and multi-review definitions", () => {

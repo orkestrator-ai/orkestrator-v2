@@ -180,6 +180,37 @@ describe("a change's test state", () => {
     }
   });
 
+  test("a file that was stopped partway is kept within its bounds", () => {
+    const partial = {
+      items: ["t1"],
+      headRef: "a".repeat(40),
+      command: "bun test {files}",
+      cwd: ".",
+      environment: "abc",
+      done: ["one"],
+      skipped: [],
+      durationMs: 5,
+      runs: 1,
+      run: { runId: "run", commandId: "test-01", asked: ["two"] },
+    };
+    const valid = (overrides: object) =>
+      isChangeTestState({ ...newChangeTestState(), partial: [{ ...partial, ...overrides }] });
+    expect(valid({})).toBe(true);
+    expect(valid({ rest: 1, total: 2, owed: true, whole: "Its list is not certain." })).toBe(true);
+    for (const wrong of [
+      { done: undefined },
+      { done: Array.from({ length: CHANGE_TEST_LIMITS.partialTests + 1 }, () => "one") },
+      { headRef: "main" },
+      { environment: "" },
+      { runs: -1 },
+      { run: { runId: "run" } },
+      { owed: false },
+    ])
+      expect(valid(wrong)).toBe(false);
+    const many = Array.from({ length: CHANGE_TEST_LIMITS.partialRuns + 1 }, () => partial);
+    expect(isChangeTestState({ ...newChangeTestState(), partial: many })).toBe(false);
+  });
+
   test("remembers which failing tests a Fix was shown", () => {
     const item: ChangeTestItem = {
       id: "t1",

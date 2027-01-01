@@ -38,6 +38,12 @@ export const CHANGE_TEST_LIMITS = Object.freeze({
   testName: 500,
   missingName: 300,
   runs: 20,
+  /** Files and packages whose finished tests are kept while the rest still has to run. */
+  partialRuns: 30,
+  /** Tests one of them may hold, and the bytes of their names, for one and for all together. */
+  partialTests: 5_000,
+  partialBytes: 96_000,
+  partialTotalBytes: 400_000,
 });
 
 /** One test an agent says the change needs. */
@@ -381,6 +387,17 @@ export interface ChangeTestItem {
    * what kept it from starting.
    */
   unstarted?: { runs: number; reason: string; cause?: ChangeTestStopCause };
+  /**
+   * It was stopped partway, and later runs held only its tests without a result
+   * ({@link PartialTestRun}). `kept` counts the tests the last run did not repeat.
+   */
+  continued?: {
+    runs: number;
+    /** Tests the later runs were asked for, of all it holds. */
+    rest: number;
+    total: number;
+    kept: { passed: number; skipped: number };
+  };
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
   /**
@@ -427,6 +444,41 @@ export interface ChangeTestItem {
  */
 export type ChangeTestRules = "required";
 
+/**
+ * A test file, or a package its runner only takes whole, whose command was stopped
+ * before all of it ran. Its entries have no result meanwhile, so a version that does
+ * not know this runs them again as a whole. The finished tests count only at the
+ * same commit, with the same command and the same packages and settings.
+ */
+export interface PartialTestRun {
+  /** The entries one command settles together. */
+  items: string[];
+  headRef: string;
+  /** The command, with `{files}` where the entries go, and where it runs. */
+  command: string;
+  cwd: string;
+  /** The command runs a whole package, so its entries stay together. */
+  package?: true;
+  /** What was installed and set up when those tests ran (`environment-state.ts`). */
+  environment: string;
+  /** The tests that passed or skipped themselves, as their runner names them. */
+  done: string[];
+  /** Those of them that skipped themselves. */
+  skipped: string[];
+  /** Tests the first continued run was asked for, and all there are, once they were listed. */
+  rest?: number;
+  total?: number;
+  durationMs: number;
+  /** Runs that continued it, without those a person stopped. */
+  runs: number;
+  /** The continued run in progress, and every test it was asked for. */
+  run?: { runId: string; commandId: string; asked: string[] };
+  /** It gets one more run, whatever its tries say. */
+  owed?: true;
+  /** Why it runs as a whole from now on. Nothing is continued any more at this commit. */
+  whole?: string;
+}
+
 /** A list handed over by one step and not checked yet. */
 export interface ChangeTestHandover {
   by: ChangeTestHandoverStep;
@@ -468,6 +520,13 @@ export interface ChangeTestRun {
   stillQueued?: Array<{ commandId: string; waitedMs: number }>;
   /** It did not say that it ended so: how often it was told to, and when it is told again. */
   endAgain?: { tries: number; at: string };
+  /** What was installed and set up when it started (`environment-state.ts`). */
+  environment?: string;
+  /**
+   * Its commands whose tests can be continued after a stop, with `{files}` in them.
+   * `package`: it runs a whole package, however many of its files are listed.
+   */
+  partable?: Array<{ commandId: string; command: string; cwd: string; package?: true }>;
 }
 
 /**
@@ -562,6 +621,8 @@ export interface ChangeTestState {
   /** Files left off the list because they are no tests. Later checks look at them again. */
   leftOut?: LeftOutTest[];
   runs: ChangeTestRun[];
+  /** Entries that were stopped partway, with the tests that need no other run. */
+  partial?: PartialTestRun[];
   /** Runs since the last code change, bounded so a test that never ends stops the step. */
   attempts: number;
   /** The checked list as it was handed over: its commands say how to run the entries. */
@@ -632,6 +693,35 @@ export function newChangeTestState(rules?: ChangeTestRules): ChangeTestState {
 const isStopCause = (value: unknown): boolean =>
   (CHANGE_TEST_STOP_CAUSES as readonly unknown[]).includes(value);
 
+const names = (value: unknown, limit: number = CHANGE_TEST_LIMITS.partialTests): boolean =>
+  Array.isArray(value) && value.length <= limit && value.every((name) => filled(name, 8_192));
+
+function isPartialTestRun(value: unknown): value is PartialTestRun {
+  const limits = CHANGE_TEST_LIMITS;
+  return (
+    record(value) &&
+    names(value.items, limits.requestedItems) &&
+    sha(value.headRef) &&
+    filled(value.command, limits.command) &&
+    filled(value.cwd, limits.target) &&
+    optional(value.package, (flag) => flag === true) &&
+    filled(value.environment, 200) &&
+    names(value.done) &&
+    names(value.skipped) &&
+    optional(value.rest, uint) &&
+    optional(value.total, uint) &&
+    uint(value.durationMs) &&
+    uint(value.runs) &&
+    optional(
+      value.run,
+      (run) =>
+        record(run) && filled(run.runId, 200) && filled(run.commandId, 64) && names(run.asked),
+    ) &&
+    optional(value.owed, (entry) => entry === true) &&
+    optional(value.whole, (entry) => filled(entry, limits.note))
+  );
+}
+
 function isChangeTestItem(value: unknown): value is ChangeTestItem {
   const limits = CHANGE_TEST_LIMITS;
   return (
@@ -673,6 +763,15 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
         uint(entry.runs) &&
         filled(entry.reason, limits.note) &&
         optional(entry.cause, isStopCause),
+    ) &&
+    optional(
+      value.continued,
+      (entry) =>
+        record(entry) &&
+        [entry.runs, entry.rest, entry.total].every(uint) &&
+        record(entry.kept) &&
+        uint(entry.kept.passed) &&
+        uint(entry.kept.skipped),
     ) &&
     optional(
       value.timedOut,
@@ -779,7 +878,29 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
               (entry) => record(entry) && filled(entry.commandId, 64) && uint(entry.waitedMs),
             ),
         ) &&
-        optional(run.endAgain, (entry) => record(entry) && uint(entry.tries) && date(entry.at)),
+        optional(run.endAgain, (entry) => record(entry) && uint(entry.tries) && date(entry.at)) &&
+        optional(run.environment, (entry) => filled(entry, 200)) &&
+        optional(
+          run.partable,
+          (entries) =>
+            Array.isArray(entries) &&
+            entries.length <= 32 &&
+            entries.every(
+              (entry) =>
+                record(entry) &&
+                filled(entry.commandId, 64) &&
+                filled(entry.command, limits.command) &&
+                filled(entry.cwd, limits.target) &&
+                optional(entry.package, (flag) => flag === true),
+            ),
+        ),
+    ) &&
+    optional(
+      value.partial,
+      (entries) =>
+        Array.isArray(entries) &&
+        entries.length <= limits.partialRuns &&
+        entries.every(isPartialTestRun),
     ) &&
     uint(value.attempts) &&
     optional(

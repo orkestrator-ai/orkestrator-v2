@@ -94,6 +94,68 @@ describe("recorded output", () => {
     ]);
   });
 
+  test("a stopped unittest run shows which classes were done, by the next one starting", () => {
+    const shown = (name: string) =>
+      scanRecorded(name).cases.map((entry) =>
+        [entry.file?.split(".").at(-1), entry.name, entry.fileComplete, entry.nextFile].join(" "),
+      );
+    expect(shown("unittest-stopped")).toEqual([
+      "Ta test_1 true tests.test_b.Tb",
+      "Ta test_2 true tests.test_b.Tb",
+      "Ta test_3 true tests.test_b.Tb",
+      "Tb test_1 false ",
+      "Tb test_2 false ",
+      "Tb test_3 false ",
+    ]);
+    // A warning behind a test's name puts its verdict on a line of its own.
+    expect(shown("unittest-loud-stopped")).toEqual([
+      "Loud test_1 true tests.test_slow.Slow",
+      "Loud test_2 true tests.test_slow.Slow",
+      "Loud test_3 true tests.test_slow.Slow",
+    ]);
+    // `test_2` of Outer runs Tc, whose first verdict stands behind its name.
+    expect(shown("unittest-nested-stopped")).toEqual([
+      "Outer test_1 false ",
+      "Tc test_2 true tests.test_slow.Slow",
+      "Tc test_3 true tests.test_slow.Slow",
+    ]);
+  });
+
+  test("a unittest class that did not run as it should is not done", () => {
+    const shown = (...lines: string[]) =>
+      scan({ stream: 1, text: lines.join("\n") }).cases.map(
+        ({ name, status, fileComplete }) => `${name} ${status} ${fileComplete}`,
+      );
+    const next = "test_1 (m.B.test_1) ... ok";
+    expect(shown("test_1 (m.A.test_1) ... ok", next)).toEqual([
+      "test_1 passed true",
+      "test_1 passed false",
+    ]);
+    // Its own verdict is another one, or cannot be told from what it printed.
+    expect(shown("test_1 (m.A.test_1) ... ok", "test_2 (m.A.test_2) ... made up", next)[0]).toBe(
+      "test_1 passed false",
+    );
+    expect(
+      shown(
+        "test_1 (m.A.test_1) ... ok",
+        "tearDownClass (m.A) ... ERROR",
+        "test_1 (m.B.test_1) ... ok",
+      )[0],
+    ).toBe("test_1 passed false");
+    // The last test before the totals, which printed something too.
+    expect(
+      shown(
+        "test_1 (m.A.test_1) ... made up",
+        "ok",
+        "",
+        "-".repeat(70),
+        "Ran 1 test in 0.0s",
+        "",
+        "OK",
+      ),
+    ).toEqual(["test_1 passed true"]);
+  });
+
   test("unittest keeps the exception, not the source lines around it", () => {
     const { cases } = scanRecorded("unittest-failed");
     expect(cases.find((entry) => entry.name === "test_late")?.message).toBe(

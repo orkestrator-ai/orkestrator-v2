@@ -73,6 +73,44 @@ function read(args: string[], runner: "cargo" | "pytest" | "unittest" | "script"
   return parsed;
 }
 
+export type NamedFilesRunner = "cargo" | "pytest" | "unittest" | "bun" | "vitest";
+
+/** Options that keep a runner from naming the tests that passed, or name them elsewhere. */
+const UNNAMED = /^(?:-[a-z]*q[a-z]*|--quiet|--silent|--dots|--only-failures|--reporter)$/;
+
+/**
+ * The runner of a command that takes test files at its end and runs all of each, when
+ * its text says so and the runner names the tests that pass. Options of the runner can
+ * then follow the files.
+ */
+export function namedFilesRunner(template: string): NamedFilesRunner | undefined {
+  const text = /^([^{}]*)\s\{files\}\s*$/.exec(template.trim())?.[1];
+  if (!text) return undefined;
+  let rest = text.replace(/^uv\s+run\s+(?:--(?:group|extra)\s+[\w.-]+\s+)+/, "uv run ");
+  while (WRAPPER.test(rest)) rest = rest.replace(WRAPPER, "");
+  const [program, ...args] = words(rest) ?? [];
+  const [runner, options]: [NamedFilesRunner | undefined, string[]] =
+    program === "pytest" || program === "unittest"
+      ? [program, args]
+      : program === "cargo" && args[0] === "test"
+        ? ["cargo", args.slice(1)]
+        : program === "bun" && args[0] === "test"
+          ? ["bun", args.slice(1)]
+          : program === "vitest" && args[0] === "run"
+            ? ["vitest", args.slice(1)]
+            : [undefined, []];
+  if (!runner || options.includes("--")) return undefined;
+  const parsed = read(options, runner === "bun" || runner === "vitest" ? "script" : runner);
+  if (!parsed || parsed.named.length > 0) return undefined;
+  for (const [name, values] of parsed.options) {
+    // The one reporter of Vitest that names each test as it ends.
+    if (runner === "vitest" && name === "--reporter" && values.every((one) => one === "verbose"))
+      continue;
+    if (UNNAMED.test(name)) return undefined;
+  }
+  return runner;
+}
+
 /** Whether a word that names a file or folder, from the command's own folder, holds this one. */
 function holds(cwd: string, word: string, file: string): boolean {
   const target = path.posix.normalize(path.posix.join(cwd, word)).replace(/\/$/, "");

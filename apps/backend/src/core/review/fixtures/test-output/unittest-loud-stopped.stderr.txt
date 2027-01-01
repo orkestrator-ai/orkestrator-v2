@@ -1,0 +1,7 @@
+test_1 (tests.test_loud.Loud.test_1) ... WARNING:root:made-up warning
+ok
+test_2 (tests.test_loud.Loud.test_2) ... WARNING:root:made-up warning
+ok
+test_3 (tests.test_loud.Loud.test_3) ... WARNING:root:made-up warning
+ok
+test_1 (tests.test_slow.Slow.test_1) ... 

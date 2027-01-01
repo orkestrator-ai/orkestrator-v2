@@ -63,6 +63,8 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
         "The runner of a build's tests was gone, or did not answer and was ended; the tests it had not finished run again.",
       "test-step.no-capacity":
         "A build's tests did not run, because the machine had no room within the overall limit or they could not start (`cause`; `waiting` counts them); they are queued again by themselves.",
+      "test-step.listing-unavailable":
+        "The tests of files that were stopped partway could not be listed (`commands` counts them); those files run again as a whole.",
       "test-step.report-unavailable":
         "The per-test report of one Test step command could not be read; its exit status decides.",
       "usage.read-failed": "Reading a stage session's token usage failed.",

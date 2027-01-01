@@ -98,7 +98,7 @@ export function runAll(
     listDirectory: "lists",
   })!;
   const run = newReviewValidationRun(`run-${state.runs.length + 1}`, planned.plan);
-  markRunStarted(state, run, planned.itemsByCommand);
+  markRunStarted(state, run, planned.itemsByCommand, undefined, planned);
   run.status = "completed";
   run.results = run.results.map((result) => ({
     ...result,

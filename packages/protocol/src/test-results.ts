@@ -320,8 +320,19 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     if (item.kind === "check") continue;
     const own = testCommandCount(result);
     if (own.kind === "unknown") results.uncounted++;
-    if (own.kind === "counted")
-      counted.push({ runIndex, result, suite: item.kind === "command", count: { ...own } });
+    if (own.kind !== "counted") continue;
+    // The tests an earlier run of this entry finished before it was stopped.
+    const { passed, skipped } = item.continued?.kept ?? { passed: 0, skipped: 0 };
+    counted.push({
+      runIndex,
+      result,
+      suite: item.kind === "command",
+      count: {
+        ...own,
+        passed: own.passed + passed,
+        skipped: own.skipped === null ? null : own.skipped + skipped,
+      },
+    });
   }
   results.uncounted += ranWithoutRecord;
   if (!withoutRepeats(counted, files)) {

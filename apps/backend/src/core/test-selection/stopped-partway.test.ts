@@ -16,31 +16,23 @@
  * | pytest `-v` | passed (written by hand, not recorded) | its totals, unless it stopped early |
  * | Vitest | passed with `verbose` or projects (by hand) | the file's own line, its totals |
  * | Jest | passed with projects only (by hand) | the file's own line, its totals |
- * | unittest, Go, cargo-nextest | no: they name no file, so all run again | nothing |
+ * | unittest | no: it names a class and no file | a class of a later listed file |
+ * | Go, cargo-nextest | no: they name no file, so all run again | nothing |
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import type {
   ReviewValidationResult,
   ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
-import {
-  collectValidationTests,
-  createValidationTestCaseScanner,
-  parseJUnitXml,
-} from "../review/validation-test-cases.js";
 import { checkTestList } from "./checker.js";
+import {
+  collected,
+  read,
+  recorded,
+  removeCollected,
+  type Output,
+} from "./recorded-output-test-support.js";
 import { requeueUnfinished } from "./settle.js";
 import {
   entry,
@@ -52,7 +44,8 @@ import {
   scanOf,
 } from "./test-selection-test-support.js";
 
-const FIXTURES = path.join(import.meta.dir, "..", "review", "fixtures", "test-output");
+afterEach(removeCollected);
+
 const LIMIT = "Validation command was interrupted (exit 130); inspect captured output";
 const STOPPED: Partial<ReviewValidationResult> = {
   status: "incomplete",
@@ -61,70 +54,18 @@ const STOPPED: Partial<ReviewValidationResult> = {
 };
 const FAILED: Partial<ReviewValidationResult> = { status: "failed", exitCode: 1 };
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-interface Output {
-  stdout?: string;
-  stderr?: string;
-  /** Both streams in the order they were written, as `[stream, text]`. */
-  chunks?: [number, string][];
-  xml?: string;
-}
-
-/** The per-test results of a command that printed this, or left this report. */
-function collected(
-  output: Output,
-  outcome: Partial<ReviewValidationResult>,
-): ReviewValidationTestReport {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "stopped-partway-")));
-  roots.push(root);
-  const reportDir = path.join(root, "reports");
-  mkdirSync(reportDir);
-  if (output.xml !== undefined) writeFileSync(path.join(reportDir, "junit.xml"), output.xml);
-  const found = collectValidationTests(
-    {
-      reportDir,
-      cwd: root,
-      root,
-      parseJUnit: parseJUnitXml,
-      consoleCases: () => {
-        const scanner = createValidationTestCaseScanner();
-        const chunks: [number, string][] = output.chunks ?? [
-          [0, output.stdout ?? ""],
-          [1, output.stderr ?? ""],
-        ];
-        for (const [stream, text] of chunks) scanner.push(stream, new TextEncoder().encode(text));
-        const tests = scanner.finish();
-        return { tests, partial: scanner.partial, lowerBound: scanner.lowerBound };
-      },
-    },
-    require,
-  );
-  const status = outcome.status ?? "passed";
-  if (!found) return { resultId: "", status, tests: [], omitted: 0 };
-  const { version: _version, ...rest } = found;
-  return { resultId: "", status, ...rest };
-}
-
-const read = (file: string): string => readFileSync(path.join(FIXTURES, file), "utf8");
-const recorded = (name: string) => {
-  const [stdout, stderr] = ["stdout", "stderr"].map((stream) => {
-    const file = `${name}.${stream}.txt`;
-    return existsSync(path.join(FIXTURES, file)) ? read(file) : "";
-  });
-  return { stdout, stderr };
-};
-
 /** Runs these files in one command that ended so, and answers their status by file. */
 function settled(
   files: string[],
   output: Output,
   outcome: Partial<ReviewValidationResult> = STOPPED,
+  /** How the scan found that the project runs its test files. */
+  command?: string,
 ) {
   const scan = scanOf({}, files);
+  if (command)
+    for (const file of scan.files)
+      file.run = { command, cwd: ".", args: [file.file], byDefault: true };
   const { state } = checkTestList({ state: handed(list(files, { checks: [] })), scan });
   runAll(
     state,
@@ -142,6 +83,7 @@ const named = (pattern: string) => ["a", "b", "c"].map((name) => pattern.replace
 const BUN = named("*.test.ts");
 const CARGO = named("tests/*.rs");
 const PLAYWRIGHT = named("*.spec.ts");
+const UNITTEST = named("tests/test_*.py");
 /** What Playwright's report says of each file besides its name. */
 const SUITE = 'timestamp="2026-12-31T21:09:59.384Z" hostname=""';
 
@@ -168,11 +110,23 @@ describe("a command stopped in the middle of its second file", () => {
     expect(entry(result.state, files[0]!).status).toBe("passed");
   });
 
+  test("unittest: a class belongs to its file, and a later file's class shows that one is done", () => {
+    const run = (name: string, files = UNITTEST) =>
+      settled(files, recorded(name), STOPPED, "python3 -m unittest {files}").statuses;
+    expect(run("unittest-stopped")).toEqual(["passed", "unfinished", "unfinished"]);
+    // What a test prints stands between its name and its verdict.
+    const loud = ["tests/test_loud.py", "tests/test_slow.py"];
+    expect(run("unittest-loud-stopped", loud)).toEqual(["passed", "unfinished"]);
+    // The classes of a run inside a test end no file.
+    const nested = ["tests/test_outer.py", "tests/test_c.py", "tests/test_slow.py"];
+    expect(run("unittest-nested-stopped", nested)).not.toContain("passed");
+  });
+
   test.each([
     ["Bun --parallel", BUN, recorded("bun-parallel-stopped")],
     ["Playwright", PLAYWRIGHT, recorded("playwright-stopped")],
     ["Playwright at its own limit", PLAYWRIGHT, recorded("playwright-limit")],
-    ["unittest", named("tests/test_*.py"), recorded("unittest-stopped")],
+    ["unittest in a command of the project's own", UNITTEST, recorded("unittest-stopped")],
     [
       "pytest -v, which may return to a file",
       named("tests/test_*.py"),

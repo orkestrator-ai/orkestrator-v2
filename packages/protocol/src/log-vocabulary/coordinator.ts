@@ -11,7 +11,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "A coordinator merge whose answer was lost was read back from GitHub as merged; `pr.merged` follows.",
       "standing-instruction.saved":
         "The main coordinator saved the user's standing instruction in a turn the user started (`chars`, `ends`: whether it has an end time).",
-      "standing-instruction.finished": "The main coordinator marked the standing instruction finished.",
+      "standing-instruction.finished":
+        "The main coordinator marked the standing instruction finished.",
       "standing-instruction.cleared":
         "The user cleared the standing instruction, or dismissed one that had ended.",
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",

@@ -68,7 +68,9 @@ function time(value: unknown): string | undefined {
  * Reads what a store or a peer holds. Anything malformed is no instruction, so
  * a damaged record never reaches a coordinator's prompt.
  */
-export function parseStandingInstruction(value: unknown): CoordinatorStandingInstruction | undefined {
+export function parseStandingInstruction(
+  value: unknown,
+): CoordinatorStandingInstruction | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const words = text(record.text, STANDING_INSTRUCTION_LIMITS.textMaxChars);

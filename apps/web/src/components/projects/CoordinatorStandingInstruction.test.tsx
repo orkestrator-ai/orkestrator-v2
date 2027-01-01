@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { CoordinatorStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
 import { CoordinatorStandingInstructionStrip } from "./CoordinatorStandingInstruction";
 
@@ -15,7 +15,13 @@ const instruction: CoordinatorStandingInstruction = {
 describe("CoordinatorStandingInstructionStrip", () => {
   test("shows the user's words and clears with one action", () => {
     const onClear = mock(() => {});
-    render(<CoordinatorStandingInstructionStrip instruction={instruction} busy={false} onClear={onClear} />);
+    render(
+      <CoordinatorStandingInstructionStrip
+        instruction={instruction}
+        busy={false}
+        onClear={onClear}
+      />,
+    );
     const strip = screen.getByRole("region", { name: "Standing instruction" });
     expect(strip.getAttribute("data-coordinator-standing-instruction")).toBe("active");
     expect(strip.textContent).toContain("Work through the backlog overnight");
@@ -26,8 +32,12 @@ describe("CoordinatorStandingInstructionStrip", () => {
   });
 
   test("disables Clear while another change is running", () => {
-    render(<CoordinatorStandingInstructionStrip instruction={instruction} busy onClear={() => {}} />);
-    expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(true);
+    render(
+      <CoordinatorStandingInstructionStrip instruction={instruction} busy onClear={() => {}} />,
+    );
+    expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 
   test("says so once its end time has passed, and offers Dismiss", () => {
@@ -54,17 +64,24 @@ describe("CoordinatorStandingInstructionStrip", () => {
         onClear={() => {}}
       />,
     );
-    expect(screen.getByRole("region").getAttribute("data-coordinator-standing-instruction")).toBe("active");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    });
-    expect(screen.getByRole("region").getAttribute("data-coordinator-standing-instruction")).toBe("expired");
+    expect(screen.getByRole("region").getAttribute("data-coordinator-standing-instruction")).toBe(
+      "active",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("region").getAttribute("data-coordinator-standing-instruction")).toBe(
+        "expired",
+      ),
+    );
   });
 
   test("shows a finished one as finished, and nothing for one the user cleared", () => {
     const { container, rerender } = render(
       <CoordinatorStandingInstructionStrip
-        instruction={{ ...instruction, endedAt: "2027-01-01T01:00:00.000Z", endedBy: "coordinator" }}
+        instruction={{
+          ...instruction,
+          endedAt: "2027-01-01T01:00:00.000Z",
+          endedBy: "coordinator",
+        }}
         busy={false}
         onClear={() => {}}
       />,

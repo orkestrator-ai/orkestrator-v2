@@ -100,7 +100,10 @@ function seedScrollState(key: string): void {
   });
 }
 
-function pane(conversation: CoordinatorConversation, onClearStandingInstruction = () => {}) {
+function pane(
+  conversation: CoordinatorConversation,
+  onClearStandingInstruction: (conversationId: string) => void = () => {},
+) {
   return (
     <CoordinatorConversationPane
       conversation={conversation}
@@ -199,7 +202,7 @@ const standingInstruction = {
 test("the main coordinator's view shows its standing instruction with a Clear button; a side agent's does not", async () => {
   const cleared: string[] = [];
   const { rerender } = renderInAppCommandScope(
-    pane({ ...conversationA, standingInstruction }, (id) => cleared.push(id)),
+    pane({ ...conversationA, standingInstruction }, (id) => void cleared.push(id)),
   );
   expect(await screen.findByText("Live tab-a")).toBeTruthy();
   expect(screen.getByText("Build all tickets")).toBeTruthy();
@@ -209,5 +212,5 @@ test("the main coordinator's view shows its standing instruction with a Clear bu
   expect(cleared).toEqual(["conversation-a"]);
   rerender(pane({ ...conversationB, standingInstruction }));
   expect(await screen.findByText("Live tab-b")).toBeTruthy();
-  expect(screen.queryByText("Build all tickets")).toBeNull();
+  expect(screen.queryByText("Build all tickets") === null).toBe(true);
 });

@@ -3660,7 +3660,39 @@ While Authorized merge is Autonomous the rule names that as a further sign that
 the user wants progress without being asked. It grants nothing new: Authorized
 merge, deletions, account switches and every other approval stay as they are.
 Nothing in the backend enforces the rule or wakes a coordinator that went idle
-with work left.
+with work left (a later ticket, ork-1323, adds the wake).
+
+#### The stored standing instruction
+
+The user's "keep going" words (for example "build all the tickets") are kept
+outside the conversation, so a compaction or a restart cannot lose them. The
+main coordinator saves them with `standing_instruction` (`action: save`, `text`,
+`summary`, optional `endsAt` or `endsWhen`); the record is
+`CoordinatorConversation.standingInstruction`
+(`packages/protocol/src/coordinator-standing-instruction.ts`). The field is
+optional, so no migration is needed and an older backend ignores it.
+
+- One instruction per main conversation; a new save replaces it and keeps the
+  original `savedAt`. `sourceTurnStartedAt` names the user message it came from.
+  The wake ticket reads whether it is active, since when and from which message.
+- Only a turn the user started may save or widen it. A mail, status or timer
+  turn is refused with the reason, because its text is untrusted
+  (`set_coordinator_standing_instruction` checks `lastTurnOrigin`, the status
+  flag, the scheduler's `turnOrigin` and `userTurnActive`). Any turn may mark it
+  `finish`.
+- `endsAt` (a future time within a year) ends it by the clock: after it, the
+  record reads `expired` and is no longer active. `endsWhen` is a condition in
+  words that the coordinator judges.
+- The context block shows it on every turn, also after a compaction, as one
+  bounded, JSON-quoted line before the pending-work line. A clear or an expiry
+  is announced once, on the next turn (`standingInstructionEndNotice`); a
+  coordinator's own finish is not. Side agents and Orkestrator's main
+  conversation do not get the line or the tool.
+- The coordinator's view shows the text with a Clear button
+  (`CoordinatorStandingInstructionStrip`). `clear_coordinator_standing_instruction`
+  takes effect at once; an ended record stays until dismissed or replaced.
+- It grants no permission: Authorized merge, deletions, releases and account
+  switches work as before. A new main after Change agent does not inherit it.
 
 The async contract, the `nextStep` of delegation results and the
 [status notices](#status-wakes) agree with it: start what else can run, then

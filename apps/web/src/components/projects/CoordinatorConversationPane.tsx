@@ -218,7 +218,8 @@ export function CoordinatorConversationPane({
     conversation.agent && !normalizeAgentPlatforms(enabledPlatforms).includes(conversation.agent),
   );
   const heldReason = sendingHeldReason(snapshot, conversation, platformOff);
-  const standing = side || home ? undefined : parseStandingInstruction(conversation.standingInstruction);
+  const standing =
+    side || home ? undefined : parseStandingInstruction(conversation.standingInstruction);
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-col">
       {launchError ? (

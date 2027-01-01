@@ -316,7 +316,9 @@ function standingInstructionLine(notice: CoordinatorStandingNotice | null | unde
   const { text, summary, savedAt, endsAt, endsWhen } = notice.instruction;
   const end = [
     endsAt ? `until ${endsAt}` : "",
-    endsWhen ? `ends when: ${JSON.stringify(bounded(endsWhen, STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars))}` : "",
+    endsWhen
+      ? `ends when: ${JSON.stringify(bounded(endsWhen, STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars))}`
+      : "",
   ]
     .filter(Boolean)
     .join(", ");

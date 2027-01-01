@@ -126,9 +126,7 @@ async function changeInstruction(
     return {
       ...workspace,
       conversations: workspace.conversations.map((item) =>
-        item.id === conversation.id
-          ? { ...item, standingInstruction: result.next }
-          : item,
+        item.id === conversation.id ? { ...item, standingInstruction: result.next } : item,
       ),
     };
   });
@@ -154,7 +152,9 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
           : null;
       });
       if (ended) log.info("standing-instruction.finished", { ...caller });
-      return ended ? { outcome: "finished" as const, summary: current.summary } : { outcome: "none" as const };
+      return ended
+        ? { outcome: "finished" as const, summary: current.summary }
+        : { outcome: "none" as const };
     }
     if (args.action !== "save") throw new Error('action must be "save" or "finish".');
 
@@ -169,7 +169,11 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
       throw new Error(STANDING_INSTRUCTION_USER_TURN_REFUSAL);
     }
     const text = boundedText(args.text, "text", STANDING_INSTRUCTION_LIMITS.textMaxChars);
-    const summary = boundedText(args.summary, "summary", STANDING_INSTRUCTION_LIMITS.summaryMaxChars);
+    const summary = boundedText(
+      args.summary,
+      "summary",
+      STANDING_INSTRUCTION_LIMITS.summaryMaxChars,
+    );
     const endsAt = endsAtOf(args.endsAt, now);
     const endsWhen =
       args.endsWhen === undefined || args.endsWhen === null || args.endsWhen === ""
@@ -194,7 +198,11 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
       };
     });
     if (!saved) throw new Error(STANDING_INSTRUCTION_USER_TURN_REFUSAL);
-    log.info("standing-instruction.saved", { ...caller, chars: text.length, ends: Boolean(endsAt) });
+    log.info("standing-instruction.saved", {
+      ...caller,
+      chars: text.length,
+      ends: Boolean(endsAt),
+    });
     return {
       outcome: "saved" as const,
       summary,
@@ -203,27 +211,34 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
     };
   });
 
-  register(clearCoordinatorStandingInstructionCommand, async ({ projectId, conversationId }, context) => {
-    if (!context.coordinators) throw new Error("Coordinator service is unavailable");
-    const id = asNonBlankString(projectId, "projectId");
-    const conversation = asNonBlankString(conversationId, "conversationId");
-    const current = await context.coordinators.get(id);
-    if (!current) throw new Error("Coordinator workspace was not found");
-    const caller = { projectId: id, coordinatorId: current.workspace.id, conversationId: conversation };
-    const cleared = await changeInstruction(context, caller, (item) => {
-      const stored = parseStandingInstruction(item.standingInstruction);
-      if (!stored) return item.standingInstruction === undefined ? null : { next: undefined };
-      const state = standingInstructionState(stored, Date.now());
-      // An ended one the coordinator finished is only dismissed. One the user
-      // cleared stays until the coordinator has been told.
-      if (state === "finished") return { next: undefined };
-      if (state === "cleared") return null;
-      return { next: { ...stored, endedAt: new Date().toISOString(), endedBy: "user" } };
-    });
-    if (cleared) log.info("standing-instruction.cleared", { ...caller });
-    // Read again, so the answer shows the change.
-    const snapshot = await context.coordinators.get(id);
-    if (!snapshot) throw new Error("Coordinator workspace was not found");
-    return snapshot;
-  });
+  register(
+    clearCoordinatorStandingInstructionCommand,
+    async ({ projectId, conversationId }, context) => {
+      if (!context.coordinators) throw new Error("Coordinator service is unavailable");
+      const id = asNonBlankString(projectId, "projectId");
+      const conversation = asNonBlankString(conversationId, "conversationId");
+      const current = await context.coordinators.get(id);
+      if (!current) throw new Error("Coordinator workspace was not found");
+      const caller = {
+        projectId: id,
+        coordinatorId: current.workspace.id,
+        conversationId: conversation,
+      };
+      const cleared = await changeInstruction(context, caller, (item) => {
+        const stored = parseStandingInstruction(item.standingInstruction);
+        if (!stored) return item.standingInstruction === undefined ? null : { next: undefined };
+        const state = standingInstructionState(stored, Date.now());
+        // An ended one the coordinator finished is only dismissed. One the user
+        // cleared stays until the coordinator has been told.
+        if (state === "finished") return { next: undefined };
+        if (state === "cleared") return null;
+        return { next: { ...stored, endedAt: new Date().toISOString(), endedBy: "user" } };
+      });
+      if (cleared) log.info("standing-instruction.cleared", { ...caller });
+      // Read again, so the answer shows the change.
+      const snapshot = await context.coordinators.get(id);
+      if (!snapshot) throw new Error("Coordinator workspace was not found");
+      return snapshot;
+    },
+  );
 }

@@ -352,6 +352,10 @@ const SetupRecoveryFixture = lazy(async () => ({
 const CoordinatorUserMessageFixture = lazy(async () => ({
   default: (await import("./CoordinatorUserMessageFixture")).CoordinatorUserMessageFixture,
 }));
+const CoordinatorStandingInstructionFixture = lazy(async () => ({
+  default: (await import("./CoordinatorStandingInstructionFixture"))
+    .CoordinatorStandingInstructionFixture,
+}));
 const FloatingNoticesFixture = lazy(async () => ({
   default: (await import("./FloatingNoticesFixture")).FloatingNoticesFixture,
 }));
@@ -2578,6 +2582,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <CoordinatorUserMessageFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/coordinator-standing-instruction") {
+    return (
+      <Suspense fallback={null}>
+        <CoordinatorStandingInstructionFixture />
       </Suspense>
     );
   }

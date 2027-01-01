@@ -40,11 +40,17 @@ export function registerStandingInstructionTool(
             ),
           ),
           summary: Schema.optionalKey(
-            describe(str({ min: 1, max: STANDING_INSTRUCTION_LIMITS.summaryMaxChars }), "save: one line."),
+            describe(
+              str({ min: 1, max: STANDING_INSTRUCTION_LIMITS.summaryMaxChars }),
+              "save: one line.",
+            ),
           ),
           endsAt: Schema.optionalKey(describe(str({ max: 40 }), "save: end time, ISO.")),
           endsWhen: Schema.optionalKey(
-            describe(str({ max: STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars }), "save: end, in words."),
+            describe(
+              str({ max: STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars }),
+              "save: end, in words.",
+            ),
           ),
         }),
       ),

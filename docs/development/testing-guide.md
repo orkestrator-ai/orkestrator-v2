@@ -2460,9 +2460,9 @@ Applying them here:
   the launcher `childEnvironment()`, and a backend
   `isolatedBackendEnvironment(home)`, both from
   `tests/helpers/child-environment.ts`. The second also turns off the boot
-  Docker probe and refuses a portable worker's environment. Pass one even with
-  nothing to override: `Bun.spawn` without `env` hands over everything the test
-  process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
+  Docker probe and the automatic download of missing agent tools, and refuses a
+  portable worker's environment. Pass one even with nothing to override:
+  `Bun.spawn` without `env` hands over everything the test process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
   its own process group, so nothing stops it: one polled for 15 hours. Take the

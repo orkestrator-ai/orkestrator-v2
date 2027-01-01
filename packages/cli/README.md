@@ -122,8 +122,10 @@ Every download is checked against its pinned size and SHA-256 before use, into
 enabled agent platforms (all of them when nothing is configured yet); `--tool`
 installs exactly the tools you name instead. On success `toolchains/bin/current`
 points at the installed set and the service uses it by default for that data
-directory — restart a running service to pick up a new one. Pass `--data-dir`
-when the service does, and see `orkestrator toolchain install --help`.
+directory — restart a running service to pick up a new one. A running service
+downloads the tool of a provider you enable later by itself; set
+`ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off` in its environment to prevent that.
+Pass `--data-dir` when the service does, and see `orkestrator toolchain install --help`.
 
 ## Cursor and Pi
 

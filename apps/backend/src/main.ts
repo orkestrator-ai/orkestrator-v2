@@ -485,6 +485,8 @@ await lifetime.start(
         controlMcpFile: backend.getControlMcpInfo()?.descriptorFile,
       })}\n`,
     );
+    // An isolated test profile keeps to the tools it was started with.
+    if (options.runtimeFlavor !== "agent-test") backend.startAutomaticToolInstalls();
     // The standalone launcher observes the descriptor, not stdout. A publication
     // failure must leave the update pending so its eventual rollback can fail it.
     if (!standaloneLayoutForService || descriptor.published) {

@@ -182,6 +182,52 @@ test("a failed install says why, keeps the button and can be tried again", async
   expect(onInstalled).not.toHaveBeenCalled();
 });
 
+test("an install the machine started by itself is shown, and when it tries again", async () => {
+  hosts.set(undefined, {
+    source: "missing",
+    task: task({ stage: "Downloading grok 1.0.116… 42% of 61 MB" }),
+  });
+  mount();
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Downloading grok 1.0.116… 42% of 61 MB",
+  );
+  expect(screen.getByRole("button", { name: "Installing Grok Build" })).toBeTruthy();
+
+  const failed = (result: HostTask["result"]) =>
+    task({ state: "failed", error: "github.com is unreachable", result });
+  host(undefined).task = failed({
+    nextAttemptAt: new Date(Date.now() + 4.5 * 60_000).toISOString(),
+  });
+  await tick();
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Installation failed: github.com is unreachable The tools that were already there are unchanged. Orkestrator tries again by itself in 5 minutes.",
+  );
+  expect(screen.getByRole("button", { name: "Try again: Grok Build" })).toBeTruthy();
+
+  // The last attempt: the reason and the button stay.
+  host(undefined).task = failed(null);
+  await tick();
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).not.toContain("tries again by itself"),
+  );
+  expect(screen.getByRole("button", { name: "Try again: Grok Build" })).toBeTruthy();
+  expect(repair).not.toHaveBeenCalled();
+});
+
+test("a copy on PATH stays in use while the managed tool downloads", async () => {
+  hosts.set(undefined, { source: "path", task: task({ stage: "Downloading pi 0.9.0… 7%" }) });
+  const onInstalled = mount({ platform: "pi" });
+  expect((await screen.findByRole("status")).textContent).toBe("Downloading pi 0.9.0… 7%");
+  expect(screen.getByText(/which Orkestrator does not manage/)).toBeTruthy();
+  expect(screen.getByText("sections shown")).toBeTruthy();
+
+  hosts.set(undefined, { source: "managed", task: task({ state: "succeeded" }) });
+  await tick();
+  expect(await screen.findByText(/installed and checked/)).toBeTruthy();
+  expectDomAbsent(screen.queryByRole("button"));
+  expect(onInstalled).toHaveBeenCalledTimes(1);
+});
+
 test("an install another client started is shown, before and after a refused click", async () => {
   repair.mockImplementation(async () => {
     host(undefined).task = task({ id: "theirs", stage: "Downloading pi…" });

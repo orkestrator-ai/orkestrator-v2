@@ -2,6 +2,10 @@
  * The command-line tool a provider runs on the machine Settings shows, and the
  * button that installs it there.
  *
+ * That machine installs the tool of an enabled provider by itself, so the
+ * button is for what is left: an install that failed, or a machine that does
+ * not start one.
+ *
  * Installing is the host's `toolchain-repair` task ("Repair agent tools" under
  * Machines → Updates): its lock, its checks and its pinned versions. The task
  * belongs to that machine's backend, so leaving this page does not stop it and
@@ -11,7 +15,11 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Download, Loader2, RotateCcw } from "lucide-react";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { AGENT_PLATFORM_TOOLS, toolsWaitingForRestart } from "@orkestrator/protocol/agent-tools";
+import {
+  AGENT_PLATFORM_TOOLS,
+  nextToolInstallAttempt,
+  toolsWaitingForRestart,
+} from "@orkestrator/protocol/agent-tools";
 import type { HostMaintenanceSnapshot, HostTask } from "@orkestrator/protocol/host-maintenance";
 import { Button } from "@/components/ui/button";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
@@ -29,6 +37,11 @@ function repairOf(snapshot: HostMaintenanceSnapshot | null): HostTask | null {
 
 function sameStep(left: HostTask | null, right: HostTask | null): boolean {
   return left?.id === right?.id && left?.state === right?.state;
+}
+
+function retryText(remainingMs: number): string {
+  const minutes = Math.ceil(remainingMs / 60_000);
+  return `Orkestrator tries again by itself in ${minutes <= 1 ? "a minute" : `${minutes} minutes`}.`;
 }
 
 interface ManagedToolSectionProps {
@@ -58,6 +71,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   });
   const snapshot = state?.hasValue ? (state.value ?? null) : null;
   const [polled, setPolled] = useState<HostTask | null>();
+  const [polledAt, setPolledAt] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   // Counts what an install learned itself, so an answer asked for before is dropped.
@@ -65,9 +79,11 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
 
   const tool = snapshot?.tools?.find((entry) => entry.name === toolName);
   const missing = tool?.source === "missing";
+  // A copy of the machine's own is used until the managed one is there.
+  const unmanaged = missing || tool?.source === "path";
   const task = polled === undefined ? repairOf(snapshot) : polled;
   // A finished task counts once the tools were read after it.
-  const settling = missing && !sameStep(task, repairOf(snapshot));
+  const settling = unmanaged && !sameStep(task, repairOf(snapshot));
   const running = task?.state === "running";
   const busy = starting || running || settling;
   const needsRestart =
@@ -82,17 +98,18 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
     const next = repairOf(await backend.getHostMaintenance(false, machine));
     if (askedAt !== installSteps.current) return;
     setPolled(next);
+    setPolledAt(Date.now());
     if (next?.state !== "running" && !sameStep(next, repairOf(snapshot))) await refresh();
   });
   useEffect(() => {
-    if (!missing) return;
+    if (!unmanaged) return;
     return startCoordinatedPoll({
       resource: "host-tool-install",
       target: machine ?? "",
       intervalMs: TASK_POLL_MS,
       read: () => reconcile(),
     });
-  }, [machine, missing]);
+  }, [machine, unmanaged]);
 
   const source = tool?.source;
   const lastSource = useRef(source);
@@ -101,7 +118,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   useEffect(() => {
     const before = lastSource.current;
     if (source !== undefined) lastSource.current = source;
-    if (before !== "missing" || source !== "managed") return;
+    if (before === undefined || before === "managed" || source !== "managed") return;
     setInstalledHere(true);
     announceInstalled();
   }, [source]);
@@ -128,6 +145,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
   const failure = busy
     ? null
     : (startError ?? (task?.state === "failed" ? (task.error ?? "unknown error") : null));
+  const nextAttempt = failure && !startError ? nextToolInstallAttempt(task, polledAt) : null;
 
   return (
     <>
@@ -169,7 +187,7 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
                   : null}
               </p>
             </div>
-            {missing && !needsRestart ? (
+            {(missing && !needsRestart) || (unmanaged && (busy || failure)) ? (
               <Button
                 type="button"
                 size="sm"
@@ -190,19 +208,20 @@ function MachineTool({ platform, enabled, onInstalled, children }: ManagedToolSe
               </Button>
             ) : null}
           </div>
-          {missing && busy ? (
+          {unmanaged && busy ? (
             <p role="status" className="mt-3 text-xs text-muted-foreground">
               {(running ? task.stage : null) ??
                 (settling ? "Checking the installed tool…" : "Starting…")}
             </p>
           ) : null}
-          {missing && !needsRestart && failure ? (
+          {unmanaged && !needsRestart && failure ? (
             <p role="alert" className="mt-3 flex items-start gap-2 text-xs text-failure">
               <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 break-words">
                 Installation failed: {failure}{" "}
                 <span className="mt-1 block text-muted-foreground">
                   The tools that were already there are unchanged.
+                  {nextAttempt === null ? null : ` ${retryText(nextAttempt - polledAt)}`}
                 </span>
               </span>
             </p>

@@ -15,6 +15,14 @@ export const HOST_LOG_AREAS = defineLogAreas({
         "An installed set lacks tools the running backend has (lacking: their names, or all), so the backend keeps its own set until a restart.",
       "toolchain.optional-failed":
         "A support tool (tool) could not be installed and was left out of the new set; the agent tools were installed without it.",
+      "toolchain.auto-started":
+        "An enabled provider has no tool here, so the backend started to install it (tools: their names; attempt: 1 for the first).",
+      "toolchain.auto-retry":
+        "An automatic tool install failed and is tried again after delayMs (attempt: how many were made).",
+      "toolchain.auto-stopped":
+        "An automatic tool install is not tried again (tools, attempts, error). Settings offers Install; a changed list of enabled providers or a restart starts afresh.",
+      "toolchain.auto-check-failed":
+        "The enabled providers could not be compared with the installed tools; the next settings change tries again.",
       "toolchain.follow-up-failed":
         "The installed tools are in use, but refreshing what was read while one was missing failed.",
       "suspend.reconcile-failed": "Reconciling due work after a host suspension failed.",

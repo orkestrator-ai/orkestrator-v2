@@ -60,6 +60,8 @@ import { stopProjectGitMirrorRefreshes } from "./project-git-mirror.js";
 import type { InstalledApplicationLogging } from "@orkestrator/protocol/node/application-logging";
 import { listRunningBridgeTargets } from "./log-policy-bridges.js";
 import { startLogPolicyService } from "./log-policy-service.js";
+import { AutomaticToolInstaller } from "./automatic-tool-install.js";
+import { repairHostToolchain } from "./host-toolchain-repair.js";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { goalWorkspaceFingerprint, runGoalCheck } from "./native-agent/goal-check.js";
 import { NativeAgentGoalVerifier } from "./native-agent/goal-verifier.js";
@@ -504,6 +506,7 @@ export class OrkestratorBackend {
   private readonly runtime: BackendRuntime;
   private readonly applicationLogging: InstalledApplicationLogging | null;
   private stopLogPolicyListener: (() => void) | null = null;
+  private automaticToolInstaller: AutomaticToolInstaller | null = null;
   private readonly environmentLifecycleDrainTimeoutMs: number;
   private readonly webAnnotationsCloseTimeoutMs: number;
   private readonly workflowResults: WorkflowResultService;
@@ -4047,6 +4050,25 @@ export class OrkestratorBackend {
     return (await handler(args, this.context, invocation)) as T;
   }
 
+  /**
+   * Installs the tool of each provider enabled here that has none, now and
+   * whenever the settings change. Called once the backend is ready, so nothing
+   * waits for it. Off where a download must not start by itself: under tests,
+   * and with `ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off`.
+   */
+  startAutomaticToolInstalls(): void {
+    if (this.shuttingDown || this.automaticToolInstaller) return;
+    if (process.env.NODE_ENV === "test") return;
+    if (process.env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL === "off") return;
+    this.automaticToolInstaller = new AutomaticToolInstaller({
+      storage: this.context.storage,
+      maintenance: this.hostMaintenance,
+      hasTool: (name) => resolveManagedBinary(this.context, name) !== undefined,
+      install: (options) => repairHostToolchain(this.context, options),
+    });
+    this.automaticToolInstaller.start();
+  }
+
   private startLogPolicy(): void {
     // `init` may run again; a second service would leave the first one's
     // expiry timer and config listener running with nothing to stop them.
@@ -4097,6 +4119,7 @@ export class OrkestratorBackend {
       this.stopLogPolicyListener?.();
       this.runtime.logPolicy?.stop();
     });
+    stopStepNow("automatic-tool-install", () => this.automaticToolInstaller?.stop());
     // Bounded and never rejects: a running host check removes its probe
     // network (or shutdown removes it) before the process exits.
     const reachabilitySettled = beginShutdownStep(async () => {

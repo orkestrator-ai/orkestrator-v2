@@ -86,7 +86,7 @@ test("a backend's homes are the test's, while tool installs stay the host's", ()
   expect(readdirSync(home)).toEqual([".zshrc"]);
 });
 
-test("a backend's boot Docker probe is off whatever the shell says, unless the test sets it", () => {
+test("a backend's boot Docker probe and tool downloads are off whatever the shell says, unless the test sets it", () => {
   const home = path.join(root, "home");
   // An installed worker's shell. Its own opt-out is dropped with its other variables.
   for (const inherited of [
@@ -97,6 +97,8 @@ test("a backend's boot Docker probe is off whatever the shell says, unless the t
     const env = isolatedBackendEnvironment(home, {}, inherited);
     expect(env).not.toHaveProperty("NODE_ENV");
     expect(env.ORKESTRATOR_HOST_REACHABILITY_CHECK).toBe("off");
+    // Nor does it download the agent tools it finds missing.
+    expect(env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL).toBe("off");
   }
   expect(
     isolatedBackendEnvironment(home, { ORKESTRATOR_HOST_REACHABILITY_CHECK: "on" }, {})

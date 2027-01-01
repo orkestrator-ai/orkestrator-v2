@@ -199,6 +199,7 @@ export {
   unreadSessions,
 } from "./unread-work.js";
 export type { WatchedPullRequest, WatchedPullRequestReading } from "./watched-pull-requests.js";
+export type { PromptQueueEditFinishResult } from "./prompt-queue-edits.js";
 export { promptQueueMessageMatches } from "./prompt-queue-store.js";
 export { transferTarget } from "./prompt-transfer.js";
 export type { GitHubDelivery, GitHubIntent, GitHubTarget } from "./github-delivery.js";

@@ -337,6 +337,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * artifact host's store (87 KB in five modules with its wrapper), which only
  * an opened artifact uses, with the window's observers just after first paint
  * left 797 modules and 6,865,386 bytes, under the unchanged budget.
+ * The branch counting merge instructions sent during a turn measured 804
+ * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
+ * conversation stores about them, which is types only, out of `coordinator.ts`
+ * took 2,881 bytes off the graph, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

@@ -1,4 +1,4 @@
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { parseBackendTurnStartedAt } from "@/lib/session-timer";
 import type { NativeAgentStatus } from "./native-agent-status";
 
@@ -12,7 +12,7 @@ export function formatAgentDurationMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const seconds = ms / 1000;
   if (seconds < 10) return `${seconds.toFixed(1).replace(/\.0$/, "")}s`;
-  return formatElapsedWithHours(Math.round(seconds));
+  return formatElapsed(Math.round(seconds));
 }
 
 /**
@@ -49,7 +49,7 @@ export function formatNativeAgentElapsed(options: {
   const { status, elapsedMs } = options;
   if (elapsedMs === undefined) return undefined;
   if (status === "active") {
-    return formatElapsedWithHours(Math.floor(elapsedMs / 1000));
+    return formatElapsed(Math.floor(elapsedMs / 1000));
   }
   return formatAgentDurationMs(elapsedMs);
 }

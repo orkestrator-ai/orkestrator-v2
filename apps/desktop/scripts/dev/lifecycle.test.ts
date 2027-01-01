@@ -219,6 +219,7 @@ describe("production renderer startup", () => {
           "agent-test",
           {
             roots,
+            startGuardian: () => () => {},
             env: { VITE_USER_NODE_ENV: "development" },
             typecheck: () => ({ status: 0 }),
             bundle: async () =>
@@ -471,8 +472,11 @@ describe("Electron readiness", () => {
       let electronArgs: readonly string[] | undefined;
       let electronOptions: SpawnOptions | undefined;
       let viteOptions: SpawnOptions | undefined;
+      const dismissGuardian = mock(() => {});
+      const startGuardian = mock(() => dismissGuardian);
       try {
         await startDevelopment(args, flavor, {
+          startGuardian,
           platform,
           interactive,
           roots,
@@ -613,6 +617,9 @@ describe("Electron readiness", () => {
         expect(bridges).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
         expect(postSpawnWritePending).toBe(true);
         expect(reachedReady).toBe(true);
+        // A person's own `mise run dev` has no guardian.
+        expect(startGuardian).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
+        expect(dismissGuardian).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
         // The launcher appends output without waiting for the write.
         const electronLog = path.join(profile.logDir, "electron.log");
         const readLog = () => readFile(electronLog, "utf8").catch(() => "");
@@ -642,6 +649,88 @@ describe("Electron readiness", () => {
       }
     },
   );
+});
+
+test("a launcher whose runner has exited stops the profile and says why", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ork-dev-owner-gone-"));
+  const roots = {
+    developmentRoot: path.join(root, "dev"),
+    productionDataDir: path.join(root, "production"),
+    homeDir: root,
+  };
+  const profile = resolveRuntimeProfile({
+    repositoryRoot: path.resolve(import.meta.dir, "../../../.."),
+    requestedId: "owner-gone",
+    flavor: "agent-test",
+    roots,
+  });
+  const builds = spyOn(bridgeBuilds, "prepareProfileBridgeBuilds").mockResolvedValue({
+    version: 1,
+    repositoryRoot: profile.repositoryRoot,
+    recordedAt: new Date(0).toISOString(),
+    bridges: {} as bridgeBuilds.BridgeBuildRecord["bridges"],
+  });
+  const quiet = [spyOn(console, "log"), spyOn(console, "error")].map((spy) =>
+    spy.mockImplementation(() => {}),
+  );
+  const vite = Object.assign(new EventEmitter(), {
+    pid: fakePid(20),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    kill(signal: NodeJS.Signals) {
+      vite.signalCode = signal;
+      vite.emit("exit", null, signal);
+    },
+  });
+  const exits: number[] = [];
+  let ownerInVite: string | undefined;
+  try {
+    await startDevelopment(
+      parseAgentTestArguments([
+        "--profile",
+        profile.id,
+        "--no-host-seed",
+        "--no-agent-credentials",
+        "--agent-platforms",
+        "none",
+      ]),
+      "agent-test",
+      {
+        roots,
+        // No process has this PID.
+        env: {
+          ORKESTRATOR_AGENT_TEST_OWNER: JSON.stringify({ pid: fakePid(21), startTime: 1 }),
+        },
+        prune: async () => [],
+        typecheck: () => ({ status: 0 }),
+        bundle: async () =>
+          ({ success: true, outputs: [], logs: [] }) as unknown as Bun.BuildOutput,
+        startGuardian: () => () => {},
+        ownershipPollMs: 5,
+        exit: (code) => exits.push(code),
+        spawn: ((_command: string, _args: readonly string[], options: SpawnOptions) => {
+          ownerInVite = options.env?.ORKESTRATOR_AGENT_TEST_OWNER;
+          return vite as unknown as ChildProcess;
+        }) as typeof spawn,
+        // Vite never answers: only the lost owner can end this start.
+        waitForUrl: () => new Promise(() => {}),
+      },
+    );
+    expect(vite.signalCode).toBe("SIGTERM");
+    expect(exits).toEqual([1]);
+    expect(ownerInVite).toBeUndefined();
+    const status = await profileIo.readStatus(statusManifestPath(profile));
+    expect(status).toMatchObject({
+      status: "failed",
+      error: "The runner that started the profile has exited",
+    });
+  } finally {
+    for (const spy of quiet) spy.mockRestore();
+    builds.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("a refused inherited port leaves a fresh profile unwritten", async () => {

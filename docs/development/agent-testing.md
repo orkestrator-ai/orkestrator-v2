@@ -128,6 +128,11 @@ to within a second (flake
 [10712](../tests/flaky-tests/electron-and-desktop/10712-profile-launcher-lost-after-clock-correction.md)).
 
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
+If the checkout is deleted meanwhile, as when its environment is deleted, the
+supervisor stops and resets the profiles itself, because `mise run dev:stop`
+cannot start in a folder that is gone. If the supervisor is killed too, each
+profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
+then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
 
@@ -1362,6 +1367,28 @@ it in the journal. To keep the dumps for a diagnosis, start the profile with
 `ORKESTRATOR_AGENT_TEST_CORE_DUMPS=1`; they then land in the checkout root as
 `core.<pid>`; delete them when you are done. `headless-profile.spec.ts`
 checks the limit on each run. `mise run dev` and macOS keep their usual limit.
+
+##### A profile nobody is left to stop
+
+An agent-test profile stops itself in these cases
+(`apps/desktop/scripts/dev/profile-ownership.ts`):
+
+| What is gone | Who notices | How soon it starts stopping |
+| --- | --- | --- |
+| The isolated runner that started it | The launcher, which gets the runner's PID and start in `ORKESTRATOR_AGENT_TEST_OWNER` | Two checks, 2 s apart |
+| The checkout (no `mise.toml` in it) | The launcher | The same |
+| The launcher, killed before it stopped anything | `profile-guardian.ts`, a process the launcher starts and holds a pipe to | At once |
+
+`status.json` then says `failed` with the reason. A profile you start by hand
+with `dev:test` has no runner to lose, so only the last two apply, and
+`mise run dev` has none of this. `dev:stop` and `dev:reset` work as usual
+afterwards.
+
+The launcher handles every SIGTERM it gets, not only the first: `mise run`
+forwards a signal that its whole process group already received, and a second
+one used to kill the launcher before it stopped its children. To stop
+`dev:test` from a script, signal the `mise` process alone and allow it a few
+seconds (`LAUNCHER_STOP_GRACE_MS`).
 
 Do not use a headless profile for native-window, menu or clipboard QA:
 `capturePage` hangs in this mode on Linux, and on macOS the menu bar and the

@@ -7,10 +7,12 @@ import {
   type RuntimeProcessStartTimes,
   type RuntimeToolDownload,
 } from "../../electron/runtime-profile.js";
-import { parseAgentTestArguments } from "./arguments.js";
+import { parseAgentTestArguments, parseDevArguments } from "./arguments.js";
 import { processIdentity, processStartTime, sameProcessStart } from "./profile-io.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
+import { AGENT_TEST_OWNER_ENV, checkoutIsGone, profileOwner } from "./profile-ownership.js";
+import { resetProfile, stopProfile } from "./lifecycle.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
 const MAX_STATUS_BYTES = 64 * 1024;
@@ -101,6 +103,12 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
   }
 }
 
+/**
+ * How long a launcher may take to stop its profile before its group is killed.
+ * It gives Electron `ELECTRON_STOP_GRACE_MS` of this and records the result.
+ */
+export const LAUNCHER_STOP_GRACE_MS = 6_000;
+
 /** Every subprocess has an owner, a deadline, and an immediately owned result. */
 function launch(
   command: string,
@@ -111,6 +119,12 @@ function launch(
     timeoutMs: number;
     capture?: boolean;
     signal?: AbortSignal;
+    /**
+     * A command that stops its own children. Only its top process is asked to
+     * stop: `mise run` forwards the signal and waits for its task, but dies at
+     * once when its group gets it, and the group is killed when it closes.
+     */
+    stopsItself?: boolean;
   },
 ) {
   const child = spawn(command, args, {
@@ -126,8 +140,12 @@ function launch(
   const stop = (reason = "Command cancelled") => {
     if (finished || failure) return;
     failure = reason;
-    signalGroup(child, "SIGTERM");
-    escalation = setTimeout(() => signalGroup(child, "SIGKILL"), 1000);
+    if (options.stopsItself) child.kill("SIGTERM");
+    else signalGroup(child, "SIGTERM");
+    escalation = setTimeout(
+      () => signalGroup(child, "SIGKILL"),
+      options.stopsItself ? LAUNCHER_STOP_GRACE_MS : 1000,
+    );
   };
   const abort = () => stop();
   const timer = setTimeout(() => stop("Command timed out"), options.timeoutMs);
@@ -591,8 +609,22 @@ export interface IsolatedBrowserOptions {
   startupTimeoutMs?: number;
   testTimeoutMs?: number;
   cleanupTimeoutMs?: number;
+  /** Stops and resets one profile when the checkout its tasks run from is gone. */
+  cleanWithoutCheckout?: (profile: string) => Promise<boolean>;
   /** Pause between `dev:status` probes while a profile starts; defaults to 250 ms. */
   statusPollMs?: number;
+}
+
+/**
+ * `dev:stop` and `dev:reset` in this process. An environment can be deleted
+ * while its suite runs; a command cannot start in a folder that is gone, so the
+ * tasks would leave the profile running with nobody to stop it.
+ */
+async function cleanWithoutCheckout(profile: string): Promise<boolean> {
+  // Git and Docker, which the reset runs, need a working directory that exists.
+  process.chdir(path.parse(repositoryRoot).root);
+  const args = parseDevArguments(["--profile", profile]);
+  return (await stopProfile(args)) === 0 && (await resetProfile(args)) === 0;
 }
 
 /** A foreground launcher is started concurrently, never awaited as a setup command. */
@@ -640,6 +672,9 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     // These are ordinary local smoke tasks. Live-provider and Docker coverage
     // remain separate opt-in tasks with their own fixture/credential setup.
     ORKESTRATOR_AGENT_TEST_REVIEW: "0",
+    // A launcher stops its profile when this process is gone, also one that a
+    // spec starts again.
+    [AGENT_TEST_OWNER_ENV]: JSON.stringify(profileOwner()),
     ORKESTRATOR_AGENT_TEST_DOCKER: options.docker ? "1" : "0",
     ORKESTRATOR_AGENT_TEST_LIVE_OPENCODE: "0",
     ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL: "0",
@@ -725,7 +760,22 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       timeoutMs,
       capture,
       signal,
+      stopsItself: task === "dev:test",
     });
+  /** Stops and resets one profile, also when its checkout is deleted meanwhile. */
+  const cleanProfile = async (name: string): Promise<boolean> => {
+    if (!checkoutIsGone(root)) {
+      const stopped = await launchTask("dev:stop", [], cleanupTimeout, false, undefined, name).done;
+      const reset = await launchTask("dev:reset", [], cleanupTimeout, false, undefined, name).done;
+      if (stopped.code === 0 && reset.code === 0) return true;
+      if (!checkoutIsGone(root)) return false;
+    }
+    console.log(`The checkout is gone; cleaning ${name} without it`);
+    return (options.cleanWithoutCheckout ?? cleanWithoutCheckout)(name).catch((error: unknown) => {
+      console.error(error instanceof Error ? error.message : error);
+      return false;
+    });
+  };
   /**
    * Starts one profile's foreground launcher and waits for it to report
    * ready. `signal` cancels only the wait; the launcher is stopped in cleanup.
@@ -945,11 +995,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     const outcomes = await Promise.all(
       cleaned.map(async (name) => {
         console.log(`Cleaning isolated browser profile ${name}`);
-        const stopped = await launchTask("dev:stop", [], cleanupTimeout, false, undefined, name)
-          .done;
-        const reset = await launchTask("dev:reset", [], cleanupTimeout, false, undefined, name)
-          .done;
-        return stopped.code === 0 && reset.code === 0;
+        return cleanProfile(name);
       }),
     );
     const failed = cleaned.filter((_, index) => !outcomes[index]);

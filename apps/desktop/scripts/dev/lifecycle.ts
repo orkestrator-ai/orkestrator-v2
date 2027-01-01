@@ -43,6 +43,13 @@ import {
   seedInstalledModelCatalogCaches,
 } from "./profile-io.js";
 import { seedFixture } from "./fixture.js";
+import {
+  AGENT_TEST_OWNER_ENV,
+  onStopSignals,
+  parseProfileOwner,
+  startProfileGuardian,
+  watchProfileOwnership,
+} from "./profile-ownership.js";
 import { describeToolDownload, toolDownloadPublisher } from "./tool-download.js";
 import {
   dockerBuildCacheWarning,
@@ -935,6 +942,9 @@ export async function startDevelopment(
     writeStatus?: typeof atomicWriteJson;
     checkAgentToolsPort?: typeof assertAgentToolsPortFree;
     seedWorkflowRecords?: WorkflowSeedRunner;
+    startGuardian?: typeof startProfileGuardian;
+    ownershipPollMs?: number;
+    exit?: (code: number) => void;
     /** The launcher's inherited environment; defaults to `process.env`. */
     env?: NodeJS.ProcessEnv;
   } = {},
@@ -965,7 +975,8 @@ export async function startDevelopment(
           ...(dependencies.platform ? { platform: dependencies.platform } : {}),
         })
       : null;
-  const launchEnv = scrub?.env ?? inheritedEnv;
+  // The owner is this launcher's alone: nothing it starts belongs to the runner.
+  const { [AGENT_TEST_OWNER_ENV]: ownerRecord, ...launchEnv } = scrub?.env ?? inheritedEnv;
   const scrubNotice = scrub ? formatProfileEnvironmentScrub(scrub) : null;
   if (scrubNotice) console.log(scrubNotice);
 
@@ -1136,9 +1147,8 @@ export async function startDevelopment(
   let electron: ChildProcess | null = null;
   let buildingRenderer = false;
   let shuttingDown = false;
-  const shutdown = async (finalStatus: "stopped" | "failed", error?: unknown) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  let stopped: Promise<void> | undefined;
+  const stopEverything = async (finalStatus: "stopped" | "failed", error?: unknown) => {
     if (buildingRenderer) {
       // Stop the build shell and its descendants together.
       killOwnedChild(vite, "vite", "SIGKILL", signalOwnedChild);
@@ -1146,14 +1156,47 @@ export async function startDevelopment(
     await writeStatus({
       status: "stopping",
       ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}),
-    });
+      // A status that cannot be written must not leave the processes running.
+    }).catch((reason: unknown) => console.warn("Could not record the profile's stop:", reason));
     await stopLauncherChildren({ electron, vite });
     await writeStatus({ status: finalStatus });
   };
-  const onInterrupt = () => void shutdown("stopped").then(() => process.exit(130));
-  const onTerminate = () => void shutdown("stopped").then(() => process.exit(143));
-  process.once("SIGINT", onInterrupt);
-  process.once("SIGTERM", onTerminate);
+  /** Every caller gets the one shutdown, whichever started it. */
+  const shutdown = (finalStatus: "stopped" | "failed", error?: unknown): Promise<void> => {
+    shuttingDown = true;
+    return (stopped ??= stopEverything(finalStatus, error));
+  };
+  const exit = dependencies.exit ?? ((code: number) => process.exit(code));
+  const stopAndExit = (code: number, finalStatus: "stopped" | "failed", error?: Error) => {
+    if (shuttingDown) return;
+    void shutdown(finalStatus, error).then(
+      () => exit(code),
+      () => exit(code),
+    );
+  };
+  const offStopSignals = onStopSignals((signal) =>
+    stopAndExit(signal === "SIGINT" ? 130 : 143, "stopped"),
+  );
+  // `mise run dev` is a person's own run, so nothing ends it for them.
+  const supervised = flavor === "agent-test";
+  const dismissGuardian = supervised
+    ? (dependencies.startGuardian ?? startProfileGuardian)(statusPath, {
+        pid: process.pid,
+        startTime: launcher.processStartTimes.launcher!,
+        ...(launcherIdentity ? { identity: launcherIdentity } : {}),
+      })
+    : () => {};
+  const unwatchOwnership = supervised
+    ? watchProfileOwnership({
+        owner: parseProfileOwner(ownerRecord),
+        checkout: repositoryRoot,
+        intervalMs: dependencies.ownershipPollMs,
+        onLost: (reason) => {
+          console.error(`${reason}; stopping profile ${profile.id}.`);
+          stopAndExit(1, "failed", new Error(reason));
+        },
+      })
+    : () => {};
 
   const rendererOutDir = args.productionRenderer
     ? path.join(profile.runtimeDir, "renderer-dist")
@@ -1390,8 +1433,11 @@ export async function startDevelopment(
     await shutdown("failed", error);
     throw error;
   } finally {
-    process.off("SIGINT", onInterrupt);
-    process.off("SIGTERM", onTerminate);
+    unwatchOwnership();
+    // A stop that a signal or a lost owner began may still be running.
+    await stopped?.catch(() => undefined);
+    offStopSignals();
+    dismissGuardian();
   }
 }
 

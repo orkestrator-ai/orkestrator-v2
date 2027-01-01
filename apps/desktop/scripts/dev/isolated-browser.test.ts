@@ -54,12 +54,16 @@ if (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && profile !== process.env.ORK_IS
 const readyFile = (name) => path.join(root, "ready-" + name);
 const browser = path.basename(process.argv[1]) === "bunx";
 const task = browser ? "playwright" : args[1];
-fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
+fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, owner: process.env.ORKESTRATOR_AGENT_TEST_OWNER ?? null, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
 if (task === "dev:test") {
   if (mode === "startup-fail") process.exit(3);
   fs.writeFileSync(path.join(root, "launcher"), String(process.pid));
   if (mode !== "startup-hang") fs.writeFileSync(readyFile(profile), profile);
-  process.on("SIGTERM", () => { fs.rmSync(readyFile(profile), { force: true }); process.exit(0); });
+  process.on("SIGTERM", () => {
+    fs.rmSync(readyFile(profile), { force: true });
+    // Longer than an ordinary command gets, as Electron's own quit can take.
+    setTimeout(() => { fs.appendFileSync(path.join(root, "launchers-stopped"), profile + "\\n"); process.exit(0); }, mode === "slow-stop" ? 1500 : 0);
+  });
   setInterval(() => {
     if (mode === "launcher-dies" && fs.existsSync(path.join(root, "tests-started"))) process.exit(8);
     if (mode === "suite-restarts" && fs.existsSync(path.join(root, "tests-started"))) process.exit(0);
@@ -89,6 +93,8 @@ if (task === "dev:test") {
   if (!fs.existsSync(readyFile(profile))) process.exit(42);
   for (const companion of (process.env.ORK_ISOLATED_TEST_COMPANIONS ?? "").split(",").filter(Boolean))
     if (!fs.existsSync(readyFile(companion))) process.exit(44);
+  // The tasks cannot run any more; the fixture's own files stay for the assertions.
+  if (mode === "checkout-deleted") fs.rmSync(path.join(root, "mise.toml"), { force: true });
   fs.writeFileSync(path.join(root, "tests-started"), String(process.pid));
   if (mode === "suite-restarts") setTimeout(() => process.exit(fs.existsSync(path.join(root, "launcher")) ? 0 : 45), 500);
   else if (mode === "test-hang" || mode === "launcher-dies" || (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && process.env.ORK_ISOLATED_TEST_MODE !== "test-fail")) setInterval(() => {}, 1000);
@@ -103,6 +109,7 @@ if (task === "dev:test") {
 `;
   for (const name of ["mise", "bunx"])
     await writeFile(path.join(root, name), source, { mode: 0o755 });
+  await writeFile(path.join(root, "mise.toml"), "");
   // The runner looks Docker up on PATH before anything else. Its commands are all faked here, so
   // the lookup must not depend on whether this host has Docker.
   await writeFile(path.join(root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -136,6 +143,7 @@ if (task === "dev:test") {
             revisionTokens?: string;
             tabRequests?: string;
             mcpUrl?: string | null;
+            owner?: string | null;
             nodeEnv?: string | null;
             claudeCli?: string | null;
             claudeHome?: string | null;
@@ -1093,6 +1101,35 @@ test("a suite that restarts its profiles may outlive their first launchers, and 
   // The first launcher exits while Playwright runs, as `dev:stop` makes it do.
   expect(await runIsolatedBrowser({ ...f, suiteRestartsProfiles: true })).toBe(0);
   expectEveryProfileReset(await f.events());
+});
+
+test("a launcher gets the time it needs to stop its profile", async () => {
+  const f = await fixture("slow-stop");
+  expect(await runIsolatedBrowser({ ...f, design: true, profile: "qa-slow-stop" })).toBe(0);
+  expect(await readFile(path.join(f.root, "launchers-stopped"), "utf8")).toBe("qa-slow-stop\n");
+});
+
+test("a checkout deleted during the tests still has every profile stopped and reset", async () => {
+  const f = await fixture("checkout-deleted");
+  const cleaned: string[] = [];
+  const cleanWithoutCheckout = async (profile: string) => cleaned.push(profile) > 0;
+  await runIsolatedBrowser({ ...f, cleanWithoutCheckout });
+  const events = await f.events();
+  const started = events.filter((event) => event.task === "dev:test").map((event) => event.profile);
+  expect(started.length).toBeGreaterThan(1);
+  expect(cleaned.sort()).toEqual(started.sort());
+  expect(events.filter((event) => ["dev:stop", "dev:reset"].includes(event.task))).toEqual([]);
+});
+
+test("launchers and Playwright are told which process they belong to", async () => {
+  const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_OWNER = "an outer run's";
+  expect(await runIsolatedBrowser({ ...f, design: true })).toBe(0);
+  const events = await f.events();
+  for (const task of ["dev:test", "playwright"])
+    expect(JSON.parse(events.find((event) => event.task === task)!.owner!)).toMatchObject({
+      pid: process.pid,
+    });
 });
 
 test("cleanup failure cannot report a passing run", async () => {

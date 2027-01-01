@@ -391,6 +391,11 @@
       "reason": "It starts the isolated browser run and searches its specs"
     },
     {
+      "when": ["apps/desktop/scripts/dev/profile-guardian.ts"],
+      "files": ["apps/desktop/scripts/dev/profile-ownership.test.ts"],
+      "reason": "It starts the guardian by its path, as a launcher does"
+    },
+    {
       "when": [
         "e2e/*.ts",
         "e2e/{fixture,fixtures}/**",

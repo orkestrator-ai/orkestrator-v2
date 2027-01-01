@@ -87,7 +87,12 @@ liveTest(
     ]);
 
     // The report wakes the parent; once that run settles, nothing is live.
-    await until(async () => (await p.observeSession(id)).backgroundWorkLive !== true, 30_000);
+    // `backgroundWorkLive` is only set on an idle session, so its absence
+    // alone also describes the woken run while it is still going.
+    await until(async () => {
+      const { status, backgroundWorkLive } = await p.observeSession(id);
+      return status === "idle" && backgroundWorkLive !== true;
+    }, 30_000);
     expect(await p.status(id)).toBe("idle");
     expect(await p.activity(id)).toBe("idle");
     expect(await p.settleTurn(id, "bg-1")).toBe(true);

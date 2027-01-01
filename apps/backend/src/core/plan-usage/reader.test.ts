@@ -1788,7 +1788,7 @@ describe("the sign-in verdict of a usage read", () => {
   });
 
   test("a read that a newer one overtook still settles it, and never undoes the newer answer", async () => {
-    const answers: Array<PromiseWithResolvers<Response>> = [];
+    const answers: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
     const { read } = claudeReader(() => {
       const answer = Promise.withResolvers<Response>();
       answers.push(answer);

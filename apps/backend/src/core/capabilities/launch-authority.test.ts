@@ -45,10 +45,10 @@ function route(node: CapabilityNode): NodeRoute {
 async function fleet() {
   const network = new TestNodeNetwork();
   const desktop = await addCapabilityNode(network, "desktop", { forceRegistration: true });
-  const gram = await addCapabilityNode(network, "gram", { launchAnswerTimeoutMs: 2_000 });
-  await desktop.node.service.addNode({ routes: [route(gram)], token: gram.node.token });
+  const glen = await addCapabilityNode(network, "glen", { launchAnswerTimeoutMs: 2_000 });
+  await desktop.node.service.addNode({ routes: [route(glen)], token: glen.node.token });
   await settle(40);
-  return { network, desktop, gram };
+  return { network, desktop, glen };
 }
 
 const launch = (sessionKey: string, environmentId = "env-1") => ({
@@ -61,7 +61,7 @@ describe("leaf launch authority", () => {
   test.each([false, true])(
     "missing command-node private bytes are narrowed at the leaf (required: %s)",
     async (required) => {
-      const { desktop, gram } = await fleet();
+      const { desktop, glen } = await fleet();
       const toolkit = await desktop.cap.setSetup({ setup: { name: "Private" } });
       const { inspection } = await addSkill(desktop, "private", "Private instructions.", {
         required,
@@ -76,37 +76,37 @@ describe("leaf launch authority", () => {
           : get(digest),
       );
       if (required) {
-        await expect(gram.cap.preflightSession(launch("s1"))).rejects.toThrow("could not be sent");
+        await expect(glen.cap.preflightSession(launch("s1"))).rejects.toThrow("could not be sent");
       } else {
-        const effective = await gram.cap.preflightSession(launch("s1"));
+        const effective = await glen.cap.preflightSession(launch("s1"));
         expect(effective?.resolvedPackages).toEqual([]);
         expect(effective?.warnings.join(" ")).toContain("could not be sent");
       }
-      expect(await gram.cap.sessionPlugins("s1", "env-1", "claude")).toEqual([]);
+      expect(await glen.cap.sessionPlugins("s1", "env-1", "claude")).toEqual([]);
       artifact.mockRestore();
     },
   );
 
   test("the command node resolves and records a leaf's launch; the leaf enforces the answer", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     const { inspection } = await addSkill(desktop, "docs", "Write docs.", { required: true });
-    expect(await fs.readFile(skillFile(gram, ".claude", "docs"), "utf8")).toContain("Write docs.");
+    expect(await fs.readFile(skillFile(glen, ".claude", "docs"), "utf8")).toContain("Write docs.");
     // The leaf's own store holds no setups; only the command node can resolve this.
-    expect(Object.keys((await gram.storage.capabilities.loadCapabilityState()).packages)).toEqual(
+    expect(Object.keys((await glen.storage.capabilities.loadCapabilityState()).packages)).toEqual(
       [],
     );
 
-    const effective = await gram.cap.preflightSession(launch("s1"));
+    const effective = await glen.cap.preflightSession(launch("s1"));
     expect(effective?.resolvedPackages.map((entry) => entry.id)).toEqual([inspection.packageId]);
     expect(effective?.launchBlockers).toEqual([]);
 
     // Recorded on the command node, with exactly the observed bytes.
     const recorded = Object.values(
       (await desktop.storage.capabilities.loadCapabilityState()).launches,
-    ).find((row) => row.sessionKey === "s1" && row.target.nodeId === gram.id);
+    ).find((row) => row.sessionKey === "s1" && row.target.nodeId === glen.id);
     expect(recorded?.resolvedBy).toBe(desktop.id);
-    expect(recorded?.target.nodeId).toBe(gram.id);
-    const inventory = await gram.cap.observeSelf();
+    expect(recorded?.target.nodeId).toBe(glen.id);
+    const inventory = await glen.cap.observeSelf();
     const claudeCopy = inventory.items.find(
       (item) =>
         item.ownership === "managed" && item.locationId === recorded?.deliveries?.[0]?.locationId,
@@ -116,28 +116,28 @@ describe("leaf launch authority", () => {
     ]);
     // And on the leaf, naming who resolved it.
     expect(
-      Object.values((await gram.storage.capabilities.loadCapabilityState()).launches).find(
+      Object.values((await glen.storage.capabilities.loadCapabilityState()).launches).find(
         (row) => row.sessionKey === "s1",
       )?.resolvedBy,
     ).toBe(desktop.id);
 
     // Changed bytes on the leaf block the next launch.
-    await fs.writeFile(skillFile(gram, ".claude", "docs"), "Local edit.");
-    await expect(gram.cap.preflightSession(launch("s2"))).rejects.toThrow("cannot have");
+    await fs.writeFile(skillFile(glen, ".claude", "docs"), "Local edit.");
+    await expect(glen.cap.preflightSession(launch("s2"))).rejects.toThrow("cannot have");
   });
 
   test("a required copy changed while waiting for the controller blocks the launch", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     await addSkill(desktop, "docs", "Write docs.", { required: true });
-    const read = gram.cap.observeSelf.bind(gram.cap);
+    const read = glen.cap.observeSelf.bind(glen.cap);
     let reads = 0;
-    const observe = spyOn(gram.cap, "observeSelf").mockImplementation(async () => {
+    const observe = spyOn(glen.cap, "observeSelf").mockImplementation(async () => {
       const result = await read();
-      if (++reads === 1) await fs.writeFile(skillFile(gram, ".claude", "docs"), "Changed.");
+      if (++reads === 1) await fs.writeFile(skillFile(glen, ".claude", "docs"), "Changed.");
       return result;
     });
     try {
-      await expect(gram.cap.preflightSession(launch("s1"))).rejects.toThrow("cannot have");
+      await expect(glen.cap.preflightSession(launch("s1"))).rejects.toThrow("cannot have");
       expect(reads).toBe(2);
     } finally {
       observe.mockRestore();
@@ -145,52 +145,52 @@ describe("leaf launch authority", () => {
   });
 
   test("an unreachable command node: a recent matching cached answer stands in, otherwise required fails closed", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     await addSkill(desktop, "docs", "Write docs.", { required: true });
-    await expect(gram.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
+    await expect(glen.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
 
-    gram.reachable = false;
+    glen.reachable = false;
     // Same logical session: the cached answer is used, with a warning.
-    const cached = await gram.cap.preflightSession(launch("s1"));
+    const cached = await glen.cap.preflightSession(launch("s1"));
     expect(cached?.resolvedPackages).toHaveLength(1);
     expect(cached?.target.sessionId).toBe("s1");
     expect(cached?.warnings.join(" ")).toContain("last answer");
 
     // An unverified session on the same target cannot borrow this answer.
-    await expect(gram.cap.preflightSession(launch("s2"))).rejects.toThrow("unreachable");
+    await expect(glen.cap.preflightSession(launch("s2"))).rejects.toThrow("unreachable");
 
     // A target never answered for: required capabilities cannot be confirmed.
-    await expect(gram.cap.preflightSession(launch("s3", "env-2"))).rejects.toThrow(
+    await expect(glen.cap.preflightSession(launch("s3", "env-2"))).rejects.toThrow(
       COMMAND_NODE_UNREACHABLE_REASON.slice(0, 40),
     );
 
     // The cached answer is void once this machine's applied installations change.
-    gram.storage.capabilities.mutateCapabilityExecutorState((state) => {
-      state.applied["bk_gram|elsewhere|x"] = {
+    glen.storage.capabilities.mutateCapabilityExecutorState((state) => {
+      state.applied["bk_glen|elsewhere|x"] = {
         digest: "sha256:0",
         at: "2026-11-19",
         action: "install",
       };
     });
-    await expect(gram.cap.preflightSession(launch("s1"))).rejects.toThrow(
+    await expect(glen.cap.preflightSession(launch("s1"))).rejects.toThrow(
       COMMAND_NODE_UNREACHABLE_REASON.slice(0, 40),
     );
 
     // Or when it is too old.
-    gram.storage.capabilities.mutateCapabilityExecutorState((state) => {
-      delete state.applied["bk_gram|elsewhere|x"];
+    glen.storage.capabilities.mutateCapabilityExecutorState((state) => {
+      delete state.applied["bk_glen|elsewhere|x"];
     });
-    await expect(gram.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
-    gram.cap.leafLaunch.cacheMaxAgeMs = -1;
-    await expect(gram.cap.preflightSession(launch("s1"))).rejects.toThrow("cannot have");
+    await expect(glen.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
+    glen.cap.leafLaunch.cacheMaxAgeMs = -1;
+    await expect(glen.cap.preflightSession(launch("s1"))).rejects.toThrow("cannot have");
   });
 
   test("optional capabilities only warn when the command node is unreachable", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     await addSkill(desktop, "notes", "Take notes.");
-    await expect(gram.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
-    gram.reachable = false;
-    const effective = await gram.cap.preflightSession(launch("s2", "env-new"));
+    await expect(glen.cap.preflightSession(launch("s1"))).resolves.toBeTruthy();
+    glen.reachable = false;
+    const effective = await glen.cap.preflightSession(launch("s2", "env-new"));
     expect(effective?.launchBlockers).toEqual([]);
     expect(effective?.warnings.join(" ")).toContain("unreachable");
   });
@@ -198,15 +198,15 @@ describe("leaf launch authority", () => {
   test.each(["epoch", "applied digest", "age"] as const)(
     "offline preflight rejects a cached answer when its %s changes during evidence collection",
     async (change) => {
-      const { desktop, gram } = await fleet();
+      const { desktop, glen } = await fleet();
       await addSkill(desktop, "docs", "Write docs.", { required: true });
       const request = launch("offline-recheck");
-      await expect(gram.cap.preflightSession(request)).resolves.toBeTruthy();
-      gram.reachable = false;
-      const read = gram.cap.observeSelf.bind(gram.cap);
+      await expect(glen.cap.preflightSession(request)).resolves.toBeTruthy();
+      glen.reachable = false;
+      const read = glen.cap.observeSelf.bind(glen.cap);
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      const observe = spyOn(gram.cap, "observeSelf").mockImplementation(async (options) => {
+      const observe = spyOn(glen.cap, "observeSelf").mockImplementation(async (options) => {
         const result = await read(options);
         if (options?.managedPluginComponents) {
           started.resolve();
@@ -215,17 +215,17 @@ describe("leaf launch authority", () => {
         return result;
       });
       try {
-        const preflight = gram.cap.preflightSession(request);
+        const preflight = glen.cap.preflightSession(request);
         expect(await Promise.race([started.promise.then(() => "checking"), preflight])).toBe(
           "checking",
         );
         if (change === "age") {
-          gram.cap.leafLaunch.cacheMaxAgeMs = -1;
+          glen.cap.leafLaunch.cacheMaxAgeMs = -1;
         } else {
-          gram.storage.capabilities.mutateCapabilityExecutorState((state) => {
+          glen.storage.capabilities.mutateCapabilityExecutorState((state) => {
             if (change === "epoch") state.epoch += 1;
             else {
-              state.applied["bk_gram|elsewhere|x"] = {
+              state.applied["bk_glen|elsewhere|x"] = {
                 digest: "sha256:0",
                 at: "2026-11-19",
                 action: "install",
@@ -243,10 +243,10 @@ describe("leaf launch authority", () => {
   );
 
   test("a stale controller's answer is refused by the leaf", async () => {
-    const { gram } = await fleet();
-    await gram.cap.executorObserve({ controllerId: "bk_newer", epoch: 7 });
+    const { glen } = await fleet();
+    await glen.cap.executorObserve({ controllerId: "bk_newer", epoch: 7 });
     await expect(
-      gram.cap.executorLaunchAnswer({
+      glen.cap.executorLaunchAnswer({
         controllerId: "bk_desktop",
         epoch: 1,
         requestId: "r1",
@@ -286,11 +286,11 @@ describe("launch deliveries on the authority", () => {
 });
 
 test("answering an unknown launch cannot admit a newer epoch", async () => {
-  const { desktop, gram } = await fleet();
-  await gram.cap.executorObserve({ controllerId: desktop.id, epoch: 2 });
-  const before = await gram.storage.capabilities.loadCapabilityExecutorState();
+  const { desktop, glen } = await fleet();
+  await glen.cap.executorObserve({ controllerId: desktop.id, epoch: 2 });
+  const before = await glen.storage.capabilities.loadCapabilityExecutorState();
   await expect(
-    gram.cap.executorLaunchAnswer({
+    glen.cap.executorLaunchAnswer({
       controllerId: "bk_other",
       epoch: 100,
       requestId: "unknown",
@@ -298,7 +298,7 @@ test("answering an unknown launch cannot admit a newer epoch", async () => {
     }),
   ).resolves.toEqual({ accepted: false });
   await expect(
-    gram.environmentsAuthority.receiveAnswer({
+    glen.environmentsAuthority.receiveAnswer({
       controllerId: "bk_other",
       epoch: 100,
       requestId: "unknown",
@@ -306,14 +306,14 @@ test("answering an unknown launch cannot admit a newer epoch", async () => {
     }),
   ).resolves.toEqual({ accepted: false });
   await expect(
-    gram.environmentsAuthority.containerDeliveryForController({
+    glen.environmentsAuthority.containerDeliveryForController({
       controllerId: "bk_other",
       epoch: 100,
       environmentId: "unknown",
     }),
   ).resolves.toEqual({ found: false });
   await expect(
-    gram.cap.executorStageHandover({
+    glen.cap.executorStageHandover({
       controllerId: "bk_other",
       epoch: 100,
       handoverId: "handover-unknown",
@@ -324,15 +324,15 @@ test("answering an unknown launch cannot admit a newer epoch", async () => {
       data: "{}",
     }),
   ).rejects.toThrow("Not a state digest");
-  expect(await gram.storage.capabilities.loadCapabilityExecutorState()).toEqual(before);
+  expect(await glen.storage.capabilities.loadCapabilityExecutorState()).toEqual(before);
 });
 
 test("a leaf launch preserves a capability error from its resolver", async () => {
-  const { gram } = await fleet();
+  const { glen } = await fleet();
   const error = new CapabilityError("conflict", "Launch target changed.");
-  const preflight = spyOn(gram.cap.leafLaunch, "preflight").mockRejectedValue(error);
+  const preflight = spyOn(glen.cap.leafLaunch, "preflight").mockRejectedValue(error);
   try {
-    await expect(gram.cap.preflightSession(launch("s1"))).rejects.toBe(error);
+    await expect(glen.cap.preflightSession(launch("s1"))).rejects.toBe(error);
   } finally {
     preflight.mockRestore();
   }
@@ -347,38 +347,38 @@ test("the controller derives permission identity from the parsed ceiling", () =>
 });
 
 test("a leaf verifies a required host skill for an added account only while it reads the host copy", async () => {
-  const { desktop, gram } = await fleet();
+  const { desktop, glen } = await fleet();
   await addSkill(desktop, "docs", "Write docs.", { required: true });
-  const home = path.join(gram.dir, "added-account");
+  const home = path.join(glen.dir, "added-account");
   await fs.mkdir(home);
-  await fs.symlink(path.join(gram.home, ".claude/skills"), path.join(home, "skills"));
-  gram.accounts.push({ accountId: "added", provider: "claude", home });
+  await fs.symlink(path.join(glen.home, ".claude/skills"), path.join(home, "skills"));
+  glen.accounts.push({ accountId: "added", provider: "claude", home });
   const input = { ...launch("account-session"), accountHomeId: "added" };
-  await expect(gram.cap.preflightSession(input)).resolves.toBeTruthy();
+  await expect(glen.cap.preflightSession(input)).resolves.toBeTruthy();
   await fs.unlink(path.join(home, "skills"));
   await fs.mkdir(path.join(home, "skills"));
-  gram.reachable = false;
-  await expect(gram.cap.preflightSession(input)).rejects.toThrow("changed on this machine");
-  gram.reachable = true;
-  await expect(gram.cap.preflightSession(input)).rejects.toThrow("keeps its own copy");
+  glen.reachable = false;
+  await expect(glen.cap.preflightSession(input)).rejects.toThrow("changed on this machine");
+  glen.reachable = true;
+  await expect(glen.cap.preflightSession(input)).rejects.toThrow("keeps its own copy");
 });
 
 test("malformed and stale answers for a pending launch leave authority unchanged", async () => {
-  const { desktop, gram } = await fleet();
-  await gram.cap.executorObserve({ controllerId: desktop.id, epoch: 4 });
-  const before = await gram.storage.capabilities.loadCapabilityExecutorState();
+  const { desktop, glen } = await fleet();
+  await glen.cap.executorObserve({ controllerId: desktop.id, epoch: 4 });
+  const before = await glen.storage.capabilities.loadCapabilityExecutorState();
   const pending = Promise.withResolvers<string>();
   const leaf = new LeafLaunchAuthority({
-    storage: gram.storage,
-    observeSelf: () => gram.cap.observeSelf(),
-    admitEpoch: (controller, epoch) => gram.cap.executor.admitEpoch(controller, epoch),
+    storage: glen.storage,
+    observeSelf: () => glen.cap.observeSelf(),
+    admitEpoch: (controller, epoch) => glen.cap.executor.admitEpoch(controller, epoch),
     controllerReachable: async () => true,
     request: ({ requestId }) => pending.resolve(requestId),
     now: () => new Date().toISOString(),
   });
   const { provider, environmentId, sessionKey } = launch("pending");
   const preflight = leaf.preflight({
-    target: { nodeId: gram.id, provider, environmentId, sessionId: sessionKey },
+    target: { nodeId: glen.id, provider, environmentId, sessionId: sessionKey },
     sessionKey,
     ceiling: parseCeiling({}),
   });
@@ -401,7 +401,7 @@ test("malformed and stale answers for a pending launch leave authority unchanged
         answer,
       }),
     ).rejects.toThrow("newer command node");
-    expect(await gram.storage.capabilities.loadCapabilityExecutorState()).toEqual(before);
+    expect(await glen.storage.capabilities.loadCapabilityExecutorState()).toEqual(before);
   } finally {
     await leaf.receiveAnswer({ controllerId: desktop.id, epoch: 4, requestId, answer });
     await preflight;

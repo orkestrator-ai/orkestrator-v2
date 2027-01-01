@@ -164,7 +164,7 @@ test("a failed update toast opens this machine's update settings from Details", 
   }
 });
 
-/** The window's command node is "mini"; other machines may be in view. */
+/** The window's command node is "mill"; other machines may be in view. */
 function connectedTo(name: string, enabled: boolean) {
   spyOn(federation, "useFederationScope").mockReturnValue({
     portal: portalStore,
@@ -177,7 +177,7 @@ function connectedTo(name: string, enabled: boolean) {
 }
 
 test("names the command node it updates, not just 'the host'", async () => {
-  connectedTo("mini", true);
+  connectedTo("mill", true);
   spyOn(backend, "getHostMaintenance").mockResolvedValue(
     hostMaintenanceSnapshotFixture({
       job: hostUpdateJobFixture({
@@ -190,13 +190,13 @@ test("names the command node it updates, not just 'the host'", async () => {
   render(<HostUpdateBanner />);
   await waitFor(() => expect(mockToastWarning).toHaveBeenCalled());
   const [title, options] = mockToastWarning.mock.calls.at(-1) as [string, { description: string }];
-  expect(title).toBe("Orkestrator is updating on mini (command node)");
-  expect(options.description).toMatch(/^2\.37\.4-beta is ready\. mini restarts at .+\.$/);
+  expect(title).toBe("Orkestrator is updating on mill (command node)");
+  expect(options.description).toMatch(/^2\.37\.4-beta is ready\. mill restarts at .+\.$/);
   expect(options.description).not.toContain("host");
 });
 
 test("hostUpdateMachineLabel names the machine only when the client knows it", () => {
-  const machine = { name: "mini" };
+  const machine = { name: "mill" };
   expect(
     hostUpdateMachineLabel({ supported: false, enabled: false, boundMachine: machine }),
   ).toEqual({ name: undefined, title: "the host" });
@@ -207,12 +207,12 @@ test("hostUpdateMachineLabel names the machine only when the client knows it", (
   // One machine: its name is enough.
   expect(
     hostUpdateMachineLabel({ supported: true, enabled: false, boundMachine: machine }),
-  ).toEqual({ name: "mini", title: "mini" });
+  ).toEqual({ name: "mill", title: "mill" });
   // Several machines in view: say which role it plays.
   expect(hostUpdateMachineLabel({ supported: true, enabled: true, boundMachine: machine })).toEqual(
     {
-      name: "mini",
-      title: "mini (command node)",
+      name: "mill",
+      title: "mill (command node)",
     },
   );
 });
@@ -221,31 +221,31 @@ test.each([
   {
     state: "succeeded" as const,
     toastMock: mockToastSuccess,
-    title: "Orkestrator updated on mini (command node)",
+    title: "Orkestrator updated on mill (command node)",
     description: "Updated from 2.21.1 to 2.37.4-beta.",
   },
   {
     state: "failed" as const,
     toastMock: mockToastError,
-    title: "The update on mini (command node) failed",
+    title: "The update on mill (command node) failed",
     description: "The update failed: GitHub answered HTTP 503.",
   },
   {
     state: "cancelled" as const,
     toastMock: mockToastInfo,
-    title: "The update on mini (command node) stopped",
+    title: "The update on mill (command node) stopped",
     description: "The update was canceled.",
   },
   {
     state: "postponed" as const,
     toastMock: mockToastInfo,
-    title: "The update on mini (command node) stopped",
-    description: "Postponed on mini. 2.37.4-beta installs the next time Orkestrator quits there.",
+    title: "The update on mill (command node) stopped",
+    description: "Postponed on mill. 2.37.4-beta installs the next time Orkestrator quits there.",
   },
 ])(
   "a $state update's final toast names the machine",
   async ({ state, toastMock, title, description }) => {
-    connectedTo("mini", true);
+    connectedTo("mill", true);
     let publish: ((snapshot: HostMaintenanceSnapshot) => void) | undefined;
     spyOn(events, "listen").mockImplementation(async (event, handler) => {
       if (event === HOST_MAINTENANCE_EVENT) {

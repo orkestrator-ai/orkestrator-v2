@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
   installPinnedToolchains,
   planToolchainInstall,
   resolveToolchainSelection,
+  toolsInBinDir,
 } from "./install.js";
 import type { EnsurePinnedToolchainsOptions, PinnedToolchainResult } from "./manager.js";
 import { PINNED_TOOL_VERSIONS, PINNED_TOOLCHAIN_VERSIONS, type ToolchainName } from "./manifest.js";
@@ -111,6 +112,71 @@ describe("resolveToolchainSelection", () => {
       resolveToolchainSelection({ dataDir: directory, tools: ["grok", "nope"] }),
     ).rejects.toThrow("Unknown tool: nope");
   });
+});
+
+test("keeps a running backend's tools beside the enabled platforms'", async () => {
+  const directory = await dataDir({ global: { enabledAgentPlatforms: ["claude"] } });
+  expect(await resolveToolchainSelection({ dataDir: directory, keep: ["codex", "gh"] })).toEqual({
+    tools: ["claude", "codex", "gh"],
+    source: "config",
+  });
+  const { ensure, calls } = fakeEnsure();
+  const result = await installPinnedToolchains({ dataDir: directory, keep: ["codex"], ensure });
+  expect(calls[0]!.artifacts?.map((artifact) => artifact.name).sort()).toEqual([
+    "claude",
+    "codex",
+    "gh",
+  ]);
+  // Kept at this release's pin, like every other tool.
+  expect(result.versions.codex).toBe(PINNED_TOOLCHAIN_VERSIONS.codex);
+});
+
+test("lists the pinned tools a directory has, and nothing else in it", async () => {
+  const directory = await dataDir();
+  for (const name of ["codex", "gh", "opencode", "notes.txt"]) {
+    await writeFile(path.join(directory, name), "");
+  }
+  expect(await toolsInBinDir(directory)).toEqual(["codex", "gh"]);
+  expect(await toolsInBinDir(path.join(directory, "absent"))).toEqual([]);
+});
+
+test("finds a tool in a directory that can be searched but not listed", async () => {
+  const directory = path.join(await dataDir(), "supplied");
+  await mkdir(directory);
+  await writeFile(path.join(directory, "codex"), "");
+  await chmod(directory, 0o311);
+  try {
+    expect(await toolsInBinDir(directory)).toEqual(["codex"]);
+  } finally {
+    await chmod(directory, 0o700);
+  }
+});
+
+test("a directory that cannot be read is an error, not an empty one", async () => {
+  // A link to itself fails for every user, root included.
+  const loop = path.join(await dataDir(), "loop");
+  await symlink(loop, loop);
+  await expect(toolsInBinDir(loop)).rejects.toThrow("ELOOP");
+});
+
+test("leaves an optional tool that failed out of the result", async () => {
+  const directory = await dataDir({ global: { enabledAgentPlatforms: ["claude"] } });
+  const { ensure, calls } = fakeEnsure();
+  const onOptionalFailure = () => undefined;
+  const result = await installPinnedToolchains({
+    dataDir: directory,
+    optionalArtifacts: ["gh"],
+    onOptionalFailure,
+    ensure: async (options) => {
+      const { onActivated, ...rest } = options;
+      const installed = { ...(await ensure(rest)), omitted: ["gh"] as const };
+      await onActivated?.(installed);
+      return installed;
+    },
+  });
+  expect(calls[0]).toMatchObject({ optionalArtifacts: ["gh"], onOptionalFailure });
+  expect(result.tools).toEqual(["claude"]);
+  expect(Object.keys(result.versions)).toEqual(["claude"]);
 });
 
 describe("planToolchainInstall", () => {

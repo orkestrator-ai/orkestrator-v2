@@ -296,6 +296,8 @@ export interface NodeConnectionView {
   /** The node's own mode as last reported by its hello. */
   remoteMode?: NodeMode;
   lastError?: { code: string; message: string };
+  /** It does not recognise this command node's link (`repair_node_link`). */
+  linkRefused?: true;
 }
 
 /** What a client sees of a registry entry: never the credential. */
@@ -380,6 +382,8 @@ export interface AttachControllerArgs {
 export interface AttachControllerResult {
   nodeId: BackendId;
   mode: NodeMode;
+  /** Whether it is bound to the link proof sent; absent without one and on older nodes. */
+  linkAccepted?: boolean;
 }
 
 /**

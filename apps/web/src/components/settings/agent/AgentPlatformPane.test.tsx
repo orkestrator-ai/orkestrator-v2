@@ -509,3 +509,35 @@ describe("AgentPlatformPane Codex Persistent", () => {
     expect(onChange.mock.calls.at(-1)?.[0].platforms?.codex).toEqual({ model: "sol" });
   });
 });
+
+describe("AgentPlatformPane default model missing from the catalog", () => {
+  const renderPane = (missingModelSignIn?: { providerLabel: string; onShow: () => void }) =>
+    renderInAppCommandScope(
+      <AgentPlatformPane
+        platform="opencode"
+        tier={{ platforms: { opencode: { model: "opencode-go/beam" } } }}
+        onChange={() => undefined}
+        tiers={{ global: {} }}
+        canInherit={false}
+        catalog={catalog}
+        missingModelSignIn={missingModelSignIn}
+      />,
+    );
+
+  test("names the provider to sign in to and leads to it", () => {
+    const onShow = mock(() => undefined);
+    renderPane({ providerLabel: "OpenCode Go", onShow });
+    const link = screen.getByRole("button", { name: "Sign in to OpenCode Go" });
+    expect(link.closest("p")?.textContent).toContain(
+      "opencode-go/beam is not in the current catalog, and OpenCode is not signed in to its provider.",
+    );
+    fireEvent.click(link);
+    expect(onShow).toHaveBeenCalledTimes(1);
+  });
+
+  test("keeps the plain warning when signing in is not the reason", () => {
+    renderPane();
+    expect(screen.getByText(/is not in the current catalog\. It is still saved/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Sign in to/ }) === null).toBe(true);
+  });
+});

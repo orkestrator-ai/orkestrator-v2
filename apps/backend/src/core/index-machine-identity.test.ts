@@ -30,18 +30,18 @@ test("a real backend tells its environment agents and coordinators its machine's
     const profile = await backend.invoke<{ revision: number }>("get_backend_profile");
     await backend.invoke("update_backend_profile", {
       expectedRevision: profile.revision,
-      displayName: "Mini",
+      displayName: "Mill",
     });
 
     const machine = host as MachineToolHost | null;
-    expect(await machine?.name()).toBe("Mini");
+    expect(await machine?.name()).toBe("Mill");
     expect(await machine?.nodeId()).toBe(
       (await backend.invoke<{ nodeId: string }>("get_node_status")).nodeId,
     );
     expect(machine?.load().cpuCores).toBeGreaterThan(0);
     // This fresh backend is standalone, where the name is all there is to say.
     expect(await backend["nativeAgents"]["options"].coordinatorNodeContext?.()).toBe(
-      'This machine: you run on the machine named "Mini" in Orkestrator.\n',
+      'This machine: you run on the machine named "Mill" in Orkestrator.\n',
     );
   } finally {
     await backend.shutdown();

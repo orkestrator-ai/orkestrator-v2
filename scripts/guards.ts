@@ -39,6 +39,7 @@ import { checkInheritanceChains, findChains } from "../tests/source-guards/inher
 import { checkRepositoryInstructionFiles } from "../tests/source-guards/instruction-file-size";
 import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { createLibBackendCommandDefaultGuard } from "../tests/source-guards/lib-backend-command-default";
+import { checkPrivateNames } from "../tests/source-guards/private-names";
 import { RAW_WEBREQUEST_LISTENER_ROOTS } from "../tests/source-guards/raw-webrequest-listener";
 import { checkRawConsole } from "../tests/source-guards/raw-console";
 import { checkRetiredTodoCitations } from "../tests/source-guards/retired-todo-citations";
@@ -69,6 +70,8 @@ const REGISTER_TESTS_TIMEOUT_MS = 120_000;
 export interface GuardContext {
   root: string;
   index: RepositoryIndex;
+  /** Prints a line that is not a problem, such as a part of the check that could not run. */
+  note?: (line: string) => void;
 }
 
 export interface RepositoryGuard {
@@ -255,6 +258,16 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
     run: ({ index }) => checkSourceSearchRules(index),
   },
   {
+    id: "private-names",
+    description: "No file names a maintainer's machine, home folder or tailnet address",
+    advice:
+      "This repository is public. Say what matters about the machine instead (`a Linux x64 machine " +
+      "with 16 cores`), or use an invented name in test data, an example home folder (`/home/me`) " +
+      "and an example address (`100.64.0.x`, `machine.example.ts.net`). The output leaves the name " +
+      "out on purpose: open the file at that line (docs/development/machine-names.md).",
+    run: ({ root, index, note }) => checkPrivateNames(index, root, note),
+  },
+  {
     id: "patched-dependencies",
     description:
       "Every patched dependency is installed with the patch file the checkout holds, and " +
@@ -398,7 +411,11 @@ export async function runGuards(
     const guardStartedAt = performance.now();
     let problems: string[];
     try {
-      problems = await guard.run({ root, index });
+      problems = await guard.run({
+        root,
+        index,
+        note: (line) => log(`NOTE ${guard.id}: ${line}`),
+      });
     } catch (error) {
       // A guard that cannot run (a file that does not parse, say) fails; it never passes.
       problems = [`the guard threw: ${error instanceof Error ? error.message : String(error)}`];

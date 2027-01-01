@@ -15,7 +15,7 @@ Analysed 2026-10-30 against `main` at `361dc0a6e`.
 
 ### 1. Codex: continue a turn the model refused for capacity
 
-**Problem.** Codex turns on busy models (GPT-6.1-Sol) end with "Selected model is at capacity. Please try a different model." An interactive turn stops part-way and someone has to type "Please continue"; an unattended turn fails its workflow. On 2026-10-29 two Multi Review fix sessions (04:30, and 07:35 on omarchy-hp) failed this way, opened no PR, and had to be rerun by hand with `address_multi_review`.
+**Problem.** Codex turns on busy models (GPT-6.1-Sol) end with "Selected model is at capacity. Please try a different model." An interactive turn stops part-way and someone has to type "Please continue"; an unattended turn fails its workflow. On 2026-10-29 two Multi Review fix sessions (04:30, and 07:35 on Linux host C) failed this way, opened no PR, and had to be rerun by hand with `address_multi_review`.
 
 **Context.** app-server ends the turn with `turn/completed` `status: "failed"` and `error.codexErrorInfo: "serverOverloaded"`. That message is the `Display` text of `CodexErr::ServerOverloaded` (`codex-rs/protocol/src/error.rs`; the pinned 0.164.0 binary carries the same string). The pinned protocol's `CodexErrorInfo` (`bridges/codex-bridge/src/app-server/generated/typescript/v2/CodexErrorInfo.ts`) has a distinct `serverOverloaded` variant, separate from `usageLimitExceeded`, `rateLimitExceeded`, `flexUnavailable`, `unauthorized` and `badRequest`. `toTurnError` (`app-server/event-reducer.ts:71`) keeps it as `EngineError.code`.
 

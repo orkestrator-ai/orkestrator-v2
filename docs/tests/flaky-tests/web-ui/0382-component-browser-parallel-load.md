@@ -747,7 +747,7 @@ Observed 2026-11-11 on `adoption-follow-ups-0b2001052718-r1` at `487e2aa4e`, bas
 
 ## Recurrence — 2026-11-13 (container live evidence review repairs)
 
-Branch `container-live-evidence-4156bad5e3b0-r1` at `eedd4f1ba`, base `17d28238c098b4443d1289df5c4ed75e7cc2802e` (`mise run flaky:recurrence -- 0382 --base 17d28238c` answered open), Linux x86_64 (beelink2, shared with other worktrees' suites), Bun 1.4.4. The branch changes no file under `apps/web`, `packages`, `apps/desktop` or `e2e`.
+Branch `container-live-evidence-4156bad5e3b0-r1` at `eedd4f1ba`, base `17d28238c098b4443d1289df5c4ed75e7cc2802e` (`mise run flaky:recurrence -- 0382 --base 17d28238c` answered open), Linux x86_64 (Linux host B, x64, 16 cores, shared with other worktrees' suites), Bun 1.4.4. The branch changes no file under `apps/web`, `packages`, `apps/desktop` or `e2e`.
 
 - `mise run test:logged -- --name address-browser -- mise run test:browser`, eight workers, no retries, host load average 52 to 85 on 16 cores: 614 failed, 154 skipped, 1,116 passed (1.6 h), almost all `page.goto`/`page.reload` or locator waits hitting the 30 s test timeout. Five failing owners (`AgentAccountStatus`, `NativeAttachments`, `NativeHeldSend`, `NativeResumeSession`, `OpenCodePipelineTranscript`) then passed together with `--workers=2` (120.8 s).
 - `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name address-browser-2 -- mise run test:browser` (one retry per test), load average 22 to 50: 22 failed, 11 flaky, 154 skipped, 1,697 passed (41.1 m). Failed on both attempts: mobile `AgentUsage.spec.ts:38`, `BackgroundTaskOutcome.spec.ts:47` (Agent and Bash Stop), `ChangeTracking.spec.ts:137`, `ClaudeInteractions.spec.ts:44` (form and url cards), `CoordinatorActions.spec.ts:445`, `DesignCanvas.spec.ts:50`, `DiffBase.spec.ts:3`, `MultiReviewFlow.spec.ts:1011` (four snapshots) and `:1129` (three zooms), `NativeAttachments.spec.ts:6`, `NativeHeldSend.spec.ts:3`, `OpenCodePipelineTranscript.spec.ts:34`, `ToolGroupFold.spec.ts:127`; desktop `PullRequestTranscriptPane.spec.ts:117` and `ToolGroupFold.spec.ts:127`. The errors were four `toBeLessThanOrEqual` geometry checks, `page.waitForEvent` and `page.reload` 30 s timeouts, and one closed browser context.
@@ -770,13 +770,13 @@ No implementation, assertion, timeout or skip changed. The cause is unconfirmed.
 
 ## Recurrence — 2026-11-16 (worker-count measurement for to-do 8201)
 
-Branch `worker-saturation-82f71cefa2c7-r1`, base `a0920f1a7` (`mise run flaky:recurrence -- 0382 --base a0920f1a7` answered open), beelink (16 cores), no web or e2e change. Whole component suite in the loopback namespace, `--workers N`, no retries, the 120 s test budget, the host shared with other worktrees' builds:
+Branch `worker-saturation-82f71cefa2c7-r1`, base `a0920f1a7` (`mise run flaky:recurrence -- 0382 --base a0920f1a7` answered open), Linux host A (16 cores), no web or e2e change. Whole component suite in the loopback namespace, `--workers N`, no retries, the 120 s test budget, the host shared with other worktrees' builds:
 
 - 8 workers, load median 64: 1,754 passed, 4 failed, 154 skipped (35.8 m). Besides 1012's two cases, desktop `MailTiles.spec.ts:92` (find reveals a match below the mail preview) and desktop `ToolGroupFold.spec.ts:201` (reduce motion), both assertion deadlines.
 - 5 workers, load median 31: 1,755 passed, 3 failed (29.1 m). Besides 1012's two cases, desktop `CoordinatorActions.spec.ts:4` (`anchor` stayed empty for the 30 s assertion budget).
 - 4 workers, load median 22: 1,758 passed, none failed (22.8 m).
 
-Against the 150 failures of the 2026-11-15 omarchy-hp run (30 s budget, six workers), the 120 s budget leaves one or two load failures per whole run. The full table is in [testing-guide.md, Component suite workers](../../../development/testing-guide.md#component-suite-workers). No implementation, assertion, timeout or skip changed.
+Against the 150 failures of the 2026-11-15 Linux host C (x64, 12 cores) run (30 s budget, six workers), the 120 s budget leaves one or two load failures per whole run. The full table is in [testing-guide.md, Component suite workers](../../../development/testing-guide.md#component-suite-workers). No implementation, assertion, timeout or skip changed.
 
 ## Recurrence 2026-11-17 (frame clipboard review repair)
 

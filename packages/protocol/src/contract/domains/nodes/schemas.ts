@@ -26,6 +26,7 @@ import type {
   NodeStatus,
   NodeView,
 } from "../../../command-nodes.js";
+import type { NodeLinkRepairResult } from "./link-repair.js";
 import type { NodeEventWatchResult } from "../../../node-events.js";
 import type { NodeSummariesResult } from "../../../node-summaries.js";
 import type { PortalLayout } from "../../../portal-layout.js";
@@ -71,6 +72,11 @@ export const NodeListResultSchema = modelRecord<NodeListResult>()({
 export const AttachControllerResultSchema = modelRecord<AttachControllerResult>()({
   nodeId: Schema.String,
   mode: Schema.String,
+});
+
+export const NodeLinkRepairResultSchema = modelRecord<NodeLinkRepairResult>()({
+  outcome: Schema.String,
+  ends: StringArray,
 });
 
 export const CommandHandoverPreviewSchema = modelRecord<CommandHandoverPreview>()({

@@ -831,8 +831,8 @@ an opt-in spec drives one Claude tab through the app and asserts it.
   (`update_native_agent_controls`, `dispatch_native_agent_intent`,
   `resolve_native_agent_interaction`, `mutate_mcp_definition`) and reads the
   generation from the session projection after waiting out the backend's
-  30-second runtime-metadata cache. Passed on beelink2 (Linux) on 2026-11-10,
-  profile `wrm8`:
+  30-second runtime-metadata cache. Passed on Linux host B (x64, 16 cores;
+  Linux) on 2026-11-10, profile `wrm8`:
 
   | Step | Generation | What showed the change took effect |
   | --- | --- | --- |
@@ -931,7 +931,7 @@ steer must have reached the agent exactly once.
   environment, and it hides the sidebar from the accessibility tree, so the
   project's expand button read as absent. The case dismisses that dialog and
   retries the expand-and-select step.
-- **Runs.** beelink (Linux), profile `steer7b6` (`--fixture
+- **Runs.** Linux host A (x64, 16 cores), profile `steer7b6` (`--fixture
   --no-agent-credentials --no-host-seed --agent-platforms claude,cursor
   --headless`), 2026-11-13, with `--repeat-each=3`: Claude 3/3 and Cursor
   3/3 passed (21 to 37 s each), Codex skipped (not opted in). The same counts
@@ -1026,7 +1026,7 @@ and the real Cursor bridge over its fake SDK (the task 7 entry swap).
   a launch-only change replaces the CLI; a task that completed on its own
   during the stop keeps its continuation; a stop that never reached the CLI
   leaves no mark). Spec helpers: `steer-missed-live-support.test.ts`.
-- **Runs.** beelink2 (Linux), profile `msteer10` (`--fixture
+- **Runs.** Linux host B (Linux), profile `msteer10` (`--fixture
   --no-agent-credentials --no-host-seed --agent-platforms
   claude,codex,cursor,pi --headless`), 2026-11-14. Before the fix: the missed
   and replaced steps passed on Codex, Cursor and Pi (after Pi's two expectations

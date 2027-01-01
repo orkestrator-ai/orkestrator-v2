@@ -3,7 +3,7 @@ import { CLAUDE_PINNED_RUNTIME_ENV } from "@orkestrator/protocol/terminal-agent-
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { mintBridgeToken } from "@orkestrator/protocol/node/bridge-credential";
-import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { normalizeOpenCodeModelProviders } from "@orkestrator/protocol/native-agent";
 import {
@@ -38,6 +38,7 @@ import type {
   LocalServerRuntime,
 } from "../local-server-runtime.js";
 import { acpBridgeProviderArgument, acpProviderLaunchEnv } from "../acp-provider-launch.js";
+import { AgentToolMissingError } from "../agent-tool-missing.js";
 import { cursorSdkCredentialPath } from "../cursor-sdk-bridge.js";
 import { discoverHostPiModelCatalog } from "./pi-seeding.js";
 import { readOpenCode2ModelCatalogue } from "../opencode2/index.js";
@@ -266,7 +267,7 @@ async function refreshAcp(
   } else {
     const executable = resolveManagedAcpBinary(context, agent);
     if (!executable) {
-      throw new Error(`${AGENT_PLATFORM_LABELS[agent]} is not installed yet`);
+      throw new AgentToolMissingError(agent);
     }
     env.ACP_BRIDGE_TOKEN = token;
     // The same launcher record a session's bridge gets (`acp-provider-launch.ts`).

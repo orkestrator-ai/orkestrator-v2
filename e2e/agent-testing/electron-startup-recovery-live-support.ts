@@ -23,7 +23,7 @@ import { STARTUP_FAILED_TEXT } from "./electron-startup-recovery";
  * module responses are held until the caller releases them, so the first load
  * always has requests in flight while the burst runs.
  *
- * Rarely (3 of 29 Electron runs on a loaded beelink2, 2026-11-10) a whole
+ * Rarely (3 of 29 Electron runs on a loaded 16-core Linux host, 2026-11-10) a whole
  * burst aborted none of the held load's queued modules. `churnLoadUntilAborted`
  * then starts the load over and churns again, and the fixtures report how
  * many bursts it took. The recovery being measured starts only after a real

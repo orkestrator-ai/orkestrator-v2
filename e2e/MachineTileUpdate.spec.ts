@@ -120,9 +120,9 @@ for (const forcedColors of ["none", "active"] as const) {
     const sidebar = testInfo.project.name === "mobile-chromium" ? "&phone-overlay" : "";
     await page.goto(`/repository-environment-list?machine-updates${sidebar}`);
     const tiles = page.getByRole("group", { name: "Machines shown in the list" });
-    const olderTile = tiles.getByRole("button", { name: "mini, CPU 23%, shown", exact: true });
+    const olderTile = tiles.getByRole("button", { name: "mill, CPU 23%, shown", exact: true });
     await expect(olderTile).toHaveAccessibleDescription(
-      /mini runs Orkestrator 2\.38\.0, older than the command node's 2\.40\.0/,
+      /mill runs Orkestrator 2\.38\.0, older than the command node's 2\.40\.0/,
     );
     await expect(tiles.getByTestId("machine-tile-update")).toHaveCount(9);
     await expect(tiles.locator('[data-dimmed="true"]')).toHaveCount(0);

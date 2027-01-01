@@ -5,7 +5,7 @@
 - **Date observed:** 2026-11-03
 - **Test:** `design canvas opens, edits, exports, downloads, takes shortcuts and opens a host .orkdes in Electron`
 - **File:** `e2e/agent-testing/design-canvas-electron.spec.ts:91`
-- **Host:** beelink (Linux, ufw drops Docker's traffic to the host, so the backend's boot check reports `status=blocked` about 5.6 s after startup and opens the "Docker containers can't reach Orkestrator" modal). Load average 1 to 7 during the runs.
+- **Host:** Linux host A (x64, 16 cores, ufw drops Docker's traffic to the host, so the backend's boot check reports `status=blocked` about 5.6 s after startup and opens the "Docker containers can't reach Orkestrator" modal). Load average 1 to 7 during the runs.
 - **Revision:** branch for to-do [2181](../../../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md), based on `main` at `4d9ff8690`.
 - **Command, run alone with no display:**
   `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts design-canvas-electron.spec.ts` (one worker, as the config sets).
@@ -46,7 +46,7 @@ against the journey's steps, then rerun on a host where it does not open.
 
 ## Recurrence during 7041 task 2 (2026-11-06)
 
-Three runs alone on beelink at `main` `c1724ab74`, through
+Three runs alone on Linux host A at `main` `c1724ab74`, through
 `mise run test:logged -- … bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts`
 with `ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`, one worker. Docker's
 automatic address pools were exhausted.
@@ -67,7 +67,7 @@ specs should skip the probe was to-do 7470 task 1 (retired 2026-11-10).
 To-do 7470 task 1 (retired 2026-11-10; see the
 [testing guide](../../../development/testing-guide.md#cli-scenarios)) launches every Electron spec with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`
 (`electronSpecEnvironment`), so the boot check no longer runs and its modal no
-longer opens during this journey. One headless run alone on beelink, branch
+longer opens during this journey. One headless run alone on Linux host A, branch
 for 7470 based on `main` at `c6de4733c`, `playwright.electron-headless.config.ts`
 with `ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1` and the scoped Docker shim on
 `PATH`: passed in 48 s. One pass does not resolve this case: run 3 above
@@ -97,7 +97,7 @@ Not changed. The probe-off default for Electron specs (`electronSpecEnvironment`
   because of past probe-network leaks (#2024, 7041). The post-change passes
   satisfy this case's closing condition for the dialog race.
 - **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
-  on Linux (omarchy-hp, 12 cores, no display): exit 0 in
+  on Linux host C (12 cores, no display): exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
   journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. These five stress
   passes and the 48 s pass on 2026-11-09 make six passes since the

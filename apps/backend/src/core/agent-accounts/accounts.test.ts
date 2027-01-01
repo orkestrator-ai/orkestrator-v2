@@ -22,6 +22,7 @@ import {
   cancelAgentAccountLogin,
   listAgentAccounts,
   readAgentAccountUsage,
+  readAgentLoginStamp,
   removeAgentAccount,
   renameAgentAccount,
   setActiveAgentAccount,
@@ -274,6 +275,37 @@ describe("agent accounts", () => {
     const duplicate = await settledLogin();
     expect(duplicate.state).toBe("failed");
     expect(duplicate.error).toContain("already added");
+  });
+
+  test("a login says when it was renewed, or differs by a digest, and never shows a token", async () => {
+    context.credentialSources = new Set(["claude", "codex"]);
+    await fs.mkdir(process.env.CLAUDE_CONFIG_DIR!, { recursive: true });
+    await fs.mkdir(process.env.CODEX_HOME!, { recursive: true });
+    const claude = async (claudeAiOauth: Record<string, unknown>) => {
+      await fs.writeFile(
+        path.join(process.env.CLAUDE_CONFIG_DIR!, ".credentials.json"),
+        JSON.stringify({ claudeAiOauth }),
+      );
+      return readAgentLoginStamp(context, "claude", undefined);
+    };
+    const codex = async (auth: Record<string, unknown>) => {
+      await fs.writeFile(path.join(process.env.CODEX_HOME!, "auth.json"), JSON.stringify(auth));
+      return readAgentLoginStamp(context, "codex", undefined);
+    };
+    expect(await claude({ refreshToken: "refresh-one", expiresAt: 1_234 })).toBe(1_234);
+    expect(
+      await codex({ tokens: {}, last_refresh: "2026-12-26T10:00:00Z", OPENAI_API_KEY: null }),
+    ).toBe("2026-12-26T10:00:00Z");
+
+    // An API key carries no date, and a new one is still a new login.
+    const first = await codex({ OPENAI_API_KEY: "example-key-one" });
+    expect(first).toBeString();
+    expect(first).not.toContain("example-key");
+    expect(await codex({ OPENAI_API_KEY: "example-key-one" })).toBe(first);
+    expect(await codex({ OPENAI_API_KEY: "example-key-two" })).not.toBe(first);
+
+    await fs.rm(path.join(process.env.CODEX_HOME!, "auth.json"));
+    expect(await readAgentLoginStamp(context, "codex", undefined)).toBeNull();
   });
 
   test("Claude sign-in refuses the already listed host identity", async () => {
@@ -1560,7 +1592,7 @@ describe("agent accounts", () => {
     expect((await readAgentAccountUsage(context, "codex", accountId!, { reader })).status).toBe(
       "unavailable",
     );
-    // beelink read the same login a minute ago, under its own account id.
+    // birch read the same login a minute ago, under its own account id.
     const fetchedAt = new Date(Date.now() - 60_000).toISOString();
     await context.runtime.accounts.sharedUsage.record(
       path.join(root, "data", "agent-accounts"),
@@ -1569,7 +1601,7 @@ describe("agent accounts", () => {
           identity: { platform: "codex", email: "second@example.com", organizationId: "acct-2" },
           windows: [{ window: "primary", usedPercent: 77 }],
           fetchedAt,
-          source: { nodeId: "bk_beelink", nodeName: "beelink" },
+          source: { nodeId: "bk_birch", nodeName: "birch" },
         },
       ],
       Date.now(),
@@ -1579,7 +1611,7 @@ describe("agent accounts", () => {
       status: "ok",
       windows: [{ usedPercent: 77 }],
       fetchedAt,
-      readOn: { nodeId: "bk_beelink", nodeName: "beelink" },
+      readOn: { nodeId: "bk_birch", nodeName: "birch" },
     });
     expect(shown.stale).toBeUndefined();
 

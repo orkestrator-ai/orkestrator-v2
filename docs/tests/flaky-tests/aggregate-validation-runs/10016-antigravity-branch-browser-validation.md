@@ -7,7 +7,7 @@
   plus the test fixes committed with this case.
 - **Base:** `307d193174299a7464d948bb4c49a8d975fd0f2b` (merge base with
   `origin/main`).
-- **Host:** beelink2, Linux 7.2.15, 16 logical CPUs, Playwright 1.65.0
+- **Host:** Linux host B, Linux 7.2.15, 16 logical CPUs, Playwright 1.65.0
   Chromium, five workers.
 
 ## Original failures
@@ -70,8 +70,8 @@ by the branch.
 - **Base:** `5124c9a58` (`mise run flaky:recurrence -- 10016 --base 5124c9a58`
   answered "open. Record the failure as a recurrence").
 - **Command:** `mise run test:logged -- --name browser-off --show-output --
-  mise run test:browser` on beelink (Linux x64), the suite's default workers,
-  with the branch's default build (byte-identical to `main`'s; the branch adds
+  mise run
+  test:browser` on Linux host A (Linux x64), the suite's default workers, with the branch's default build (byte-identical to `main`'s; the branch adds
   only an opt-in React Compiler experiment that was off for this run).
 - **Failure:** `[desktop-chromium] › e2e/CompactRepositoryPopover.spec.ts:86:1 ›
   closing restores focus and makes the exiting rows inert`:

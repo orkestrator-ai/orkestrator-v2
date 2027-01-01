@@ -75,8 +75,10 @@ guessed.
   from its text where the code leaves it open (`tmux/stop-failure.ts`).
 - **A build or a review** takes it from its record
   (`workflow-failure-reason.ts`). Only an error its agent session reported is
-  classified. One from git, GitHub, Docker or Orkestrator itself says nothing
-  about an agent, so the step is named instead.
+  classified, and its words name the cause
+  ([`provider-stop.ts`](../../apps/backend/src/core/provider-stop.ts)). One from
+  git, GitHub, Docker or Orkestrator itself says nothing about an agent, so the
+  step is named instead.
 - **No reason, by design:** a graph run, a paused goal, and Claude in a
   container's terminal. Their records do not name a cause.
 

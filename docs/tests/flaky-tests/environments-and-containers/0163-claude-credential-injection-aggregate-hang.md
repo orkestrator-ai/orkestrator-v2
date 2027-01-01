@@ -44,7 +44,7 @@ behaviour on any host.
 
 ## Resolution (2026-12-08)
 
-- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report listed this case as last
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report listed this case as last
   observed 54 days earlier, with the owner changed since by `d3fb25328`
   (a file move), `0194a0675` (Keychain reads moved to `runCommand`'s file
   capture) and `d6ed0717d`. None of them changed `runSync`, which runs most

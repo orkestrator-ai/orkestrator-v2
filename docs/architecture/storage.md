@@ -728,9 +728,10 @@ primitives above serialize their writes.
   is coordination between live processes, so a power loss that drops one
   loses nothing (no holder survives it, and a lost release is a stale row the
   next waiter reclaims). Before, every leased store write cost three FULL
-  syncs, claim, write and release; on btrfs on beelink2 that was 8 ms and
-  255 KB of disk writes against 2.5 ms and 95 KB with the lease at NORMAL
-  (to-do 7562, retired; [busy-soak disk waits](#busy-soak-disk-waits-by-filesystem)).
+  syncs, claim, write and release; on btrfs on Linux host B (x64, 16 cores) that
+  was 8 ms and 255 KB of disk writes against 2.5 ms and 95 KB with the lease at
+  NORMAL (to-do 7562, retired; [busy-soak disk
+  waits](#busy-soak-disk-waits-by-filesystem)).
 - "Survives a crash" means an application or operating-system crash. Whether a
   commit also survives sudden power loss depends on the platform's sync call.
   On macOS, Bun links the system SQLite (`/usr/lib/libsqlite3.dylib`, 3.54.0
@@ -746,7 +747,7 @@ primitives above serialize their writes.
   `DEFAULT_WAL_SYNCHRONOUS=1`; its `_unixSync`
   (`dyld_info -disassemble /usr/lib/libsqlite3.dylib`) issues `F_BARRIERFSYNC`
   for a full sync and `F_FULLFSYNC` only on a file system named `lifs`, else
-  `fsync`. Measured on mini's internal APFS SSD on 2026-11-10 (macOS 27.2,
+  `fsync`. Measured on Mac A's internal APFS SSD on 2026-11-10 (macOS 27.2,
   Bun 1.4.4), one-row commit, 200 interleaved runs:
 
   | Series | Median ms | p95 ms |
@@ -799,10 +800,11 @@ primitives above serialize their writes.
   or a scrub that remains busy fails the shutdown step and suppresses the
   clean-exit marker. Under `bun test` (`NODE_ENV=test`) the openers leave it off
   (`backgroundCheckpointsByDefault`); its tests turn it on. A synthetic run on
-  mini (three processes writing and syncing 128 MB files, two committing with
-  `fullfsync`; 3000 single-row writes per run, four alternating runs each)
-  cut writes over 50 ms from 53 to 18 at NORMAL and from 786 to 489 at FULL,
-  where the WAL sync of each commit still waits on the busy disk.
+  Mac A (Apple M5 Pro, 18 cores; three processes writing and syncing 128 MB
+  files, two committing with `fullfsync`; 3000 single-row writes per run, four
+  alternating runs each) cut writes over 50 ms from 53 to 18 at NORMAL and from
+  786 to 489 at FULL, where the WAL sync of each commit still waits on the busy
+  disk.
 - `secure_delete = ON` zeroes the freed pages of deleted content.
   `scrubDeletedDatabaseContent()` (called where the JSON stores used to scrub
   their backups) runs a truncating WAL checkpoint so old frames do not keep
@@ -1007,7 +1009,7 @@ once:
   fetches above them.
 
 Counts only grow, so a rate is the difference of two snapshots over the time
-between them. On a `dev:test` profile on 2026-11-11 (mini, credential-free, the
+between them. On a `dev:test` profile on 2026-11-11 (Mac A, credential-free, the
 fixture project), creating and starting one local environment took the main file
 from 48 to 105 commits and stopping and deleting it to 220, 11 of them followed by
 the deletion scrub's checkpoint; the ledger went from 4 to 8. Every commit took
@@ -1030,7 +1032,7 @@ that grew over a long busy soak, then checked whether they depended on the
 filesystem. Its full record of tasks 1 to 4 (runs, samplers, the A/B arms):
 `git show dc90609bf:docs/todo/cross-cutting/7562-busy-soak-event-loop-stall-growth.md`.
 
-- **Cause, on btrfs.** On beelink2 (Linux, `/home` on btrfs), the busy
+- **Cause, on btrfs.** On Linux host B (Linux, `/home` on btrfs), the busy
   driver's R1 run (`scripts/recurring-live-ab.ts --busy-rounds 50
   --busy-clients 0,1,2 --busy-environments 10 --busy-burst-files 2500
   --busy-turn-files 2500`, 150 rounds) logged 110 stall lines growing from
@@ -1048,7 +1050,7 @@ filesystem. Its full record of tasks 1 to 4 (runs, samplers, the A/B arms):
   skips runs that can no longer change (`public-operation-reconcile`,
   [recurring work](recurring-work.md)). A complete R1-shaped run with all of
   them (2026-11-12) logged no stall and met every client budget R1 missed.
-- **APFS.** On mini (macOS 27.2, the internal APFS SSD that holds
+- **APFS.** On Mac A (macOS 27.2, the internal APFS SSD that holds
   `dev:test` profiles, 2026-11-14 at `dc90609bf`, other worktrees' builds
   and suites running, load average 2.5 to 28), the same per-commit
   benchmark, medians of 200 updates of one namespace:
@@ -1083,9 +1085,9 @@ filesystem. Its full record of tasks 1 to 4 (runs, samplers, the A/B arms):
   wait from idle. The stall line's `storage*` fields
   ([logging](logging.md#what-ran-during-a-stall)), an `fsync` probe on the
   same volume, `proc_pid_rusage` disk bytes and a `sample` of the backend
-  can. The busy driver's rounds took 1.6 to 2.5 minutes on mini against
-  about 22 s on beelink2, mostly burst rescans running out at 60 s
-  because mini's saturated `fseventsd` delivered events late and sparsely,
+  can. The busy driver's rounds took 1.6 to 2.5 minutes on Mac A against
+  about 22 s on Linux host B, mostly burst rescans running out at 60 s
+  because Mac A's saturated `fseventsd` delivered events late and sparsely,
   20 to 59 s late when at all (to-do 8171, retired
   2026-11-15; see [Lost events on macOS](git-scan-caches.md#lost-events-on-macos)),
   so its change-tracking ledger did less work there than on btrfs.

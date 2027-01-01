@@ -48,7 +48,7 @@ describe("TicketSyncStrip", () => {
       <TicketSyncStrip
         status={status(
           [
-            { nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 },
+            { nodeId: "a", nodeName: "Mill", state: "in-sync", latestSeq: 4, cursor: 4 },
             {
               nodeId: "b",
               nodeName: "VPS",
@@ -84,7 +84,7 @@ describe("TicketSyncStrip", () => {
     );
     const nodes = screen.getAllByTestId("ticket-sync-node");
     expect(nodes.map((node) => [node.textContent, node.dataset.state])).toEqual([
-      ["Mini", "in-sync"],
+      ["Mill", "in-sync"],
       ["VPS· offline", "offline"],
       ["Old box· update needed", "update-required"],
     ]);
@@ -149,13 +149,13 @@ test("status failure is visible while the last machine state remains readable", 
   renderInAppCommandScope(
     <TicketSyncStrip
       status={{
-        ...status([{ nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 }]),
+        ...status([{ nodeId: "a", nodeName: "Mill", state: "in-sync", latestSeq: 4, cursor: 4 }]),
         error: "Ticket sync status is unavailable. Retrying…",
       }}
     />,
   );
   expect(screen.getByRole("status").textContent).toContain("unavailable");
-  expect(screen.getByTestId("ticket-sync-node").textContent).toBe("Mini");
+  expect(screen.getByTestId("ticket-sync-node").textContent).toBe("Mill");
 });
 
 test("the machines follow the tiles as they move, without another status read", async () => {
@@ -167,7 +167,7 @@ test("the machines follow the tiles as they move, without another status read", 
     });
   const read = spyOn(backend, "getTicketSyncStatus").mockResolvedValue(
     status([
-      { nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 },
+      { nodeId: "a", nodeName: "Mill", state: "in-sync", latestSeq: 4, cursor: 4 },
       { nodeId: "b", nodeName: "VPS", state: "in-sync", latestSeq: 4, cursor: 4 },
     ]),
   );
@@ -179,10 +179,10 @@ test("the machines follow the tiles as they move, without another status read", 
     // The revisions keep these orders should the test window's layout read answer.
     setOrder(98, ["b", "a"]);
     renderInAppCommandScope(<Board />);
-    await waitFor(() => expect(names()).toEqual(["VPS", "Mini"]));
+    await waitFor(() => expect(names()).toEqual(["VPS", "Mill"]));
     const reads = read.mock.calls.length;
     act(() => setOrder(99, ["a", "b"]));
-    expect(names()).toEqual(["Mini", "VPS"]);
+    expect(names()).toEqual(["Mill", "VPS"]);
     expect(read).toHaveBeenCalledTimes(reads);
   } finally {
     cleanup();
@@ -200,7 +200,7 @@ test("a status fetch failure, an unknown command included, shows the error", asy
 
 test("a status refresh failure retains the last nodes and recovery clears the error", async () => {
   const read = spyOn(backend, "getTicketSyncStatus").mockResolvedValue(
-    status([{ nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 }]),
+    status([{ nodeId: "a", nodeName: "Mill", state: "in-sync", latestSeq: 4, cursor: 4 }]),
   );
   const { result, rerender } = renderHookInAppCommandScope(
     ({ revision }) => useTicketSyncStatus("p1", revision),
@@ -566,7 +566,7 @@ describe("ticket sync reads (efficiency 1004, R-10)", () => {
     spyOn(backend, "getTicketSyncStatus").mockImplementation(
       async () =>
         status([
-          { nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 },
+          { nodeId: "a", nodeName: "Mill", state: "in-sync", latestSeq: 4, cursor: 4 },
         ]) as never,
     );
     let renders = 0;

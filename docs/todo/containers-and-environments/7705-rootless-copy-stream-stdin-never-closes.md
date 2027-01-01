@@ -2,11 +2,11 @@
 
 ## Task analysis
 
-Analysed 2026-11-11 against `main` at `498b68766`, on beelink, while doing
-to-do 0019 task 5 (retired 2026-11-11; see
+Analysed 2026-11-11 against `main` at `498b68766`, on Linux host A (x64, 16
+cores), while doing to-do 0019 task 5 (retired 2026-11-11; see
 [Docker daemon restart during launch and rebuild copy](../../development/container-qualification.md#docker-daemon-restart-during-launch-and-rebuild-copy-task-5)).
-Tasks 1 and 2 acted on 2026-11-13 against `main` at `17d28238c`, on beelink2
-([evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-beelink2-2026-11-13)).
+Tasks 1 and 2 acted on 2026-11-13 against `main` at `17d28238c`, on Linux host B
+(x64, 16 cores; [evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-linux-host-b-2026-11-13)).
 
 ### Tasks
 
@@ -46,7 +46,7 @@ host-side `docker run -i` client was still running.
 - On the nested rootful daemons the same day (the restart scenario four
   times, with and without `live-restore`, and the whole rebuild-fault file
   once) every migration finished.
-- 2026-11-13, on beelink2's disposable rootless daemon (Engine 29.9.2,
+- 2026-11-13, on Linux host B's disposable rootless daemon (Engine 29.9.2,
   slirp4netns, containerd store), the minimal loop below ran 75 times: `docker
   cp` from a stopped container of a missing path (the producer fails before
   the helper attaches), an empty directory and a one-file directory into
@@ -137,7 +137,7 @@ the producer to its close, and `tests/unit/migrate-copy-drain-window.test.ts`
 (slow tier) measures the real `copy-stream` helper's time after its input
 ends against the default window. Why: review round 2 found the bytes-only
 window unchecked against the helper's post-input verification on a large
-workspace or a loaded host. Measured on beelink2 (container qualification,
+workspace or a loaded host. Measured on Linux host B (container qualification,
 "7705 drain window against the real helper"): 0.63 s after input against a
 138 s window, 0.83 s on one CPU. The per-member work happens while the
 stream flows, so the post-input time stays a small fraction of the streaming

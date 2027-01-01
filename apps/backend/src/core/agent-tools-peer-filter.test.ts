@@ -54,7 +54,7 @@ describe("AgentToolsPeerFilter", () => {
     const filter = AgentToolsPeerFilter.loopbackOnly();
     expect(filter.verdict("127.0.0.1")).toBe("admit");
     expect(filter.verdict("172.17.0.2")).toBe("refuse");
-    expect(filter.verdict("100.81.128.8")).toBe("refuse");
+    expect(filter.verdict("100.64.0.8")).toBe("refuse");
     expect(filter.verdict(undefined)).toBe("refuse");
     expect(await filter.admits("192.168.4.51")).toBe(false);
   });

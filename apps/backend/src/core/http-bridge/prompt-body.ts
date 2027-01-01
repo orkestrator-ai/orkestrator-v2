@@ -238,7 +238,7 @@ export async function assertPromptAccepted(
     // leave the provider key and HTTP plumbing out of the chat. Background
     // work never shows the readiness banner, so this is its only notice.
     if (response.status === 401 && detailText && detail?.kind === "authentication-required") {
-      throw new PromptRejectedError(detailText);
+      throw new PromptRejectedError(detailText, { signInRequired: true });
     }
     // A selected command the bridge could no longer run was refused before
     // anything was sent. Its message is already user-facing and specific.

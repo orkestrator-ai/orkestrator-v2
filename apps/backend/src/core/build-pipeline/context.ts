@@ -89,6 +89,7 @@ import {
   withWorkspaceCodeRewindReservation,
   type EnvironmentGit,
 } from "../workspace-code-rewind.js";
+import type { ReadStepSignIn } from "./provider-recovery.js";
 import type { WorkspaceWriters } from "../workspace-writers.js";
 import type { LocalResolutionState, PublicationEvidence } from "./branch-push.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -102,6 +103,10 @@ export type BuildPipelineServiceOptions = {
   autoAdvance?: boolean;
   provider?: (pipeline: BuildPipeline, agent: BuildPipelineAgent) => Promise<BuildPipelineProvider>;
   reconnectDeadlineMs?: number;
+  /** Pauses before each further try of a step a passing provider error stopped. */
+  providerRetryDelaysMs?: readonly number[];
+  /** The login a step's agent runs on here (`provider-recovery.ts`). */
+  stepSignIn?: ReadStepSignIn;
   structuredResultDeadlineMs?: number;
   transcriptPersistIntervalMs?: number;
   /** Narrow production-provider seam used by deterministic backend tests. */

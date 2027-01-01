@@ -12,7 +12,7 @@ to-do 0734 (retired 2026-11-10; the Codex handshake budget is in
 ("Find what makes the backend's `/mcp` handshake slow"), filed separately
 because it reaches beyond the handshake.
 
-On arktech-mini on 2026-10-28 about ten Multi Reviews and several workers ran
+On Mac A on 2026-10-28 about ten Multi Reviews and several workers ran
 at once and the host load average was 100 to 140 (18 logical CPUs). Workers'
 `send_message` and `check_inbox` calls timed out from about 02:30Z to 03:15Z,
 coordinator mail was delayed by about 7 hours, `launch_multi_review` timed out
@@ -27,7 +27,7 @@ for one environment, and from 09:13Z Codex turns failed because the agent MCP
 3. **Cut per-request work on the agent MCP endpoint**: every request rebuilt the tool server and parsed the whole mail store. Status: done (2026-10-29). No request parses the mail store any more. Since 2026-12-12 a lone `tools/list` is answered from a per-scope cache without building the tool server ([network-bytes 2036](../../../plans/network-bytes/2036-tools-list-cached-per-scope.md)); every other request still builds it.
 4. **Find what held the desktop main thread from 02:22:55Z to 09:08:17Z**: Status: done as an investigation (2026-10-29). It was most likely a modal alert opened behind other windows; which dialog is not recorded anywhere. The fixes were made under 0880 (deleted 2026-11-06); its live check moved to 7568 (0741 task 7).
 5. **Stop parsing the whole mail store per mail call**: Status: done (2026-10-29). Reads use a shared read model that re-parses only changed rows; task 8 extends it to writes.
-6. **Qualify under load with the new stall log**: Part A, the ledger at production scale, ran 2026-11-06. Four statements that read whole tables for about 1 to 24 s with a cold cache are fixed, and on a quiet disk a run at mini's size had no stall over 1 s. The 2026-11-06 FULL-mode run stalled for 10 to 15 s under disk contention. Ledger-only `synchronous = NORMAL` and 30-day retention were agreed and implemented on 2026-11-09 ([5821 task 3](5821-ledger-retention-live-evidence.md#task-3-ledger-durability-and-archive-window)); the earlier measurements and decision options below are historical. Part B, the live heavy run on the production install, moved to the manual-test checklist; what is left here is reading its evidence (steps 5 and 6 below) and choosing whether the design note is needed (the `tools/list` cache was added on 2026-12-12 by network-bytes 2036, see task 3). Status: blocked (waits on 7568: 0741 task 6).
+6. **Qualify under load with the new stall log**: Part A, the ledger at production scale, ran 2026-11-06. Four statements that read whole tables for about 1 to 24 s with a cold cache are fixed, and on a quiet disk a run at Mac A's size had no stall over 1 s. The 2026-11-06 FULL-mode run stalled for 10 to 15 s under disk contention. Ledger-only `synchronous = NORMAL` and 30-day retention were agreed and implemented on 2026-11-09 ([5821 task 3](5821-ledger-retention-live-evidence.md#task-3-ledger-durability-and-archive-window)); the earlier measurements and decision options below are historical. Part B, the live heavy run on the production install, moved to the manual-test checklist; what is left here is reading its evidence (steps 5 and 6 below) and choosing whether the design note is needed (the `tools/list` cache was added on 2026-12-12 by network-bytes 2036, see task 3). Status: blocked (waits on 7568: 0741 task 6).
 8. **Reuse revision-validated mail rows in writes**: send, acknowledge, seen and deletion no longer parse unchanged store rows. Status: done (2026-11-09); before/after measurements below.
 
 Evidence is labelled **measured** (read from logs, the power log, the unified
@@ -375,7 +375,7 @@ production install.
 
 **Context.**
 
-- *Measured by the coordinator from arktech-mini's logs (read only), not
+- *Measured by the coordinator from Mac A's logs (read only), not
   re-read for this task: stall history.* The worst stalls came
   before the fixes, on v2.36.3, while the ledger was still inside
   `orkestrator.sqlite`. From 12:35Z to 12:45Z on 2026-11-05 there were stalls of
@@ -414,7 +414,7 @@ production install.
 `scripts/efficiency/ledger-scale.ts` (method in
 [efficiency-harness.md](../../development/efficiency-harness.md#ledger-at-production-scale))
 built a synthetic ledger of 2,813,402 rows and 1.28 GB in a temporary
-directory on arktech-mini, with row shapes copied from real rows: 360
+directory on Mac A, with row shapes copied from real rows: 360
 environments, 1,080 conversations, 8,640 turns, 80,640 measurements with
 1.31M file rows. It
 ran the real `ChangeTrackingService` on it under 8 agent loops (tool, turn and
@@ -569,12 +569,12 @@ task 6) on 2026-11-10. When its evidence arrives:
   120 ms.
   - **Lower the window to 30 days (recommended).**
     - Pros: one policy value (`policy-registry.ts`). The ledger levels off at
-      about 2.7 GB at mini's rate. The first pass after the change retires the
+      about 2.7 GB at Mac A's rate. The first pass after the change retires the
       backlog in bounded batches (measured above).
     - Cons: user-visible: turn diffs and tool measurements older than 30 days
       answer `history-expired`. In the synthetic model, about three quarters of
       the file rows belong to live environment and Git-scope views, which age does not
-      remove (inferred for mini, since the real share was not measured).
+      remove (inferred for Mac A, since the real share was not measured).
   - **Keep 90 days.**
     - Pros: no user-visible change; stall-safe after part A.
     - Cons: an 8 GB ledger; more disk, longer backups, and cold reads of a
@@ -628,7 +628,7 @@ task 6) on 2026-11-10. When its evidence arrives:
     - Pros: before the backend serves agent traffic; startup reconciliation
       already scanned every tool window on every start, so this replaces a
       recurring scan with a one-time build.
-    - Cons: on a ledger of mini's size the first start after the upgrade holds
+    - Cons: on a ledger of Mac A's size the first start after the upgrade holds
       the loop for about 2.2 s, once, and the stall log may record it.
   - **In the first retention pass.**
     - Pros: no startup cost.
@@ -663,7 +663,7 @@ revisions and reuses parsed rows with identical serialized values. The existing
 lease and complete-value save are shared by all mail writers, including atomic
 buffering and legacy document-mode recovery.
 
-**Investigation.** Implemented on mini, 2026-11-09. `load()` copies the shared
+**Investigation.** Implemented on Mac A, 2026-11-09. `load()` copies the shared
 read model using a JSON-data copy routine; it no longer reparses unchanged rows.
 A private uncached load remains for document/atomic-buffer/corruption fallbacks,
 so those paths do not recurse into the read model. Save format, row ordering,
@@ -752,8 +752,8 @@ stall is inconclusive, so task 6 remains open pending live evidence.
   `apps/backend/scripts/agent-mail-store-bench.ts` (`…AfterWriteMs`) for the
   measurement.
 
-  *Measured* on beelink (16 CPUs) on 2026-11-19, base commit `0007f0e66` and
-  this change run alternately twice each with `--iterations 50`, at a load
+  *Measured* on Linux host A (16 CPUs) on 2026-11-19, base commit `0007f0e66`
+  and this change run alternately twice each with `--iterations 50`, at a load
   average of 34 to 46 from other work. CPU ms per read made right after
   another tab's send (100 environments × 6 tabs; 600 messages is about 1.2 MB
   of mail, 6,000 about 11 MB):
@@ -869,10 +869,10 @@ interleaved benchmark above measures the resulting end-to-end calls.
 ### Task 6: part A on a synthetic ledger, part B left open
 
 - **Chose:** measure the ledger with `scripts/efficiency/ledger-scale.ts` on a
-  synthetic copy of mini's size, and leave the live run (part B) open.
-- **Why:** the brief forbids opening mini's ledger or running the backend
+  synthetic copy of Mac A's size, and leave the live run (part B) open.
+- **Why:** the brief forbids opening Mac A's ledger or running the backend
   against the real data directory, and part B needs the real workload.
-  The synthetic rows copy real row shapes and mini's table sizes, but
+  The synthetic rows copy real row shapes and Mac A's table sizes, but
   their mix (how many live environments, how many superseded measurements) is
   assumed, not measured.
 

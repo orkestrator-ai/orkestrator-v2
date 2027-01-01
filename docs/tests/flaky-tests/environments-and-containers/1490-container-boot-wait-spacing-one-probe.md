@@ -5,7 +5,7 @@
 - **Test:** `bounded in-container boot wait > a probe that comes back early without a final state is spaced, not repeated at once`
 - **Date observed:** 2026-10-31
 - **Original command:** `mise run test`
-- **Worker configuration:** backend workspace `bun test` at 4x parallel, on mbp3 with other workers running at the same time
+- **Worker configuration:** backend workspace `bun test` at 4x parallel, on Mac B (MacBook Pro, Apple M5 Max, 18 cores) with other workers running at the same time
 - **Failure:** `expect(execs).toBeGreaterThanOrEqual(2)` received 1 (duration: 2.16 s)
 - **Suite counts:** backend 11778 total, 11673 passed, 103 skipped, 2 failed
 - **Isolated rerun:** `bun test --preload ../../tests/setup-node.ts ./tests/container-readiness.test.ts` from `apps/backend`, three times → passed each time (20 pass, 0 fail)
@@ -107,4 +107,5 @@ Aggregate evidence: `/var/folders/w0/qhqx9hyx0kz0625nb35b7vv40000gq/T/orkestrato
 - **Still catches the bug:** with the production pause removed, the test failed
   with 69 probes against a limit of 6.
 - **Stress verification:** three rounds of 24 concurrent copies of this test on
-  mbp3. The previous test failed 61 of 72 runs; the repaired test failed 0 of 72.
+  Mac B. The previous test failed 61 of 72 runs; the repaired test failed 0
+  of 72.

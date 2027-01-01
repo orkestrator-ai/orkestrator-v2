@@ -398,7 +398,7 @@ Since to-do 6120 task 6 neither call walks the whole store:
   mailboxes it does not change. How much it writes still depends on how many
   mailboxes hold mail the environment sent.
 
-Measured on beelink (Linux, 16 cores, 62 GB) on 2026-11-09 with the same
+Measured on Linux host A (Linux, 16 cores, 62 GB) on 2026-11-09 with the same
 workload, the base commit and this change run alternately, five times each,
 with a load average of 49-56 from other work on the host:
 

@@ -35,7 +35,7 @@
  * re-entry above `PROCESS_POLL_ONE_SHOT` in `src/spawn/process.rs` and made
  * the Linux pidfd level-triggered for it, which is why Linux loses `close`
  * and not `exit`; macOS watches the process with `EV_ONESHOT`, so there a
- * dropped event is the child's exit. On beelink2 (Linux, Bun 1.4.4) `rejects`
+ * dropped event is the child's exit. On Linux (16 cores, Bun 1.4.4) `rejects`
  * lost 42 of 900 children and `plain` none; see to-do 6900 for the table.
  *
  * Not named `.test.ts`, so no suite runs it; pass its path to `bun test`.

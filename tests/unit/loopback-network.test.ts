@@ -288,18 +288,36 @@ describe("the loopback-network script", () => {
     process.platform !== "linux" ||
       !probeNetworkIsolation({ uid: process.getuid!(), gid: process.getgid!() }).ok,
   )("--caller-user keeps the caller's uid and gid on the private network", () => {
+    // Some kernels put their own fallback tunnels (tunl0, sit0), all down, in
+    // every new namespace, so the count to expect is a fresh namespace's own.
+    const fresh = spawnSync(
+      "unshare",
+      ["--user", "--map-root-user", "--net", "sh", "-c", "ip -o link | wc -l"],
+      { encoding: "utf8" },
+    );
+    expect(fresh.status).toBe(0);
     const result = spawnSync(
       "bun",
-      [script, "--caller-user", "--", "sh", "-c", "id -u; id -g; ip -o link | wc -l"],
+      [
+        script,
+        "--caller-user",
+        "--",
+        "sh",
+        "-c",
+        "id -u; id -g; ip -o link | wc -l; ip -o link show up | cut -d: -f2",
+      ],
       { encoding: "utf8", env: { ...process.env, [HOST_NETWORK_ENV]: "" } },
     );
     expect(result.status).toBe(0);
-    // One interface alone would also describe a loopback-only host.
+    // These interfaces alone would also describe a loopback-only host.
     expect(result.stderr).toContain(PRIVATE_NETWORK_NOTICE);
-    expect(result.stdout.trim().split("\n").map(Number)).toEqual([
-      process.getuid!(),
-      process.getgid!(),
-      1,
+    // Nothing of the host's is there, and loopback is the only one up.
+    expect(result.stdout.split("\n").map((line) => line.trim())).toEqual([
+      String(process.getuid!()),
+      String(process.getgid!()),
+      fresh.stdout.trim(),
+      "lo",
+      "",
     ]);
   });
 

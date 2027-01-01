@@ -836,6 +836,42 @@ host. [10725](../web-ui/10725-graph-node-click-outside-the-canvas.md) measured t
 same narrow case waiting 22.7 to 26.6 s for a page to appear, and replaced the route.
 The case stays open until it is repeated under load with the new route.
 
+## Home selection closes the reopened drawer, 2027-01-01
+
+**Base.** `6afb9fca77da27e5444c7d5e7e69da86c13ecdbe`, branch
+`stale-test-run-2f99641933df-r1` at `4226c5fa71`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS,
+three profiles side by side. This case failed at line 287:
+`locator.click: Timeout 15000ms exceeded`, waiting for **Repository settings** in the
+drawer. Its profile finished with 22 passed, 9 skipped and this one failed; the other
+two had no failure (57 and 18 passed). It was not rerun alone.
+
+**Cause, read from the kept trace.** Times are milliseconds on the trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 14,619 | The test clicks the project in the drawer. The selection changes and the drawer closes. |
+| 14,655 | The app sends `ensure_project_home_environment` for that project. |
+| 14,873 | The test sees the closed drawer and clicks **Open projects and environments**; the click is done at 14,976. |
+| 15,049 | The answer arrives, 394 ms after the request. |
+| 15,277 | The page shows the drawer's **Open** button again, so the drawer is closed. The test waits for a button inside it until it times out. |
+
+`useProjectHomeActivation` selects the project's Home environment when that answer
+arrives, and `MobileAppShellLayout` closes the drawer on every change of selection. The
+second change therefore closes a drawer that was opened in between. This is the
+hypothesis of the first record above, now seen in a trace, with the drawer in place of
+the tools popover. It is not the slow start of 2026-12-31: the page was ready and
+answered each click.
+
+A person who reopens the drawer within that time would see it close as well, so the fix
+may belong in the app and not only in the test.
+
+**Not caused by the branch.** It changes only the scripts that start and clean up test
+profiles, and two guides. No renderer, backend or browser test file differs from the
+base. No test was changed.
+
 ## Recurrence on the new module route — 2027-01-01
 
 In `mise run test:agent:browser:isolated` (one worker per profile) on a Linux host,
@@ -853,6 +889,6 @@ The trace rules out a slow page this time. In order:
   drawer closed and the project's Coordinator loaded.
 
 So the drawer was closed again, or never stayed open, after the test reopened it.
-That fits this record's first hypothesis: a selection that lands late closes the
-drawer a second time. What closed it is not proved. No test was changed: pull
-request #3211 is changing the owning file.
+That fits the cause read from the trace in the section above: the project's Home is
+selected late and closes the drawer a second time. What closed it in this run is not
+proved. No test was changed.

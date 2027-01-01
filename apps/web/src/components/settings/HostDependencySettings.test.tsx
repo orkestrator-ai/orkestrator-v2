@@ -152,3 +152,51 @@ test("an unknown installed version is displayed as unavailable rather than as th
   );
   expect(screen.getByText("version unavailable")).toBeTruthy();
 });
+
+test("says a restart is needed only while an installed tool is not in use", () => {
+  const repaired = task("toolchain-repair", {
+    state: "succeeded",
+    result: { restartRequired: true, versions: { claude: "2.1.296", codex: "0.162.1" } },
+  });
+  const waiting = { ...detailed, tasks: { "toolchain-repair": repaired } };
+  const { rerender } = render(
+    <HostDependencySettings client={client} snapshot={waiting} accept={() => undefined} />,
+  );
+  expect(screen.getByText("Restart Orkestrator on this machine to use codex.")).toBeTruthy();
+
+  // The same finished task, after that restart.
+  const restarted = {
+    ...waiting,
+    tools: detailed.tools!.map((tool) => ({ ...tool, source: "managed" as const })),
+  };
+  rerender(
+    <HostDependencySettings client={client} snapshot={restarted} accept={() => undefined} />,
+  );
+  expectDomAbsent(screen.queryByText(/Restart Orkestrator on this machine/));
+
+  const switched = {
+    ...waiting,
+    tasks: {
+      "toolchain-repair": { ...repaired, result: { ...repaired.result, restartRequired: false } },
+    },
+  };
+  rerender(<HostDependencySettings client={client} snapshot={switched} accept={() => undefined} />);
+  expectDomAbsent(screen.queryByText(/Restart Orkestrator on this machine/));
+});
+
+test("claims no needed restart when the host did not report its tools", () => {
+  const { tools: _tools, ...unread } = detailed;
+  const repaired = task("toolchain-repair", {
+    state: "succeeded",
+    result: { restartRequired: true, versions: { claude: "2.1.296", codex: "0.162.1" } },
+  });
+  render(
+    <HostDependencySettings
+      client={client}
+      snapshot={{ ...unread, tasks: { "toolchain-repair": repaired } }}
+      accept={() => undefined}
+    />,
+  );
+  expect(screen.getByText("Tool status is not available.")).toBeTruthy();
+  expectDomAbsent(screen.queryByText(/Restart Orkestrator on this machine/));
+});

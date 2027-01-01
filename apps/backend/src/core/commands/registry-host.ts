@@ -17,11 +17,8 @@ import { isHostUpdateChannel } from "@orkestrator/protocol/host-maintenance";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import type { HostMaintenanceService } from "../host-maintenance.js";
-import {
-  startGhUpdate,
-  startImageUpdate,
-  startToolchainRepair,
-} from "../host-maintenance-tasks.js";
+import { startGhUpdate, startImageUpdate } from "../host-maintenance-tasks.js";
+import { repairHostToolchain } from "../host-toolchain-repair.js";
 
 function service(context: CommandContext): HostMaintenanceService {
   if (!context.hostMaintenance) throw new Error("Host maintenance is not available");
@@ -86,7 +83,7 @@ export function registerHostMaintenanceCommands(register: CommandRegistrar): voi
     const job = maintenance.cancelUpdate(optionalString(args.jobId, "jobId"));
     return { job, snapshot: maintenance.snapshot() };
   });
-  register(startHostToolchainRepairCommand, (_args, context) => startToolchainRepair(context));
+  register(startHostToolchainRepairCommand, (_args, context) => repairHostToolchain(context));
   register(startHostImageUpdateCommand, (_args, context) => startImageUpdate(context));
   register(setHostUpdateChannelCommand, (args, context) => {
     if (!isHostUpdateChannel(args.channel)) {

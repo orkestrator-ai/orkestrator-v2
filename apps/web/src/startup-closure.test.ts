@@ -26,6 +26,9 @@ const ON_DEMAND_MODULES = [
   "components/HostUpdateBanner.tsx",
   "components/agent-mail/AgentMailFullNotice.tsx",
   "components/BackendVersionReminder.tsx",
+  "components/federation/CoordinatorAccountSwitchNotices.tsx",
+  // Reads the SSH prompts still open when it mounts.
+  "components/settings/machines/NodeSshPromptDialog.tsx",
   // The approval dialogs read what is pending when they mount.
   "components/federation/ApprovalDialogs.tsx",
   "components/federation/FileTransfersDialog.tsx",
@@ -132,6 +135,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
+  "../../../packages/protocol/src/contract/domains/mcp/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
@@ -161,6 +165,9 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/push-tool-output-topic.ts",
   // Only the backend writes a mail carrier; the renderer reads one back.
   "../../../packages/protocol/src/agent-mail-carrier.ts",
+  // Only Settings names a provider's tool, and only a backend reads an updater's report.
+  "../../../packages/protocol/src/agent-tools.ts",
+  "../../../packages/protocol/src/host-updater-report.ts",
   // The log vocabulary: renderer code logs through `lib/logger.ts`, which
   // registers its areas after first paint (plan item 2011).
   "../../../packages/protocol/src/logger.ts",
@@ -325,11 +332,23 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 796 modules and 6,877,308 bytes, so both budgets went down.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
+ * The provider recovery branch on main at bb403120e measured 805 modules and
+ * 6,955,517 bytes, over the bytes. Its own additions stay: they check the build
+ * records the stores read at startup. Loading the coordinator account switch
+ * notices and the SSH prompt of this node's tunnels (about 8 KB) with the
+ * window's observers left 802 modules and 6,947,745 bytes, under the unchanged
+ * budget: the prompt reads what is open when it mounts, and a switch stays
+ * listed in Settings.
  * The stop reasons branch on main at eedb54fee measured 805 modules and
  * 6,954,396 bytes, over the bytes. Loading the message on opening an
  * environment with unread work, and the tab naming it reads (about 13 KB),
  * with the first such message left 801 modules and 6,941,842 bytes, under the
  * unchanged budget.
+ * The machine link repair branch measured 804 modules and 6,950,992 bytes,
+ * over the bytes: its command joins the nodes domain, which the portal reads
+ * from the start. Loading the MCP management contract domain (17 KB), which
+ * only Settings and the graph designer call, with its first call left 799
+ * modules and 6,934,333 bytes, under the unchanged budget.
  * Merged with main at 0e5b1300b, which measures 804 modules and 6,943,082
  * bytes, the stop reasons branch measured 802 modules and 6,952,373 bytes,
  * over the bytes. Its own additions stay: they word the sidebar's first rows
@@ -337,6 +356,16 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * artifact host's store (87 KB in five modules with its wrapper), which only
  * an opened artifact uses, with the window's observers just after first paint
  * left 797 modules and 6,865,386 bytes, under the unchanged budget.
+ * The provider tool install branch merged with main at 6afb9fca7 (804 modules
+ * and 6,948,850 bytes) measured 804 modules and 6,950,103 bytes, over the
+ * bytes. Moving the restart rule that only Settings reads into
+ * `agent-tools.ts`, and the check of an updater's report, which only a backend
+ * runs, into `host-updater-report.ts` left 804 modules and 6,946,563 bytes,
+ * under the unchanged budget.
+ * The branch counting merge instructions sent during a turn measured 804
+ * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
+ * conversation stores about them, which is types only, out of `coordinator.ts`
+ * took 2,881 bytes off the graph, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

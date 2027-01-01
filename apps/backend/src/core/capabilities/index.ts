@@ -25,6 +25,7 @@
 import { createHash } from "node:crypto";
 
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { AGENT_PLATFORM_TOOLS } from "@orkestrator/protocol/agent-tools";
 import { UNRESTRICTED_CAPABILITY_CEILING } from "@orkestrator/protocol/capability-resources-resolve";
 import type { McpMutation } from "@orkestrator/protocol/mcp-management";
 import {
@@ -81,17 +82,6 @@ export {
   type CapabilityExecutorState,
   type CapabilityState,
 } from "./types.js";
-
-const PROVIDER_BINARIES: Record<AgentPlatform, string | null> = {
-  claude: "claude",
-  codex: "codex",
-  cursor: null,
-  grok: "grok",
-  opencode: "opencode2",
-  pi: "pi",
-  // The managed `antigravity` toolchain entry (`agy`).
-  antigravity: "antigravity",
-};
 
 function mcpRequestId(key: string): string {
   return `cap-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
@@ -487,7 +477,7 @@ export function createCapabilityService(
       providers: async () =>
         Promise.all(
           AGENT_PLATFORMS.map(async (provider) => {
-            const binary = PROVIDER_BINARIES[provider];
+            const binary = AGENT_PLATFORM_TOOLS[provider];
             // Cursor runs from its bundled SDK bridge; there is no CLI to find.
             if (!binary) return { provider, available: true };
             const managed = Boolean(resolveManagedBinary(context, binary));

@@ -38,7 +38,7 @@ Open questions (UNCONFIRMED if needed):
 - UNCONFIRMED whether the user wants app usage, repo development help, or CLI-style help output. Defaulting to repo/runtime usage summary.
 
 Working set (files/ids/commands):
-- `/Users/arkaydeus/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/CONTINUITY.md`
-- `/Users/arkaydeus/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/package.json`
-- `/Users/arkaydeus/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/src/index.ts`
+- `/Users/me/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/CONTINUITY.md`
+- `/Users/me/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/package.json`
+- `/Users/me/.codex/worktrees/e6cd/orkestrator-ai/docker/codex-bridge/src/index.ts`
 - Commands: `ls -la`, `sed -n`, `rg --files`, `rg -n`

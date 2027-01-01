@@ -427,7 +427,7 @@ describe("AgentMailBanner", () => {
       from: {
         kind: "node",
         nodeId: "bk_leaf",
-        nodeName: "mbp3",
+        nodeName: "lab3",
         role: "agent",
         projectId: "project-1",
         environmentId: "worker-env",
@@ -448,7 +448,7 @@ describe("AgentMailBanner", () => {
           source: "workflow",
           resourceId: "account-auto-switch:claude",
         },
-        subject: "Claude Code moved to b@example.com on mini",
+        subject: "Claude Code moved to b@example.com on mill",
         rideAlong: true,
       });
     }

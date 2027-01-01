@@ -64,7 +64,7 @@ test("asks each enabled machine and keeps going when one cannot answer", async (
         isLeaf: () => false,
         listNodes: async () => ({
           nodes: [
-            view("node-a", "MBP3"),
+            view("node-a", "LAB3"),
             view("node-b", "VPS"),
             view("node-slow", "Slow"),
             { ...view("node-off", "Off"), enabled: false },
@@ -106,7 +106,7 @@ test("asks each enabled machine and keeps going when one cannot answer", async (
   });
   expect(result.machines.map((machine) => [machine.name, machine.state])).toEqual([
     [(await storage.previewServices.getBackendProfile()).displayName, "ok"],
-    ["MBP3", "ok"],
+    ["LAB3", "ok"],
     ["VPS", "unavailable"],
     ["Slow", "unavailable"],
   ]);

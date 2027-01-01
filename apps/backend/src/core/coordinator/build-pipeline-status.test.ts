@@ -255,3 +255,46 @@ describe("a build that Build stopped before review", () => {
     );
   });
 });
+
+describe("a build that waits for a signed-in account", () => {
+  const waiting = {
+    phase: "failed",
+    taskTitle: "Add a button",
+    error: "The fix session failed: the Codex account is signed out.",
+    failureContext: { phase: "addressing-findings", kind: "stage-transition" },
+    providerRecovery: {
+      phase: "addressing-findings",
+      iteration: 0,
+      pending: {
+        state: "account",
+        cause: "authentication",
+        agent: "codex",
+        since: "2027-01-01T00:00:00.000Z",
+      },
+    },
+  };
+
+  test("names the cause and the provider, and stays followed", () => {
+    const status = buildPipelineStatus(waiting, "p")!;
+    expect(status).toMatchObject({
+      state: "waiting",
+      terminal: false,
+      // A stopped build is told whatever the wake setting is, as a failed one is.
+      mode: "off",
+      headline: "stopped: the Codex account is signed out",
+    });
+    expect(status.details.join("\n")).toContain("the Codex account is signed out.");
+    expect(status.details.join("\n")).toContain("goes on by itself");
+    // Restarting it would race the build's own continuation.
+    expect(status.tools).toEqual(['get_build_pipeline { "pipelineId": "p" }']);
+    expect(workflowSummary({ ...waiting, id: "p" }).error).toBe(waiting.error);
+  });
+
+  test("is an ordinary failure once it no longer waits", () => {
+    const { pending: _pending, ...providerRecovery } = waiting.providerRecovery;
+    expect(buildPipelineStatus({ ...waiting, providerRecovery }, "p")).toMatchObject({
+      key: "failed",
+      terminal: true,
+    });
+  });
+});

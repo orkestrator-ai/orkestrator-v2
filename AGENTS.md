@@ -58,6 +58,7 @@ agents may not.
 | Formatter, lint and typecheck findings, module boundaries, disable directives | [linting.md](docs/development/linting.md) |
 | Agent SDK/CLI version bumps | [`docs/development/upgrade-agents.md`](docs/development/upgrade-agents.md) |
 | Bun, dependencies, lockfiles, a workspace `package.json` | [upgrade-agents.md](docs/development/upgrade-agents.md#updating-bun-and-lockfiles) |
+| Naming a machine, account or private address in any file, test or screenshot; the private list of names | [machine-names.md](docs/development/machine-names.md) |
 | Version bumps; cutting, building or publishing a release (`release:*`, `publish:cli`, `scripts/release-*`) | [releasing.md](docs/development/releasing.md) |
 | Merging `main`, merge drivers | [git-workflow.md](docs/development/git-workflow.md) |
 | To-dos (`docs/todo/`): adding, sorting, classifying or acting on them, changing a file's status, rating or existence | [`docs/README.md`](docs/README.md#todo) and [Sorting to-dos](docs/README.md#sorting-to-dos) |

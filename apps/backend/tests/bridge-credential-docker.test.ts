@@ -943,7 +943,7 @@ describe("OpenCode 2 and the package caches on an opencode2-launch image", () =>
         ),
       ).toBe("");
       expect(await asRoot("ls /run/orkestrator-opencode2/opencode/plugins | sort")).toBe(
-        "orkestrator-credential\norkestrator-github-env",
+        "orkestrator-credential\norkestrator-github-env\norkestrator-review-shell",
       );
       // The checkout's configuration as root filtered it: no plugin keys, the
       // reference to a link out of the checkout inlined as the agent's own read.

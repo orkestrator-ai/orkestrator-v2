@@ -345,7 +345,7 @@ unconfirmed. No assertion, timeout or skip changed.
 
 ## Flaky sweep — 2026-12-08 (stays open)
 
-Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report flagged the owner as changed since
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report flagged the owner as changed since
 the last observation. Those commits (`d3fb25328`, `81a501415`,
 `08e22d577`) are module moves, so no new fix is on `main`. The 2026-10-20
 fix is in the base. Ten fresh processes of

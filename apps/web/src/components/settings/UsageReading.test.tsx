@@ -65,13 +65,13 @@ describe("usage reading age", () => {
     render(
       <UsageReadingBars
         snapshot={reading(2.5 * 24 * 60 * 60_000, {
-          readOn: { nodeId: "bk_beelink", nodeName: "beelink" },
+          readOn: { nodeId: "bk_birch", nodeName: "birch" },
         })}
         now={NOW}
       />,
     );
     const age = screen.getByTestId("usage-reading-age");
-    expect(age.textContent).toContain("(2d ago) on beelink");
+    expect(age.textContent).toContain("(2d ago) on birch");
     expect(within(age).getByText("Stale")).toBeTruthy();
   });
 

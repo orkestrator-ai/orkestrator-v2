@@ -219,11 +219,7 @@ export class RemoteAccess {
       this.unwatch?.();
       this.unwatch = undefined;
       if (!Array.from(this.ending.values()).some((row) => this.retries(row))) return;
-    } else
-      this.unwatch ??= this.nodes.onControllerDetached((id) => {
-        for (const row of Array.from(this.incoming.values()))
-          if (row.view.sourceId === id) void this.finish(row, "detached");
-      });
+    } else this.unwatch ??= this.watchControllers();
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.sweepTask = this.sweep()
@@ -234,6 +230,15 @@ export class RemoteAccess {
         });
     }, 3000);
     this.timer.unref?.();
+  }
+  /** Ends a controller's shells once it detaches, or its trusted key goes with its link. */
+  private watchControllers(): () => void {
+    const end = (id: string) => {
+      for (const row of Array.from(this.incoming.values()))
+        if (row.view.sourceId === id) void this.finish(row, "detached");
+    };
+    const stops = [this.nodes.onControllerDetached(end), this.nodes.onControllerLinkReleased(end)];
+    return () => stops.forEach((stop) => stop());
   }
   private revokeAll(reason: string) {
     for (const admission of this.admissions) admission.revoked = true;

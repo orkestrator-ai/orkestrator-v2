@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import type { HostTask } from "@orkestrator/protocol/host-maintenance";
+import { hostMaintenanceSnapshotFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import type { OpenCodeProviderAuthSnapshot } from "@orkestrator/protocol/opencode-provider-auth";
 import * as backend from "@/lib/backend";
+import * as coordinatedPoll from "@/lib/coordinated-poll";
 import { configStore } from "@/stores/configStore";
 import { AccountMachineProvider } from "./account-machine";
 import { MachineConfigProvider } from "./settings-config";
@@ -51,14 +55,17 @@ afterEach(() => {
   mock.restore();
   appCommandStore(configStore).setState({ config: initial });
 });
-function mount(section: GlobalSettingsSection, machine: string | null = "other") {
-  return renderInAppCommandScope(
+function settings(section: GlobalSettingsSection, machine: string | null = "other") {
+  return (
     <AccountMachineProvider value={{ machine, name: "Selected" }}>
       <MachineConfigProvider machine={machine}>
         <GlobalSettings activeSection={section} />
       </MachineConfigProvider>
-    </AccountMachineProvider>,
+    </AccountMachineProvider>
   );
+}
+function mount(section: GlobalSettingsSection, machine: string | null = "other") {
+  return renderInAppCommandScope(settings(section, machine));
 }
 // The command node itself is this window's own machine (the window's suites).
 for (const machine of ["other"]) {
@@ -136,6 +143,125 @@ test("home access defaults on, saves only to the selected machine and survives r
   cleanup();
   mount("coordinator", null);
   expect((await screen.findByRole("switch", { name })).getAttribute("aria-checked")).toBe("true");
+});
+
+const openCodeProvider = (id: string, label: string, signedIn = false) => ({
+  id,
+  label,
+  connected: signedIn,
+  storedLogin: signedIn,
+  allowed: false,
+  methods: [{ index: 0, type: "api" as const, label: "API key", prompts: [] }],
+});
+function selectOpenCodeModel(model: string) {
+  selected.global.agentSettings = {
+    ...selected.global.agentSettings,
+    platforms: { ...selected.global.agentSettings?.platforms, opencode: { model } },
+  };
+}
+
+test("the default model's provider is named, led to and signed in on the selected machine", async () => {
+  selected.global.openCodeModelProviders = ["anthropic"];
+  selectOpenCodeModel("opencode-go/beam");
+  let signedIn = false;
+  const list = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async () => ({
+    providers: [
+      openCodeProvider("opencode", "OpenCode"),
+      openCodeProvider("opencode-go", "OpenCode Go", signedIn),
+    ],
+  }));
+  const save = spyOn(backend, "setOpenCodeProviderApiKey").mockImplementation(async () => {
+    signedIn = true;
+  });
+  const patch = spyOn(backend, "patchGlobalConfig");
+  mount("opencode");
+
+  const row = await screen.findByRole("listitem", { name: "OpenCode Go" });
+  expect(row.textContent).toContain("The default model, opencode-go/beam, needs this provider.");
+  const signIn = within(row).getByRole("button", { name: "Sign in" });
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in to OpenCode Go" }));
+  expect(document.activeElement).toBe(signIn);
+
+  fireEvent.click(signIn);
+  fireEvent.change(within(row).getByLabelText("OpenCode Go API key"), {
+    target: { value: "fixture-key" },
+  });
+  fireEvent.click(within(row).getByRole("button", { name: "Save key" }));
+  await within(row).findByText("Signed in");
+  expect(save).toHaveBeenCalledWith("opencode-go", "fixture-key", {}, "other");
+  expect(list.mock.calls.every(([machine]) => machine === "other")).toBe(true);
+  // The reason is gone, and which providers' models are offered was not touched.
+  expectDomAbsent(screen.queryByText(/needs this provider/));
+  expectDomAbsent(screen.queryByRole("button", { name: "Sign in to OpenCode Go" }));
+  expect(patch).not.toHaveBeenCalled();
+});
+
+test("coming back to OpenCode offers no sign-in link until its row is listed again", async () => {
+  selectOpenCodeModel("opencode-go/beam");
+  const snapshot = { providers: [openCodeProvider("opencode-go", "OpenCode Go")] };
+  const reads: Array<ReturnType<typeof Promise.withResolvers<typeof snapshot>>> = [];
+  spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(() => {
+    const read = Promise.withResolvers<typeof snapshot>();
+    reads.push(read);
+    return read.promise;
+  });
+  const link = () => screen.queryByRole("button", { name: "Sign in to OpenCode Go" });
+  const view = mount("opencode");
+  await waitFor(() => expect(reads).toHaveLength(1));
+  await act(async () => reads[0]!.resolve(snapshot));
+  expect(link()).toBeTruthy();
+
+  const reopen = async () => {
+    const before = reads.length;
+    view.rerender(settings("network"));
+    await screen.findByRole("button", { name: "Test DNS" });
+    view.rerender(settings("opencode"));
+    await waitFor(() => expect(reads).toHaveLength(before + 1));
+  };
+  await reopen();
+  // Still loading, then failed: the plain warning stays, without a dead link.
+  expectDomAbsent(link());
+  await act(async () => reads[1]!.reject(new Error("not ready")));
+  await screen.findByText("not ready");
+  expect(screen.getByText(/opencode-go\/beam is not in the current catalog/)).toBeTruthy();
+  expectDomAbsent(link());
+
+  await reopen();
+  await act(async () => reads[2]!.resolve(snapshot));
+  fireEvent.click(link()!);
+  const row = screen.getByRole("listitem", { name: "OpenCode Go" });
+  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "Sign in" }));
+});
+
+test("a slow provider list of the machine left behind never replaces the selected one's", async () => {
+  selectOpenCodeModel("opencode-go/beam");
+  const slow = Promise.withResolvers<OpenCodeProviderAuthSnapshot>();
+  const list = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async (machine) =>
+    machine === "slow"
+      ? slow.promise
+      : { providers: [openCodeProvider("opencode-go", "OpenCode Go")] },
+  );
+  // The Settings window remounts the whole page per machine. Here the page stays
+  // mounted, so the section itself has to keep the two machines apart.
+  const section = (machine: string) => (
+    <AccountMachineProvider value={{ machine, name: "Selected" }}>
+      <MachineConfigProvider machine={null}>
+        <GlobalSettings activeSection="opencode" />
+      </MachineConfigProvider>
+    </AccountMachineProvider>
+  );
+  appCommandStore(configStore).setState({ config: selected });
+  const view = renderInAppCommandScope(section("slow"));
+  await waitFor(() => expect(list).toHaveBeenCalledWith("slow"));
+  view.rerender(section("other"));
+  await screen.findByRole("button", { name: "Sign in to OpenCode Go" });
+  await act(async () =>
+    slow.resolve({ providers: [openCodeProvider("opencode-go", "OpenCode Go", true)] }),
+  );
+  const row = screen.getByRole("listitem", { name: "OpenCode Go" });
+  expect(row.textContent).toContain("Not signed in");
+  expect(row.textContent).toContain("The default model, opencode-go/beam, needs this provider.");
+  expect(screen.getByRole("button", { name: "Sign in to OpenCode Go" })).toBeTruthy();
 });
 
 test("remote DNS tests use the selected machine", async () => {
@@ -336,4 +462,64 @@ test("a switch saves without the debounce while a typed field still waits for it
       { unset: [], machine: "other" },
     ),
   );
+});
+
+test("a provider's Install button acts on the machine Settings shows, and its sections follow", async () => {
+  selected.global.enabledAgentPlatforms = ["opencode"];
+  let source: "missing" | "managed" = "missing";
+  let task: HostTask | undefined;
+  const polls: Array<() => unknown> = [];
+  spyOn(coordinatedPoll, "startCoordinatedPoll").mockImplementation(({ read: poll }) => {
+    polls.push(poll);
+    return () => undefined;
+  });
+  const read = spyOn(backend, "getHostMaintenance").mockImplementation(async () =>
+    hostMaintenanceSnapshotFixture({
+      tasks: task ? { "toolchain-repair": task } : {},
+      tools: [
+        {
+          name: "opencode2",
+          pinnedVersion: "2.6.6",
+          source,
+          // A backend reports the version of the managed copy it now runs.
+          installedVersion: source === "managed" ? "2.6.6" : null,
+        },
+      ],
+    }),
+  );
+  const repair = spyOn(backend, "startHostToolchainRepair").mockImplementation(async () => {
+    source = "managed";
+    task = {
+      id: "repair-1",
+      kind: "toolchain-repair",
+      state: "succeeded",
+      stage: null,
+      error: null,
+      result: { restartRequired: false, versions: {} },
+      startedAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:00:00.000Z",
+    };
+    return task;
+  });
+  const providers = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async () => {
+    if (!task) throw new Error("read while the tool is missing");
+    return { providers: [] } as never;
+  });
+  mount("opencode");
+  const install = await screen.findByRole("button", { name: "Install: OpenCode" });
+  expectDomAbsent(screen.queryByRole("region", { name: "OpenCode sign-in" }));
+  providers.mockClear();
+  fireEvent.click(install);
+  await screen.findByText("Checking the installed tool…");
+  await act(async () => {
+    await polls.at(-1)?.();
+  });
+  expect(
+    await screen.findByText(/Version 2\.6\.6, installed and checked on Selected/),
+  ).toBeDefined();
+  expect(repair).toHaveBeenCalledWith("other");
+  expect(read.mock.calls.every((call) => call[1] === "other")).toBe(true);
+  // Provider sign-in is read for that machine now that it can answer.
+  await waitFor(() => expect(providers).toHaveBeenCalledWith("other"));
 });

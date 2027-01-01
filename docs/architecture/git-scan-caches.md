@@ -143,21 +143,21 @@ error that names no path or a path outside the watch.
 
 Closing the watcher instead, as it once did, had `DiffStatsService` retry it, and each
 retry walked the whole tree again on the event loop. On 2026-11-09 three such data
-roots (14,000 to 30,000 directories each) stalled beelink2's backend for 30 to 60 s
-at a time until it dropped out of the federation. The retry budget had not stopped
-it either: coverage was announced a moment before the error arrived, and announced
-coverage used to grant a fresh budget. A failed watcher now starts a new budget only
-after holding qualified coverage for `WATCHER_STABLE_MS` (ten minutes, the longest
-watcher backoff). The one walk a large ignored tree still cost is now avoided as
-well (below).
+roots (14,000 to 30,000 directories each) stalled Linux host B's backend for 30
+to 60 s at a time until it dropped out of the federation. The retry budget had
+not stopped it either: coverage was announced a moment before the error arrived,
+and announced coverage used to grant a fresh budget. A failed watcher now starts
+a new budget only after holding qualified coverage for `WATCHER_STABLE_MS` (ten
+minutes, the longest watcher backoff). The one walk a large ignored tree still
+cost is now avoided as well (below).
 
 ### A large ignored tree
 
 Bun places a recursive watch's inotify watches by walking its tree on the event
 loop, at about 1 ms a directory on a loaded host (30,000 directories took about 35 s
-on beelink2). So on Linux the plan also leaves out an ignored, untracked directory
-other than `node_modules` once its subtree holds more than
-`WATCH_PLAN_MAX_IGNORED_TREE_DIRECTORIES` (2,000) directories:
+on Linux host B, x64, 16 cores). So on Linux the plan also leaves out an
+ignored, untracked directory other than `node_modules` once its subtree holds
+more than `WATCH_PLAN_MAX_IGNORED_TREE_DIRECTORIES` (2,000) directories:
 
 - `listIgnoredTrees` reads both kinds of tree from the same two Git processes as
   `listIgnoredDependencyTrees`. Past 64 other candidates
@@ -212,18 +212,18 @@ same watcher with the plan off, which is what every worktree ran.
 
 This worktree has 11,904 directories, of which 311 are outside `node_modules`.
 
-A Linux host's own file system gives the same answer. On beelink (kernel 7.1.8,
-x86_64, btrfs on `/home`), five interleaved rounds gave the following. Watches
-held: 4,672 before and 170 after. Callbacks during the install: 4,595–4,622
-before and 2 after, both from the sentinel. Hints during the install: 1 before,
-0 after. Start to qualified: 43–48 ms before, 27–28 ms after. The call itself:
-18–23 ms before, 2–3 ms after. A local environment in a live `dev:test` backend
-on the same disk showed edits, new files and files in new directories in under
-0.6 s, and an install into its ignored `node_modules` started no scan
-(to-do 5060, task 4, retired 2026-11-10).
+A Linux host's own file system gives the same answer. On Linux host A (x64, 16
+cores; kernel 7.1.8, x86_64, btrfs on `/home`), five interleaved rounds gave the
+following. Watches held: 4,672 before and 170 after. Callbacks during the
+install: 4,595–4,622 before and 2 after, both from the sentinel. Hints during
+the install: 1 before, 0 after. Start to qualified: 43–48 ms before, 27–28 ms
+after. The call itself: 18–23 ms before, 2–3 ms after. A local environment in a
+live `dev:test` backend on the same disk showed edits, new files and files in
+new directories in under 0.6 s, and an install into its ignored `node_modules`
+started no scan (to-do 5060, task 4, retired 2026-11-10).
 
-macOS was first run on arktech-mini on 2026-11-04, where `fseventsd` was using 100–138% of a core with
-about 11 GB resident after seven days, and the first event took 3 to 35 s to arrive. Its
+macOS was first run on Mac A (Apple M5 Pro, 18 cores) on 2026-11-04, where
+`fseventsd` was using 100–138% of a core with about 11 GB resident after seven days, and the first event took 3 to 35 s to arrive. Its
 callback counts are not usable: before was 54 and 6, after was 6 and 12. What holds
 there is the behaviour: `worktree-watcher-real.test.ts` shows the same write under
 `node_modules` reported with the plan off and not with it on, and
@@ -295,7 +295,7 @@ is read as none. The upstream request to rebuild from the last delivered event i
 is to-do [7551](../todo/cross-cutting/7551-macos-watch-churn-loses-events.md) task 2.
 
 A saturated `fseventsd` can also deliver nothing at all for minutes. On
-arktech-mini on 2026-11-14, with `fseventsd` at about 160% CPU and a load
+Mac A on 2026-11-14, with `fseventsd` at about 160% CPU and a load
 average near 13, a fresh `fs.watch` (Bun or Node, recursive or not) reported no
 event within 60 s. A change made outside the backend is then scanned only by the
 safety tick (`DIFF_SAFETY_NET_INTERVAL_MS`, skipped when a scan ran within half of
@@ -330,7 +330,7 @@ as delivery stays late. After an unlucky race between a poll and a settling
 burst, a healthy host polls for at least 5 min and until the watcher next
 delivers an event, which in a quiet worktree can be much later.
 
-On arktech-mini on 2026-11-15 (`fseventsd` at 100% CPU after 10 days of
+On Mac A on 2026-11-15 (`fseventsd` at 100% CPU after 10 days of
 uptime, load average 2 to 4), `fseventsd` was not silent but late and
 sparse: a single `fs.watch` on either volume saw no event within 20 s, and
 `scripts/benchmark-burst-watch.ts` (the real watcher and helper, no backend,
@@ -437,7 +437,7 @@ were not measured.
 ## Why fsmonitor is off
 
 Until 2026-10-28 `enableGitScanCaches` also wrote `core.fsmonitor=true`. On
-arktech-mini (macOS, worktrees on an external APFS volume and in
+Mac A (macOS, worktrees on an external APFS volume and in
 `/private/tmp`) that cost:
 
 - **Every call:** about 1.1 s of cookie wait per git call in each of 13
@@ -478,7 +478,7 @@ starts, watches and stops there. On that Linux host it costs nothing per call
 (about 8 ms with a daemon, 10–12 ms without, in a 6,903-file worktree).
 
 Nor is the cookie wait a cost of APFS as such. On 2026-11-06 the same
-arktech-mini (Apple M5 Pro, macOS 27.2, Git 2.56.0, load average about 26)
+Mac A (Apple M5 Pro, macOS 27.2, Git 2.56.0, load average about 26)
 measured throwaway repositories on its internal APFS disk, under `$TMPDIR`,
 with `core.untrackedCache=true`. Each figure is the p50 of 20 `git status
 --porcelain` calls after three warm-up calls, two rounds:
@@ -505,7 +505,7 @@ daemon call rescans the tree and the two times come out the same.
 `get_environment_uncommitted_paths` runs `REVIEW_WORKTREE_FINGERPRINT_SCRIPT`
 (`review/worktree-fingerprint.ts`) in the environment to read HEAD and the
 uncommitted paths: the build pipeline's guards, stage starts and review fan-out
-all use it. On 2026-11-05 on arktech-mini it piled up during a `bun install` in
+all use it. On 2026-11-05 on Mac A it piled up during a `bun install` in
 a worktree on the external volume: the disk stalled, every `git status` ran
 past the backend's 30 s command timeout, and the timeout killed only the
 script. Git runs in a process group of its own (so a hook it starts can be
@@ -593,7 +593,7 @@ On macOS the daemon's working directory is the user's home and its
 environment carries no `GIT_DIR`, and `lsof` shows only the socket's relative
 name, `fsmonitor--daemon.ipc`. What names the repository is the daemon's
 first open directory: it holds the worktree and each of its parents open for
-FSEvents, worktree first. Run on arktech-mini on 2026-11-06 against 101
+FSEvents, worktree first. Run on Mac A on 2026-11-06 against 101
 daemons in throwaway repositories:
 
 ```sh

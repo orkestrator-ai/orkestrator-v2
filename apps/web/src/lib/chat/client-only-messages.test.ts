@@ -369,8 +369,8 @@ describe("client-only optimistic messages", () => {
       mailMessage({}).from,
       {
         kind: "node",
-        nodeId: "bk_hp",
-        nodeName: "omarchy-hp",
+        nodeId: "bk_hq",
+        nodeName: "orchard-hq",
         role: "agent",
         projectId: "p",
         environmentId: "worker",
@@ -412,8 +412,8 @@ describe("client-only optimistic messages", () => {
         body: "Report",
         from: {
           kind: "node",
-          nodeId: "bk_hp",
-          nodeName: "omarchy-hp",
+          nodeId: "bk_hq",
+          nodeName: "orchard-hq",
           role: "agent",
           projectId: "p",
           environmentId: "worker",
@@ -439,8 +439,8 @@ describe("client-only optimistic messages", () => {
     ).toBe("acf90d0f · Codex 1");
     const node = {
       kind: "node" as const,
-      nodeId: "bk_hp",
-      nodeName: "omarchy-hp",
+      nodeId: "bk_hq",
+      nodeName: "orchard-hq",
       projectId: "p",
       environmentId: "leaf-env",
       tabId: "startup-agent",
@@ -452,18 +452,18 @@ describe("client-only optimistic messages", () => {
         title: "Claude 2",
         environmentName: "fix-login-bug",
       }),
-    ).toBe("fix-login-bug · Claude 2 on omarchy-hp");
+    ).toBe("fix-login-bug · Claude 2 on orchard-hq");
     // Mail from before nodes reported names titled the agent by its environment.
     expect(agentMailSenderLabel({ ...node, role: "agent", title: "fix-login-bug" })).toBe(
-      "fix-login-bug · startup-agent on omarchy-hp",
+      "fix-login-bug · startup-agent on orchard-hq",
     );
     for (const title of [null, "Project coordinator"]) {
       expect(agentMailSenderLabel({ ...node, role: "coordinator", title })).toBe(
-        "Project Coordinator on omarchy-hp",
+        "Project Coordinator on orchard-hq",
       );
     }
     expect(agentMailSenderLabel({ ...node, role: "coordinator", title: "Release lead" })).toBe(
-      "Release lead on omarchy-hp",
+      "Release lead on orchard-hq",
     );
     expect(
       agentMailSenderLabel({

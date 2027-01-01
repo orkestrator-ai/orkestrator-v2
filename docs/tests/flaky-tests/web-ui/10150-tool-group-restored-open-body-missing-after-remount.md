@@ -8,9 +8,9 @@
   branch). The failure occurs after the second "Save and remount" and has
   only been observed with `no-preference` motion.
 - **Observed during:** the 2026-12-08 web-ui flake sweep (branch
-  `flaky-web-ui-9dd57a63722b-r1`, base `922113751`), Linux x86_64 (beelink2,
-  shared with other worktrees' suites, load average about 8 to 20), Bun 1.4.4.
-  Every run below also had an uncommitted change to
+  `flaky-web-ui-9dd57a63722b-r1`, base `922113751`), Linux x86_64 (Linux host B,
+  x64, 16 cores, shared with other worktrees' suites, load average about 8 to
+  20), Bun 1.4.4. Every run below also had an uncommitted change to
   `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts` from
   the same sweep's work on cases 9981 and 9976 in the working tree.
 - **Failure:** `expect(locator).toHaveAttribute(expected) failed` — expected
@@ -60,7 +60,7 @@
 
 ## Reproduction attempt (2026-12-11, base `69d101351`)
 
-Not reproduced in 510 runs. Host omarchy-hp (Linux x86_64, 12 cores, headless
+Not reproduced in 510 runs. Linux host C (Linux x86_64, 12 cores, headless
 Chromium, Playwright 1.65.1, Bun 1.4.4), shared with other worktrees' suites.
 No product or fixture change was in the working tree for any run below.
 
@@ -130,7 +130,7 @@ Still open. Capture the existing restored group diagnostic on a failure to separ
 
 The event automations review-fix worker (branch
 `event-automations-f1464f267780-r1`, which changes no chat component and not
-this spec) ran the component suite on omarchy-hp (12 cores, shared, load
+this spec) ran the component suite on Linux host C (12 cores, shared, load
 average about 15), Bun 1.5.0, six workers:
 `playwright test --config e2e/playwright.config.ts --workers=6` through
 `test:logged`. Desktop Chromium failed this case; the run reported 2,424

@@ -246,7 +246,7 @@ names only name the viewport.
     disabled: 6 of 12 failed (review report 12243 and 12043). With the whole
     fix the review report passed every run.
 - **Stress:** with the final code and spec:
-  - `PLAYWRIGHT_BROWSERS_PATH=/home/arkaydeus/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-stress -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=10 e2e/InspectorTranscriptHide.spec.ts`
+  - `PLAYWRIGHT_BROWSERS_PATH=/home/me/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-stress -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=10 e2e/InspectorTranscriptHide.spec.ts`
     passed (140 of 140).
   - The same in Chromium (`--name ith-chromium-stress`, no browser variables,
     `--output output/playwright/flaky-ith`) passed (140 of 140).

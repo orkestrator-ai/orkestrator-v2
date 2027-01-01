@@ -11,8 +11,8 @@ baseline drives the claude-tmux tab loop; see
 Task 12 stays blocked on the same two PR candidates.
 
 Analysed 2026-11-13 against main at 17d28238c (tasks 8, 13 and 18 on
-macOS, arktech-mini: task 18's reconnect timing measured in a real headed
-background tab, see
+macOS, Mac A, Apple M5 Pro, 18 cores: task 18's reconnect timing measured in a
+real headed background tab, see
 [Background-tab reconnect](#background-tab-reconnect-2026-11-13-macos);
 task 8's simulator run moved to 7568 because the host has no iOS simulator
 runtime; task 13's `ORKESTRATOR_NATIVE_OBSERVATION_SHARING` removed;
@@ -64,7 +64,7 @@ Tasks 1, 2, 5, 8, 9, 12 to 14 and 16 to 18 rechecked against `main` at
 4. **Container app wiring and real-browser QA**: Files panel on a container, merge from the UI, inactive switch, two windows, hidden document, reload, missed final invalidation, coordinator view, validation output. Status: done (2026-11-01: every case checked in a real browser on Linux, decisions 19 to 23; GitHub's own merge behaviour stays with task 5 (now in 7568) and real-model validation plans with 0049; a build-tab selection bug found and fixed, decision 23).
 6. **Live providers**: delegated to 0049. Status: done (2026-11-11: 0049 finished and was retired; what it qualified is summarised in [agent-testing.md](../../development/agent-testing.md), and its Grok and Cursor runs are on the manual-test checklist, 7568).
 7. **macOS watcher paths**: packaged Electron app, plus the burst-overflow and failure-to-polling paths. Status: done (2026-11-06: real FSEvents bursts up to 50,000 files and a lost watch helper, in `scripts/worktree-watcher-live.ts` (two runs), in a browser on `dev:test` and in the packaged app, `watcher-packaged-electron.spec.ts`; every burst converged, every failure fell back to polling and re-attached).
-8. **iOS hidden pause and resume**: the read coordinator across backgrounding and screen lock in the `apps/ios` wrapper, on the iOS simulator. Status: done (moved to 7568 on 2026-11-13: the macOS node, arktech-mini, has Xcode but no iOS simulator runtime, and installing one changes a shared host; the wrapper also needs a Tailscale Serve HTTPS origin and a typed gateway token, decision Q1; the physical-device run moved to 7568 on 2026-11-10).
+8. **iOS hidden pause and resume**: the read coordinator across backgrounding and screen lock in the `apps/ios` wrapper, on the iOS simulator. Status: done (moved to 7568 on 2026-11-13: the macOS node, Mac A, has Xcode but no iOS simulator runtime, and installing one changes a shared host; the wrapper also needs a Tailscale Serve HTTPS origin and a typed gateway token, decision Q1; the physical-device run moved to 7568 on 2026-11-10).
 10. **Long soak and cache gauges**: 50 or more cycles over an hour or more with agent sessions open, and gauges for caches the footprint cannot see. Status: done (2026-11-06: cache gauges in recurring diagnostics, a 60-cycle local soak over more than an hour with fake-model Pi sessions open, and a fix for the one unbounded growth it found, decisions 24 to 28; container lifecycle, a browser reader and three projection maps without eviction moved to [7100](7100-long-soak-follow-ups.md)).
 11. **Multi-client, restarts and an older backend**: two clients with one disconnected, backend and bridge restarts at durable transition boundaries, an older backend. Status: done (2026-11-06: all qualified on Linux with a fake model, `multi-client-restarts-live.spec.ts`, against v2.21.0 for the older backend; two defects fixed, decisions T11.1 and T11.2; what needed a decision was in 7120 (retired 2026-11-13; in Git history at the parent of the commit that deleted it (`git log -1 --diff-filter=D -- docs/todo/transcripts-and-observation/7120-multi-client-restart-follow-ups.md`)), all of it since done).
 12. **Measured candidates**: 12 cadence and limit candidates to decide from live data. Status: blocked (waits on 7568: 0048 task 5; only the two PR candidates are left) (2026-11-11: the six client-only and validation candidates measured on Linux and decided: Docker availability sharing, the design canvas cursor interval, a shared display clock, the validation reader's spawn per poll and B20's split all kept unchanged, decisions C1 to C4 and C6; B19's demand gating is needed only for terminals no client detached, which keep capturing, moved to to-do 7745, decision C5, which leased the terminal and observed the orphan and its end live on 2026-11-11 before it was retired; see [recurring-work.md](../../architecture/recurring-work.md) row B19) (2026-11-06: the busy profile decided the three it reaches, admission limits, scan re-prioritisation and mail retention, all kept, decision B7; the two PR candidates wait for task 5 (now 7568: 0048 task 5); the client-only and validation candidates never needed task 1 and are re-scoped to their own runs; the feature-planning row read is done, and the container fetch failure ladder is decided (keep 5 to 30 min, decision 11)) (2026-12-06, efficiency plan 3003: a container's PR reads now join a batch, one read per poll round with the check rollup, proven with a stubbed reader; the recurring baseline drives the claude-tmux tab loop; neither changes the two candidates left).
@@ -378,9 +378,9 @@ client (one client, `visibilityState` emulated) resumed in p95 123 ms, which
 says nothing about iOS suspension.
 
 **Outcome (2026-11-11, not done).** Not run: the host was Linux again
-(beelink2), with no Xcode or simulator.
+(Linux host B, x64, 16 cores), with no Xcode or simulator.
 
-**Outcome (2026-11-13, moved to 7568).** The host was macOS (arktech-mini,
+**Outcome (2026-11-13, moved to 7568).** The host was macOS (Mac A,
 macOS 27.2) with Xcode 27.2 and its iOS 27.2 simulator SDK, but
 `xcrun simctl list runtimes` listed no simulator runtime and
 `xcrun simctl list devices available` no device. Installing one
@@ -781,12 +781,12 @@ headless only, and a headless page is never really backgrounded. The busy
 profile's one-client rounds emulate a hidden document (decision B5), which
 covers the read coordinator's pause and resume but not timer throttling.
 
-**Outcome (2026-11-11, not done).** Not run: the host (beelink2) allows
+**Outcome (2026-11-11, not done).** Not run: the host (Linux host B) allows
 headless browsers only and no virtual display (Xvfb), so a page can still not
 be put in a real background tab. The next run needs a host with a display or a
 disposable one.
 
-**Outcome (2026-11-13, done).** Run on macOS (arktech-mini) with headed
+**Outcome (2026-11-13, done).** Run on macOS (Mac A) with headed
 Chromium, the recommended option, through a new opt-in spec,
 `e2e/agent-testing/background-tab-reconnect-live.spec.ts`. Its results are in
 [Background-tab reconnect](#background-tab-reconnect-2026-11-13-macos):
@@ -1306,11 +1306,11 @@ while a command is queued or running, and these runs had finished.
 
 ### Long soak (2026-11-06, Linux)
 
-Host: beelink, Linux 7.1.8 x86_64, Docker Engine 29.9.2 on a shared host, Bun
-1.4.4, headless `dev:test` profiles of this branch with the reachability
-check off. Each run was a fresh profile with one local fixture environment,
-no agent credentials and only the Pi toolchain (seeded from the host).
-Command of the acceptance run:
+Host: Linux host A (x64, 16 cores), Linux 7.1.8 x86_64, Docker Engine 29.9.2 on
+a shared host, Bun 1.4.4, headless `dev:test` profiles of this branch with the
+reachability check off. Each run was a fresh profile with one local fixture
+environment, no agent credentials and only the Pi toolchain (seeded from the
+host). Command of the acceptance run:
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
@@ -1569,7 +1569,7 @@ groups keep the full activity sweep cadence (`http-bridge-observation-stream.ts`
 
 ### Busy profile (2026-11-06, Linux)
 
-Task 1. Host: beelink, Linux 7.1.8 x86_64 (16 cores, 62 GiB), Bun 1.4.4,
+Task 1. Host: Linux host A, Linux 7.1.8 x86_64 (16 cores, 62 GiB), Bun 1.4.4,
 headless `dev:test` profiles of this branch (based on `main` at `ee2cc8423`)
 with the reachability check off, on a host shared with other builds (load
 average 14 to 44 while it ran), so no timing here is a reference figure. Each
@@ -1683,7 +1683,7 @@ Starts over the busy phase (from the round-boundary samples), per round:
 
 ### Workflow client visibility (2026-11-10, Linux)
 
-Task 2. Host: beelink, Linux 7.1.8 x86_64 (16 cores), Bun 1.4.4, headless
+Task 2. Host: Linux host A, Linux 7.1.8 x86_64 (16 cores), Bun 1.4.4, headless
 `dev:test` profiles of this branch (based on `main` at `04639b12b`) with the
 reachability check off, on a host shared with other builds (load average
 38 to 52). Each run was a fresh profile with one local fixture environment,
@@ -1748,7 +1748,7 @@ Review now polls an accepted, unconsumed result on a 250 ms cadence for one
 observation interval from its acceptance
 (`review/result-settle.test.ts`, which fails without the fix).
 
-Same host (beelink2, Linux, 16 cores, load average 54 to 57 at the start),
+Same host (Linux host B, Linux, 16 cores, load average 54 to 57 at the start),
 same command as above with `--settle-ms 120000`, `--keep-profiles` and
 `--profile-prefix q7557wake2`, on this branch at `89452cec3`. One fresh
 profile, loopback fake model only, reachability check off; the profiles
@@ -1780,7 +1780,7 @@ ready local environment".
 
 ### Client-only and validation candidates (2026-11-11, Linux)
 
-Task 12's six candidates that never needed task 1, measured on beelink2
+Task 12's six candidates that never needed task 1, measured on Linux host B
 (Linux 7.2, 16 cores, x86_64) at `498b68766`. No backend, profile, provider
 or login was used: each cost was measured where it is paid, with the real
 code where the code is in this repository. Docker ran only on a disposable
@@ -1831,7 +1831,7 @@ What each pays at its cadence, from the rows above:
 
 ### Background-tab reconnect (2026-11-13, macOS)
 
-Task 18, on arktech-mini (macOS 27.2, Apple silicon) at `1e5e8692a` (main at
+Task 18, on Mac A (macOS 27.2, Apple silicon) at `1e5e8692a` (main at
 `17d28238c` plus the task 13 removal), against a disposable profile started
 with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile
 q48t18 --fixture --no-agent-credentials --no-host-seed --agent-platforms pi
@@ -2891,11 +2891,11 @@ collide with other tasks' decisions.
   task 1's busy profile found. Task 1, approving from the CLI, was fixed on
   2026-11-10. Task 2, one review that waited 210 s after its validation
   plan, was closed on 2026-11-14 as a wait in the host-wide test queue: in
-  its 2026-11-11 recurrence (150 busy rounds on beelink2 at `83731af28`,
+  its 2026-11-11 recurrence (150 busy rounds on Linux host B at `83731af28`,
   during 7562's reproduction) the waiting validation run spent 623,450 ms
   of 624,533 ms queued and 16 ms running its command, and the profile's
   backend log had nothing about the review. It recurred again on
-  2026-11-14 on macOS (40 busy rounds on mini at `dc90609bf`, during
+  2026-11-14 on macOS (40 busy rounds on Mac A at `dc90609bf`, during
   7562's APFS run): one of 40 validation runs spent 520,285 ms queued and
   18 ms running its command, with no slow command or stall line in the
   backend log. A missed wake cannot hide
@@ -3147,7 +3147,7 @@ Numbered Cn so they do not collide with other tasks' decisions. Numbers are in
 
 #### Q1. Task 8: install a simulator runtime, or move the run to 7568
 
-- **Install the iOS 27.2 runtime on arktech-mini and run it.**
+- **Install the iOS 27.2 runtime on Mac A and run it.**
   - Pros: the run could finish here.
   - Cons: a multi-gigabyte change to the Xcode install of a host other
     builds share; the wrapper also needs an HTTPS origin through Tailscale

@@ -16,8 +16,8 @@
 - **Failure:** the same case failed in the aggregate at 2,385.76 ms.
 - **Original command:** `mise run test:logged -- --name full-test -- mise run test`
   on branch `todo-0016-slash-command-catalogue` (0016 legacy catalogue
-  retirement), node mbp3, while a `dev:test` profile and live browser runs
-  shared the host.
+  retirement), Mac B (MacBook Pro, Apple M5 Max, 18 cores), while a `dev:test`
+  profile and live browser runs shared the host.
 - **Suite counts:** backend 10,530 passed, 115 skipped, 17 failed across 618
   files (672.7 s). 14 of the 17 are the deterministic OpenCode conformance
   version check (`conformance-execution-policy.test.ts` expects `1.19.0`, the

@@ -498,12 +498,15 @@ export function throwExplainedTurnFailure(
     // Bridges that predate `errorCode` send none; the text still classifies.
     const failureKind = turnFailureKind(body.errorCode);
     const failureReason = providerFailureReason(body.failureReason);
+    const failedTurn = body.failedTurn as { retryAfterMs?: unknown } | null | undefined;
+    const retryAfterMs = boundedRetryAfterMs(failedTurn?.retryAfterMs);
     throw new ProviderSessionFailedError(agent, detail, {
       interruption,
       interruptedRequestId,
       ...(activity ? { activity } : {}),
       ...(failureKind ? { failureKind } : {}),
       ...(failureReason ? { failureReason } : {}),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
   return interruption

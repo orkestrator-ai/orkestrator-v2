@@ -2,7 +2,8 @@
 
 - **ID:** 0986
 - **Status:** resolved
-- **Date observed:** 2026-10-26, node mbp3 (macOS, arm64, Bun 1.4.4)
+- **Date observed:** 2026-10-26, Mac B (MacBook Pro, Apple M5 Max, 18 cores;
+  macOS, arm64, Bun 1.4.4)
 - **Scope:** todo 0061 branch (`todo-0061-container-qual-follow-ups-56ae439cf200`) on `main` at `93018933`, while six live Docker suites had just run on the same host (load average 11 to 36).
 
 ## First non-iOS repository suite

@@ -16,7 +16,7 @@
  * two platforms does not download five.
  */
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import {
   ensurePinnedToolchains,
@@ -68,14 +68,19 @@ export { isToolchainName };
  * An explicit list names tools; a configuration names platforms, and a
  * platform brings every tool `agentPlatformForToolchain` assigns it, so an
  * enabled `opencode` installs `opencode2`.
+ *
+ * `keep` adds tools to whatever was chosen: a running backend that moves to the
+ * new set passes the ones it has, so the move never takes one away.
  */
 export async function resolveToolchainSelection(options: {
   dataDir: string;
   tools?: readonly string[];
+  keep?: readonly ToolchainName[];
 }): Promise<ToolchainSelection> {
   const known = Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[];
+  const keep = new Set(options.keep);
   const withSupportTools = (chosen: (name: ToolchainName) => boolean) =>
-    known.filter((name) => chosen(name) || isSupportToolName(name));
+    known.filter((name) => chosen(name) || keep.has(name) || isSupportToolName(name));
   if (options.tools !== undefined) {
     if (options.tools.length === 0) throw new Error("At least one tool must be selected");
     const unknown = options.tools.filter((tool) => !isToolchainName(tool));
@@ -98,12 +103,21 @@ export interface InstallToolchainOptions {
   dataDir: string;
   /** Overrides the configuration; names from `PINNED_TOOL_VERSIONS`. */
   tools?: readonly string[];
+  /** Installed as well, whatever was selected: the tools a running backend already has. */
+  keep?: readonly ToolchainName[];
   platform?: NodeJS.Platform;
   architecture?: string;
   fetchImpl?: EnsurePinnedToolchainsOptions["fetchImpl"];
   onProgress?: (progress: ToolchainProgress) => void;
   /** Hash every installed file, ignoring verified stamps (an explicit repair). */
   fullVerification?: boolean;
+  /**
+   * Tools that may fail without failing the install; see
+   * `EnsurePinnedToolchainsOptions.optionalArtifacts`. One that fails is left
+   * out of the set and of the result's `tools` and `versions`.
+   */
+  optionalArtifacts?: EnsurePinnedToolchainsOptions["optionalArtifacts"];
+  onOptionalFailure?: EnsurePinnedToolchainsOptions["onOptionalFailure"];
   /** Cancels the install; see `EnsurePinnedToolchainsOptions.signal`. */
   signal?: AbortSignal;
   /** Substituted by tests; production always uses the real manager. */
@@ -130,7 +144,10 @@ export interface InstallToolchainResult extends ToolchainSelection {
 
 /** What `installPinnedToolchains` would fetch, without touching the network or disk. */
 export async function planToolchainInstall(
-  options: Pick<InstallToolchainOptions, "dataDir" | "tools" | "platform" | "architecture">,
+  options: Pick<
+    InstallToolchainOptions,
+    "dataDir" | "tools" | "keep" | "platform" | "architecture"
+  >,
 ): Promise<ToolchainSelection & { artifacts: readonly ToolchainArtifact[] }> {
   const selection = await resolveToolchainSelection(options);
   const chosen = new Set<string>(selection.tools);
@@ -143,7 +160,8 @@ export async function planToolchainInstall(
 /**
  * Install the pinned toolchain for the selected tools and point `bin/current` at
  * it. Safe to run repeatedly and while a backend is running: verified installs
- * are reused, and the running process keeps the executables it resolved.
+ * are reused, and this never changes what another process uses. A backend that
+ * runs it itself (the host toolchain repair) moves to the returned `binDir`.
  */
 export async function installPinnedToolchains(
   options: InstallToolchainOptions,
@@ -160,20 +178,23 @@ export async function installPinnedToolchains(
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     ...(options.fullVerification ? { fullVerification: true } : {}),
+    ...(options.optionalArtifacts ? { optionalArtifacts: options.optionalArtifacts } : {}),
+    ...(options.onOptionalFailure ? { onOptionalFailure: options.onOptionalFailure } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     onActivated: async (result) => {
       const before = await toolsInCurrent(result.rootDir);
       currentBinDir = await pointCurrentAt(result.rootDir, result.binDir);
-      const chosen = new Set<string>(plan.tools);
+      const chosen = new Set<string>(plan.tools.filter((tool) => !result.omitted?.includes(tool)));
       dropped = before.filter((tool) => !chosen.has(tool));
     },
   });
   if (currentBinDir === undefined || dropped === undefined) {
     throw new Error("Toolchain manager did not publish the activation");
   }
+  const omitted = new Set<ToolchainName>(installed.omitted);
   return {
     dropped,
-    tools: plan.tools,
+    tools: plan.tools.filter((tool) => !omitted.has(tool)),
     source: plan.source,
     dataDir: options.dataDir,
     rootDir: installed.rootDir,
@@ -181,19 +202,43 @@ export async function installPinnedToolchains(
     currentBinDir,
     executables: installed.executables,
     versions: Object.fromEntries(
-      plan.artifacts.map((artifact) => [artifact.name, artifact.version]),
+      plan.artifacts
+        .filter((artifact) => !omitted.has(artifact.name))
+        .map((artifact) => [artifact.name, artifact.version]),
     ),
   };
 }
 
-/** The pinned tools the set `bin/current` points at provides right now. */
+/**
+ * The pinned tools the set `bin/current` points at provides right now. None
+ * when it cannot be looked into: nothing could run from it, so replacing it
+ * loses nothing and repairs it.
+ */
 async function toolsInCurrent(rootDir: string): Promise<ToolchainName[]> {
-  const entries: string[] = await readdir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK)).catch(
-    () => [],
+  return toolsInBinDir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK)).catch(() => []);
+}
+
+/**
+ * The pinned tools `binDir` has an entry for; none when it does not exist.
+ *
+ * Each is looked up by name, as a launch does, because a directory may allow
+ * that and refuse to be listed. Any other failure is thrown: callers keep the
+ * tools named here, so "cannot tell" must not read as "has none".
+ */
+export async function toolsInBinDir(binDir: string): Promise<ToolchainName[]> {
+  const names = Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[];
+  const present = await Promise.all(
+    names.map((name) =>
+      lstat(path.join(binDir, name)).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+          throw error;
+        },
+      ),
+    ),
   );
-  return (Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[]).filter((tool) =>
-    entries.includes(tool),
-  );
+  return names.filter((_name, index) => present[index]);
 }
 
 /**

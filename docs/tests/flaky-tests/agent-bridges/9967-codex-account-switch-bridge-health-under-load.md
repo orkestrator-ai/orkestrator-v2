@@ -165,7 +165,7 @@ The "Tests (backend)" job of run 45091972925 (head `f1dee962c`, base
 (`start_local_codex_server_cmd ... outcome=failed`). The branch adds
 Antigravity's own port and process fields to the local-server code and does
 not change how a Codex bridge starts or is health-checked. Run alone on
-beelink2 (16 CPUs) the owning file passed:
+Linux host B (16 CPUs) the owning file passed:
 
 ```sh
 env -u NODE_ENV mise run test:logged -- --name account-switch-codex -- \
@@ -185,7 +185,7 @@ and 3,793 ms). Rerun alone on the same runner the file passed (59.1 s).
 `mise run flaky:recurrence -- 9967 --base 9a9b5f8df --registry-ref origin/main`
 answered "open. Record the failure as a recurrence".
 
-Not reproduced on beelink2: the complete owning file passed pinned to two
+Not reproduced on Linux host B: the complete owning file passed pinned to two
 cores (`taskset -c 12,13`, 10 pass, 48.2 s) and to one (`taskset -c 12`,
 10 pass, 83.6 s). CPU starvation of the test process alone therefore does not
 produce it, which leaves the shared runner's Docker or disk work. No product

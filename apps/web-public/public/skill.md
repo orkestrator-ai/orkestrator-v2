@@ -144,7 +144,7 @@ bunx orkestrator connection check
 
 ```bash
 umask 077; printf '%s' "$GATEWAY_TOKEN" > ~/.orkestrator-token
-bunx orkestrator connection add mini \
+bunx orkestrator connection add studio \
   --url https://<machine>.<tailnet>.ts.net \
   --credential-file ~/.orkestrator-token --default
 bunx orkestrator connection check

@@ -22,9 +22,9 @@ Analysed 2026-10-27 against `main` at `863b5782`.
    Windows out of scope, so no default waits on it (D18).
 5. **Remaining compatibility cases**: a streaming or router framework
    fixture. Status: done (2026-11-03): the Next.js 16.4.3 app-router fixture
-   and its spec pass in Chromium and Firefox (WebKit not run on beelink,
-   2680). The real-provider OAuth run (deferred, D13) needs a real provider
-   sign-in and moved to the manual-test checklist (7568).
+   and its spec pass in Chromium and Firefox (WebKit not run on Linux host A,
+   x64, 16 cores, 2680). The real-provider OAuth run (deferred, D13) needs a
+   real provider sign-in and moved to the manual-test checklist (7568).
 6. **Performance thresholds and missing metrics**: set thresholds from the
    two-machine baseline under the pass rule the maintainer approves; add HMR,
    reconnect and desktop-ingress measurements. Status: blocked (waits on
@@ -667,7 +667,7 @@ log below.
   isolation between siblings, frame denial of bootstrap, session and refusal
   pages and the web client's no-opener popup, and an IPv6-only (`::1`)
   target. The Next.js 16.4.3 app-router fixture passed in Chromium and
-  Firefox on 2026-11-03 (see the evidence log; WebKit not run on beelink,
+  Firefox on 2026-11-03 (see the evidence log; WebKit not run on Linux host A,
   2680). Real-provider OAuth compatibility is deferred (D13; synthetic
   external redirects into a same-service frame and top-level return are
   covered since 2026-10-23) and in the manual-test checklist (7568: 0042
@@ -1448,7 +1448,7 @@ shipping Safari, iOS, Windows or real DNS evidence.
 
 2026-11-01, preview flakes 0620 and 0622 (task 11), branch
 `preview-flakes-d5abda30c5f5-r1` from `main` at `93b99bfba`. Linux 7.1.8
-(x86_64, Arch, beelink), Bun 1.4.4, Electron 45.0.0, Playwright 1.64.0, one
+(x86_64, Arch, Linux host A), Bun 1.4.4, Electron 45.0.0, Playwright 1.64.0, one
 worker, with other builds running on the host; durations are not reference
 figures. `ORKESTRATOR_PREVIEW_TRANSPORT=1` as the spec sets it. No run used
 the desktop session: Electron used a private Xvfb display (the Arch
@@ -1509,8 +1509,8 @@ for single tests.
   alone. Evidence: `output/agent-testing/d5ab-*` in the worktree.
 
 2026-11-03, the Next.js app-router fixture (task 5), working tree based on
-`7b48c23fb`, beelink (Arch Linux, Linux 7.1.8, x86_64), about ten other builds
-running.
+`7b48c23fb`, Linux host A (Arch Linux, Linux 7.1.8, x86_64), about ten other
+builds running.
 
 | Item | Version |
 | --- | --- |
@@ -1678,7 +1678,7 @@ plus the change that admits the spec to the headless config.
 
 | Item | Version |
 | --- | --- |
-| Host | beelink2, Omarchy Linux 7.2.15 (x86_64), no `lsof` installed, Wayland session not used |
+| Host | Linux host B (x64, 16 cores), Omarchy Linux 7.2.15 (x86_64), no `lsof` installed, Wayland session not used |
 | Bun / Electron / Playwright | 1.4.4 / 45.2.3 / 1.65.0 |
 | `ss` | iproute2 7.3.0 |
 | `lsof` (second lookup path only) | 4.99.7 from Arch `extra`, SHA-256 checked against the host's pacman sync database, extracted into a private temporary directory and put first on `PATH`; never installed |
@@ -1813,9 +1813,9 @@ plus the change that admits the spec to the headless config.
 2026-11-04, default flip and legacy tab migration (tasks 4, 7 and 8), branch
 `build-delete-file-5d96944a6cd8-r1` based on `4e3caa079`, Linux, one machine.
 
-- Two machines: not run. `tailscale ping mbp3` answered in 5 ms over a direct
-  path, but SSH to it was refused on port 22 on every attempt, so nothing ran on
-  a second machine and no baseline or threshold exists from this work.
+- Two machines: not run. `tailscale ping <machine>` to Mac B answered in 5 ms
+  over a direct path, but SSH to it was refused on port 22 on every attempt, so
+  nothing ran on a second machine and no baseline or threshold exists from this work.
 - Observed in a fresh agent-test profile (`dev:test --fixture --headless-electron`):
   **Issue new preview access** and **Container relay** are both on, Desktop tunnel
   and Container relay show Available, and both switches turn off.
@@ -1843,7 +1843,7 @@ plus the change that admits the spec to the headless config.
 
 2026-11-06, the 0622 window-close symptom (task 11), branch
 `preview-flakes-1bb27c3be3fd-r1` from `main` at `e6c3da899`, fix `03cbf0191`.
-Linux 7.1.8 (x86_64, Arch, beelink, 16 logical CPUs), Bun 1.4.4, Electron
+Linux 7.1.8 (x86_64, Arch, Linux host A, 16 logical CPUs), Bun 1.4.4, Electron
 45.0.0, Playwright 1.64.0, one worker, other builds running on the host (load
 average 9 to 24); durations are not reference figures. Electron ran headless
 (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`, which strips the display
@@ -2018,11 +2018,11 @@ Recorded 2026-11-04 for tasks 4, 7 and 8, on branch
 - **D19. Flip ahead of its evidence (task 7).** Options: (a) an opt-in cohort for
   one Stable release, which this file recommended; (b) flip now on the
   maintainer's sign-off. The maintainer chose (b) on 2026-11-04, and also asked
-  for the two-machine run on mbp3, which could not start (see the evidence log).
-  Pro: every desktop leaves the shared legacy origin sooner. Con: remote-backend
-  previews have no real-network evidence and no thresholds, and there is no field
-  data. Rollback is the settings switch or the overrides, and the rollback drill
-  still passes.
+  for the two-machine run on Mac B (MacBook Pro, Apple M5 Max, 18 cores), which
+  could not start (see the evidence log). Pro: every desktop leaves the shared
+  legacy origin sooner. Con: remote-backend previews have no real-network
+  evidence and no thresholds, and there is no field data. Rollback is the
+  settings switch or the overrides, and the rollback drill still passes.
 - **D20. Saved settings on upgrade.** Options: (a) change only the default for
   backends with no saved row; (b) a one-time upgrade that turns saved rows on.
   Chose (a): a saved off is indistinguishable from a deliberate kill switch, and
@@ -2112,8 +2112,9 @@ Recorded 2026-11-01 for task 11 (flakes 0620 and 0622), on branch
     listening port in absolute URLs; behind a relay the redirect would name a
     port the preview does not know, testing the harness rather than the app.
     Cons: no upstream connection counts for Next.js.
-  - Browsers: Chromium and Firefox; WebKit is blocked on beelink by 2680 and
-    the spec has no engine-specific skip, so it runs wherever WebKit launches.
+  - Browsers: Chromium and Firefox; WebKit is blocked on Linux host A by 2680
+    and the spec has no engine-specific skip, so it runs wherever WebKit
+    launches.
 
 Recorded 2026-11-03 for task 6's metric additions, on branch
 `preview-reconnect-metrics-ca90ec0df07b-r1`.

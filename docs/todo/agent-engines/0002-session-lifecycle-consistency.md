@@ -621,11 +621,12 @@ bounded-state occupancy in `/runtime-health`) are decided below.
 - **The counter stays with the notice.** `bridge-close.upgrade-required` keeps
   counting, as `slash-catalogue.outdated-bridge` did after its routes retired.
   The register row moved to Retired.
-- **Counter reading.** On mbp3 only, from the production database opened
-  read-only on 2026-10-31 (app v2.34.4-beta, running since 2026-10-29): there is
-  no `compatibility-path-usage` store at all, so neither close counter has ever
-  been recorded there. No other machine was read. As the analysis warned, this
-  is weak evidence, so the removal rests on the window.
+- **Counter reading.** On Mac B (MacBook Pro, Apple M5 Max, 18 cores) only, from
+  the production database opened read-only on 2026-10-31 (app v2.34.4-beta,
+  running since 2026-10-29): there is no `compatibility-path-usage` store at
+  all, so neither close counter has ever been recorded there. No other machine
+  was read. As the analysis warned, this is weak evidence, so the removal rests
+  on the window.
 - **`BridgeCloseResult.via` removed.** No caller read it, and it could only
   have one value.
 

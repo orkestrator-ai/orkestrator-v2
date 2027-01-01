@@ -57,13 +57,13 @@ async function harness(options: {
     runtime: { accounts: { sharedUsage: new AgentAccountSharedUsage() } },
     emit: eventSink(() => undefined),
     nodes: {
-      selfIdentity: async () => "bk_omarchy",
-      selfProfile: async () => ({ displayName: "omarchy-hp" }),
+      selfIdentity: async () => "bk_orchard",
+      selfProfile: async () => ({ displayName: "orchard-hq" }),
     },
   } as unknown as CommandContext;
   const identities: Record<string, UsageIdentity> = {
-    trading: normalizeUsageIdentity("claude", "618BTrading@gmail.com", "org-1")!,
-    dev: normalizeUsageIdentity("claude", "arktechdev@example.com", "org-2")!,
+    trading: normalizeUsageIdentity("claude", "101ATrading@gmail.com", "org-1")!,
+    dev: normalizeUsageIdentity("claude", "sampledev@example.com", "org-2")!,
   };
   const summaries = Object.keys(options.local).map((id): AgentAccountSummary => ({
     id,
@@ -104,7 +104,7 @@ async function harness(options: {
     now: () => NOW,
   });
   /** Another machine read `id`'s login `minutesAgo`, and the command node shared it here. */
-  const sharedFromBeelink = (id: string, reading: PlanUsageSnapshot) =>
+  const sharedFromBirch = (id: string, reading: PlanUsageSnapshot) =>
     context.runtime.accounts.sharedUsage.record(
       dir,
       [
@@ -112,12 +112,12 @@ async function harness(options: {
           identity: identities[id]!,
           windows: reading.windows,
           fetchedAt: reading.fetchedAt,
-          source: { nodeId: "bk_beelink", nodeName: "beelink" },
+          source: { nodeId: "bk_birch", nodeName: "birch" },
         },
       ],
       NOW,
     );
-  return { switcher, state, renewLogin, sharedFromBeelink };
+  return { switcher, state, renewLogin, sharedFromBirch };
 }
 
 describe("automatic switching on shared readings", () => {
@@ -130,14 +130,14 @@ describe("automatic switching on shared readings", () => {
         dev: { before: weekly(31, 20, 2.5 * 24 * 60, true), after: weekly(31, 20) },
       },
     });
-    await h.sharedFromBeelink("dev", weekly(45, 20, 1));
+    await h.sharedFromBirch("dev", weekly(45, 20, 1));
     await h.switcher.evaluate("claude");
     expect(h.renewLogin).not.toHaveBeenCalled();
     expect(h.state.active).toBe("dev");
   });
 
   test("a fresh shared reading that the login is used up keeps the machine off it", async () => {
-    // On 2026-11-08 omarchy-hp moved on a 2.5-day-old 31% reading of a login
+    // On 2026-11-08 a 12-core Linux host moved on a 2.5-day-old 31% reading of a login
     // another machine had just read at 100%.
     const h = await harness({
       local: {
@@ -145,7 +145,7 @@ describe("automatic switching on shared readings", () => {
         dev: { before: weekly(31, 20, 2.5 * 24 * 60, true), after: weekly(31, 20) },
       },
     });
-    await h.sharedFromBeelink("dev", weekly(100, 20, 1));
+    await h.sharedFromBirch("dev", weekly(100, 20, 1));
     await h.switcher.evaluate("claude");
     expect(h.renewLogin).not.toHaveBeenCalled();
     expect(h.state.active).toBe("trading");
@@ -159,7 +159,7 @@ describe("automatic switching on shared readings", () => {
       },
     });
     // Another machine read it too, but not within the switcher's five minutes.
-    await h.sharedFromBeelink("dev", weekly(40, 20, 45));
+    await h.sharedFromBirch("dev", weekly(40, 20, 45));
     await h.switcher.evaluate("claude");
     expect(h.renewLogin.mock.calls.map(([, accountId]) => accountId)).toEqual(["dev"]);
     expect(h.state.active).toBe("dev");

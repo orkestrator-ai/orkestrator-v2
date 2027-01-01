@@ -34,7 +34,6 @@ import type {
   NativeAgentReadiness,
   NativeAgentRateLimitWindow,
   NativeAgentResumeEntry,
-  NativeAgentRuntimeNotice,
   NativeAgentRuntimeSummary,
   NativeAgentSessionAction,
   NativeAgentSessionActionOutcome,
@@ -46,10 +45,26 @@ import type {
 import type { ChangeEvidencePosition } from "@orkestrator/protocol/session-activity-batch";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
-import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
 import type { WorkflowResultTurnSlot } from "@orkestrator/protocol/workflow-results";
 import type { ProviderCompactionNotes } from "./agent-provider-compaction-notes.js";
+import type {
+  ProviderCommandCatalogue,
+  ProviderCommandRefreshResult,
+  ProviderMcpConfigReport,
+  ProviderReadOptions,
+  ProviderRuntimeHealth,
+} from "./agent-provider-reads.js";
 import type { PromptAttachment } from "./prompt-attachments.js";
+
+export type {
+  ProviderCommandCatalogue,
+  ProviderCommandRefreshResult,
+  ProviderMcpConfigEvidence,
+  ProviderMcpConfigEvidenceRead,
+  ProviderMcpConfigReport,
+  ProviderReadOptions,
+  ProviderRuntimeHealth,
+} from "./agent-provider-reads.js";
 
 export type ProviderStatus = "running" | "blocked" | "idle" | "error" | "missing";
 export type ProviderActivityState = AgentActivityState | "missing";
@@ -228,11 +243,14 @@ export class PromptRejectedError extends Error {
    * succeed; a resend needs a new id.
    */
   readonly requestIdRetired: boolean;
+  /** The provider account is signed out. Nothing was sent, so the same prompt can go once it is not. */
+  readonly signInRequired: boolean;
 
-  constructor(message: string, options?: { requestIdRetired?: boolean }) {
+  constructor(message: string, options?: { requestIdRetired?: boolean; signInRequired?: boolean }) {
     super(message);
     this.name = "PromptRejectedError";
     this.requestIdRetired = options?.requestIdRetired === true;
+    this.signInRequired = options?.signInRequired === true;
   }
 }
 
@@ -322,6 +340,8 @@ export class ProviderSessionFailedError extends Error {
   readonly failureKind?: TurnFailureKind;
   /** The bridge's structured `failureReason`, when its provider's error names the class. */
   readonly failureReason?: ProviderFailureReason;
+  /** How long the provider asked callers to wait, when it said so. */
+  readonly retryAfterMs?: number;
   readonly activity?: ProviderSessionActivity;
   /**
    * The session's cumulative meter when the read that found the failure
@@ -338,6 +358,7 @@ export class ProviderSessionFailedError extends Error {
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
       failureReason?: ProviderFailureReason;
+      retryAfterMs?: number;
       activity?: ProviderSessionActivity;
       contextUsage?: NativeAgentContextUsage;
     } = {},
@@ -348,6 +369,7 @@ export class ProviderSessionFailedError extends Error {
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
     if (options.failureReason) this.failureReason = options.failureReason;
+    if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
     if (options.activity) this.activity = options.activity;
     if (options.contextUsage) this.contextUsage = options.contextUsage;
     if (options.interruption) this.interruption = options.interruption;
@@ -428,6 +450,7 @@ export async function readProviderStatus(
     error?: string;
     failureKind?: TurnFailureKind;
     failureReason?: ProviderFailureReason;
+    retryAfterMs?: number;
   }
 > {
   try {
@@ -474,6 +497,7 @@ export async function readProviderStatus(
         error: error.detail,
         ...(error.failureKind ? { failureKind: error.failureKind } : {}),
         ...(error.failureReason ? { failureReason: error.failureReason } : {}),
+        ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
       };
     }
     throw error;
@@ -1373,73 +1397,6 @@ export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
     sessionId: string,
     options?: ProviderReadOptions,
   ): Promise<import("@orkestrator/protocol/capability-evidence").CapabilitySessionEvidenceRead>;
-}
-
-/**
- * Options for a provider read a caller bounds with a deadline. When `signal`
- * aborts (the caller's deadline fired or it stopped waiting), a provider that
- * honours it stops the read and releases its request; one that does not keeps
- * reading and the caller discards the late answer. Only reads take it: a
- * mutation's outcome is ambiguous once sent, so aborting one stops nothing.
- */
-export interface ProviderReadOptions {
-  readonly signal?: AbortSignal;
-}
-
-/** One `/runtime-health` read, as MCP apply evidence. */
-export type ProviderMcpConfigReport =
-  { state: "evidence"; evidence: ProviderMcpConfigEvidence } | { state: "none" };
-
-/** See {@link NativeAgentRuntimeProvider.mcpConfigEvidence}. */
-export interface ProviderMcpConfigEvidence {
-  /**
-   * `sha256:<base64url>`, `absent` or `excluded` per reported file. `local`
-   * repeats Claude's `user` digest only when that query also loaded the
-   * private-local map inside the same file (its source scope was `all`).
-   */
-  sources: { user?: string; project?: string; local?: string };
-  /** When the runtime read that configuration. */
-  observedAt: string;
-  /** `process` when the bridge reports one load for every session (Grok). */
-  scope: "session" | "process";
-  /**
-   * Servers the configuration dropped that the runtime still runs (Claude: a
-   * CLI kept alive by background work that could not unload them). Absent
-   * when there are none or the bridge predates the field.
-   */
-  staleServers?: string[];
-}
-
-export type ProviderMcpConfigEvidenceRead = ProviderMcpConfigReport | { state: "not-running" };
-
-export interface ProviderCommandCatalogue {
-  /** Descriptors carry execution identity negotiated with this provider. */
-  enhanced: boolean;
-  commands: NativeAgentSlashCommand[];
-  /**
-   * `ready` is authoritative (including empty). `stale` is a retained list the
-   * provider could not refresh. `unsupported` means the integration exposes no
-   * provider commands. `missing` means the provider does not hold the session.
-   */
-  status: "ready" | "stale" | "unsupported" | "missing";
-  truncated?: boolean;
-  revision?: number;
-  generation?: string;
-  freshness?: "push" | "ttl";
-  /** A `stale` list the provider completes when its session attaches. */
-  attachPending?: boolean;
-}
-
-export interface ProviderCommandRefreshResult {
-  outcome: NativeAgentCommandRefreshOutcome;
-  message?: string;
-}
-
-export interface ProviderRuntimeHealth {
-  summary: NativeAgentRuntimeSummary;
-  notices: NativeAgentRuntimeNotice[];
-  /** Whether the empty/non-empty result came from a successful provider read. */
-  authoritative?: boolean;
 }
 
 export interface BridgeConnection {

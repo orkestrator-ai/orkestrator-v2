@@ -36,7 +36,7 @@ if (browserName !== "chromium" && browserName !== "webkit" && browserName !== "f
 
 // A person's run starts a third of the cores. At Playwright's own default,
 // half, each worker's Chromium processes plus the shared Vite server held a
-// 12-core host near load 30. On beelink (16 cores) a third finished within the
+// 12-core host near load 30. On a 16-core Linux host a third finished within the
 // spread of half's run times, with the same failures and about 11 % less CPU
 // (to-do 8201, retired; docs/development/testing-guide.md, "Component suite
 // workers"). `--workers` on the command line still wins.

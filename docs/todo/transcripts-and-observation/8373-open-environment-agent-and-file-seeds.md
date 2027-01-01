@@ -38,9 +38,9 @@ before it painted
 (`switch-a`, `switch-b`, `switch-c`) focus the plain terminal `t1`. The slow
 link is 150 ms latency, 1.6 Mbit/s down and 750 kbit/s up.
 
-**Investigation.** 3004's measurement (beelink, headless Chromium
-159.0.8154.6, `--production-renderer --runs 3`, 2026-12-09) found, with the
-terminal focused, the agent tab (not focused) became the last thing to paint
+**Investigation.** 3004's measurement (Linux host A, x64, 16 cores, headless
+Chromium 159.0.8154.6, `--production-renderer --runs 3`, 2026-12-09) found, with
+the terminal focused, the agent tab (not focused) became the last thing to paint
 on a slow-link first visit, at a median of 3.09 s, with a timing depth of
 four or five request waves. The visit included two
 `ensure_native_agent_session` calls and two transcript reads. The file tab
@@ -58,14 +58,14 @@ same slow link and waterfall attribution
 ([interaction-timing.md](../../development/interaction-timing.md#environment-switch-mode)).
 Measured with
 `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run timing:interactions -- --environment-switch --focused-tabs --slow-link --production-renderer --runs 5`
-on `omarchy-hp` (AMD Ryzen 5 PRO 5650U, 12 threads, 30.7 GiB, Linux
+on Linux host C (AMD Ryzen 5 PRO 5650U, 12 threads, 30.7 GiB, Linux
 7.3.6-15-omarchy), headless Chromium 159.0.8154.6, an isolated `dev:test`
 profile with the loopback fake model, commit `99318f84b` (clean tree).
 Run 1 of 5 failed with `SwitchFixtureNotReady (agent)` (flake 10221), so the
 figures are from runs 2 to 5: four first visits with each of the agent and
 file tabs focused and eight with the terminal focused. The host was shared
 with other pipelines: the one-minute load average was 63.6 at the start and
-58.0 at the end, so absolute times are not comparable with 3004's beelink
+58.0 at the end, so absolute times are not comparable with 3004's Linux host A
 figures.
 
 | Saved focus | First visits | Focused tab's median first paint | Timing-based request depth before paint (median upper bound) |
@@ -218,7 +218,7 @@ every usable slow-link projection trace. Build the agent seed in task 2.
 Keep the seed read-only and measure which edges it can remove, since
 session establishment still belongs to the tab.
 
-**Task 2 measurement (2026-12-16).** On beelink (Linux x64, Core Ultra 9
+**Task 2 measurement (2026-12-16).** On Linux host A (Linux x64, Core Ultra 9
 285H, 16 CPUs, 62.3 GiB), headless Chromium 159.0.8154.6 used a production
 renderer, a disposable profile without credentials or host seeding, and
 the loopback fake model. The slow link was the same as task 1. Run with
@@ -341,7 +341,7 @@ Each prompt contained 46 deterministic base64 strings plus a marker. The
 model echoed the prompt. Compression still benefits from each echo, so
 these figures describe this workload rather than the maximum transfer.
 
-On beelink2 (Linux x64, 16 CPUs, Core Ultra 9 285H), headless Chromium
+On Linux host B (Linux x64, 16 CPUs, Core Ultra 9 285H), headless Chromium
 159.0.8154.6 at 1440 × 900 used 150 ms latency, 1.6 Mbit/s down and
 750 kbit/s up. Both measurements used the task 2 command above with
 `--runs 3` and the same production renderer settings. The baseline used

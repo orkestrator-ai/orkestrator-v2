@@ -78,7 +78,7 @@ import {
   wantsHtml,
 } from "./gateway-internals.js";
 import type { ListenerKind, GatewayRequestMetrics } from "./gateway-internals.js";
-import { parseHostUpdaterReport } from "@orkestrator/protocol/host-maintenance";
+import { parseHostUpdaterReport } from "@orkestrator/protocol/host-updater-report";
 import {
   BACKEND_CAPABILITIES,
   BACKEND_HELLO_PATH,
@@ -711,6 +711,7 @@ export class GatewayAuth {
       capabilities[BACKEND_CAPABILITIES.nodeFileSync] = 1;
       capabilities[BACKEND_CAPABILITIES.nodeTransfers] = 1;
       capabilities[BACKEND_CAPABILITIES.coordinatorWorkerPlans] = 1;
+      capabilities[BACKEND_CAPABILITIES.nodeLinkRelease] = 1;
     }
     const hello: BackendHello = {
       schemaVersion: BACKEND_HELLO_SCHEMA_VERSION,

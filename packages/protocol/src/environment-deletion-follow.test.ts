@@ -27,6 +27,7 @@ function follow(
       return answer;
     },
     onWait: (wait) => void waits.push(wait),
+    earlier: null,
     timing: QUICK,
     ...options,
   });
@@ -80,8 +81,8 @@ test("one that waits behind other work, or begins late, is waited for", async ()
 test("a failure from before the deletion is not its result", async () => {
   const old = deleting("worktree", { deletionRequestedAt: "1", deletionError: "Old" });
   const earlier = failedDeletionMark(old);
-  expect(failedDeletionMark(environment())).toBeUndefined();
-  expect(failedDeletionMark(null)).toBeUndefined();
+  expect(failedDeletionMark(environment())).toBeNull();
+  expect(failedDeletionMark(null)).toBeNull();
   expect(await follow([old, deleting("container"), null], { earlier }).end).toEqual({
     outcome: "deleted",
   });
@@ -89,6 +90,51 @@ test("a failure from before the deletion is not its result", async () => {
   expect(await follow([old, again], { earlier }).end).toEqual({ outcome: "failed", reason: "Old" });
   // It never began: the failure it still carries says what is wrong there.
   expect(await follow([old], { earlier }).end).toEqual({ outcome: "failed", reason: "Old" });
+});
+
+test("a failure nobody knew of before counts only once the deletion had time to begin", async () => {
+  const old = { deletionRequestedAt: "1", deletionError: "Old" };
+  const queued = environment({ ...old, lifecycleOperation: "merging" });
+  const unknown = { earlier: undefined };
+  expect(
+    await follow(
+      [...Array.from({ length: 30 }, () => queued), deleting("container"), null],
+      unknown,
+    ).end,
+  ).toEqual({ outcome: "deleted" });
+  // It still stands after that: it says what is wrong there.
+  const started = Date.now();
+  expect(await follow([deleting("worktree", old)], unknown).end).toEqual({
+    outcome: "failed",
+    reason: "Old",
+  });
+  expect(Date.now() - started).toBeGreaterThanOrEqual(QUICK.notStartedMs - 1);
+  // One that appears after an answer without a failure is this deletion's own.
+  expect(
+    await follow([deleting("worktree"), deleting("worktree", old)], {
+      ...unknown,
+      timing: { ...QUICK, notStartedMs: 60_000 },
+    }).end,
+  ).toEqual({ outcome: "failed", reason: "Old" });
+});
+
+test("a container that is being stopped or rebuilt is other work the deletion waits for", async () => {
+  const working = environment({
+    lifecycleOperation: "",
+    containerLifecycle: { operation: { kind: "stop", status: "running" } },
+  });
+  expect(await follow([...Array.from({ length: 40 }, () => working), null]).end).toEqual({
+    outcome: "deleted",
+  });
+  const ended = environment({
+    containerLifecycle: { operation: { kind: "stop", status: "needs-attention" } },
+  });
+  expect(await follow([ended]).end).toMatchObject({ outcome: "failed" });
+});
+
+test("a limit from an earlier run is kept", async () => {
+  const end = follow([away], { endsAt: Date.now() - 1, timing: { ...QUICK, limitMs: 60_000 } }).end;
+  expect(await end).toMatchObject({ outcome: "unknown" });
 });
 
 test("another environment's record is no answer, whatever its name", async () => {
@@ -128,6 +174,7 @@ test("a wait that cannot be shown or saved goes on", async () => {
 });
 
 test("the wait reads as one sentence", () => {
+  expect(deletionWaitText("Desk", { sent: true })).toBe("Waiting for Desk.");
   expect(deletionWaitText("Desk", {})).toBe("Asking Desk whether it is being deleted.");
   expect(deletionWaitText("Desk", { deleting: true })).toBe("Still being deleted.");
   expect(deletionWaitText("Desk", { deleting: true, step: "worktree" })).toBe(

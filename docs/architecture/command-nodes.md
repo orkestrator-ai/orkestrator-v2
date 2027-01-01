@@ -1258,18 +1258,20 @@ when an affected leaf cannot supply enough evidence. The model is in
     all not be verified, is listed apart and can only be rejected. One that
     names an environment already listed points at that row. Cancel rejects
     every listed request, those included.
-  - The window sends one approval at a time for each machine and two in all
+  - The window sends one approval at a time for each machine
     (`apps/web/src/lib/portal/deletion-requests.ts`), and machines take turns.
-    Each approval holds an HTTP request, so more would use up a plain-HTTP
-    browser's connections
+    Approvals and the reads that follow a deletion have at most two HTTP
+    requests open together (`deletion-slots.ts`), because more would use up a
+    plain-HTTP browser's connections
     ([budget](remote-gateway.md#browser-connection-capacity)). With `detach`,
     the owner answers a deletion that takes longer than five seconds while the
-    request is still `approved`. The window then reads that one request
+    request is still `approved`. The approval's turn ends there, so the next
+    request for the same machine is sent. The window then reads that one request
     (`list_node_action_requests` with `requestId`) on each
     `node-action-requests-changed` event, and every ten seconds without one,
-    until it has its outcome. A machine's turn ends when the request is done
-    with it or the machine is out of reach. An older owner ignores `detach` and
-    answers at the end.
+    until it has its outcome. It does the same when the approval's own answer
+    was lost, also while the owner cannot be read at first. An older owner
+    ignores `detach` and answers at the end.
   - Requests that would delete the same environment follow each other: the later
     one finds it gone. One with a preview goes first. If its owner refuses it,
     the one without a preview is not sent and stays pending. One message follows the whole press. While a
@@ -1288,12 +1290,23 @@ when an affected leaf cannot supply enough evidence. The model is in
   includes any that takes longer than the link's 60 seconds, the owner of the
   request asks the machine by reading until the deletion has ended
   ([how](environment-deletion.md#following-a-deletion-on-another-machine)).
-  Each machine deletes up to four environments of a batch at once and waits for
-  no other machine. Progress is saved before and after each write and while one
+  Each machine deletes up to four environments at once, counted over all
+  approved requests (`nodes/deletion-turns.ts`), and waits for no other
+  machine. One that is out of reach gives its turn back. Progress is saved
+  before and after each write and while one
   is awaited, and the request stays `approved` meanwhile. After a restart the
-  kept outcomes stay, a write in flight is asked about, the rest is
-  `not-attempted`, and nothing is sent again. A single deletion resumes the same
-  way. One mail lists all outcomes, after the last one is known. A single deletion keeps its original route check. The
+  kept outcomes stay (an unknown one that was already given up is marked
+  `ended`), a write in flight is asked about, the rest is
+  `not-attempted`, and nothing is sent again. The request is `executed` only
+  when every environment is gone. A node that is stopping sends no further
+  deletion, saves nothing more and mails nothing; the next start goes on. A
+  single deletion resumes the same way, and a request of that kind that names
+  several environments runs them as a batch does. One mail lists all outcomes,
+  after the last one is known. The end is saved together with the note that its
+  mail is owed (`mailPendingSince`). A mail that could not be delivered is tried
+  again for a day, with the other interrupted requests. An approval counts once
+  it is saved: when the save fails, the request stays pending and nothing is
+  sent. A single deletion keeps its original route check. The
   owner stores the same preview for it, and on approval refuses a project, a name
   or a warning the preview did not show. A single deletion the owner could not
   read, or one stored by an older release, has no preview: its status is shown as

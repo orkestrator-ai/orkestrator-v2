@@ -52,6 +52,7 @@ import {
   deletionMail,
   previewDeletion,
 } from "./environment-deletions.js";
+import { DeletionTurns } from "./deletion-turns.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
 import { receiveCollectedHomeReport } from "./home-status.js";
@@ -705,7 +706,7 @@ export class NodeCoordination {
       if (typeof environmentId !== "string") return;
       await this.projectFiles.seedEnvironment(nodeId, input.projectId, environmentId);
     };
-    const deletions = { ...options, stop: this.stopping.signal };
+    const deletions = { ...options, stop: this.stopping.signal, turns: new DeletionTurns() };
     this.actions = new NodeActionRequests({
       load: () => storage.nodes.loadNodeActionRequests(),
       save: (requests) => storage.nodes.saveNodeActionRequests(requests),

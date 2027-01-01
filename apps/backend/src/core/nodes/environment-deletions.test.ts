@@ -6,7 +6,7 @@ import {
 } from "@orkestrator/protocol/environment-deletion-follow";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { MailWorld } from "../agent-mail-world-test-support.js";
-import type { NodeActionRequest } from "./node-action-requests.js";
+import type { DeletionResult, NodeActionRequest } from "./node-action-requests.js";
 import { NodeCoordination } from "./node-coordination.js";
 import { ENVIRONMENT_DELETION_STEP_DEADLINES_MS } from "../environments/deletion-steps.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
@@ -29,7 +29,7 @@ const deleting = (deletionStep: string, more: Record<string, unknown> = {}) => (
   ...more,
 });
 /** Long enough for a loaded machine, short enough to wait for. */
-const QUICK = { pollMs: 2, limitMs: 20_000, notStartedMs: 30 };
+const QUICK = { pollMs: 2, limitMs: 20_000, notStartedMs: 30, resumeMs: 0 };
 
 async function setup(deletionFollow: Partial<DeletionFollowTiming> = QUICK) {
   const world = await MailWorld.create();
@@ -57,6 +57,8 @@ async function setup(deletionFollow: Partial<DeletionFollowTiming> = QUICK) {
     silent: new Set<string>(),
     /** A delete that waits until the test releases it. */
     hold: null as Promise<void> | null,
+    /** The last check before a deletion, which waits until the test releases it. */
+    check: null as Promise<void> | null,
   };
   const command = async (node: string, name: string, args: Record<string, unknown> = {}) => {
     const id = String(args.environmentId);
@@ -78,6 +80,7 @@ async function setup(deletionFollow: Partial<DeletionFollowTiming> = QUICK) {
       };
     }
     if (name === "get_environment_uncommitted_paths") {
+      await state.check;
       if (id === "no-git" || state.unreadable.has(id)) throw new Error("offline");
       return { paths: node === "leaf" || state.dirty.has(id) ? ["private-file"] : [] };
     }
@@ -185,8 +188,11 @@ async function setup(deletionFollow: Partial<DeletionFollowTiming> = QUICK) {
       requestedBy,
       reason: "Clean up",
     });
+  /** The one mail, which follows the saved end of a request. */
   const mail = async () => {
-    const { messages } = await world.storage.getAgentMailMailbox(main.environmentId, main.tabId);
+    const inbox = () => world.storage.getAgentMailMailbox(main.environmentId, main.tabId);
+    for (let i = 0; i < 2_000 && !(await inbox()).messages.length; i += 1) await Bun.sleep(5);
+    const { messages } = await inbox();
     expect(messages).toHaveLength(1);
     return (
       await world.storage.getAgentMailMessage(main.environmentId, main.tabId, messages[0]!.id)
@@ -375,6 +381,33 @@ async function saved(
 }
 const rowsOf = (request: NodeActionRequest) =>
   request.result?.deletions?.map(({ status, waiting }) => waiting ?? status);
+/** Sent, and not answered yet. */
+const SENT = { sent: true };
+/** The command node starts on a request as an earlier run or version saved it. */
+async function startOn(
+  h: Awaited<ReturnType<typeof setup>>,
+  requestId: string,
+  deletions?: DeletionResult[],
+) {
+  h.instance.dispose();
+  const requests = (await h.world.storage.nodes.loadNodeActionRequests()) as NodeActionRequest[];
+  await h.world.storage.nodes.saveNodeActionRequests(
+    requests.map((request) =>
+      request.requestId === requestId
+        ? {
+            ...request,
+            state: "approved",
+            ...(deletions
+              ? { result: { code: "in-progress", message: "Deleting environments.", deletions } }
+              : {}),
+          }
+        : request,
+    ),
+  );
+  const next = h.restart();
+  await next.actions.resumeInterrupted();
+  return next;
+}
 const noMail = async (h: Awaited<ReturnType<typeof setup>>) => {
   const { coordinatorEnvironmentId, coordinatorTabId } = h.requestedBy;
   const box = await h.world.storage.getAgentMailMailbox(coordinatorEnvironmentId, coordinatorTabId);
@@ -570,7 +603,7 @@ test("a restart asks about the write in flight, sends none of the rest, and mail
   );
   const approving = h.actions.resolve(request.requestId, "approve");
   await saved(h, request.requestId, (r) =>
-    Bun.deepEquals(rowsOf(r), ["deleted", {}, {}, {}, {}, "not-attempted"]),
+    Bun.deepEquals(rowsOf(r), ["deleted", SENT, SENT, SENT, SENT, "not-attempted"]),
   );
   const writes = [...h.writes];
   const next = h.restart();
@@ -590,6 +623,212 @@ test("a restart asks about the write in flight, sends none of the rest, and mail
   expect(await h.mail()).toContain("The backend restarted first. Nothing was deleted.");
   release();
   await approving;
+});
+
+test("a batch whose sent deletions all succeeded still failed when a restart left one unsent", async () => {
+  const h = await setup();
+  const held = Promise.withResolvers<void>();
+  h.state.hold = held.promise;
+  const ids = ["held0", "held1", "held2", "held3"];
+  const request = await h.create(...ids.map(local), local("never"));
+  const approving = h.actions.resolve(request.requestId, "approve");
+  await saved(h, request.requestId, (r) =>
+    Bun.deepEquals(rowsOf(r), [SENT, SENT, SENT, SENT, "not-attempted"]),
+  );
+  const next = h.restart();
+  for (const id of ids) h.state.gone.add(id);
+  await next.actions.resumeInterrupted();
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  expect(ended.state).toBe("failed");
+  expect(rowsOf(ended)).toEqual(["deleted", "deleted", "deleted", "deleted", "not-attempted"]);
+  expect(h.writes).not.toContain("self/never");
+  const body = await h.mail();
+  expect(body).toContain("Deleted 4 of 5 environments.");
+  expect(body).toContain("(self/never): not-attempted");
+  // The run that was stopped learns its end late, and tells nobody.
+  held.resolve();
+  expect((await approving).state).toBe("approved");
+  await h.mail();
+});
+
+test("a restart does not reopen an outcome that had already stayed unknown", async () => {
+  const h = await setup();
+  const request = await h.create(remote("slow-1"), remote("slow-2"));
+  // Someone else removed the first one since.
+  h.state.gone.add("slow-1").add("slow-2");
+  const unknown = {
+    status: "outcome-unknown",
+    reason: "The machine could not be reached.",
+  } as const;
+  await startOn(h, request.requestId, [
+    { ...remote("slow-1"), ...unknown, ended: true },
+    { ...remote("slow-2"), ...unknown, waiting: { deleting: true }, earlier: null },
+  ]);
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  expect(ended.state).toBe("outcome-unknown");
+  expect(rowsOf(ended)).toEqual(["outcome-unknown", "deleted"]);
+  expect(h.writes).toEqual([]);
+  await h.mail();
+});
+
+test("when only unknown outcomes are left, the next start reports them as unknown", async () => {
+  const h = await setup();
+  const request = await h.create(remote("slow"), local("ok"));
+  await startOn(h, request.requestId, [
+    { ...remote("slow"), status: "outcome-unknown", reason: "Not reached.", ended: true },
+    { ...local("ok"), status: "deleted" },
+  ]);
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  expect(ended.state).toBe("outcome-unknown");
+  expect(await h.mail()).toContain("Not reached.");
+});
+
+test("a restart keeps the limit the deletion started with", async () => {
+  const h = await setup();
+  const request = await h.create(remote("slow"), local("ok"));
+  h.state.silent.add("slow");
+  const row = {
+    ...remote("slow"),
+    status: "outcome-unknown",
+    waiting: { deleting: true, unreachable: true },
+  } as const;
+  const started = Date.now();
+  await startOn(h, request.requestId, [
+    { ...row, followUntil: started - 1 },
+    { ...local("ok"), status: "deleted" },
+  ]);
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  // Well before a new limit would have ended it.
+  expect(Date.now() - started).toBeLessThan(QUICK.limitMs);
+  expect(ended.result?.deletions?.[0]).toMatchObject({
+    status: "outcome-unknown",
+    reason: expect.stringContaining("could not be reached"),
+    ended: true,
+  });
+});
+
+test("a limit is saved with the deletion, and for a row an older version left without one", async () => {
+  const h = await setup();
+  const request = await h.create(remote("slow"), local("ok"));
+  await h.actions.resolve(request.requestId, "approve", {}, { detachAfterMs: 0 });
+  const limitOf = (r: NodeActionRequest) => r.result?.deletions?.[0]?.followUntil;
+  const first = limitOf(
+    await saved(h, request.requestId, (r) => !!r.result?.deletions?.[0]?.waiting?.deleting),
+  );
+  expect(first).toBeNumber();
+  await startOn(h, request.requestId);
+  await saved(h, request.requestId, (r) => limitOf(r) === first);
+  const other = await setup();
+  const legacy = await other.create(remote("slow"), local("ok"));
+  other.state.records.set("slow", deleting("worktree"));
+  await startOn(other, legacy.requestId, [
+    { ...remote("slow"), status: "outcome-unknown" },
+    { ...local("ok"), status: "deleted" },
+  ]);
+  await saved(other, legacy.requestId, (r) => typeof limitOf(r) === "number");
+});
+
+test("a deletion an older version sent is asked about, and an old failure is not its result", async () => {
+  const h = await setup({ ...QUICK, notStartedMs: 20_000 });
+  const request = await single(h, remote("queued"));
+  h.state.records.set("queued", {
+    lifecycleOperation: "merging",
+    deletionRequestedAt: "2026-12-31T00:00:00.000Z",
+    deletionError: "Old failure",
+  });
+  // That version saved no progress at all.
+  await startOn(h, request.requestId);
+  await saved(h, request.requestId, (r) => Bun.deepEquals(rowsOf(r), [{}]));
+  h.state.records.set("queued", deleting("container"));
+  await saved(h, request.requestId, (r) =>
+    Bun.deepEquals(rowsOf(r), [{ deleting: true, step: "container" }]),
+  );
+  h.state.gone.add("queued");
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  expect(ended.state).toBe("executed");
+  expect(h.writes).toEqual([]);
+  await h.mail();
+});
+
+test("a node that stops during the checks sends nothing and tells nobody", async () => {
+  for (const kind of ["batch", "single"] as const) {
+    const h = await setup();
+    const request = await (kind === "batch"
+      ? h.create(local("one"), remote("one"))
+      : single(h, remote("one")));
+    const check = Promise.withResolvers<void>();
+    h.state.check = check.promise;
+    const approving = h.actions.resolve(request.requestId, "approve");
+    await saved(h, request.requestId, (r) => rowsOf(r)?.[0] === "not-attempted");
+    h.instance.dispose();
+    check.resolve();
+    expect((await approving).state).toBe("approved");
+    expect(h.writes).toEqual([]);
+    await noMail(h);
+    // The next start knows that nothing was sent.
+    await h.restart().actions.resumeInterrupted();
+    const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+    expect(ended.state).toBe("failed");
+    expect(await h.mail()).toContain("The backend restarted first. Nothing was deleted.");
+    expect(h.writes).toEqual([]);
+  }
+});
+
+test("a deletion on this machine reports its step while the command runs", async () => {
+  const h = await setup();
+  const held = Promise.withResolvers<void>();
+  h.state.hold = held.promise;
+  const request = await single(h, local("held"));
+  const approving = h.actions.resolve(request.requestId, "approve");
+  await saved(h, request.requestId, (r) => Bun.deepEquals(rowsOf(r), [SENT]));
+  h.state.records.set("held", deleting("container"));
+  await saved(h, request.requestId, (r) =>
+    Bun.deepEquals(rowsOf(r), [{ deleting: true, step: "container" }]),
+  );
+  held.resolve();
+  expect(await approving).toMatchObject({ state: "executed", result: { code: "deleted" } });
+  expect(h.writes).toEqual(["self/held"]);
+});
+
+test("a single request for several machines waits for none of them, and keeps each result", async () => {
+  const h = await setup();
+  const request = await h.instance.createActionRequest({
+    kind: "delete-environment",
+    targets: [
+      { ...remote("slow"), nodeName: "Build box", environmentName: "worker-slow" },
+      { ...local("ok"), nodeName: "Desk", environmentName: "worker-ok" },
+    ],
+    requestedBy: h.requestedBy,
+  });
+  await h.actions.resolve(request.requestId, "approve", {}, { detachAfterMs: 0 });
+  await saved(h, request.requestId, (r) =>
+    Bun.deepEquals(rowsOf(r), [{ deleting: true, step: "worktree" }, "deleted"]),
+  );
+  h.state.records.set("slow", deleting("worktree", { deletionError: "Disk is full" }));
+  const ended = await saved(h, request.requestId, (r) => r.state !== "approved");
+  expect(ended.state).toBe("failed");
+  expect(rowsOf(ended)).toEqual(["failed", "deleted"]);
+  expect(ended.result?.message).toContain("Already deleted “worker-ok” on Desk.");
+  expect(ended.result?.message).toContain("Disk is full");
+  await h.mail();
+});
+
+test("a machine deletes four at once for all requests, and one out of reach holds no turn", async () => {
+  const h = await setup();
+  const ids = ["slow-1", "slow-2", "slow-3", "slow-4", "slow-5"];
+  const requests: NodeActionRequest[] = [];
+  for (const id of ids) requests.push(await single(h, remote(id)));
+  for (const { requestId } of requests.slice(0, 4)) {
+    await h.actions.resolve(requestId, "approve", {}, { detachAfterMs: 0 });
+    await saved(h, requestId, (r) => !!r.result?.deletions?.[0]?.waiting?.deleting);
+  }
+  const last = requests[4]!.requestId;
+  await h.actions.resolve(last, "approve", {}, { detachAfterMs: 0 });
+  await saved(h, last, (r) => rowsOf(r)?.[0] === "not-attempted");
+  expect(h.writes).toHaveLength(4);
+  h.state.silent.add("slow-1");
+  await saved(h, last, (r) => !!r.result?.deletions?.[0]?.waiting?.deleting);
+  expect(h.writes.at(-1)).toBe("leaf/slow-5");
 });
 
 const single = (h: Awaited<ReturnType<typeof setup>>, target: object, requestId?: string) =>

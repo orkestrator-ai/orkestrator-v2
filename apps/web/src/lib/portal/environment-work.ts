@@ -285,11 +285,17 @@ export type LifecycleRow = {
   operation: EnvironmentWork | null;
   /** Why the operation had to be read back. */
   lostReply?: unknown;
+  /** What an older owner's command threw. Its `operation` says only that it failed. */
+  error?: unknown;
 };
+
+/** Receipts read at once after a lost reply: each is a request of its own. */
+const RECEIPT_READS = 2;
 
 function legacyRow(kind: LifecycleKind, environmentId: string, failure?: unknown): LifecycleRow {
   return {
     environmentId,
+    ...(failure === undefined ? {} : { error: failure }),
     operation: {
       operationId: `legacy:${kind}:${environmentId}`,
       revision: 0,
@@ -327,11 +333,56 @@ async function legacyLifecycle(
   return api.startEnvironment(args);
 }
 
+/**
+ * What the owner recorded for each environment after the answer to `key` was
+ * lost. An owner that does not answer one read is not asked for the rest: each
+ * could take as long again.
+ */
+async function recoverReceipts(
+  api: EnvironmentsApi,
+  kind: LifecycleKind,
+  environmentIds: readonly string[],
+  key: Key,
+  lostReply: unknown,
+  inTurn: ReadInTurn,
+): Promise<LifecycleRow[]> {
+  const rows = environmentIds.map((environmentId): LifecycleRow => ({
+    environmentId,
+    operation: null,
+    lostReply,
+  }));
+  let next = 0;
+  let answers = true;
+  const readOn = async () => {
+    while (answers && next < rows.length) {
+      const row = rows[next++]!;
+      try {
+        const found = await inTurn(() =>
+          api.getEnvironmentWork({
+            kind,
+            targetId: row.environmentId,
+            requestId: key.requestId,
+          }),
+        );
+        if (found.installationId === key.installationId) row.operation = found.operation;
+      } catch {
+        answers = false;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: RECEIPT_READS }, readOn));
+  return rows;
+}
+
+/** Runs a read when its caller has a connection for it. */
+type ReadInTurn = <T>(read: () => Promise<T>) => Promise<T>;
+
 export async function runOnOwner(
   api: EnvironmentsApi,
   kind: LifecycleKind,
   environmentIds: readonly string[],
   background = false,
+  inTurn: ReadInTurn = (read) => read(),
 ): Promise<readonly LifecycleRow[]> {
   const key = await request(api, kind, environmentIds[0]!);
   if (!key) {
@@ -350,18 +401,7 @@ export async function runOnOwner(
   try {
     return await api.runEnvironmentLifecycle({ ...key, kind, environmentIds, background });
   } catch (error) {
-    const recovered = await Promise.all(
-      environmentIds.map(async (environmentId) => {
-        const found = await api
-          .getEnvironmentWork({ kind, targetId: environmentId, requestId: key.requestId })
-          .catch(() => null);
-        return {
-          environmentId,
-          operation: found?.installationId === key.installationId ? found.operation : null,
-          lostReply: error,
-        };
-      }),
-    );
+    const recovered = await recoverReceipts(api, kind, environmentIds, key, error, inTurn);
     if (!recovered.some((row) => row.operation)) throw error;
     return recovered;
   }

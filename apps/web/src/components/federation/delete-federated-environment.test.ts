@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { type BackendId } from "@orkestrator/protocol/federation";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { listNodeOutcomes, portalStore } from "@/lib/portal/portal-store";
 import {
   connectionList,
@@ -32,14 +33,36 @@ function setup(ids: string[]) {
     /** Its receipt of a delete; none on a machine that has lost track of it. */
     work: new Map<string, object>(),
     away: false,
+    /** Environment records it does not answer for, until a deletion was sent. */
+    silent: false,
+    /** A machine from before receipts: what `delete_environment` answers for each. */
+    legacy: null as Map<string, unknown> | null,
+    /** Reads wait for this. */
+    hold: null as Promise<void> | null,
   };
+  const reads = { open: 0, most: 0 };
   const fake = installDesktopFake({
     list: connectionList([remoteConnection("a", "Machine A", "teal")]),
     datasets: {},
-    respond: ({ command, args }) => {
-      if (command === "run_environment_lifecycle") return OUTCOME_UNKNOWN;
-      if (state.away) return new Error("Not connected.");
+    respond: async ({ command, args }) => {
       const id = String(args.environmentId ?? args.targetId);
+      if (state.legacy) {
+        if (command === "delete_environment") return state.legacy.get(id);
+        if (command.endsWith("_work") || command === "run_environment_lifecycle")
+          return new Error(unknownBackendCommandMessage(command));
+      }
+      if (command === "run_environment_lifecycle") {
+        state.silent = false;
+        return OUTCOME_UNKNOWN;
+      }
+      if (state.away) return new Error("Not connected.");
+      if (command === "get_environment" || (command === "get_environment_work" && args.requestId)) {
+        if (state.silent) return new Error("Not connected.");
+        reads.open += 1;
+        reads.most = Math.max(reads.most, reads.open);
+        await (state.hold ?? Bun.sleep(0));
+        reads.open -= 1;
+      }
       const receipt = (target: string) => ({
         kind: "delete",
         environmentId: target,
@@ -78,7 +101,7 @@ function setup(ids: string[]) {
         { ...QUICK, ...timing },
       ),
     );
-  return { fake, state, remove };
+  return { fake, state, reads, remove };
 }
 const portalOutcomes = () => listNodeOutcomes("bk_a" as BackendId);
 const progress = () => mockToastLoading.mock.calls.map(([title]) => title);
@@ -184,4 +207,69 @@ test("a machine that stays away until the limit leaves the outcome unknown", asy
     ],
   ]);
   expect(sends(fake)).toHaveLength(1);
+});
+
+test("an old failure nobody could read before the retry is not its result", async () => {
+  const { fake, state, remove } = setup(["again"]);
+  state.silent = true;
+  state.environments.set("again", {
+    id: "again",
+    lifecycleOperation: "deleting",
+    deletionRequestedAt: "2026-12-31T00:00:00.000Z",
+    deletionError: "Old failure",
+  });
+  state.work.set("again", {});
+  const done = remove({ notStartedMs: 0 }, { deleteFailure: "Deletion failed." });
+  await waitFor(() => expect(fake.callsTo("a", "list_environment_work").length).toBeGreaterThan(2));
+  expect(mockToastError).not.toHaveBeenCalled();
+  state.environments.set("again", null);
+  await done;
+  expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+  expect(sends(fake)).toHaveLength(1);
+});
+
+test("on an older machine, each row that lost its answer is followed, and sent once", async () => {
+  const { fake, state, remove } = setup(["slow", "quick", "bad"]);
+  state.legacy = new Map<string, unknown>([
+    ["slow", OUTCOME_UNKNOWN],
+    ["quick", null],
+    ["bad", new Error("Merge in progress")],
+  ]);
+  const done = remove().catch((error: Error) => error);
+  await waitFor(() => expect(progress()).toEqual(["Still deleting “slow” on Machine A…"]));
+  await waitFor(async () => expect(await portalOutcomes()).toEqual([]));
+  // Only what the machine refused is a failure.
+  expect(String(await done)).toContain("Merge in progress");
+  expect(mockToastError).not.toHaveBeenCalled();
+  state.environments.set("slow", null);
+  await waitFor(() =>
+    expect(mockToastSuccess.mock.calls.map(([title]) => title)).toEqual([
+      "Deleted “slow” on Machine A.",
+    ]),
+  );
+  expect(fake.callsTo("a", "delete_environment").map(({ args }) => args.environmentId)).toEqual([
+    "slow",
+    "quick",
+    "bad",
+  ]);
+});
+
+test("many followed rows read one at a time and leave connections for other work", async () => {
+  const ids = Array.from({ length: 10 }, (_, index) => `slow-${index}`);
+  const { fake, state, reads, remove } = setup(ids);
+  const done = remove();
+  await waitFor(() => expect(progress()).toHaveLength(10));
+  const held = Promise.withResolvers<void>();
+  state.hold = held.promise;
+  await waitFor(() => expect(reads.open).toBe(1));
+  // The machine does not answer, and an unrelated command still goes through.
+  await portalStore.invokeOnNode("bk_a" as BackendId, "get_system_usage");
+  expect(fake.callsTo("a", "get_system_usage")).toHaveLength(1);
+  expect(reads).toEqual({ open: 1, most: 1 });
+  for (const id of ids) state.environments.set(id, null);
+  state.hold = null;
+  held.resolve();
+  await done;
+  expect(mockToastSuccess).toHaveBeenCalledTimes(10);
+  expect(reads).toEqual({ open: 0, most: 1 });
 });

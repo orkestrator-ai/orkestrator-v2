@@ -284,19 +284,24 @@ until the deletion has ended, and never sends it again. `followDeletion`
 | The machine answers | Meaning |
 | --- | --- |
 | No record of this ID | Deleted |
-| A recorded failure | Failed, with that reason. The failure a retry started from (`failedDeletionMark`, read before sending) does not count |
+| A recorded failure | Failed, with that reason. The failure a retry started from (`failedDeletionMark`, read before sending) does not count. When it could not be read then, a failure in the first answer may be that old one, and counts only after the two minutes below |
 | A tombstone without a failure | Still deleting, at the step it reports |
-| The record without a tombstone | The deletion may still wait in the machine's queue. After two minutes without other work on the environment, it was not carried out |
+| The record without a tombstone | The deletion may still wait in the machine's queue. After two minutes without other work on the environment (a container stop or rebuild included), it was not carried out |
 | Nothing | The connection is lost. It is asked again until it answers |
 
 Only the ID counts: an environment made later can carry the same name. After
 60 minutes, longer than the [step deadlines](#deletion-order) together, the outcome is unknown, and the
-reason says whether the machine could not be reached or was still deleting.
+reason says whether the machine could not be reached or was still deleting. A
+restart of the node that asks does not start the 60 minutes again (`followUntil`
+on the saved row). Past the limit it still asks for one minute, because the
+connection to the machine is not there at once after a start.
 
 - **Approved requests** (`executeDeletion` and `executeDeletions` in
   `nodes/environment-deletions.ts`): the node that holds the request follows
   the deletion, so a closed window does not matter. `waiting` on the saved row
-  says how far it is, and a restart goes on from it
+  says how far it is, and a restart goes on from it. A deletion on that node
+  itself has no such limit on its answer; its record is read beside the command,
+  only to show the step
   ([command-nodes.md](command-nodes.md#projects-on-leaf-nodes)).
 - **The sidebar** (`components/federation/delete-federated-environment.ts` in
   `apps/web`, for one row and for a selection): the window follows it, and a
@@ -304,7 +309,12 @@ reason says whether the machine could not be reached or was still deleting.
   record shows no delete, the machine's receipt of the request
   (`list_environment_work`) tells whether it is still queued or was refused. A
   closed window ends the message, not the deletion: the row shows a failure, or
-  goes.
+  goes. However many rows are followed, each machine is asked one thing at a
+  time and the window has at most two such reads open
+  ([budget](remote-gateway.md#browser-connection-capacity)). A machine from
+  before receipts deletes a selection one by one, and each row whose answer was
+  lost is followed by its record alone. A failure is reported at once, whatever
+  the other rows still wait for.
 
 Both withdraw the machine's "Outcome unknown" notice while they follow. An
 approved request records it again when the outcome stays unknown. A machine

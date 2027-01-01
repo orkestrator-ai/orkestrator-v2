@@ -539,6 +539,68 @@ describe("bulk actions", () => {
     expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
   });
 
+  test("a refused delete is reported while another machine is still deleting", async () => {
+    const finished = Promise.withResolvers<null>();
+    const operation = (id: unknown, extra: object) => ({
+      kind: "delete",
+      environmentId: id,
+      targetId: id,
+      revision: 1,
+      operationId: "op",
+      ...extra,
+    });
+    const { fake } = setup({
+      respond: ({ connectionId, command, args }) => {
+        if (connectionId === "b" && command === "run_environment_lifecycle")
+          return (args.environmentIds as string[]).map((environmentId) => ({
+            environmentId,
+            operation: operation(environmentId, {
+              state: "failed",
+              stage: "deleting",
+              actions: ["review"],
+              failure: "Merge in progress",
+            }),
+          }));
+        if (connectionId !== "a") return undefined;
+        if (command === "run_environment_lifecycle") return OUTCOME_UNKNOWN;
+        if (command === "get_environment_work" && args.requestId)
+          return {
+            namespace: "test",
+            installationId: "owner",
+            operation: operation(args.targetId, {
+              state: "running",
+              stage: "deleting",
+              actions: ["refresh"],
+            }),
+          };
+        return command === "get_environment" ? finished.promise : undefined;
+      },
+    });
+    await everyRowDrawn();
+    fireEvent.click(await row("On A"), { metaKey: true });
+    fireEvent.click(await row("On B"), { metaKey: true });
+    fireEvent.click(screen.getByTitle("Delete selected"));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete all" }));
+    await waitFor(() =>
+      expect(mockToastError.mock.calls).toMatchObject([
+        [
+          "Delete failed on Machine B",
+          { description: expect.stringContaining("Merge in progress") },
+        ],
+      ]),
+    );
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    finished.resolve(null);
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toEqual([
+        "Deleted “On A” on Machine A.",
+      ]),
+    );
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
+  });
+
   test("an environment deleted elsewhere leaves the selection", async () => {
     const { datasets } = setup();
     await everyRowDrawn();

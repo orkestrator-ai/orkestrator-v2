@@ -27,16 +27,24 @@ export interface DeletionFollowTiming {
    * counts as an answer: a deletion waits in the machine's queue unmarked.
    */
   notStartedMs: number;
+  /**
+   * The least an interrupted run asks for when it goes on near or past its
+   * limit: after a start the connection to the machine is not there at once.
+   */
+  resumeMs: number;
 }
 
 export const DELETION_FOLLOW_TIMING: Readonly<DeletionFollowTiming> = {
   pollMs: 5_000,
   limitMs: 60 * 60_000,
   notStartedMs: 2 * 60_000,
+  resumeMs: 60_000,
 };
 
 /** What is known while a deletion is followed. Empty: the machine has not said that it deletes. */
 export interface DeletionWait {
+  /** It was sent and its answer is awaited. Nobody has asked how far it is. */
+  sent?: true;
   /** The machine said that it is deleting the environment. */
   deleting?: true;
   /** The step it last reported. */
@@ -60,25 +68,42 @@ type DeletionReading =
   | { state: "present"; busy: boolean; reason?: string };
 
 /**
- * Names the failed deletion an environment already carries, or undefined. Read
+ * Names the failed deletion an environment already carries, or null. Read
  * before a new deletion is sent, so that the old failure is not taken for its
  * result while the machine has not begun.
  */
-export function failedDeletionMark(environment: unknown): string | undefined {
+export function failedDeletionMark(environment: unknown): string | null {
   const raw = (environment ?? {}) as Record<string, unknown>;
   const failure = environmentDeletionFailure(raw);
   return failure === null
-    ? undefined
+    ? null
     : JSON.stringify([raw.deletionRequestedAt ?? null, failure.slice(0, 300)]);
 }
 
+/**
+ * A container operation (a stop, a rebuild) that runs now. It shares the
+ * deletion's queue and sets no `lifecycleOperation`.
+ */
+function hasRunningContainerOperation(raw: Record<string, unknown>): boolean {
+  const lifecycle = raw.containerLifecycle as { operation?: { status?: unknown } | null } | null;
+  return lifecycle?.operation?.status === "running";
+}
+
 /** Throws on anything that is not an answer about this very environment. */
-function readDeletion(answer: unknown, environmentId: string, earlier?: string): DeletionReading {
-  if (answer === null) return { state: "gone" };
+function recordOf(answer: unknown, environmentId: string): Record<string, unknown> | null {
+  if (answer === null) return null;
   const raw = answer as Record<string, unknown> | undefined;
   // Never by name: one made later can carry the same name.
   if (typeof raw !== "object" || raw.id !== environmentId)
     throw new Error("The machine answered about something else.");
+  return raw;
+}
+
+function readDeletion(
+  raw: Record<string, unknown> | null,
+  earlier: string | null | undefined,
+): DeletionReading {
+  if (!raw) return { state: "gone" };
   const failure = environmentDeletionFailure(raw);
   if (failure !== null && failedDeletionMark(raw) !== earlier)
     return { state: "failed", reason: failure };
@@ -88,6 +113,7 @@ function readDeletion(answer: unknown, environmentId: string, earlier?: string):
     state: "present",
     busy:
       raw.status === "creating" ||
+      hasRunningContainerOperation(raw) ||
       (typeof raw.lifecycleOperation === "string" &&
         !["", "deleting"].includes(raw.lifecycleOperation)),
     ...(failure === null ? {} : { reason: failure }),
@@ -116,8 +142,14 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
 export async function followDeletion(options: {
   environmentId: string;
   read: () => Promise<unknown>;
-  /** `failedDeletionMark` from before the deletion was sent. */
-  earlier?: string;
+  /**
+   * `failedDeletionMark` from before the deletion was sent. Left out when
+   * nobody read it: a failure in the first answer may then be an old one, and
+   * counts only once the deletion has had its time to begin.
+   */
+  earlier?: string | null;
+  /** When to give up (epoch ms), from an earlier run. By default `limitMs` from now. */
+  endsAt?: number;
   /** What an interrupted run knew already. */
   known?: DeletionWait;
   onWait?: (wait: DeletionWait) => Promise<void> | void;
@@ -126,7 +158,8 @@ export async function followDeletion(options: {
 }): Promise<DeletionEnd> {
   const { environmentId, signal } = options;
   const { pollMs, limitMs, notStartedMs } = { ...DELETION_FOLLOW_TIMING, ...options.timing };
-  const endsAt = Date.now() + limitMs;
+  const endsAt = options.endsAt ?? Date.now() + limitMs;
+  let { earlier } = options;
   let { deleting, step } = options.known ?? {};
   let notDeletingSince: number | null = null;
   let told: string | undefined;
@@ -134,7 +167,11 @@ export async function followDeletion(options: {
     if (signal?.aborted) return { outcome: "stopped" };
     const reading = await options
       .read()
-      .then((answer) => readDeletion(answer, environmentId, options.earlier))
+      .then((answer) => {
+        const raw = recordOf(answer, environmentId);
+        if (earlier === undefined) earlier = failedDeletionMark(raw);
+        return readDeletion(raw, earlier);
+      })
       .catch(() => null);
     if (signal?.aborted) return { outcome: "stopped" };
     if (reading?.state === "gone") return { outcome: "deleted" };
@@ -180,6 +217,7 @@ export async function followDeletion(options: {
 
 /** The wait as one sentence for the user. `wait` may come from a newer node. */
 export function deletionWaitText(machine: string, wait: DeletionWait): string {
+  if (wait.sent) return `Waiting for ${machine}.`;
   if (wait.unreachable) return `${machine} does not answer. Asking again until it does.`;
   if (isEnvironmentDeletionStep(wait.step))
     return `Still being deleted: ${environmentDeletionStepLabel(wait.step)}.`;

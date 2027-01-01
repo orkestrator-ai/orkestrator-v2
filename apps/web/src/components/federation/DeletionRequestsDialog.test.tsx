@@ -238,6 +238,37 @@ describe("a deletion that takes longer", () => {
     expect(decisions).toHaveLength(1);
   });
 
+  test("names a machine whose answer is awaited, and does not say that anyone asks it", async () => {
+    await start();
+    await change(running(slow({ sent: true }), entry("quick", { status: "deleted" })));
+    expect(shownProgress()).toEqual([
+      "Deleting 2 environments…",
+      "1 of 2 finished.\n“slow” (Site · Build box): Waiting for Build box.",
+    ]);
+    await change({ state: "executed" });
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
+  });
+
+  test("on the command node itself shows its step as well", async () => {
+    answer = () => stored;
+    stored = running(slow({ sent: true }));
+    await mount(deletion("slow"));
+    fireEvent.click(box());
+    await press(1);
+    await closed();
+    expect(shownProgress()).toEqual([
+      "Deleting 1 environment…",
+      "0 of 1 finished.\n“slow” (Site · Desk): Waiting for Desk.",
+    ]);
+    await change(running(slow({ deleting: true, step: "worktree" })));
+    expect(shownProgress()).toEqual([
+      "Still deleting on Desk…",
+      "0 of 1 finished.\n“slow” (Site · Desk): Still being deleted: removing the worktree.",
+    ]);
+    await change({ state: "executed", result: { code: "deleted", message: "Deleted." } });
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
+  });
+
   test("dismissed early, its message returns only with the result", async () => {
     await start();
     const options = mockToastLoading.mock.calls.at(-1)![1] as { onDismiss: () => void };

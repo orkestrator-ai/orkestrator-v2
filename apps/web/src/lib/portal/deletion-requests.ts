@@ -2,6 +2,7 @@ import type { DeletionWait } from "@orkestrator/protocol/environment-deletion-fo
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 import type { ActionRequestDecision } from "./action-requests";
+import { inDeletionSlot, readInSlot } from "./deletion-slots";
 import {
   readNodeActionRequest,
   resolveNodeActionRequest,
@@ -210,84 +211,6 @@ function combined(results: TargetResult[]): TargetResult {
   );
 }
 
-/**
- * An approval holds its HTTP request open until its deletions finish, or for
- * a few seconds when they take longer (`detach`; an older node holds it to the
- * end). A plain-HTTP browser allows about six connections per origin and the
- * window's event streams hold two or more (docs/architecture/remote-gateway.md,
- * "Browser connection capacity"), so the window has at most this many open.
- */
-const MAX_APPROVALS = 2;
-
-/** Lets go of a place early; both are safe to repeat. */
-interface Slot {
-  /** The job holds no connection any more. */
-  detach(): void;
-  /** The job has nothing left to do on this machine. */
-  free(machine: string): void;
-}
-
-/**
- * Runs one job at a time for each machine and has `limit` connections open in
- * all. Machines take turns: a free place goes to the job whose machines have
- * waited longest.
- */
-function createSlots(limit: number) {
-  const busy = new Set<string>();
-  const lastStart = new Map<string, number>();
-  let active = 0;
-  let starts = 0;
-  let waiting: Array<{ machines: string[]; start: () => void }> = [];
-  const startNext = () => {
-    while (active < limit) {
-      const last = (job: { machines: string[] }) =>
-        Math.max(0, ...job.machines.map((machine) => lastStart.get(machine) ?? 0));
-      const [job] = waiting
-        .filter(({ machines }) => !machines.some((machine) => busy.has(machine)))
-        .sort((a, b) => last(a) - last(b));
-      if (!job) return;
-      waiting = waiting.filter((entry) => entry !== job);
-      active += 1;
-      starts += 1;
-      for (const machine of job.machines) {
-        busy.add(machine);
-        lastStart.set(machine, starts);
-      }
-      job.start();
-    }
-  };
-  return async <T>(machines: string[], run: (slot: Slot) => Promise<T>): Promise<T> => {
-    await new Promise<void>((start) => {
-      waiting.push({ machines, start });
-      startNext();
-    });
-    const held = new Set(machines);
-    let connected = true;
-    const slot: Slot = {
-      detach() {
-        if (!connected) return;
-        connected = false;
-        active -= 1;
-        startNext();
-      },
-      free(machine) {
-        if (!held.delete(machine)) return;
-        busy.delete(machine);
-        startNext();
-      },
-    };
-    try {
-      return await run(slot);
-    } finally {
-      for (const machine of machines) slot.free(machine);
-      slot.detach();
-    }
-  };
-}
-
-/** Shared by every press in this window: a later popup's approvals wait their turn too. */
-const inSlot = createSlots(MAX_APPROVALS);
-
 /** The machines an approval deletes on; a skipped environment uses none. */
 function machinesOf(request: NodeActionRequestView): string[] {
   const targets = request.targets.filter((target) => !isSkipped(target));
@@ -320,7 +243,7 @@ const OWNER_SILENT_MS = 60 * 60_000;
 
 /**
  * Read an approved request until it has its outcome, with short reads that
- * hold no connection. `onProgress` gets each record read before that. The
+ * hold no connection in between. `onProgress` gets each record read before that. The
  * owner ends every request by itself, so this gives up only on a silent owner.
  */
 async function followRequest(
@@ -344,8 +267,11 @@ async function followRequest(
   try {
     let answeredAt = Date.now();
     for (;;) {
-      changed = false;
-      const record = await readNodeActionRequest(requestId, owner).catch(() => undefined);
+      const record = await readInSlot(owner, () => {
+        // A change while it waited for its turn is part of this read.
+        changed = false;
+        return readNodeActionRequest(requestId, owner);
+      }).catch(() => undefined);
       if (record === null) throw new Error("Its request is no longer recorded.");
       if (record) {
         if (record.state !== "approved") return record;
@@ -378,8 +304,10 @@ interface TargetState {
 }
 
 /**
- * Approve every reviewed request on its own machine, a few at a time, so a
- * slow or failing machine holds up nothing else (`createSlots`). Requests that
+ * Approve every reviewed request on its own machine, a few at a time
+ * (`deletion-slots.ts`). One whose owner answers that it goes on gives its
+ * place back, also to the next request for the same machine: the owner has it
+ * then, and limits what a machine deletes at once. Requests that
  * would delete the same environment follow each other, so it is deleted once,
  * and one its owner checks first goes before one it does not: when the check
  * refuses the deletion, the unchecked request is not sent and stays pending.
@@ -436,24 +364,22 @@ export async function approveDeletions(
   };
 
   /** What a request that still runs knows already. */
-  const note = (request: NodeActionRequestView, running: NodeActionRequestView, slot: Slot) => {
-    const own = statesOf(request);
-    for (const { key, state } of own) {
+  const note = (request: NodeActionRequestView, running: NodeActionRequestView) => {
+    for (const { key, state } of statesOf(request)) {
       const entry = deletionEntry(running, state.target);
       state.wait = entry?.waiting;
       if (entry && !entry.waiting && entry.status !== "not-attempted")
         settle(key, state, targetResult(state.target, running));
     }
-    // The next request for a machine need not wait for one that is finished
-    // there, nor for one that waits until the machine is back.
-    for (const machine of machinesOf(request)) {
-      const there = own.filter(({ state }) => state.target.nodeId === machine);
-      if (there.every(({ state }) => state.result ?? state.wait?.unreachable)) slot.free(machine);
-    }
     onProgress(outcomes());
   };
-  const send = async (request: NodeActionRequestView, slot: Slot) => {
+  const send = async (request: NodeActionRequestView, release: () => void) => {
     const { requestId, owner } = request;
+    /** From here on only short reads, each in a place of its own. */
+    const follow = () => {
+      release();
+      return followRequest(request, (running) => note(request, running));
+    };
     try {
       let resolved = await resolveNodeActionRequest(
         requestId,
@@ -462,15 +388,15 @@ export async function approveDeletions(
         owner,
         true,
       ).catch(async (error: unknown) => {
-        // A lost reply looks like a refusal here. The request says which it is.
-        const stored = await readNodeActionRequest(requestId, owner).catch(() => null);
-        if (!stored || stored.state === "pending") throw error;
+        // A lost reply looks like a refusal here. The request says which it
+        // is, as soon as its owner can be read again.
+        const stored = await follow();
+        if (stored.state === "pending") throw error;
         return stored;
       });
       if (resolved.state === "approved") {
-        slot.detach();
-        note(request, resolved, slot);
-        resolved = await followRequest(request, (running) => note(request, running, slot));
+        note(request, resolved);
+        resolved = await follow();
       }
       record(request, (target) => targetResult(target, resolved));
     } catch (error) {
@@ -495,7 +421,7 @@ export async function approveDeletions(
           status: "failed",
           reason: "Not sent, because another request to delete it was not carried out.",
         }));
-      else await inSlot(machinesOf(request), (slot) => send(request, slot));
+      else await inDeletionSlot(machinesOf(request), (release) => send(request, release));
       handle.finish();
       onProgress(outcomes());
     });

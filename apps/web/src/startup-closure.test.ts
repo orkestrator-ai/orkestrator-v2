@@ -70,6 +70,7 @@ const ON_DEMAND_MODULES = [
   "lib/portal/action-requests.ts",
   "lib/portal/action-request-rows.ts",
   "lib/portal/deletion-requests.ts",
+  "lib/portal/deletion-slots.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",

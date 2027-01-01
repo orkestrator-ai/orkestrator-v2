@@ -17,6 +17,7 @@ import {
   runOnOwner,
   WorkInProgressError,
 } from "@/lib/portal/environment-work";
+import { readInSlot } from "@/lib/portal/deletion-slots";
 import {
   dismissNodeOutcome,
   listNodeOutcomes,
@@ -29,13 +30,38 @@ import { deletionToast } from "./deletion-toast";
 export type DeletedRow = Pick<FederatedEnvironment, "ref" | "name" | "deleteFailure">;
 
 /**
- * The message takes over from the machine's own "Outcome unknown" notice.
+ * The message takes over from the machine's own "Outcome unknown" notices.
  * When nothing can be learned, the message says so and stays.
  */
-async function withdrawNotice(lost: unknown): Promise<void> {
-  if (!(lost instanceof OutcomeUnknownError)) return;
-  for (const outcome of await listNodeOutcomes(lost.nodeId))
-    if (outcome.requestKey === lost.requestKey) await dismissNodeOutcome(outcome.outcomeId);
+async function withdrawNotices(errors: unknown[]): Promise<void> {
+  const lost = errors.filter((error) => error instanceof OutcomeUnknownError);
+  if (!lost[0]) return;
+  const keys = new Set(lost.map(({ requestKey }) => requestKey));
+  for (const outcome of await listNodeOutcomes(lost[0].nodeId))
+    if (keys.has(outcome.requestKey)) await dismissNodeOutcome(outcome.outcomeId);
+}
+
+/**
+ * The failed deletion each row carries before the retry: null for none, and
+ * undefined when its machine did not say. A machine that does not answer once
+ * is not asked about the rest.
+ */
+async function earlierFailures(owner: EnvironmentsApi, rows: readonly DeletedRow[]) {
+  const marks: Array<string | null | undefined> = rows.map(({ deleteFailure }) =>
+    deleteFailure ? undefined : null,
+  );
+  try {
+    for (const [index, { ref }] of rows.entries()) {
+      if (marks[index] === null) continue;
+      const { backendId, environmentId } = ref;
+      marks[index] = failedDeletionMark(
+        await readInSlot(backendId, () => owner.getEnvironment({ environmentId })),
+      );
+    }
+  } catch {
+    // The rest stays unknown.
+  }
+  return marks;
 }
 
 /**
@@ -43,12 +69,18 @@ async function withdrawNotice(lost: unknown): Promise<void> {
  * accepted waits unmarked behind other work there, so while the record shows
  * none, the machine's receipt says whether it still waits or was refused.
  */
-async function readDeleted(owner: EnvironmentsApi, environmentId: string, earlier?: string) {
+async function readDeleted(
+  owner: EnvironmentsApi,
+  environmentId: string,
+  earlier: string | null | undefined,
+) {
   const record = await owner.getEnvironment({ environmentId });
   if (!record) return record;
   const raw: Record<string, unknown> = { ...record };
   const failed = failedDeletionMark(raw);
-  if (failed ? failed !== earlier : environmentHasDeletionTombstone(raw)) return record;
+  // A failure nobody knew of before may be an old one: the receipt says more.
+  const isNew = earlier !== undefined && failed !== earlier;
+  if (failed ? isNew : environmentHasDeletionTombstone(raw)) return record;
   const work = (await observeOnOwner(owner, [environmentId]))?.[0];
   if (work?.kind !== "delete") return record;
   if (work.actions.includes("refresh")) return { ...record, lifecycleOperation: "queued" };
@@ -69,30 +101,27 @@ export function deleteEnvironmentRows(
   rows: readonly DeletedRow[],
   timing?: Partial<DeletionFollowTiming>,
 ): Promise<void>[] {
-  const owner = nodeEnvironments(portal, rows[0]!.ref.backendId);
+  const machineId = rows[0]!.ref.backendId;
+  const owner = nodeEnvironments(portal, machineId);
+  const inTurn = <T>(read: () => Promise<T>) => readInSlot(machineId, read);
   // A retry: the failure a row carries is not the answer to this deletion.
-  const earlier = rows.map(async ({ ref: { environmentId }, deleteFailure }) =>
-    deleteFailure
-      ? await owner
-          .getEnvironment({ environmentId })
-          .then(failedDeletionMark)
-          .catch(() => undefined)
-      : undefined,
-  );
+  const earlier = earlierFailures(owner, rows);
   // A durable delete receipt, so a lost answer is recovered from the owner.
-  const sent = Promise.all(earlier).then(() =>
+  const sent = earlier.then(() =>
     runOnOwner(
       owner,
       "delete",
       rows.map(({ ref }) => ref.environmentId),
+      false,
+      inTurn,
     ),
   );
   sent
     .then(
-      (answers) => answers[0]?.lostReply,
-      (error: unknown) => error,
+      (answers) => answers.flatMap(({ lostReply, error }) => [lostReply, error]),
+      (error: unknown) => [error],
     )
-    .then(withdrawNotice)
+    .then(withdrawNotices)
     .catch(() => undefined);
 
   return rows.map(async ({ ref: { environmentId }, name }, index) => {
@@ -100,18 +129,20 @@ export function deleteEnvironmentRows(
       const answer = (await sent).find((entry) => entry.environmentId === environmentId);
       // Without a receipt of its own, only the lost reply is known of it.
       if (answer && !answer.operation && answer.lostReply) throw answer.lostReply;
+      // An older machine deletes one by one, and each can lose its own reply.
+      if (answer?.error instanceof OutcomeUnknownError) throw answer.error;
       checkLifecycle(answer?.operation ?? null);
       return;
     } catch (error) {
       if (!(error instanceof OutcomeUnknownError || error instanceof WorkInProgressError))
         throw error;
     }
-    const mark = await earlier[index];
+    const mark = (await earlier)[index];
     const what = `“${name}” on ${machine.name}`;
     const message = deletionToast();
     const end = await followDeletion({
       environmentId,
-      read: () => readDeleted(owner, environmentId, mark),
+      read: () => inTurn(() => readDeleted(owner, environmentId, mark)),
       earlier: mark,
       timing,
       onWait: (wait) =>

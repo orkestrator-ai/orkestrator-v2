@@ -9,6 +9,7 @@ import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import {
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
   openCode2SessionMcpServer,
   openCode2TabMcpServer,
 } from "./permissions.js";
@@ -40,10 +41,10 @@ const POLICY: NativeAgentExecutionPolicy = resolveNativeAgentExecutionPolicy(
   { environmentType: "local", networkAccessMode: "full" },
   "automated-review",
 );
-const BROKER = {
+const RESULT = {
   url: "http://127.0.0.1:9/mcp",
-  token: "broker-secret",
-  workflowResultCapability: "cap-1",
+  token: "attempt-secret",
+  sessionBound: true as const,
 };
 const WORKER_MAIL = {
   environmentId: "env",
@@ -52,6 +53,8 @@ const WORKER_MAIL = {
 };
 
 const design = (id: string) => openCode2SessionMcpServer(OPENCODE2_DESIGN_MCP_PREFIX, id);
+const resultTool = (id: string, tool: string) =>
+  `${openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id)}_${tool}`;
 const artifacts = (id: string) => openCode2SessionMcpServer(OPENCODE2_ARTIFACTS_MCP_PREFIX, id);
 
 function config(server: FakeOpenCode2Server, name: string) {
@@ -86,7 +89,7 @@ describe("artifact grants", () => {
     await provider.send(id, "review it", {
       requestId: "wr-1",
       readOnly: true,
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_review_report",
       artifactGrant: "grant-secret-1",
     });
@@ -101,16 +104,14 @@ describe("artifact grants", () => {
     expect(effect(rulesOf(server, id), `${artifacts(id)}_create_artifact`)).toBe("allow");
     expect(effect(rulesOf(server, other), `${artifacts(id)}_create_artifact`)).toBe("deny");
     // The result turn itself still submits through its own tool only.
-    expect(effect(rulesOf(server, id), "orkestrator_workflow_result_submit_review_report")).toBe(
-      "allow",
-    );
+    expect(effect(rulesOf(server, id), resultTool(id, "submit_review_report"))).toBe("allow");
 
     // The next turn's grant replaces it; a turn without one drops it.
     server.finishRun(id);
     await provider.settleTurn(id, "wr-1");
     await provider.send(id, "again", {
       requestId: "wr-2",
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_review_report",
       artifactGrant: "grant-secret-2",
     });
@@ -133,14 +134,14 @@ describe("artifact grants", () => {
       requestId: "sub-1",
       readOnly: true,
       reviewShellPolicy: POLICY,
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_subork_answer",
       artifactGrant: "grant-sub",
     });
     const rules = rulesOf(server, id);
     expect(effect(rules, `${artifacts(id)}_create_artifact`)).toBe("deny");
     expect(effect(rules, `${openCode2TabMcpServer(id)}_send_message`)).toBe("deny");
-    expect(effect(rules, "orkestrator_workflow_result_submit_subork_answer")).toBe("allow");
+    expect(effect(rules, resultTool(id, "submit_subork_answer"))).toBe("allow");
   });
 
   test("a tab's own connection carries artifact authority; its grant is not registered", async () => {
@@ -197,7 +198,7 @@ describe("the design connection", () => {
     const id = await provider.createSession("review", "r", { policy: POLICY });
     await provider.send(id, "review", {
       requestId: "d-4",
-      agentMcp: { ...BROKER, design: true },
+      agentMcp: { ...RESULT, design: true },
       workflowResultTool: "submit_review_report",
     });
     expect(server.mcp.has(design(id))).toBe(false);

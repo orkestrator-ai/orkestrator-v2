@@ -25,7 +25,6 @@ import {
   neutralizeGraphPromptText,
   renderGraphPromptInput,
 } from "./prompt-render.js";
-import { GRAPH_PROMPT_CAPABILITY_MAX_CHARS } from "./prompt-size.js";
 import {
   type GraphPromptNodeContext,
   type GraphPromptScope,
@@ -42,7 +41,6 @@ import {
   renderGraphPromptTemplate,
 } from "./prompt-template.js";
 import {
-  type GraphResultTools,
   graphNodeGrantedActions,
   graphNodeResultSlots,
   graphSystemContract,
@@ -50,7 +48,6 @@ import {
 import { GraphTypeLibrary, type GraphValueType } from "./types.js";
 
 const RESULT_KEY = /^[A-Za-z0-9_-]{1,128}$/;
-const CAPABILITY = new RegExp(`^[A-Za-z0-9._~:+/=-]{1,${GRAPH_PROMPT_CAPABILITY_MAX_CHARS}}$`);
 const CONTAINERS: ReadonlySet<string> = new Set(["input", "params"]);
 
 /** The result key a preview shows for an output port. */
@@ -79,8 +76,8 @@ export interface GraphNodePromptRenderInput extends GraphPromptNodeContext {
   builtInText?: string;
   /** A designer preview: runtime-only values (files, ids, result keys) become stand-ins without errors. */
   preview?: boolean;
-  /** The result tools the agent's connection lists (default `port`; OpenCode's broker: `broker`). */
-  resultTools?: GraphResultTools;
+  /** The agent's connection identifies its activation by itself (OpenCode): see `graphOutputResultInstruction`. */
+  keyless?: boolean;
   /** For the size lint; default 160 KiB of rendered inputs. */
   ceilingBytes?: number;
   /** An isolated branch's worktree (item 403): the locked frame naming where it works. */
@@ -198,24 +195,12 @@ export function renderGraphNodePrompt(input: GraphNodePromptRenderInput): GraphN
     }
     return graphPromptPreviewResultKey(port);
   });
-  let capability: string | undefined;
-  if (input.values.capability !== undefined) {
-    if (CAPABILITY.test(input.values.capability)) capability = input.values.capability;
-    else {
-      diagnostics.add({
-        code: "prompt-capability-invalid",
-        severity: "error",
-        message: `The result capability must be 1 to ${GRAPH_PROMPT_CAPABILITY_MAX_CHARS} URL-safe characters; it is left out`,
-      });
-    }
-  }
   const system = graphSystemContract({
     compiled: input.compiled,
     actions,
     ...(input.enforcement ? { enforcement: input.enforcement } : {}),
     slots,
-    ...(capability ? { capability } : {}),
-    ...(input.resultTools ? { resultTools: input.resultTools } : {}),
+    ...(input.keyless ? { keyless: true } : {}),
     ...(input.worktree ? { worktree: input.worktree } : {}),
   });
   const prompt = `${user}\n\n${system}`;

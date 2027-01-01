@@ -40,10 +40,8 @@ export const CATALOG: AgentModel[] = [
 export function answering(text: (agent: AgentPlatform) => string = (a) => `${a} says hi`) {
   return (agent: AgentPlatform): FakeAgentScript =>
     async (turn, tools) => {
-      const capability = turn.options.agentMcp?.workflowResultCapability;
       await tools.call("submit_subork_answer", {
         resultKey: turn.options.workflowResultKey,
-        ...(capability ? { capability } : {}),
         result: { answer: text(agent) },
       });
       return "idle";

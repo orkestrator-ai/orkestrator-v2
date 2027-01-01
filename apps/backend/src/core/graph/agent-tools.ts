@@ -10,9 +10,7 @@
  *
  * Every tool resolves its activation from the credential's result keys, so a
  * credential reaches only its own activation, and a tool exists only when the
- * node's grants include it. OpenCode's persistent broker has a fixed tool
- * list, so it lists the three tools always and authorizes each call by the
- * capability argument instead.
+ * node's grants include it.
  *
  * Bounded: `read_artifact` returns at most {@link GRAPH_READ_ARTIFACT_MAX_BYTES}
  * of JSON, only from artifacts the activation was given, and verifies each
@@ -147,15 +145,6 @@ export interface GraphActivationToolHost {
     scope: { environmentId: string; projectId: string },
     resultKeys: readonly string[],
   ): Promise<GraphActivationToolSet | null>;
-  /**
-   * OpenCode's broker: registers the three tools with a `capability`
-   * argument; `authenticate` returns the result keys a capability covers.
-   */
-  registerBroker(
-    server: McpServer,
-    scope: { environmentId: string; projectId: string },
-    authenticate: (capability: string) => Promise<readonly string[] | null>,
-  ): void;
 }
 
 export interface GraphAgentToolDependencies {
@@ -291,45 +280,18 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
     // A tool exists only when the node's grants include it; each call
     // re-resolves the activation, which may have moved on (a new request, a
     // settled step) since the server was built.
-    this.registerTools(server, async () => this.locate(scope, resultKeys), {
-      withCapability: false,
-      grants,
-    });
-  }
-
-  registerBroker(
-    server: McpServer,
-    scope: { environmentId: string; projectId: string },
-    authenticate: (capability: string) => Promise<readonly string[] | null>,
-  ): void {
-    this.registerTools(
-      server,
-      async (capability) => {
-        if (!capability) return null;
-        const keys = await authenticate(capability);
-        return keys ? this.locate(scope, keys) : null;
-      },
-      { withCapability: true },
-    );
+    this.registerTools(server, async () => this.locate(scope, resultKeys), grants, resultKeys);
   }
 
   private registerTools(
     server: McpServer,
-    locate: (capability?: string) => Promise<Located | null>,
-    /** `grants`: the node's; absent on the broker, whose tool list is fixed. */
-    options: { withCapability: boolean; grants?: ToolGrants },
+    locate: () => Promise<Located | null>,
+    grants: ToolGrants,
+    resultKeys: readonly string[],
   ): void {
-    const granted = {
-      reportProgress: !options.grants || options.grants.reportProgress.length > 0,
-      readArtifact: !options.grants || options.grants.readArtifact,
-      askHuman: !options.grants || options.grants.askHuman,
-    };
-    // Broker tools take the signed capability as an argument; a per-activation
-    // server's bearer already is the capability.
-    const schema = <const F extends Schema.Struct.Fields>(shape: F) =>
-      strictObject(
-        options.withCapability ? { ...shape, capability: str({ min: 32, max: 2_048 }) } : shape,
-      );
+    // With one output there is only one key to mean, so it may be left out.
+    const onlyKey = resultKeys.length === 1 ? resultKeys[0] : undefined;
+    const resultKeyField = str({ min: 1, max: 128 });
     const annotations = (readOnly: boolean) => ({
       readOnlyHint: readOnly,
       destructiveHint: false,
@@ -337,39 +299,35 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
       openWorldHint: false,
     });
 
-    if (granted.reportProgress)
+    if (grants.reportProgress.length > 0)
       server.registerTool(
         GRAPH_ACTIVATION_TOOL_NAMES.reportProgress,
         {
           title: "Report progress",
           description:
-            "Report one finished entry of an output's list (the output named by resultKey) as provisional progress while you work. The user sees it marked provisional; it is never passed to later steps, and the result you submit must still list every entry. Report each entry once.",
+            "Report one finished entry of an output's list (the output that `resultKey` names, by its key or its name) as provisional progress while you work. The user sees it marked provisional; it is never passed to later steps, and the result you submit must still list every entry. Report each entry once.",
           inputSchema: toolInput(
-            schema({
-              resultKey: str({ min: 1, max: 128 }),
+            strictObject({
+              resultKey: onlyKey ? Schema.optionalKey(resultKeyField) : resultKeyField,
               item: Schema.Record(Schema.String, Schema.Unknown),
             }),
           ),
           annotations: annotations(false),
         },
         async (input: Record<string, unknown>) => {
-          const args = input as {
-            resultKey: string;
-            capability?: string;
-            item: Record<string, unknown>;
-          };
-          return this.reportProgress(await locate(args.capability), args.resultKey, args.item);
+          const args = input as { resultKey?: string; item: Record<string, unknown> };
+          return this.reportProgress(await locate(), args.resultKey ?? onlyKey ?? "", args.item);
         },
       );
 
-    if (granted.readArtifact)
+    if (grants.readArtifact)
       server.registerTool(
         GRAPH_ACTIVATION_TOOL_NAMES.readArtifact,
         {
           title: "Read an input artifact",
           description: `Read one of the input artifacts listed in your instructions by its id, optionally only a part of it by a field path such as "issues.0.title". Returns at most ${GRAPH_READ_ARTIFACT_MAX_BYTES} bytes of JSON; for a larger part it returns the part's shape so you can read a narrower path. Only the artifacts this step was given can be read.`,
           inputSchema: toolInput(
-            schema({
+            strictObject({
               id: str({ pattern: /^[a-f0-9]{64}$/ }),
               path: Schema.optionalKey(str({ max: 512 })),
             }),
@@ -377,12 +335,12 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
           annotations: annotations(true),
         },
         async (input: Record<string, unknown>) => {
-          const args = input as { id: string; path?: string; capability?: string };
-          return this.readArtifact(await locate(args.capability), args.id, args.path);
+          const args = input as { id: string; path?: string };
+          return this.readArtifact(await locate(), args.id, args.path);
         },
       );
 
-    if (granted.askHuman)
+    if (grants.askHuman)
       server.registerTool(
         GRAPH_ACTIVATION_TOOL_NAMES.askHuman,
         {
@@ -390,7 +348,7 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
           description:
             "Ask the user one question when you cannot continue without their answer. The step pauses until they answer; the answer comes back as this tool's result, or, if it takes longer, as your next message after you end your turn. Ask only what you cannot decide yourself, and keep the question short and self-contained.",
           inputSchema: toolInput(
-            schema({
+            strictObject({
               question: str({ min: 1, max: GRAPH_AGENT_QUESTION_BOUNDS.maxQuestionChars }),
               choices: Schema.optionalKey(
                 list(str({ min: 1, max: GRAPH_AGENT_QUESTION_BOUNDS.maxChoiceChars }), {
@@ -403,8 +361,8 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
           annotations: { ...annotations(false), idempotentHint: false },
         },
         async (input: Record<string, unknown>, context: { mcpReq: { signal: AbortSignal } }) => {
-          const args = input as { question: string; choices?: string[]; capability?: string };
-          return this.askHuman(await locate(args.capability), args, context.mcpReq.signal);
+          const args = input as { question: string; choices?: string[] };
+          return this.askHuman(await locate(), args, context.mcpReq.signal);
         },
       );
   }
@@ -424,7 +382,7 @@ export class GraphAgentToolHost implements GraphActivationToolHost {
     if (!located) return this.denied();
     const { run, activation, node } = located;
     const port = Object.entries(activation.session?.resultKeys ?? {}).find(
-      ([, key]) => key === resultKey,
+      ([name, key]) => key === resultKey || name === resultKey,
     )?.[0];
     if (!port || !node.grantedActions.reportProgress.includes(port)) {
       return refusal(

@@ -585,8 +585,6 @@ export interface GraphPromptValues {
   elements?: Readonly<Record<string, readonly GraphPromptElement[]>>;
   /** Output port → its result slot's key. */
   resultKeys?: Readonly<Record<string, string>>;
-  /** The activation's result capability, when the transport needs one in the prompt. */
-  capability?: string;
 }
 
 /** The root context object and aliases a node template renders against. */

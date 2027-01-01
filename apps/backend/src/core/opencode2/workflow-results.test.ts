@@ -8,6 +8,7 @@ import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-pol
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import {
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
   openCode2SessionMcpServer,
   openCode2TabMcpServer,
 } from "./permissions.js";
@@ -39,11 +40,13 @@ const POLICY: NativeAgentExecutionPolicy = resolveNativeAgentExecutionPolicy(
   { environmentType: "local", networkAccessMode: "full" },
   "automated-review",
 );
-const BROKER = {
+const RESULT = {
   url: "http://127.0.0.1:9/mcp",
-  token: "broker-secret",
-  workflowResultCapability: "cap-1",
+  token: "attempt-secret",
+  sessionBound: true as const,
+  sessionToken: (sessionId: string) => `attempt-secret-for-${sessionId}`,
 };
+const resultServer = (id: string) => openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
 
 function rulesOf(server: FakeOpenCode2Server, id: string) {
   return (server.sessions.get(id)!.rules ?? []) as OpenCode2PermissionRule[];
@@ -238,34 +241,74 @@ describe("read-only turns", () => {
 });
 
 describe("workflow results", () => {
-  test("a result turn registers the broker and grants its own tool for the turn", async () => {
+  test("a result turn registers its session's own server and grants its tool for the turn", async () => {
     const { server, provider } = setup();
     const id = await provider.createSession("review", "r", { policy: POLICY });
+    const other = await provider.createSession("review", "o", { policy: POLICY });
+    const name = resultServer(id);
     await provider.prepareDispatch(id, {
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_review_report",
     });
-    expect(server.mcp.has("orkestrator_workflow_result")).toBe(true);
+    // The credential is the attempt's, signed for the session it is for.
+    const config = server.mcp.get(name)?.config;
+    expect(config).toMatchObject({ url: RESULT.url });
+    expect((config as { headers?: unknown }).headers).toEqual({
+      Authorization: `Bearer ${RESULT.sessionToken(id)}`,
+    });
     await provider.send(id, "review it", {
       requestId: "wr-1",
       readOnly: true,
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_review_report",
     });
-    const rules = rulesOf(server, id);
-    const last = (action: string) => rules.findLast((rule) => rule.action === action)?.effect;
-    expect(last("orkestrator_workflow_result_submit_review_report")).toBe("allow");
-    expect(last("orkestrator_workflow_result_submit_address_findings_result")).toBe("deny");
+    const last = (session: string, action: string) =>
+      rulesOf(server, session).findLast((rule) => rule.action === action)?.effect;
+    expect(last(id, `${name}_submit_review_report`)).toBe("allow");
+    expect(last(id, `${name}_submit_address_findings_result`)).toBeUndefined();
+    expect(last(id, "orkestrator_wr_*")).toBe("deny");
+    expect(last(other, `${name}_submit_review_report`)).toBeUndefined();
+    expect(last(other, "orkestrator_wr_*")).toBe("deny");
 
     server.finishRun(id);
     expect(await provider.settleTurn(id, "wr-1")).toBe(true);
-    const settled = rulesOf(server, id);
-    expect(
-      settled.findLast((rule) => rule.action.startsWith("orkestrator_workflow_result"))?.effect,
-    ).toBe("deny");
-    expect(
-      settled.some((rule) => rule.action === "orkestrator_workflow_result_submit_review_report"),
-    ).toBe(false);
+    expect(last(id, `${name}_submit_review_report`)).toBeUndefined();
+    expect(last(id, "orkestrator_wr_*")).toBe("deny");
+
+    // A turn without a result does not keep the last attempt's credential around.
+    await provider.send(id, "thanks", { requestId: "plain" });
+    expect(server.mcp.has(name)).toBe(false);
+  });
+
+  test("each attempt's credential replaces the last one's, and a graph step gets its ports' tools", async () => {
+    const { server, provider } = setup();
+    const id = await provider.createSession("graph", "g");
+    const name = resultServer(id);
+    const send = (requestId: string, token: string) =>
+      provider.send(id, "work", {
+        requestId,
+        agentMcp: { ...RESULT, token, sessionToken: () => token },
+        workflowResultTool: "submit_brief",
+        workflowResultKey: "key-a",
+        workflowResultSlots: [
+          { tool: "submit_brief", resultKey: "key-a" },
+          { tool: "submit_risks", resultKey: "key-b" },
+        ],
+        workflowResultExtraTools: ["ask_human"],
+      });
+    await send("g-1", "attempt-1");
+    const allowed = rulesOf(server, id)
+      .filter((rule) => rule.effect === "allow")
+      .map((rule) => rule.action);
+    for (const tool of ["submit_brief", "validate_brief", "submit_risks", "ask_human"])
+      expect(allowed).toContain(`${name}_${tool}`);
+    expect(allowed).not.toContain(`${name}_read_artifact`);
+    server.finishRun(id);
+    await provider.settleTurn(id, "g-1");
+    await send("g-2", "attempt-2");
+    expect(server.mcp.get(name)?.config).toMatchObject({
+      headers: { Authorization: "Bearer attempt-2" },
+    });
   });
 
   test("a writable result turn registers its own Linear server with the signed attempt", async () => {
@@ -275,12 +318,12 @@ describe("workflow results", () => {
     const call = `${name}_download_linear_files`;
     await provider.send(id, "build it", {
       requestId: "wr-build",
-      agentMcp: BROKER,
+      agentMcp: RESULT,
       workflowResultTool: "submit_review_preparation",
     });
     expect(server.mcp.get(name)?.config).toMatchObject({
-      url: new URL("/linear-file-workflow-mcp", BROKER.url).href,
-      headers: { Authorization: `Bearer ${BROKER.workflowResultCapability}` },
+      url: new URL("/linear-file-workflow-mcp", RESULT.url).href,
+      headers: { Authorization: `Bearer ${RESULT.sessionToken(id)}` },
     });
     expect(rulesOf(server, id).findLast((rule) => rule.action === call)?.effect).toBe("allow");
 
@@ -300,7 +343,7 @@ describe("workflow results", () => {
     await expect(
       provider.send(id, "x", {
         requestId: "w2",
-        agentMcp: BROKER,
+        agentMcp: RESULT,
         workflowResultTool: "not_a_tool",
       }),
     ).rejects.toBeInstanceOf(ProviderDispatchPreparationError);
@@ -349,7 +392,7 @@ describe("structured output", () => {
       provider.send(id, "a", {
         requestId: "s-4",
         schema: { type: "object" },
-        agentMcp: BROKER,
+        agentMcp: RESULT,
         workflowResultTool: "submit_review_report",
       }),
     ).rejects.toBeInstanceOf(ProviderDispatchPreparationError);

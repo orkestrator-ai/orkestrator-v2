@@ -37,6 +37,8 @@ function focusMovedTab(elementId: string) {
 
 interface CoordinatorConversationTabProps {
   conversation: CoordinatorConversation;
+  /** Orkestrator's home, whose next main only the user starts: no message does. */
+  home: boolean;
   pane: CoordinatorPaneLeaf;
   layout: CoordinatorPaneLayout;
   paneFocused: boolean;
@@ -61,6 +63,7 @@ interface CoordinatorConversationTabProps {
  */
 export function CoordinatorConversationTab({
   conversation: item,
+  home,
   pane,
   layout,
   paneFocused,
@@ -131,7 +134,7 @@ export function CoordinatorConversationTab({
       onContextMenu={openMenu}
       closeLabel={
         isMain
-          ? `Close ${item.title}. The next message for the Coordinator starts a new one with the default agent.`
+          ? `Close ${item.title}. ${home ? "Start Coordinator opens a new one, where you choose its agent." : "The next message for the Coordinator starts a new one with the default agent."}`
           : `Close ${item.title}`
       }
       onClose={onClose}

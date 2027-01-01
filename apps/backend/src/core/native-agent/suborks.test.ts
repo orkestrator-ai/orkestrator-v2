@@ -18,7 +18,7 @@ import {
 } from "@orkestrator/protocol/suborks";
 import { AGENT_MAIL_MAX_BODY_BYTES } from "@orkestrator/protocol/agent-mail";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
-import { fakeAgentTools } from "../graph/agent-test-support.js";
+import { ageHeldResults, commitsWhenSteered, fakeAgentTools } from "../graph/agent-test-support.js";
 import { suborkLatestAction } from "./subork-host.js";
 import {
   answering,
@@ -106,6 +106,26 @@ test("settled answers wake the same caller only after its turn ends through the 
     await mail.shutdown();
   }
 });
+
+test.each(["codex", "opencode"] as const)(
+  "%s commits a validated answer from the steer alone",
+  async (agent) => {
+    const w = await world({
+      script: () => commitsWhenSteered({ submit: "submit_subork_answer" }, { answer: "From it." }),
+    });
+    const provider = w.provider(agent);
+    provider.steerable = true;
+    ageHeldResults(w.workflowResults);
+    const started = handle(await w.ask({ targets: [{ agent }], prompt: "Look." }));
+    const steer = await provider.advanceUntilSteered(() => w.service.advanceNow(started.batchId));
+    const resultKey = provider.turns()[0]!.options.workflowResultKey!;
+    expect(steer.includes(resultKey)).toBe(agent === "codex");
+    expect(steer.includes("resultKey")).toBe(agent === "codex");
+    await w.drive(started.batchId);
+    expect((await w.mail())[0]!.body).toContain("From it.");
+    expect(provider.turns()).toHaveLength(1);
+  },
+);
 
 describe("the tool", () => {
   test("is offered with the same name, description and shape, and says when to use it", async () => {

@@ -208,8 +208,8 @@ describe("review fan-out dispatch preparation", () => {
     };
     testHarness.host.agentMcp = async () => ({
       url: "http://127.0.0.1:43123/mcp",
-      token: "broker-token",
-      workflowResultCapability: "signed-attempt-capability",
+      token: "attempt-token",
+      sessionBound: true,
     });
     testHarness.reviewer.resultTransport = "tool-v1";
 
@@ -225,8 +225,8 @@ describe("review fan-out dispatch preparation", () => {
     });
     testHarness.host.agentMcp = async () => ({
       url: "http://127.0.0.1:43123/mcp",
-      token: "broker-token",
-      workflowResultCapability: "signed-attempt-capability",
+      token: "attempt-token",
+      sessionBound: true,
     });
     testHarness.reviewer.resultTransport = "tool-v1";
     const runner = new ReviewFanoutRunner(testHarness.host);
@@ -242,8 +242,8 @@ describe("review fan-out dispatch preparation", () => {
     expect(testHarness.attached[0]?.options).toMatchObject({
       agentMcp: {
         url: "http://127.0.0.1:43123/mcp",
-        token: "broker-token",
-        workflowResultCapability: "signed-attempt-capability",
+        token: "attempt-token",
+        sessionBound: true,
       },
       workflowResultTool: "submit_review_report",
     });

@@ -125,11 +125,12 @@ const pkg = { baseRef: BASE, headRef: HEAD, diffCommand: DIFF_COMMAND, diffArtif
 const cellStep = (step: ReviewStep) => (step.kind === "cell" ? step.step : `text:${step.text}`);
 
 describe("the scripted Codex reviewer", () => {
-  test("reads the slot, the capability and the package path from the backend's wording", () => {
+  test("reads the slot and the package path from the backend's wording", () => {
     expect(reviewSlot(reviewerPrompt)).toEqual(reviewer);
-    expect(
-      reviewSlot(workflowResultInstruction("consolidated-review", KEY, { capability: "cap-1" })),
-    ).toEqual({ kind: "consolidated-review", resultKey: KEY, capability: "cap-1" });
+    expect(reviewSlot(workflowResultInstruction("consolidated-review", KEY))).toEqual({
+      kind: "consolidated-review",
+      resultKey: KEY,
+    });
     expect(reviewSlot("Reply with PONG.")).toBeNull();
     const frame: ResponsesFrame = {
       type: "response.create",
@@ -280,9 +281,8 @@ describe("the scripted cells, run the way Codex's code mode runs them", () => {
   });
 
   test("the submit cell finds the MCP tool by its code-mode name and passes the slot", async () => {
-    const slot: ReviewSlot = { ...reviewer, capability: "cap-1" };
     const step = reviewStep(
-      slot,
+      reviewer,
       outcomes([
         ran("package", { pkg }),
         ran("list"),
@@ -293,9 +293,7 @@ describe("the scripted cells, run the way Codex's code mode runs them", () => {
       ]),
     );
     const accepted = await runCell(step.kind === "cell" ? step.source : "");
-    expect(accepted.submitted).toEqual([
-      { resultKey: KEY, capability: "cap-1", result: reviewReport(BASE, true) },
-    ]);
+    expect(accepted.submitted).toEqual([{ resultKey: KEY, result: reviewReport(BASE, true) }]);
     expect(cellOutcome("submit", accepted.text)).toEqual({
       step: "submit",
       ran: true,

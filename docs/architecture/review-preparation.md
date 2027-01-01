@@ -349,7 +349,7 @@ as failed tests.
 
 OpenCode's workflow-result MCP connection is warmed up before dispatch, but
 temporary permissions are granted only immediately before the prompt. The
-broker verifies a `connected` MCP status (HTTP success alone is insufficient),
+provider verifies a `connected` MCP status (HTTP success alone is insufficient),
 persists the owning request in session metadata, and reads the permission grant
 back before dispatching. Each turn exposes only its selected submission tool
 and the validation/status helpers; ordinary turns deny the workflow tools.

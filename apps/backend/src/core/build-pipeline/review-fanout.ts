@@ -1392,7 +1392,7 @@ export class BuildPipelineReviewFanout {
             ? `${prompt}\n\n${workflowResultInstruction(
                 CONSOLIDATION_RESULT_KIND,
                 consolidation.requestId,
-                { capability: agentMcp?.workflowResultCapability },
+                { keyless: agentMcp?.sessionBound },
               )}`
             : prompt,
           {

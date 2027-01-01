@@ -91,8 +91,8 @@ view. A required project definition skipped by Grok's trust gate blocks launch
 with the trust remedy. Add and rename previews surface the exclusion reason
 and only show precedence changes for eligible definitions.
 
-Injected names (`orkestrator`, `orkestrator-design`,
-`orkestrator_workflow_result`) are shown as protected rows and cannot be claimed
+Injected names (`orkestrator`, `orkestrator-design`, and
+`orkestrator_workflow_result` from earlier releases) are shown as protected rows and cannot be claimed
 by a new definition in any provider. A file entry that already uses one is shown
 as overridden and can only be removed.
 

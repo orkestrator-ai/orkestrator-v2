@@ -10,6 +10,7 @@ import { workflowResultSlotInstruction } from "../workflow-results.js";
 import type { ArtifactTypeDef } from "./artifact-type-def.js";
 import { compileGraphCapabilities, describeGraphCapabilities } from "./capability-profiles.js";
 import { graphTemplateExample, graphTemplateExamples } from "./examples.js";
+import { graphOutputToolNames } from "./output-slots.js";
 import { graphNodePromptPreviewValues, renderGraphNodePrompt } from "./prompt-node.js";
 import {
   GRAPH_PROMPT_PREVIEW_ARTIFACT_ID,
@@ -278,7 +279,7 @@ describe("renderGraphNodePrompt", () => {
     const result = renderGraphNodePrompt({
       node,
       compiled,
-      values: { inputs: {}, resultKeys: { verdict: "k" }, capability: "cap_1" },
+      values: { inputs: {}, resultKeys: { verdict: "k" } },
     });
     expect(
       result.system.endsWith(
@@ -288,9 +289,8 @@ describe("renderGraphNodePrompt", () => {
           validateTool: "validate_verdict",
           statusTool: "get_workflow_result_status",
           resultKey: "k",
-          capability: "cap_1",
           progress:
-            ' While you work, you may call `report_progress` with the same resultKey and capability "cap_1" and one finished entry of the result\'s `acceptanceCriteria` in `item`, as soon as you are confident in it. The user sees these entries as provisional progress. Report each entry once, and carry on if a call is refused. They never replace the result: the result you submit must still list every entry, and only that result counts.',
+            " While you work, you may call `report_progress` with the same resultKey and one finished entry of the result's `acceptanceCriteria` in `item`, as soon as you are confident in it. The user sees these entries as provisional progress. Report each entry once, and carry on if a call is refused. They never replace the result: the result you submit must still list every entry, and only that result counts.",
         }),
       ),
     ).toBe(true);
@@ -339,44 +339,79 @@ describe("renderGraphNodePrompt", () => {
     expect(result.system).toContain("`submit_notes`");
   });
 
-  test("the broker's generic tools replace per-port tools on OpenCode", () => {
+  test("a connection that identifies its step needs no key for its one required output", () => {
     const node = agentNode({
       inputs: [],
       prompt: { template: "Go." },
       capabilities: { profile: "builder" },
-      outputs: [
-        { name: "summary", type: "markdown@1" },
-        { name: "notes", type: "markdown@1", required: false },
-      ],
+      outputs: [{ name: "verdict", type: "verification-verdict@1" }],
     });
     const result = renderGraphNodePrompt({
       node,
-      compiled: compileGraphCapabilities({ spec: { profile: "builder" }, environment: host }),
-      values: {
-        inputs: {},
-        resultKeys: { summary: "a", notes: "b" },
-        capability: "cap_1",
-      },
-      resultTools: "broker",
+      compiled,
+      values: { inputs: {}, resultKeys: { verdict: "secret-key-1" } },
+      keyless: true,
     });
-    expect(result.system).toContain(
-      '- `summary` (markdown, required): check it with `validate_workflow_result` and submit it with `submit_graph_output`, resultKey "a".',
-    );
-    expect(result.system).not.toContain("submit_summary");
+    expect(result.system).toContain("`submit_verdict` tool once with the complete");
+    expect(result.system).toContain("`report_progress` with one finished entry");
+    expect(result.system).not.toContain("secret-key-1");
+    expect(result.system).not.toContain("the same resultKey");
+
+    const several = renderGraphNodePrompt({
+      node: agentNode({
+        inputs: [],
+        prompt: { template: "Go." },
+        capabilities: { profile: "builder" },
+        outputs: [
+          { name: "verdict", type: "verification-verdict@1" },
+          { name: "notes", type: "markdown@1", required: false },
+        ],
+      }),
+      compiled,
+      values: { inputs: {}, resultKeys: { verdict: "secret-key-1", notes: "secret-key-2" } },
+      keyless: true,
+    });
+    expect(several.system).toContain("submit it with `submit_notes`.");
+    expect(several.system).toContain("with the output's name as `resultKey` before resubmitting");
+    expect(several.system).toContain("there is no key to copy");
+    expect(several.system).not.toContain("secret-key");
   });
 
-  test("result keys and capabilities are validated", () => {
+  test("a keyless step is told the short tools of an output with a long name", () => {
+    const port = "release_description_for_reviewers";
+    const render = (keyless: boolean, outputs: GraphAgentNode["outputs"]) =>
+      renderGraphNodePrompt({
+        node: agentNode({
+          inputs: [],
+          prompt: { template: "Go." },
+          capabilities: { profile: "builder" },
+          outputs,
+        }),
+        compiled,
+        values: { inputs: {}, resultKeys: { [port]: "key-1", notes: "key-2" } },
+        keyless,
+      }).system;
+    const output = { name: port, type: "markdown@1" };
+    for (const outputs of [[output], [output, { name: "notes", type: "markdown@1" }]]) {
+      const short = graphOutputToolNames(port, { short: true });
+      for (const tool of Object.values(short)) {
+        expect(render(true, outputs)).toContain(`\`${tool}\``);
+        expect(render(false, outputs)).not.toContain(tool);
+      }
+      expect(render(true, outputs)).not.toContain(`submit_${port}`);
+      expect(render(false, outputs)).toContain(`\`submit_${port}\``);
+    }
+  });
+
+  test("result keys are validated", () => {
     const node = agentNode({ inputs: [], prompt: { template: "x" } });
     const result = renderGraphNodePrompt({
       node,
       compiled,
-      values: { inputs: {}, resultKeys: { report: 'bad"key' }, capability: "with space" },
+      values: { inputs: {}, resultKeys: { report: 'bad"key' } },
     });
-    expect(result.diagnostics.map((entry) => entry.code)).toEqual(
-      expect.arrayContaining(["prompt-result-key-invalid", "prompt-capability-invalid"]),
-    );
+    expect(result.diagnostics.map((entry) => entry.code)).toContain("prompt-result-key-invalid");
     expect(result.system).not.toContain('bad"key');
-    expect(result.system).not.toContain("with space");
     const preview = renderGraphNodePrompt({
       node,
       compiled,

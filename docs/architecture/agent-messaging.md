@@ -228,6 +228,9 @@ delegated the work. Its successor never sent that request, does not see it in
 dropped. The project coordinator keeps working, and the new main can ask it for
 its state with a [status question](#status-questions-from-orkestrator). A report
 still queued on a leaf is refused when it is collected, and leaves the outbox.
+The dialogs for closing the home conversation and for changing its agent say
+so (`mainCloseDescription` in `CoordinatorPanel.tsx`); a project coordinator's
+say that open delegations move.
 
 ### Status questions from Orkestrator
 
@@ -1134,8 +1137,8 @@ config. Qualified for coordinator delegation.
 Orkestrator server on the environment's OpenCode server, with the tab's
 credential (`orkestrator_tab_<id>`, `opencode2/mcp.ts`); other sessions'
 permission rules deny it, so the credential reaches only its own session and
-the tab is its own mailbox. Result turns use the environment-wide
-workflow-result broker, granted for the turn only. Until 2026-11-11 OpenCode
+the tab is its own mailbox. Result turns use the session's own workflow-result
+server (`orkestrator_wr_<id>`), granted for the turn only. Until 2026-11-11 OpenCode
 1.x registered one environment-wide `orkestrator` server, and each turn's
 trusted system text named its tab for the agent to pass as `tabId`.
 

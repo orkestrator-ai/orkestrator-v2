@@ -3,15 +3,16 @@
  * OpenCode 2.x sessions (to-do 0008, retired (`git show 17d28238c:docs/todo/agent-engines/0008-opencode-v2.md`), phase 5;
  * task 4: structured output moves to the workflow-result MCP tool).
  *
- * A result turn is the 1.x broker's, on 2.x mechanisms:
+ * A result turn submits over a connection of its own:
  *
- * - its `agentMcp` is the environment's broker credential (the same one
- *   `workflowResultConnection(…, "opencode")` issues for 1.x), registered as
- *   the location's `orkestrator_workflow_result` server (`mcp.ts`), and the
- *   prompt carries the attempt's signed capability, as on 1.x;
+ * - its `agentMcp` carries the attempt's own credential, as every other
+ *   agent's does, registered as the session's `orkestrator_wr_<id>` server
+ *   (`mcp.ts`) and signed for this session. The connection names the attempt,
+ *   so the prompt carries no key;
  * - the turn's own tools are granted for the turn only and restored after
- *   (`turn-grants.ts`); outside its turn every session's rules deny them, so
- *   another session, a later turn or a sub-agent cannot submit.
+ *   (`turn-grants.ts`), and every other session's rules deny them;
+ * - a sub-agent inherits the grant, so Orkestrator refuses a call that
+ *   OpenCode does not attribute to this session (`workflows/result-session.ts`).
  *
  * A `schema` turn without a result tool (`structured-output-v1`) keeps 1.x's
  * shape: the prompt asks for one final JSON value and `structured` parses the
@@ -36,16 +37,14 @@ import {
   type ProviderSendOptions,
 } from "../agent-provider-contract.js";
 import { asRecord } from "../agent-provider-runtime.js";
-import {
-  isOpenCodeWorkflowResultToolName,
-  openCodeWorkflowResultTurnProblem,
-} from "./policy-rules.js";
+import { openCodeWorkflowResultTurnProblem } from "./policy-rules.js";
 import { isLinearFileWriteResultTool } from "../linear/index.js";
 import type { OpenCode2McpServers } from "./mcp.js";
 import {
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
   OPENCODE2_TAB_MCP_PREFIX,
 } from "./permissions.js";
 import type { OpenCode2TurnGrants } from "./turn-grants.js";
@@ -97,14 +96,7 @@ export function parseOpenCodeStructuredText(parts: unknown): unknown {
 
 /** Why this turn's workflow-result fields cannot run on 2.x, or null. */
 export function openCode2WorkflowTurnProblem(options: TurnOptions): string | null {
-  const capability = options.agentMcp?.workflowResultCapability;
-  if (Boolean(options.workflowResultTool) !== Boolean(capability)) {
-    return "OpenCode workflow-result tool configuration is incomplete";
-  }
-  if (
-    options.workflowResultTool !== undefined &&
-    !isOpenCodeWorkflowResultToolName(options.workflowResultTool)
-  ) {
+  if (Boolean(options.workflowResultTool) !== (options.agentMcp?.sessionBound === true)) {
     return "OpenCode workflow-result tool configuration is incomplete";
   }
   if (options.workflowResultTool && options.schema) {
@@ -133,25 +125,31 @@ export class OpenCode2WorkflowTurns {
       await Promise.all([
         this.mcp.removeSessionServer(OPENCODE2_ARTIFACTS_MCP_PREFIX, sessionId),
         this.mcp.removeSessionServer(OPENCODE2_LINEAR_FILES_MCP_PREFIX, sessionId),
+        this.mcp.removeSessionServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId),
       ]);
       return;
     }
-    const capability = connection.workflowResultCapability;
-    const broker = Boolean(capability);
+    const result = connection.sessionBound === true;
+    // This dispatch decides which session owns the attempt. The result tools
+    // refuse the unbound credential, so a connection that cannot sign one fails closed.
+    const attemptToken = connection.sessionToken?.(sessionId) ?? connection.token;
     const linearFiles =
-      capability && !options.readOnly && isLinearFileWriteResultTool(options.workflowResultTool);
+      result && !options.readOnly && isLinearFileWriteResultTool(options.workflowResultTool);
     // Design tools refuse workflow credentials, so only a tab-scoped connection carries them.
-    const design = !broker && connection.design === true;
+    const design = !result && connection.design === true;
     const artifacts = connection.artifacts?.token;
     const tabConnection = options.readOnly
       ? connection.readOnlyToken && { ...connection, token: connection.readOnlyToken }
       : connection;
     await Promise.all([
-      capability && linearFiles
-        ? this.mcp.ensureLinearFiles(sessionId, connection.url, capability)
+      linearFiles
+        ? this.mcp.ensureLinearFiles(sessionId, connection.url, attemptToken)
         : this.mcp.removeSessionServer(OPENCODE2_LINEAR_FILES_MCP_PREFIX, sessionId),
-      broker
-        ? this.mcp.ensureWorkflowBroker(connection)
+      result
+        ? this.mcp.ensureResult(sessionId, { url: connection.url, token: attemptToken })
+        : this.mcp.removeSessionServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId),
+      result
+        ? undefined
         : tabConnection
           ? this.mcp.ensureTab(sessionId, tabConnection)
           : this.mcp.removeSessionServer(OPENCODE2_TAB_MCP_PREFIX, sessionId),
@@ -208,6 +206,9 @@ export class OpenCode2WorkflowTurns {
       ...(options.workflowResultTool
         ? {
             workflowResultTool: options.workflowResultTool,
+            ...(options.workflowResultSlots
+              ? { workflowResultSlots: options.workflowResultSlots }
+              : {}),
             ...(options.workflowResultExtraTools
               ? { workflowResultExtraTools: options.workflowResultExtraTools }
               : {}),
@@ -251,7 +252,7 @@ export class OpenCode2WorkflowTurns {
     });
   }
 
-  /** Drop a closed session's own connections (tab, design, artifacts). */
+  /** Drop a closed session's own connections (tab, design, artifacts, results). */
   closeSession(sessionId: string): Promise<void> {
     return this.mcp.removeSession(sessionId);
   }

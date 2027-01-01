@@ -95,6 +95,7 @@ export {
 } from "./node-tickets.js";
 export {
   type CoordinatorPrHealth,
+  coordinatorMergeTests,
   coordinatorPrFields,
   nodePrHealth,
   prChecks,

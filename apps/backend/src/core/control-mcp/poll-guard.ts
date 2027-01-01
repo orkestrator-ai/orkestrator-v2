@@ -179,7 +179,16 @@ export function environmentListFingerprint(result: {
 }
 
 export function environmentFingerprint(environment: JsonRecord): string {
-  return JSON.stringify(environmentState(environment));
+  // A merge whose repeated tests move on is not an unchanged environment.
+  const tests = isRecord(environment.prMergeTests) ? environment.prMergeTests : {};
+  const now = isRecord(tests.now) ? tests.now : {};
+  return JSON.stringify([
+    ...environmentState(environment),
+    tests.state ?? null,
+    tests.done ?? null,
+    tests.failed ?? null,
+    now.name ?? null,
+  ]);
 }
 
 /** Each tab and what it is doing now, and whether its goal will continue. */

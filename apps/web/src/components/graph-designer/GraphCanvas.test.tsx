@@ -280,6 +280,45 @@ describe("GraphCanvas, editable (item 212)", () => {
     );
   });
 
+  test("starts watching its width in a frame of its own, not in React Flow's size callback", async () => {
+    const Observer = globalThis.ResizeObserver;
+    const original = globalThis.requestAnimationFrame;
+    const observed: Element[] = [];
+    const frames: FrameRequestCallback[] = [];
+    globalThis.ResizeObserver = class extends Observer {
+      override observe(target: Element) {
+        observed.push(target);
+        super.observe(target);
+      }
+    };
+    globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+    try {
+      // Only a draft of up to six steps refits to its width.
+      const template = pipeline();
+      const kept = new Set(template.nodes.slice(0, 3).map((node) => node.id));
+      template.nodes = template.nodes.filter((node) => kept.has(node.id));
+      template.edges = template.edges.filter(
+        ({ from, to }) => "node" in from && kept.has(from.node) && kept.has(to.node),
+      );
+      delete template.loops;
+      const { container } = editableCanvas(template);
+      const root = container.querySelector("[data-graph-canvas]")!;
+      await waitFor(() =>
+        expect(container.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0),
+      );
+      // The nodes are measured, so the effect has run; no frame has.
+      expect(frames.length).toBeGreaterThan(0);
+      expect(observed.includes(root)).toBe(false);
+      act(() => {
+        for (const frame of frames.splice(0)) frame(performance.now());
+      });
+      expect(observed.filter((element) => element === root)).toHaveLength(1);
+    } finally {
+      globalThis.ResizeObserver = Observer;
+      globalThis.requestAnimationFrame = original;
+    }
+  });
+
   test("keyboard: Delete, C, L and Shift+arrows on a focused node", () => {
     const { container, editor } = editableCanvas(pipeline());
     const build = container.querySelector('.react-flow__node[data-id="build"]') as HTMLElement;

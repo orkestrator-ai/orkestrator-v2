@@ -169,13 +169,84 @@ describe("renderer entry bootstrap", () => {
       loadRenderer: async () => ({ startRenderer: async () => undefined }),
     });
 
-    listeners.get("error")?.({
-      message: "ResizeObserver loop limit exceeded",
-      lineno: 0,
-      colno: 0,
+    listeners.get("error")?.({ message: "Script error.", lineno: 0, colno: 0 });
+
+    expect(logs.lines.join("\n")).toContain("Script error.");
+  });
+
+  describe("the browser's ResizeObserver notice", () => {
+    const NOTICES = [
+      "ResizeObserver loop completed with undelivered notifications.",
+      "ResizeObserver loop limit exceeded",
+    ];
+
+    /** Bootstraps with a fake window; `during` runs before startup has finished. */
+    async function windowErrors(during?: (report: (event: object) => void) => void) {
+      let listener: ((event: any) => void) | undefined;
+      const report = (event: object) => listener?.({ lineno: 0, colno: 0, ...event });
+      const emitMarker = mock((_event: string) => undefined);
+      logs = captureLogs();
+      rendererErrorRing.takeUnsent(Number.MAX_SAFE_INTEGER);
+      await bootstrapRenderer({
+        target: {
+          addEventListener: (type: string, added: (event: any) => void) => {
+            if (type === "error") listener = added;
+          },
+        } as never,
+        startDiagnostics: () => undefined,
+        startDesktop: (async ({ start }: { start(): Promise<void> }) => {
+          during?.(report);
+          await start();
+        }) as never,
+        loadRenderer: async () => ({ startRenderer: async () => undefined }),
+        emitMarker,
+      });
+      return { report, emitMarker };
+    }
+    const unsent = () => rendererErrorRing.takeUnsent(Number.MAX_SAFE_INTEGER);
+
+    test.each(NOTICES)("is not recorded, once or many times: %s", async (message) => {
+      // Chromium and WebKit send `error: null`, Firefox `undefined`.
+      const { report, emitMarker } = await windowErrors((early) => early({ message, error: null }));
+      for (let index = 0; index < 200; index += 1) {
+        report({ message, error: index % 2 ? null : undefined });
+      }
+
+      expect(logs!.records()).toEqual([]);
+      expect(unsent()).toEqual([]);
+      expect(emitMarker).not.toHaveBeenCalled();
     });
 
-    expect(logs.lines.join("\n")).toContain("ResizeObserver loop limit exceeded");
+    test("does not keep a real error that follows it from being recorded", async () => {
+      const { report } = await windowErrors();
+      for (let index = 0; index < 200; index += 1) {
+        report({ message: NOTICES[index % NOTICES.length], error: null });
+      }
+      report({ message: "Uncaught TypeError: broken", error: new TypeError("broken") });
+
+      expect(logs!.records().map(({ event, fields }) => [event, fields])).toMatchObject([
+        ["error.unhandled", { error: { name: "TypeError", message: "broken" } }],
+      ]);
+      expect(unsent()).toMatchObject([{ errorClass: "TypeError", boundary: "window", count: 1 }]);
+    });
+
+    test.each<{ message: string; error?: Error }>([
+      // Another text, with and without an error object.
+      { message: "ResizeObserver is not defined" },
+      { message: `Uncaught Error: ${NOTICES[0]}` },
+      { message: `${NOTICES[1]} by the sidebar` },
+      { message: "Uncaught TypeError", error: new TypeError("ResizeObserver.observe failed") },
+      // The notice's own text, but something threw it.
+      { message: NOTICES[0]!, error: new Error(NOTICES[0]) },
+    ])("another error that mentions ResizeObserver is recorded: %j", async (event) => {
+      const { report } = await windowErrors();
+      report(event);
+
+      expect(logs!.records().map(({ level, event: name }) => [level, name])).toEqual([
+        ["error", "error.unhandled"],
+      ]);
+      expect(unsent()).toMatchObject([{ boundary: "window", count: 1 }]);
+    });
   });
 
   test("records window errors and rejections in the error ring, not as markers", async () => {

@@ -139,7 +139,7 @@ export async function getContainerGitHubCredentialStatus(
 export type GitHubCliConfigSource = { loadConfig(): Promise<Pick<AppConfig, "global">> };
 
 /** Ignore inherited tokens so host mode means the stored `gh auth login`. */
-function hostGitHubCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function hostGitHubCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...base };
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;

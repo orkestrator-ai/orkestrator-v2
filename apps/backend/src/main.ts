@@ -257,6 +257,7 @@ await lifetime.start(
       strictDockerOwner: options.strictDockerOwner,
       credentialSources: options.credentialSources,
       agentToolsPort: options.agentToolsPort,
+      runsAs: owner === "foreground" ? "manual" : owner,
       hostUpdater: options.desktopUpdater
         ? "desktop"
         : standaloneLayoutForService

@@ -117,6 +117,21 @@ async function readStoredCredentials(filePath: string): Promise<StoredCredential
   };
 }
 
+/**
+ * Whether the stored login is there but past its expiry, which every other
+ * reader treats as no login at all.
+ */
+export async function cursorSdkStoredLoginExpired(context: CommandContext): Promise<boolean> {
+  const raw = await readFile(cursorSdkCredentialPath(context), "utf8").catch(() => "null");
+  try {
+    const expiresAtMs = (JSON.parse(raw) as { apiKeyExpiresAtMs?: unknown } | null)
+      ?.apiKeyExpiresAtMs;
+    return typeof expiresAtMs === "number" && expiresAtMs <= Date.now();
+  } catch {
+    return false;
+  }
+}
+
 /** The stored login's key, for delivery into a container. */
 export async function cursorSdkStoredApiKey(context: CommandContext): Promise<string | undefined> {
   return (await readStoredCredentials(cursorSdkCredentialPath(context)))?.apiKey;

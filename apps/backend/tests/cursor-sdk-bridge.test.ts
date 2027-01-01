@@ -14,6 +14,7 @@ import {
   cursorSdkLoginProgress,
   cursorSdkLogout,
   cursorSdkStoredApiKey,
+  cursorSdkStoredLoginExpired,
   startCursorSdkLogin,
   syncContainerCursorSdkCredentials,
   writeCursorSdkCredentials,
@@ -151,6 +152,10 @@ describe("credential resolution", () => {
       source: "none",
     });
     expect(await cursorSdkStoredApiKey(contextWith())).toBeUndefined();
+    // Diagnostics tell a lapsed login from none at all.
+    expect(await cursorSdkStoredLoginExpired(contextWith())).toBe(true);
+    await cursorSdkLogout(contextWith());
+    expect(await cursorSdkStoredLoginExpired(contextWith())).toBe(false);
   });
 
   test("a corrupt credential file reads as signed out rather than throwing", async () => {

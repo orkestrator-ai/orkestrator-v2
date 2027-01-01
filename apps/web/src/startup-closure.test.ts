@@ -67,6 +67,8 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
+  // Checks an answer that only a machine's settings dialog asks for.
+  "../../../packages/protocol/src/contract/domains/nodes/diagnostics-bounds.ts",
   // The action request watcher and its row parsers (the worker question and
   // project-home message checks) load just after first paint; the dialog
   // still parses every pending row before offering it.
@@ -337,6 +339,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * measures 881 modules and 7,616,526 bytes, under the unchanged budget.
  * Loading the toolbar and workspace on demand (network-bytes ticket 3005) left
  * 796 modules and 6,877,308 bytes, so both budgets went down.
+ * The machine setup branch merged with main at 5f1b83e42 (797 modules and
+ * 6,930,914 bytes) measures 798 modules and 6,931,006 bytes, under the
+ * unchanged budget: the nodes domain gained the setup part, and the bounds of
+ * an answer (`diagnostics-bounds.ts`) load with Settings instead.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
  * The provider recovery branch on main at bb403120e measured 805 modules and

@@ -13,7 +13,7 @@
   electron-9806-fixed -- bunx playwright test --config
   e2e/agent-testing/playwright.electron.config.ts web-annotations-electron.spec.ts
   --grep "capture pixels stay" --repeat-each=8`
-- **Worker configuration:** beelink, Linux 7.1.8 (x86_64), Electron 45
+- **Worker configuration:** Linux 7.1.8 (x86_64), Electron 45
   under Xvfb, one worker, load about 4.
 
 ## Observation
@@ -85,3 +85,23 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. No stuck selection in three headless runs. `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay'` gave two passes and the separate post-selection highlight failure at 9806. `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=dom-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay' --repeat-each=2` passed 6/6 including two full pixel matrices. Need the pointer event sequence and first presented frame at a failed first click on Xvfb.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a shared Linux host (x86_64, 16 cores), load average 20 to 50 from other work.
+
+The case passed 18 of 18, and the related `adversarial page strings` case 12 of 12.
+
+The hypothesis above is wrong. In a small Electron app whose page could not paint
+for 400 ms, a mouse move and click sent before the first painted frame reached the
+page 10 of 10 times. The spec should not wait for a frame. Needs the page's pointer
+events from a failing run.
+
+## Recurrence on 2026-12-30
+
+a shared Linux host, base `8bc654a5b`, `mise run test:agent:electron`'s script with
+`--shard=3/3`, one worker under Xvfb in the suite's private network, load average
+50 to 280 while the case ran. `pins follow corroborated identity or become explicit
+after reorder, replacement, and duplication` failed with the same 20 s `selecting`
+timeout at line 716, at its capture of line 1340, not the first after a launch.
+The whole owning file then passed alone at a load average near 45 (21 passed, 2 skipped).

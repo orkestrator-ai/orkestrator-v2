@@ -83,13 +83,14 @@ export class BlockGate {
 }
 
 export class TransferFixture {
-  readonly root = mkdtempSync(path.join(tmpdir(), "file-transfer-"));
-  readonly from = path.join(this.root, "from");
-  readonly to = path.join(this.root, "to");
+  readonly from: string;
+  readonly to: string;
   journal: TransferJournal;
   private readonly ends: Array<{ close(): Promise<void> }> = [];
 
-  constructor() {
+  constructor(readonly root = mkdtempSync(path.join(tmpdir(), "file-transfer-"))) {
+    this.from = path.join(root, "from");
+    this.to = path.join(root, "to");
     mkdirSync(this.from);
     mkdirSync(this.to);
     this.journal = new TransferJournal(path.join(this.root, "journal"));

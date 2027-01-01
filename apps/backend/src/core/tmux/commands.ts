@@ -522,7 +522,7 @@ export function registerTmuxBackendCommands(
   );
   register(
     claudeTmuxSubmitQueuedCommand,
-    async ({ tabId: tab, text: prompt, environmentId: envId }, context) => {
+    async ({ tabId: tab, text: prompt, environmentId: envId, preventPlanMode }, context) => {
       // Serialize the final liveness check and terminal side effect with tmux
       // teardown. Deletion writes its tombstone before taking this same lock, so
       // a queued dispatch can never type into a pane after deletion has begun.
@@ -540,7 +540,9 @@ export function registerTmuxBackendCommands(
         }
         const session = requireSession(context, envId, tab);
         if (!stillEligible()) throw new TmuxSubmitHeldByDraftError();
-        await session.submitWithProjectNotes(context.storage, prompt, stillEligible);
+        await session.submitWithProjectNotes(context.storage, prompt, stillEligible, {
+          preventPlanMode: preventPlanMode === true,
+        });
         // Claimed once typed, so a submission refused for focus leaves the
         // next real first prompt free to name the environment.
         if (prompt.trim()) session.claimFirstPromptForNaming();

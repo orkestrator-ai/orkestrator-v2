@@ -57,7 +57,13 @@ test("two standalone processes serialize size checks and rotation within the dir
       for (let code = 0; code < 40; code++) createLogger("backend").info("shutdown.finished", { code });
       await log.flush();
       writeFileSync(signal("flushed-" + id), "");
-      while (!existsSync(signal("finish"))) await Bun.sleep(5);
+      // Ends by itself once the test's folder is gone, or after three minutes. Written
+      // out here because this package is type-checked in checkouts without root tests/.
+      const giveUpAt = performance.now() + 180_000;
+      while (!existsSync(signal("finish"))) {
+        if (!existsSync(root) || performance.now() >= giveUpAt) process.exit(1);
+        await Bun.sleep(5);
+      }
       createLogger("backend").info("shutdown.finished", { code: 100 + Number(id) });
       await log.stop();
     `,

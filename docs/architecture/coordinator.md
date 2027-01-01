@@ -265,7 +265,10 @@ never recorded). It lists:
   whose files could not all be removed, failed agent
   turns, coordinators that failed to start, and builds that failed or that the
   supervisor paused (the newest build of each environment, unless its pull
-  request is merged or closed).
+  request is merged or closed);
+- project coordinators whose [standing instruction](#waking-an-idle-coordinator)
+  is active but that are no longer woken, and those that said everything left
+  needs the user (the title then holds what they said).
 
 Titles come from the pending request's own summary, which leaves out secret
 questions, forms, links and plans. Errors and shell prompts get fixed titles
@@ -296,8 +299,9 @@ stop is one item; a failure of any other agent or source there is still listed.
 A failure is gone once the same work succeeds
 ([unread-attention.md](unread-attention.md)). The pane
 also lists setup approvals, credential requests, interaction cards and shell
-prompts. It leaves out coordinator approvals, coordinator conversations and
-failed or paused builds, and adds signed-out accounts and finished work.
+prompts. It leaves out coordinator approvals, coordinator conversations
+(except one that [stopped](#waking-an-idle-coordinator)) and failed or paused
+builds, and adds signed-out accounts and finished work.
 
 It cannot see a question an agent only wrote in its reply or marked with
 `mark_question`, a signed-out provider account, a failed review, or a question
@@ -703,7 +707,8 @@ works across the nodes that node controls:
   `launch_node_environment`, `start_node_environment`, `stop_node_environment`,
   `send_prompt_to_node_tab`, `send_node_message`) were removed because they
   did less; `read_node_environment` stays, as the only way to read a file in
-  another node's environment. `RETIRED_COORDINATOR_TOOLS`
+  another node's environment. `clear_worker_goal` became `pause_worker_goal`
+  with `clear: true`. `RETIRED_COORDINATOR_TOOLS`
   (`control-mcp/tools.ts`) names each replacement: a saved schedule that names
   a retired tool is paused with it. The backend commands behind them stay, so
   older command nodes and leaves are unaffected
@@ -975,8 +980,19 @@ mode (`coordinatorNodeContext`). A leaf's coordinator has only that line, since
 A node the user names always wins. Otherwise a coordinator stays on its own
 node unless load or OS gives a clear reason to move; the context line
 (`coordinatorNodeContext`) says so, and placement stays its decision: nothing
-places work automatically. `list_nodes` gives it what it needs, under `machine`
-on `self` and on each node:
+places work automatically.
+
+When the user's own message, or the standing instruction saved from it, asks for
+all free machines or for as much as possible, the same line tells the coordinator
+to start independent work at the same time on each connected machine that suits
+it and is not busy, until the machines are in use or no independent work is left.
+Work on the same files still runs one after another. The
+[project notes](backend-operations.md#project-notes) win there: machines to
+avoid, limits on the number of environments, work only some machines suit. Only a
+node the user names overrides them. A coordinator with no connected nodes does not
+get this text.
+
+`list_nodes` gives it what it needs, under `machine` on `self` and on each node:
 
 ```json
 {
@@ -3264,32 +3280,47 @@ A prompt environment a coordinator launches has a kind, the same
 
 | Kind | Use it for | Plan mode | Questions |
 | --- | --- | --- | --- |
-| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn | None to the user. It may still message its coordinator, end its turn and carry on when answered |
+| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn, a person's included | None to the user. It may still message its coordinator, end its turn and carry on when answered |
 | Interactive | Work that should ask the user, or be planned and agreed first | Allowed; the coordinator can read, accept or return the plan | Allowed |
 
-- **The rule belongs to the environment.** Every prompt sent there carries the
-  `preventPlanMode` guard (`interactionModePreventsPlanMode`, applied in
-  `native-agent/prompt-dispatch.ts`): the opening one, a later prompt, a job, a
-  scheduled prompt and mail. It holds whoever created the environment. How each
-  agent keeps to it is in
-  [agent-engines.md](agent-engines.md#plan-mode-and-task-environments).
+- **Work a coordinator sends never stops on a plan, except in an Interactive
+  environment.** Every Build turn a coordinator, a schedule, a workflow or
+  another agent sends carries the `preventPlanMode` guard: an opening prompt, a
+  later prompt, a job, a worker command, mail, and the resends and queued copies
+  of each. That covers pipeline environments, whose pipeline may have finished,
+  and environments with no kind. In a Task a person's turns carry it too. The
+  rule is `turnPreventsPlanMode`; how it is applied and how each agent keeps to
+  it is in [agent-engines.md](agent-engines.md#plan-mode-and-unattended-turns).
+- **A delegated job is told as well.** Where its turn is guarded, the prompt
+  `launch_job` writes says to work without plan mode, as a Task's opening prompt
+  does.
+- **Terminal tabs.** `launch_terminal` starts Claude without the tool that enters
+  plan mode under the same rule, and a tmux tab keeps that through restarts. Mail
+  into a tmux tab a person opened is guarded for the turn it starts, and waits
+  while that tab is in Plan.
 - **A person still can.** The guard stops only the agent's own switch. A turn
   whose mode a person set to Plan in the tab plans as before.
 - **Task and plan together are refused.** `conversationMode: "plan"` with a Task
   launch, or a plan-mode job or prompt sent to a Task environment, fails before
-  anything starts and says plan mode needs an Interactive environment.
-- **A coordinator's prompt there builds.** `send_prompt_to_tab` with no
-  `conversationMode` asks for Build in a Task environment, so it never takes the
-  Plan a person left selected in that tab. Their choice stays for their own
-  prompts. In other environments it uses the tab's mode.
-- **No kind, no change.** Environments made before this, by the CLI without a
-  kind, or by a pipeline have none and behave as they did.
+  anything starts and says plan mode needs an Interactive environment. In a
+  pipeline environment or one with no kind, `conversationMode: "plan"` still
+  plans.
+- **A coordinator's prompt builds unless it asks to plan.** `send_prompt_to_tab`
+  with no `conversationMode`, and `run_worker_command` for anything but `/plan`,
+  ask for Build outside Interactive environments, so they never take the Plan a
+  person left selected in that tab. Their choice stays for their own prompts. In
+  an Interactive environment both use the tab's mode. OpenCode has profiles
+  instead of a mode, so outside a Task its tab keeps its own. Mail names no mode
+  and builds too outside Interactive environments, except mail the user wrote,
+  which follows the tab.
 - **Other machines.** A node that predates the kinds would ignore them, so a
   launch or fork there is refused, before anything runs, with the advice to
   update it (hello capability `coordinator-worker-plans`). So are `launch_job`
   and `send_prompt_to_tab` into a Task environment there, because that node
   sends no guard with them. Mail is not refused: a worker that waits for a reply
-  would be stranded.
+  would be stranded. In a pipeline environment or one with no kind nothing is
+  refused: a node that predates the rule accepts the work and lets its agent
+  plan, as it did before.
 
 ### The context block
 
@@ -3508,10 +3539,11 @@ environment- or workflow-taking tool that is in no list:
   reply's destination is resolved inside the tool; replies get no exception),
   `send_prompt_to_tab`, `launch_job`, `launch_terminal`, `stop_worker_turn`,
   `run_worker_command`, `set_worker_goal`, `pause_worker_goal`,
-  `clear_worker_goal`, `fork_worker`, `start_environment`, `stop_environment`,
+  `fork_worker`, `start_environment`, `stop_environment`,
   `open_worker_browser`, `edit_worker_tab`, `create_pr`, `resolve_conflicts`,
   `launch_multi_review`, `start_build_pipeline` (`existingEnvironmentId`),
   pipeline resume, restart, pause and cancel (resolved through `pipelineId`),
+  Multi Review resume and cancel (resolved through `workflowId`),
   `launch_graph` (`environment.environmentId`), and `transfer_files` (its
   destination). Standard and custom review addressing always take the check,
   including reviews already followed by this coordinator, since addressing
@@ -3659,11 +3691,135 @@ coordinator that can delegate:
 While Authorized merge is Autonomous the rule names that as a further sign that
 the user wants progress without being asked. It grants nothing new: Authorized
 merge, deletions, account switches and every other approval stay as they are.
-Nothing in the backend enforces the rule or wakes a coordinator that went idle
-with work left.
+The rule itself is only text. While a stored standing instruction is active, the
+backend also [wakes a coordinator](#waking-an-idle-coordinator) that went idle
+with nothing due to wake it.
+
+#### The stored standing instruction
+
+The user's "keep going" words (for example "build all the tickets") are kept
+outside the conversation, so a compaction or a restart cannot lose them. The
+main coordinator saves them with `standing_instruction` (`action: save`, `text`,
+`summary`, optional `endsAt` or `endsWhen`); the record is
+`CoordinatorConversation.standingInstruction`
+(`packages/protocol/src/coordinator-standing-instruction.ts`). The field is
+optional, so no migration is needed and an older backend ignores it.
+
+- One instruction per main conversation; a new save replaces it and keeps the
+  original `savedAt`. `sourceTurnStartedAt` names the user message it came from.
+- Only a turn the user started may save or widen it. A mail, status or timer
+  turn is refused with the reason, because its text is untrusted
+  (`set_coordinator_standing_instruction` checks `lastTurnOrigin`, the status
+  flag, the scheduler's `turnOrigin` and `userTurnActive`). Any turn may mark it
+  `finish`, or say with `needs_user` and `text` that everything left needs the
+  user. A save in the turn during which the user cleared it is refused too:
+  the clear is newer than the message that turn acts on. A later user turn may
+  save again.
+- `endsAt` (a future time within a year) ends it by the clock: after it, the
+  record reads `expired` and is no longer active. A time without an offset is
+  read in the user's zone (`CoordinatorWorkspace.userTimeZone`, else this
+  machine's), as `create_schedule` does, and the answer names it in
+  `timeZoneUsed`. `endsWhen` is a condition in words that the coordinator judges.
+- A record whose end cannot be read (an `endedAt` without a known `endedBy`, an
+  invalid `endsAt`) is no instruction: dropping only that field would set stopped
+  work going again.
+- The context block shows it on every turn, also after a compaction, as one
+  bounded, JSON-quoted line before the pending-work line, also while worker
+  controls are unavailable (agent messaging off). A clear or an expiry is told
+  on every turn until one that carried it reached the provider, which is recorded
+  as `endToldAt` (`standingInstructionEndNotice`); a coordinator's own finish is
+  not told. Side agents and Orkestrator's main conversation do not get the line
+  or the tool.
+- The block is built before the turn is admitted, so admission reads the record
+  again in the write that records the turn, and the send carries what it found
+  (`native-agent/coordinator-standing-context.ts`). A clear after that is told on
+  the next turn.
+- The coordinator's view shows the text with a Clear button
+  (`CoordinatorStandingInstructionStrip`). `clear_coordinator_standing_instruction`
+  takes effect at once; an ended record stays until dismissed or replaced. It
+  names the instruction the user sees by its `id`, which every save renews: when
+  another has replaced it, nothing changes and the view shows that one and says
+  so. Dismissing one whose time passed only hides it (`dismissedAt`), so the
+  coordinator is still told that the time passed, never that the user cleared it.
+- It grants no permission: Authorized merge, deletions, releases and account
+  switches work as before. A new main after Change agent does not inherit it.
+
+#### Waking an idle coordinator
+
+A main coordinator with an active standing instruction that ends its turn with
+nothing running is woken by the backend, so it starts the next work or says why
+it cannot (`coordinator/standing-wakes.ts`). The wake is a backend notice in the
+coordinator's mailbox. It says that it is automatic, repeats the whole instruction
+as the user's quoted words, lists up to 10 open items that wait for someone, and
+asks for one of three things: start the next work, `finish` the instruction, or
+say with `needs_user` what the user must decide. It needs nobody's approval and
+grants no permission.
+
+It is sent only when all of this holds:
+
+- the instruction is active, the workspace is ready, and agent messaging is on
+  and not paused;
+- the conversation is idle, with no draft, no mail on its way, no helper
+  (`ask_agents`) or `/goal` at work, and its mailbox is neither muted nor Off.
+  Mail held for a person, or for a worker to finish, is not on its way;
+- the pending-work reading was complete and names nothing that is sure to wake
+  it. An unreadable one sends nothing. It is read again just before the wake is
+  recorded, because work can start while the account is asked about. Work that is
+  stopped, quiet or in doubt does not hold the wake; it is listed in it;
+- the user did not stop the newest turn. Such a conversation waits for its next
+  turn. Background work the session left running holds a wake for at most 30
+  minutes, because a server or a watcher never reports.
+
+| Value | Set to | Why |
+| --- | --- | --- |
+| Idle time before each wake in a row | 2, 10, 30 minutes | Two minutes lets work that just started register and lets notices that are held for seconds arrive. The longer waits give a passing fault time to clear. |
+| Wakes in a row without new work | 3 | A fourth would not help, and the user hears of it within the hour. |
+| Time after a service start before the first wake | 2 minutes | Kept mail is delivered and the observers look first. |
+| Asking a full or signed-out account again, or any account while the next try is spaced out | 10 minutes, or its reset if sooner | The user may switch accounts before the reset, and each read goes to the provider. |
+| Next try after a wake whose turn could not run | 30 minutes, then 1, 2 and 4 hours | Used only while nothing says that there is room again. "Has room" does not count if the failed wake was sent on that same reading. |
+
+- The sweep is the coordinator repair job's, once a minute; there is no timer of
+  its own. So a wake comes up to two sweeps after its wait.
+- The count, the waits and the stop are in `CoordinatorConversation.standingWake`
+  (`packages/protocol/src/coordinator-standing-wake.ts`), tied to the
+  instruction's `id`. A restart carries them on, and a new save starts again. The
+  field is optional, so no migration is needed.
+- A wake is recorded before it is sent. A crash in between loses one wake and
+  never sends two.
+- New work, a user message or a changed instruction starts the count again. New
+  work is a launch, a request to a worker, a started fix run, a conflict
+  resolution or a publication since the last wake. A timer or a followed pull
+  request alone is none, or a wake that only sets a timer would repeat for ever.
+- After `needs_user` no wake follows until a later turn ends. Work started after
+  it was said takes it back.
+- A used-up account (one whose next turn would be paid as extra usage included)
+  or a signed-out one holds the wake. A wake whose turn failed for that reason,
+  or that was never delivered, is taken off the count. Only the wake's own turn
+  decides: delivered mail keeps the request id of the dispatch that carried it
+  (`injectRequestId`), and that turn's end is read before other mail starts the
+  next one (`beforeMail`), because most providers tell it only until then.
+- A wake can wait in the mail queue, for the hourly limit or a retry. The queue
+  asks again before it starts a turn, and drops the wake (`expired`,
+  `superseded`) if the instruction ended or changed, the user wrote, or another
+  turn ran meanwhile (`standingWakeMailObsolete`). A wake dropped this way is not
+  counted.
+- The wakes share one status budget key per coordinator, so the unattended wake
+  budget and the hourly limit apply. A wake held over the unattended budget ends
+  the waking, with the reason `wake-budget`.
+
+After the last wake the record is marked `stopped`. The owner answers
+`list_stopped_coordinators` with the project, the time, the reason and the
+instruction's end time if it has one, never the user's words, and each window shows one alert per stop
+(`StoppedCoordinatorAlertObserver.tsx`) that opens the coordinator. The strip
+with the instruction says the same, or what the coordinator said the user must
+decide; that case is no alert, because the coordinator's own reply said it. A
+user message ends both at once, and so does the end time: no event tells of that,
+so the window reads again when it passes.
+
+#### How the other texts agree
 
 The async contract, the `nextStep` of delegation results and the
-[status notices](#status-wakes) agree with it: start what else can run, then
+[status notices](#status-wakes) agree with the rule: start what else can run, then
 finish the turn. Side agents, which launch nothing, do not get the rule.
 Orkestrator's main conversation gets its own form
 (`ORKESTRATOR_STANDING_WORK_RULE`, `coordinator/location.ts`): it can delegate
@@ -4367,6 +4523,45 @@ Decisions:
   1024 entries; at capacity new requests are refused rather than evicting
   evidence of an earlier restart.
 
+#### Resuming a paused Multi Review
+
+`resume_multi_review` does what **Resume** in the review's tab does, here or with
+`nodeId` on a connected machine
+(`commands/registry-coordinator-review-resume.ts`). The coordinator names only the
+review: the paused step is on its record, and the finished reviewers and the
+running tests are kept. The status update about a pause names the tool.
+
+- **Any other state is refused**, with that state and the next step: a running
+  review needs nothing, a ready one `address_multi_review`, a failed one a restart by
+  the user in its tab, and a cancelled one stays cancelled.
+- **A user's pause is the user's to end.** It is refused unless the call says
+  `userAsked` and the running turn is one the user started. Mail, a timer, a
+  scheduled call and a turn that has ended do not count. Whether the message really
+  asked for it is the model's reading, as with a provider account switch.
+- **Who paused it** needs no field of its own (`multiReviewPausedByUser`). A review
+  pauses by itself only when its environment did not answer about the tests, and its
+  test run records that (`validationRun.unread.exhausted`). Every other pause came
+  from a person's Pause, which also clears that note. This reads records of every
+  release the same way. A new field would make an older client refuse the whole record.
+- **A Pause pressed meanwhile is kept.** Who paused the review is checked again under
+  its lock on the machine that runs it, so a Pause between the read and the resume
+  refuses the resume.
+- **After a resume** the coordinator hears about the review as about a running one,
+  in its main conversation, whichever conversation followed it. A
+  review it did not follow yet is followed from then on. A follow that had ended is
+  opened again with a new `statusWakeEpisode`, so an outcome it already reported once
+  is told again.
+- **The follow is reserved before the resume.** A full follow store refuses the call
+  with nothing resumed. The reservation is completed once the review goes on and
+  released when the resume is refused. A launch whose answer was lost left such a
+  reservation, and the resume completes that one. If the review goes on but saving
+  its follow fails, the answer is `followed: false`.
+- **Another machine** runs the resume through its node-link-only
+  `resume_controller_multi_review`. One that does not know the command is refused with
+  the advice to update it, because its own Resume (`resume_multi_review_step`) cannot
+  keep the user's pause. When its answer is lost, the review may have gone on, so it is
+  followed and the error says to read it.
+
 #### Starting work on another machine answers in time
 
 An agent CLI drops a silent MCP call on its own limit: Claude Code after 60 s,
@@ -4518,7 +4713,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | interactive fix turn finished (`fix-done`, with the reason when auto-PR started no PR) or failed (`fix-failed`) | `settled` |
 | Multi Review | auto-PR: PR session started (`pr-started`), its pull request open (`pr-opened`, with the URL) or already `pr-closed`, `pr-merged` or `pr-unknown`, or the launch failed (`pr-failed`) | `settled` |
 | Multi Review | a reviewer, consolidation or Address Findings session `stalled` | `settled` |
-| Multi Review | `paused` by itself because its [environment did not answer](test-step.md#when-the-environment-does-not-answer) about the tests (a requested pause is not news). The user resumes it in the review's tab | `settled` |
+| Multi Review | `paused` by itself because its [environment did not answer](test-step.md#when-the-environment-does-not-answer) about the tests (a requested pause is not news). The coordinator resumes it with `resume_multi_review`, or the user in the review's tab | `settled` |
 | Multi Review | `completed` (fix summary, files changed), `failed` (error), `cancelled` (stopped on purpose; a cancel the coordinator did not make is the user's decision, so it does not launch it again unasked) | always |
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
@@ -4720,8 +4915,8 @@ structured `notice` (resource kind and ids, state, tone), a subject such as
 "Multi Review api-fix is ready to address", a bounded Markdown body (at most
 eight 400-character detail lines) and the calls that read more or act —
 `get_multi_review`, `address_multi_review`, `open_multi_review_address_findings`,
-`get_build_pipeline`, `resume_build_pipeline`, `restart_build_pipeline_step`,
-`get_graph_run`,
+`resume_multi_review`, `get_build_pipeline`, `resume_build_pipeline`,
+`restart_build_pipeline_step`, `get_graph_run`,
 `get_tab_state`, `get_tab_transcript`, `get_environment`,
 `resolve_conflicts` — written out with their arguments. In the transcript it
 is a mail tile toned by the notice.
@@ -5193,11 +5388,12 @@ authoritative reconciliation load referenced workflows before installing tabs.
 | `address_multi_review` / Address findings | Upgraded to the complete action above. Existing backend handoff already owns session adoption, turn idempotency, and eventual Address Findings publication; it now selects that tab when published and reports queued/partial outcomes. |
 | `start_build_pipeline` / Build | Already complete: `BuildPipelineService` owns environment provisioning, workflow persistence, Kanban/feature ownership, root-tab creation and selection, with supervisor repair. Reuse it; no duplicate wrapper added. |
 | `pause_build_pipeline`, `resume_build_pipeline`, `cancel_build_pipeline`, `cancel_multi_review` | Backend transitions already durable; these buttons have no required new pane or tab consequence. Resume refuses a pipeline that is not paused. |
+| Resume (a paused Multi Review) | Added `resume_multi_review`; see [Resuming a paused Multi Review](#resuming-a-paused-multi-review). Pausing one stays a user action. |
 | Step Restart / Restart in… | Added `restart_build_pipeline_step`; see [Restarting a failed pipeline step](#restarting-a-failed-pipeline-step). Rewind code and Skip stay user actions. |
 | `launch_environment` / New environment | Existing backend operation owns creation, startup tab/initial-prompt state, and background start. Its accepted/created/error distinction already reports partial startup. |
 | `launch_job` / Agent action | Already creates a durable native tab, binds a provider session, and dispatches an idempotent initial turn. Now requests tab activation, matching the button. Later binding/retry writes preserve focus so slow launch completion cannot steal a user's newer selection. |
 | `send_prompt_to_tab` | Existing durable intent dispatcher; targets an existing native tab and creates no additional tab. |
-| `/goal` (composer) | Added `set_worker_goal`, `get_worker_goal`, `pause_worker_goal`, `clear_worker_goal`; see [Worker goals](#worker-goals). The goal service owns the loop and its limits, and the tools add ownership, a required limit, and one wake. |
+| `/goal` (composer) | Added `set_worker_goal`, `get_worker_goal`, `pause_worker_goal`; see [Worker goals](#worker-goals). The goal service owns the loop and its limits, and the tools add ownership, a required limit, and one wake. |
 | `/subork` (composer) | Added `ask_agents`, the same tool every native tab has, on the `discovery` capability so side agents have it too. Its suborks are read-only and run in the project home (the conversation's own checkout); the answers come back as one mail to the conversation. See [suborks.md](suborks.md). |
 | Start/stop environment, ticket edits, adoption, mail | Existing backend mutations; no renderer-only workflow launch step. Mail preserves separate stored/injected/acknowledged outcomes. |
 
@@ -5530,7 +5726,7 @@ through the composer or public API. A coordinator goal ends as an unverified cla
 | `set_worker_goal` | Sets the goal from structured fields. `maxIterations` is **required**, bounded by `NATIVE_AGENT_GOAL_LIMITS.maxIterationsLimit`, with no default; `tokenBudget` is optional. Shell checks are refused; a done report ends as `claimed`. | Same `requestId` replays the receipt. The goal's ID derives from the request, so a retry after a lost receipt finds the goal instead of starting another. | `jobs` |
 | `get_worker_goal` | Status, reason, what the status means, iterations and limit, the last check's result, and recent ended goals. | Read | `environments` |
 | `pause_worker_goal` | Stops the loop. A turn already running finishes. | States an end: a goal that already stopped answers `alreadyStopped`. | `jobs` |
-| `clear_worker_goal` | Removes the goal in any status. It stays in the goal history. | States an end: no goal answers `cleared: false`. | `jobs` |
+| `pause_worker_goal` with `clear: true` | Removes the goal in any status. It stays in the goal history. | States an end: no goal answers `cleared: false`. | `jobs` |
 
 **Ownership.** Every tool refuses a tab this coordinator did not launch or prompt.
 The durable delegation record says so, the same ownership status wakes use, and
@@ -5877,6 +6073,11 @@ guarantee, not by one end-to-end scenario replayed per platform:
 - work on a forgotten, handed-over, unregistered or long-unreachable node:
   `coordinator/node-release.test.ts`; the release hooks:
   `nodes/node-service.test.ts`, `nodes/node-handover.test.ts`
+- wakes of an idle coordinator with a standing instruction (the whole path with
+  a scripted agent, waits, count, resets, accounts, budgets, restart):
+  `coordinator/standing-wakes.test.ts`; what they ask about a live session:
+  `coordinator/standing-wake-host.test.ts`; the alert:
+  `StoppedCoordinatorAlertObserver.test.tsx`
 - status wakes (ownership, one wake per settled transition per resource kind,
   coalescing, budgets, restart, bounds): `coordinator/status-wakes.test.ts`;
   graph runs: `graph/run-coordinator-status.test.ts`,

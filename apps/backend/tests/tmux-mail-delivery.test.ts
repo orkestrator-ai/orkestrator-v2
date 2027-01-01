@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
+import { spawnSync } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 
 import { MailDraftFocus } from "../src/core/mail-draft-focus.js";
 import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "../src/core/tmux/draft-hold.js";
+import {
+  ENTER_PLAN_MODE_REFUSAL,
+  PLAN_MODE_GUARD_FILES,
+  TmuxSubmitHeldByPlanModeError,
+} from "../src/core/tmux/plan-mode.js";
 import {
   createHandlers,
   encodeCwd,
@@ -162,7 +168,7 @@ describe("Claude tmux mail delivery", () => {
       },
     });
 
-    await withFakeTmuxRuntime(async ({ environment, log, alive }) => {
+    await withFakeTmuxRuntime(async ({ environment, log, alive, runtimeRoot }) => {
       const focus = new MailDraftFocus();
       const context = {
         storage: {
@@ -176,6 +182,7 @@ describe("Claude tmux mail delivery", () => {
       };
       const args = { tabId: "tab-loading", environmentId: environment.id };
       const status = (await invoke(handlers, "claude_tmux_start", args, context)) as {
+        session_id: string;
         tmux_session: string;
       };
       const logBefore = await fs.readFile(log, "utf8");
@@ -186,7 +193,7 @@ describe("Claude tmux mail delivery", () => {
       const submission = invoke(
         handlers,
         "claude_tmux_submit_queued",
-        { ...args, text: "held back" },
+        { ...args, text: "held back", preventPlanMode: true },
         context,
       );
       await waitFor(() => existsSync(path.join(alive, "load-buffer.started")));
@@ -202,6 +209,10 @@ describe("Claude tmux mail delivery", () => {
       expect(existsSync(path.join(alive, `buffer-claude-tmux-input-${status.tmux_session}`))).toBe(
         false,
       );
+
+      // Nor does it leave its plan mode guard for the person's next prompt.
+      const guards = path.join(runtimeRoot, "sessions", status.session_id);
+      expect(existsSync(path.join(guards, PLAN_MODE_GUARD_FILES.armed))).toBe(false);
 
       // The refused submission typed nothing, so the first prompt the person
       // sends still names the environment.
@@ -220,6 +231,119 @@ describe("Claude tmux mail delivery", () => {
           "utf8",
         ),
       ).toBe("now");
+
+      await invoke(handlers, "claude_tmux_stop", args, context);
+    });
+  });
+
+  /** Storage for a tab a person opened in an environment with no kind. */
+  const personsTab = (environment: unknown, tabId: string) => ({
+    storage: {
+      getEnvironment: async () => environment,
+      getPaneLayout: async () => ({
+        root: {
+          kind: "leaf",
+          id: "pane",
+          tabs: [{ id: tabId, type: "claude-tmux" }],
+          activeTabId: tabId,
+        },
+      }),
+      kanban: noProjectNotes,
+      mailDraftFocus: new MailDraftFocus(),
+    },
+    emit: () => undefined,
+    appRoot: "",
+    resourceRoot: "",
+  });
+
+  test("automated mail into a tab a person opened cannot put Claude in plan mode, and their next prompt can", async () => {
+    const handlers = createHandlers();
+
+    await withFakeTmuxRuntime(async ({ environment, log, runtimeRoot }) => {
+      const args = { tabId: "tab-person", environmentId: environment.id };
+      const context = personsTab(environment, args.tabId);
+      const status = (await invoke(handlers, "claude_tmux_start", args, context)) as {
+        session_id: string;
+      };
+      // Claude itself started free to plan: a person opened the tab.
+      expect(await fs.readFile(log, "utf8")).not.toContain("EnterPlanMode");
+
+      /** What Claude Code runs for one hook event, and what the script answers. */
+      const hook = (kind: string, payload: Record<string, unknown>) => {
+        const result = spawnSync("bash", [path.join(runtimeRoot, "hook.sh"), kind], {
+          input: JSON.stringify({ session_id: status.session_id, ...payload }),
+          encoding: "utf8",
+        });
+        expect(result.stderr).toBe("");
+        expect(result.status).toBe(0);
+        return result.stdout.trim();
+      };
+      const enterPlanMode = () =>
+        JSON.parse(hook("EnterPlanMode", { tool_name: "EnterPlanMode" })) as unknown;
+      const refused = {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: ENTER_PLAN_MODE_REFUSAL,
+        },
+      };
+      expect(enterPlanMode()).toEqual({});
+
+      await invoke(
+        handlers,
+        "claude_tmux_submit_queued",
+        { ...args, text: carrier, preventPlanMode: true },
+        context,
+      );
+      hook("UserPromptSubmit", { prompt: carrier });
+      expect(enterPlanMode()).toEqual(refused);
+      // The turn its background work starts belongs to the same mail.
+      hook("UserPromptSubmit", { prompt: "<task-notification>\ndone</task-notification>" });
+      expect(enterPlanMode()).toEqual(refused);
+      // Nobody is asked, so no question waits in the tab.
+      const pending = path.join(runtimeRoot, "sessions", status.session_id, "pending");
+      expect(
+        (await fs.readdir(pending)).filter((name) => name.startsWith("EnterPlanMode")),
+      ).toEqual([]);
+
+      hook("UserPromptSubmit", { prompt: "Plan the next step" });
+      expect(enterPlanMode()).toEqual({});
+
+      await invoke(handlers, "claude_tmux_stop", args, context);
+    });
+  });
+
+  test("automated mail waits while the tab is in Plan mode; the user's own goes in", async () => {
+    const handlers = createHandlers();
+
+    await withFakeTmuxRuntime(async ({ environment, log, alive, runtimeRoot }) => {
+      const args = { tabId: "tab-plan", environmentId: environment.id };
+      const context = personsTab(environment, args.tabId);
+      const status = (await invoke(handlers, "claude_tmux_start", args, context)) as {
+        session_id: string;
+        tmux_session: string;
+      };
+      const mode = path.join(alive, `${status.tmux_session}.mode`);
+      await fs.writeFile(mode, "plan");
+
+      await expect(
+        invoke(
+          handlers,
+          "claude_tmux_submit_queued",
+          { ...args, text: carrier, preventPlanMode: true },
+          context,
+        ),
+      ).rejects.toBeInstanceOf(TmuxSubmitHeldByPlanModeError);
+      expect(await fs.readFile(log, "utf8")).not.toContain("paste-buffer");
+      expect(await fs.readFile(mode, "utf8")).toBe("plan");
+      expect(
+        existsSync(
+          path.join(runtimeRoot, "sessions", status.session_id, PLAN_MODE_GUARD_FILES.armed),
+        ),
+      ).toBe(false);
+
+      await invoke(handlers, "claude_tmux_submit_queued", { ...args, text: "typed" }, context);
+      expect(await fs.readFile(log, "utf8")).toContain("paste-buffer");
 
       await invoke(handlers, "claude_tmux_stop", args, context);
     });

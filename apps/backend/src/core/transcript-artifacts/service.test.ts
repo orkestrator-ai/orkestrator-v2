@@ -3,9 +3,14 @@ import {
   ARTIFACT_TOOL_POLICY,
   STATIC_PRESENTATION_POLICY,
 } from "@orkestrator/protocol/rich-content-policy";
-import { ARTIFACT_VERSIONS, type ArtifactKind } from "@orkestrator/protocol/transcript-artifacts";
+import {
+  ARTIFACT_VERSIONS,
+  artifactError,
+  type ArtifactKind,
+} from "@orkestrator/protocol/transcript-artifacts";
 import { referencedAssets } from "./gc.js";
 import { conversationKeyForTab } from "./owner.js";
+import { nextAfterPreview } from "./service-verification.js";
 import {
   CONVERSATION,
   ENV,
@@ -390,6 +395,60 @@ describe("artifact lifecycle per kind", () => {
     expect(JSON.stringify(settled)).not.toContain(settled.image.data.slice(0, 40) + "x");
     expect(h.service.metrics.total("blocked_requests")).toBe(2);
   });
+
+  test.each([
+    {
+      errorCode: "out_of_time",
+      semantics: "not-assessed",
+      error: artifactError("render_timeout", "The preview ran out of time during probe 0", {
+        retryClass: "after-refresh",
+      }),
+      next: "preview_artifact",
+    },
+    {
+      errorCode: "action_failed",
+      semantics: "probes-failed",
+      error: artifactError("validation_failed", "A declared interaction probe failed"),
+      next: "update_artifact",
+    },
+  ])(
+    "a probe ended with $errorCode leaves the page $semantics and points at $next",
+    async ({ errorCode, semantics, error, next }) => {
+      h.runner.respond = (job) =>
+        job.kind === "html-interactive"
+          ? {
+              kind: "html-interactive",
+              ok: false,
+              error,
+              browserBuild: h.runner.browserBuild,
+              diagnostics: [],
+              omittedDiagnostics: 0,
+              blockedRequests: {},
+              captures: [],
+              probeResults: [
+                { index: 0, op: "set-number", target: "a", status: "failed", errorCode },
+                { index: 1, op: "expect-number", target: "out", status: "skipped" },
+              ],
+            }
+          : null;
+      const created = await h.call("create_artifact", {
+        requestKey: key(),
+        draft: draftFor("html-interactive"),
+      });
+      const preview = await h.call("preview_artifact", {
+        requestKey: key(),
+        artifactId: created.artifactId,
+        revision: 1,
+      });
+      await h.service.drain();
+      const settled = await h.call("get_artifact_operation", { operationId: preview.operationId });
+      expect(settled.operation.status).toBe("failed");
+      expect(settled.operation.receiptId).toBeUndefined();
+      expect(settled.operation.semantics).toBe(semantics);
+      expect(settled.operation.error.retryClass).toBe(error.retryClass);
+      expect(nextAfterPreview(settled.operation)).toBe(next);
+    },
+  );
 
   test("unchanged revision with a receipt from another artifact cannot publish", async () => {
     const first = await createPreviewPublish("chart");

@@ -1214,6 +1214,7 @@ export class StorageService {
     initialAgentModel?: string;
     initialReasoningEffort?: string;
     initialFastMode?: boolean;
+    preventPlanMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.repos.sessions.ensureTerminalJobTab(input);
   }
@@ -2646,7 +2647,7 @@ export class StorageService {
     messageId: string,
     outcome:
       /** `via: "steer"`: it landed in the recipient's running turn. */
-      | { outcome: "accepted"; via?: "steer" }
+      | { outcome: "accepted"; via?: "steer"; requestId?: string }
       | { outcome: "held"; reason: string }
       | { outcome: "failed"; reason: "ambiguous" | "rejected" }
       /** Refused before it reached the agent: queue it again after a delay. */

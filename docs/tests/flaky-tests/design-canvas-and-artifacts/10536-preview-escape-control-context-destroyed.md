@@ -20,3 +20,12 @@
 - **Next step:** start the navigation without waiting for that call's result
   and wait for the sink instead; reproduce first with
   `scripts/test-under-contention.ts`.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The hypothesis was measured on its own: a page asked by `evaluate` to navigate itself
+rejected the call 0 of 210 times, and 0 of 538 with ten busy processes on its core.
+The suggested change (start the navigation later) also gave 0 of 209, so it would
+fix nothing that can be shown. The failure was on macOS. Needs a Mac.

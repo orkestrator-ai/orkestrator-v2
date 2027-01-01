@@ -85,6 +85,36 @@ describe("test-under-contention burner cleanup", () => {
     if (detectPlatform().taskset) expect(result.pinned).toBe(true);
   });
 
+  test.skipIf(!detectPlatform().taskset)(
+    "a range of cores holds the command and is named in the summary",
+    async () => {
+      const cores = { first: 0, last: detectPlatform().cores - 1 };
+      const lines: string[] = [];
+      const spawned: string[][] = [];
+      const result = await runUnderContention(
+        { cores, burners: 1, command: [process.execPath, "-e", "process.exit(0)"] },
+        {
+          log: (line) => lines.push(line),
+          spawnCommand: (cmd) => {
+            spawned.push(cmd);
+            return Bun.spawn({ cmd });
+          },
+        },
+      );
+      expect(result.exitCode).toBe(0);
+      const range = `${cores.first}-${cores.last}`;
+      expect(spawned[0]!.slice(1, 3)).toEqual(["-c", range]);
+      expect(lines.at(-1)).toContain(`core=${range} `);
+      await expectGone(result.burnerPids);
+      await expect(
+        runUnderContention(
+          { cores: { first: 0, last: cores.last + 1 }, burners: 1, command: ["true"] },
+          { log: quiet },
+        ),
+      ).rejects.toThrow("does not exist");
+    },
+  );
+
   test("propagates a failing command's status and still stops its burners", async () => {
     const result = await runUnderContention(
       { burners: 2, command: [process.execPath, "-e", "process.exit(3)"] },

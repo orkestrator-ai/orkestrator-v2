@@ -31,11 +31,9 @@ import {
 import { staticHtmlDocumentText } from "@orkestrator/protocol/static-html-document-text";
 import type { ArtifactDiagnostic } from "@orkestrator/protocol/transcript-artifacts";
 
-import { runProbes } from "./preview-probes.js";
+import { describeProbe, runProbes } from "./preview-probes.js";
 import {
   JobFailure,
-  PREVIEW_DOCUMENT_URL,
-  PREVIEW_ORIGIN,
   applyInitialTheme,
   applyStaticTheme,
   capture,
@@ -44,6 +42,8 @@ import {
   fitViewport,
   increment,
   isolatedContext,
+  preparedDocumentContext,
+  prohibitedAccess,
   readinessListener,
   settleAssets,
 } from "./preview-worker-browser.js";
@@ -77,6 +77,9 @@ export const NETWORK_DENIAL_ARGS = [
 
 /** Port 9 is "discard"; nothing should listen on it, and the proxy fails closed. */
 export const DEAD_PROXY = { server: "http://127.0.0.1:9", bypass: "<-loopback>" };
+
+/** Kept back from the probe steps: closing the browser and answering, within the whole time limit. */
+const PROBE_ANSWER_RESERVE_MS = 2_500;
 
 /** Distinct console and page errors returned to the author per preview. */
 const MAX_REPORTED_ERRORS = 5;
@@ -154,9 +157,13 @@ async function closeQuietly(launched: LaunchedBrowser | undefined): Promise<void
   await deadline(launched.server.kill(), 1_000, () => new Error("kill")).catch(() => undefined);
 }
 
-export async function runWorkerJob(pkg: WorkerJobPackage, emit: Emit): Promise<WorkerResult> {
+/** `started`: when the whole time limit began, which for a worker process is before it could run this. */
+export async function runWorkerJob(
+  pkg: WorkerJobPackage,
+  emit: Emit,
+  started = Date.now(),
+): Promise<WorkerResult> {
   const { job } = pkg;
-  const started = Date.now();
   const remaining = () => Math.max(1, pkg.limits.workerWallMs - (Date.now() - started) - 500);
   let launched: LaunchedBrowser | undefined;
   const result = emptyResult(job.kind, "unknown");
@@ -192,6 +199,7 @@ export async function runWorkerJob(pkg: WorkerJobPackage, emit: Emit): Promise<W
         code: error.code,
         message: error.message,
         ...(error.resource ? { resource: error.resource } : {}),
+        ...(error.retryClass ? { retryClass: error.retryClass } : {}),
       };
     } else if (error instanceof Error && error.name === "TimeoutError") {
       // A driver wait (screenshot, evaluation) that ran out: the page stopped responding.
@@ -339,44 +347,9 @@ async function runInteractivePage(
 ): Promise<void> {
   checkProfile(job.profile);
   const background = job.theme.tokens["--ork-background"];
-  let served = 0;
-  let mainPage: Page | undefined;
-  const context = await isolatedContext(
-    browser,
-    job.profile,
-    result.blockedRequests,
-    async (route) => {
-      const request = route.request();
-      if (
-        served === 0 &&
-        request.url() === PREVIEW_DOCUMENT_URL &&
-        request.method() === "GET" &&
-        request.isNavigationRequest() &&
-        mainPage !== undefined &&
-        request.frame() === mainPage.mainFrame()
-      ) {
-        served++;
-        await route.fulfill({
-          status: 200,
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "content-security-policy": job.contentSecurityPolicy,
-            "x-content-type-options": "nosniff",
-            "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-          },
-          body: job.preparedDocument,
-        });
-        return true;
-      }
-      // The browser's own favicon probe is not an artifact request.
-      if (request.url() === `${PREVIEW_ORIGIN}/favicon.ico`) {
-        await route.abort("blockedbyclient").catch(() => undefined);
-        return true;
-      }
-      return false;
-    },
-  );
+  let loaded = false;
+  const prepared = await preparedDocumentContext(browser, job.profile, result, job);
+  const { context } = prepared;
   let runtimeErrors = 0;
   let consoleErrors = 0;
   // What the page reported, for its author: artifact content, so it goes only
@@ -391,8 +364,7 @@ async function runInteractivePage(
   let unexpectedNavigations = 0;
   await context.addInitScript(applyInitialTheme, job.theme.initialStyle ?? "");
   await context.addInitScript(readinessListener, job.readinessNonce ?? null);
-  const page = await context.newPage();
-  mainPage = page;
+  const page = await prepared.open();
   page.on("crash", () => {
     state.crashed = true;
   });
@@ -412,7 +384,6 @@ async function runInteractivePage(
     increment(result.blockedRequests, "popup");
     popup.close().catch(() => undefined);
   });
-  let loaded = false;
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame() && loaded) unexpectedNavigations++;
   });
@@ -420,15 +391,18 @@ async function runInteractivePage(
   void emit({ t: "phase", phase: "navigating" });
   const readinessDeadline = Date.now() + pkg.limits.readinessMs;
   try {
-    await page.goto(PREVIEW_DOCUMENT_URL, { waitUntil: "load", timeout: pkg.limits.readinessMs });
-    loaded = true;
+    loaded = await prepared.load(page, pkg.limits.readinessMs);
+    if (!loaded) {
+      result.diagnostics.push(...reported);
+      throw prohibitedAccess(result);
+    }
     await page.waitForFunction(
       () => (window as unknown as { __orkPreviewReady?: boolean }).__orkPreviewReady === true,
       undefined,
       { timeout: Math.max(1, readinessDeadline - Date.now()), polling: 50 },
     );
   } catch (error) {
-    if (state.crashed) throw error;
+    if (state.crashed || error instanceof JobFailure) throw error;
     result.diagnostics.push(...reported);
     result.diagnostics.push({
       severity: "error",
@@ -468,8 +442,8 @@ async function runInteractivePage(
     () => new JobFailure("render_timeout", "The page stopped responding", "runtime"),
   );
 
-  const checkDom = async (when: string) => {
-    const count = await elementCount(page, Math.min(2_000, remaining()));
+  const checkDom = async (when: string, timeoutMs = Math.min(2_000, remaining())) => {
+    const count = await elementCount(page, timeoutMs);
     result.elementCount = Math.max(result.elementCount ?? 0, count);
     if (count > INTERACTIVE_HTML_POLICY.maxRuntimeElements) {
       result.diagnostics.push({
@@ -486,18 +460,60 @@ async function runInteractivePage(
   };
   await checkDom("after loading");
   const fit = await fitViewport(page, job.profile, Math.min(3_000, remaining()));
-  void emit({ t: "phase", phase: "capturing" });
+  await emit({ t: "phase", phase: "capturing" });
   result.captures.push(await capture(page, job.profile, "initial", background, remaining()));
+
+  /** Hands the author what the page reported, and says whether any of it fails the preview. */
+  const reportPage = () => {
+    const noted = new Set<string>();
+    for (const entry of [...fit, ...reported]) {
+      if (noted.has(`${entry.code}:${entry.message}`)) continue;
+      noted.add(`${entry.code}:${entry.message}`);
+      result.diagnostics.push(entry);
+    }
+    result.runtimeErrors = runtimeErrors + consoleErrors;
+    if (unexpectedNavigations > 0) increment(result.blockedRequests, "navigation");
+    const prohibited = Object.values(result.blockedRequests).reduce((sum, value) => sum + value, 0);
+    if (runtimeErrors > 0) {
+      result.diagnostics.push({
+        severity: "error",
+        code: "runtime_error",
+        message: `${runtimeErrors} uncaught JavaScript error${runtimeErrors === 1 ? "" : "s"} during the preview`,
+      });
+    }
+    const denied = prohibited > 0 ? prohibitedAccess(result) : null;
+    return { threw: runtimeErrors > 0, denied };
+  };
 
   let probesPassed = true;
   if (job.probes.length) {
     const outcome = await runProbes(page, job.probes, {
       stepMs: Math.min(pkg.limits.probeStepMs, INTERACTIVE_HTML_POLICY.maxProbeStepMs),
-      onStep: () => checkDom("during probes"),
+      remainingMs: () => remaining() - PROBE_ANSWER_RESERVE_MS,
+      onStart: (index) => void emit({ t: "phase", phase: "probe", index }),
+      // The step's own limits end this check too.
+      onStep: () => checkDom("during probes", remaining()),
     });
     result.probeResults = outcome.results;
     result.diagnostics.push(...outcome.diagnostics);
     probesPassed = outcome.passed;
+    if (outcome.outOfTime) {
+      // No time is left for a diagnostic capture.
+      const step = outcome.results.find((entry) => entry.status === "failed")!;
+      const faults = reportPage();
+      const faulty = faults.threw || faults.denied !== null;
+      throw new JobFailure(
+        "render_timeout",
+        `The preview ran out of time during probe ${step.index} (${describeProbe(step)}); ${
+          faulty
+            ? "the page also raised errors or made blocked requests, which the diagnostics list"
+            : "the page was not found to be at fault"
+        }`,
+        "probes",
+        faulty ? undefined : "after-refresh",
+      );
+    }
+    await emit({ t: "phase", phase: "capturing" });
     await deadline(
       page.evaluate(settleAssets, 500),
       2_000,
@@ -521,46 +537,15 @@ async function runInteractivePage(
   }
   await checkDom("after probes");
 
-  const noted = new Set<string>();
-  for (const entry of [...fit, ...reported]) {
-    if (noted.has(`${entry.code}:${entry.message}`)) continue;
-    noted.add(`${entry.code}:${entry.message}`);
-    result.diagnostics.push(entry);
-  }
-  result.runtimeErrors = runtimeErrors + consoleErrors;
-  if (unexpectedNavigations > 0) increment(result.blockedRequests, "navigation");
-  const prohibited = Object.values(result.blockedRequests).reduce((sum, value) => sum + value, 0);
-  if (runtimeErrors > 0) {
-    result.diagnostics.push({
-      severity: "error",
-      code: "runtime_error",
-      message: `${runtimeErrors} uncaught JavaScript error${runtimeErrors === 1 ? "" : "s"} during the preview`,
-    });
-  }
-  if (prohibited > 0) {
-    result.diagnostics.push({
-      severity: "error",
-      code: "prohibited_resource",
-      message: `Blocked ${prohibited} prohibited resource, navigation or dialog attempt${prohibited === 1 ? "" : "s"} (${Object.entries(
-        result.blockedRequests,
-      )
-        .map(([key, value]) => `${key}: ${value}`)
-        .join(", ")})`,
-    });
-  }
+  const faults = reportPage();
   if (!probesPassed)
     throw new JobFailure("validation_failed", "A declared interaction probe failed", "probes");
-  if (runtimeErrors > 0)
+  if (faults.threw)
     throw new JobFailure(
       "validation_failed",
       "The document raised uncaught JavaScript errors",
       "runtime",
     );
-  if (prohibited > 0)
-    throw new JobFailure(
-      "policy_denied",
-      "The document attempted prohibited network, navigation or dialog access",
-      "network",
-    );
+  if (faults.denied) throw faults.denied;
   result.ok = true;
 }

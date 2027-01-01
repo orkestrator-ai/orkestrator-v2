@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:2aeedf3c1a6a775f8dfa4a4e739d21f6ffd8373320e88ee58fc44905b5cf4897",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "keepUserPause": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "workflowId": {
+          "type": "string"
+        }
+      },
+      "required": ["keepUserPause", "kind", "projectId", "workflowId"],
+      "type": "object"
+    }
+  }
+}

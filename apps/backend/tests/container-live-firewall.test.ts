@@ -7,7 +7,7 @@
  * Every resource is labelled with this run's private owner namespace and
  * removed by that label afterwards.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +17,8 @@ import { waitForContainerBoot } from "../src/core/containers/readiness";
 import { networkOwnerContainer } from "../src/core/containers/network-owner";
 import { getHostPort } from "../src/core/commands/container-exec";
 import { OPENCODE2_SERVER_PORT } from "../src/core/constants";
-import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { stopRuntimeContainer } from "../src/core/egress-gateway";
+import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
@@ -26,6 +27,7 @@ import {
   githubRangesSeedFile,
   readGithubRangesSeed,
 } from "../src/core/git/github-ranges-cache";
+import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const ENABLED = process.env.RUN_LIVE_DOCKER_TESTS === "1" && IMAGE.length > 0;
@@ -55,13 +57,24 @@ beforeAll(async () => {
   owner = dockerOwnerNamespace(dataDir);
 });
 
-afterAll(async () => {
+/**
+ * Removes what this run created. After every case, because each case has a
+ * network of its own and Docker has address ranges for about thirty in all:
+ * kept until the end, they left none for another suite on the same daemon.
+ */
+async function removeRunResources(): Promise<void> {
   if (!ENABLED) return;
   const leftovers = await removeLabelledResources(docker, [`label=orkestrator-owner=${owner}`]);
-  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
   expect(leftovers).toEqual([]);
-  // Removing containers takes several seconds on a loaded host; the default
-  // hook timeout would abandon the cleanup part-way and leak the networks.
+}
+
+// Removing containers takes several seconds on a loaded host; the default
+// hook timeout would abandon the cleanup part-way and leak the networks.
+afterEach(removeRunResources, 180_000);
+
+afterAll(async () => {
+  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+  await removeRunResources();
 }, 180_000);
 
 function firewallContext(environments: Environment[]) {
@@ -182,7 +195,7 @@ async function openHeldConnection(containerId: string, tag: string): Promise<voi
     "headers() { status=''; while IFS= read -r -t 5 line <&3; do [ -z \"$status\" ] && status=\"$line\"; [ \"$line\" = $'\\r' ] && break; done; printf '%s' \"${status%$'\\r'}\"; }",
     "request",
     `headers > /tmp/${tag}.first`,
-    `while [ ! -e /tmp/${tag}.go ]; do sleep 0.1; done`,
+    waitForFileCommand(`/tmp/${tag}.go`, "/tmp", 60_000),
     `if ! request 2>/dev/null; then echo write-failed > /tmp/${tag}.second; exit 0; fi`,
     `answer=$(headers); echo "\${answer:-no-answer}" > /tmp/${tag}.second`,
   ].join("\n");
@@ -223,7 +236,7 @@ async function booted(containerId: string): Promise<void> {
  * the image has one), then the runtime once the gateway's firewall applied.
  */
 async function startRuntime(containerId: string): Promise<void> {
-  await prepareEgressGatewayForStart(containerId);
+  await prepareGateway(containerId);
   await docker(["start", containerId]);
   await booted(containerId);
 }
@@ -399,7 +412,7 @@ describe("C23 allowlist edits, refresh and revocation", () => {
         // the gateway's new boot applied its firewall.
         await docker(["restart", "-t", "5", firewall]);
         expect(await probe(containerId, "https://registry.npmjs.org/")).not.toBe(0);
-        expect(await prepareEgressGatewayForStart(containerId)).toBe("restarted-gateway");
+        expect(await prepareGateway(containerId)).toBe("restarted-gateway");
         await docker(["start", containerId]);
         await booted(containerId);
         expect(await probe(containerId, "https://registry.npmjs.org/")).toBe(0);

@@ -85,7 +85,8 @@ import type {
   DockerAvailability,
   DockerUnavailableReason,
 } from "@orkestrator/protocol/docker-availability";
-import { CommandFailedError, commandExists, runCommand } from "../shell.js";
+import { refreshPathForMissingTool } from "../fix-path.js";
+import { CommandFailedError, lookUpCommand, runCommand, type CommandLookup } from "../shell.js";
 import { stopRuntimeContainer } from "../egress-gateway.js";
 import {
   DOCKER_IMAGE,
@@ -150,15 +151,31 @@ export function dockerUnavailableReason(error: unknown): DockerUnavailableReason
 
 export async function checkDockerAvailability(
   dependencies: {
-    commandExists?: (command: string) => Promise<boolean>;
+    lookUpCommand?: (command: string) => Promise<CommandLookup>;
+    refreshPath?: typeof refreshPathForMissingTool;
     runCommand?: typeof runCommand;
     logWarning?: DockerAvailabilityReporter;
   } = {},
+  /** `recheckPath`: the user asked, so the login shell is asked again at once. */
+  { recheckPath = false }: { recheckPath?: boolean } = {},
 ): Promise<DockerAvailability> {
-  const hasCommand = dependencies.commandExists ?? commandExists;
+  const lookUp = dependencies.lookUpCommand ?? lookUpCommand;
   const run = dependencies.runCommand ?? runCommand;
   const logWarning = dependencies.logWarning ?? reportDockerAvailability;
-  if (!(await hasCommand("docker"))) {
+  let lookup = await lookUp("docker");
+  if (lookup === "missing") {
+    // Docker may have been installed, or its directory added to the login
+    // shell's PATH, since this process read it.
+    await (dependencies.refreshPath ?? refreshPathForMissingTool)({ force: recheckPath });
+    lookup = await lookUp("docker");
+  }
+  if (lookup === "stalled") {
+    // A directory on PATH does not answer, so nobody knows whether it holds
+    // Docker. That is no reason to tell the user to install it.
+    logDockerAvailabilityWarning(logWarning, { reason: "timed-out", commandExists: null });
+    return { available: false, reason: "timed-out" };
+  }
+  if (lookup === "missing") {
     logDockerAvailabilityWarning(logWarning, { reason: "not-installed", commandExists: false });
     return { available: false, reason: "not-installed" };
   }
@@ -197,8 +214,8 @@ export function registerDockerCommands(
   dependencies: RegistryDependencies,
 ): void {
   void dependencies;
-  register(checkDockerCommand, async (_args, context) => {
-    const availability = await checkDockerAvailability();
+  register(checkDockerCommand, async ({ recheckPath }: { recheckPath?: unknown }, context) => {
+    const availability = await checkDockerAvailability({}, { recheckPath: recheckPath === true });
     // Node summaries relay the answer this machine's own window last saw.
     context.runtime.dockerAvailability.record(availability);
     return availability;

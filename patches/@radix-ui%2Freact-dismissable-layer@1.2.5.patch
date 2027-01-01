@@ -1,0 +1,62 @@
+diff --git a/dist/index.js b/dist/index.js
+index 30139db3701325104c949c5f4d4a63cc9e1deb7d..39b07ee4d2480d22cd5707d4cba823285acf43c2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -354,7 +354,13 @@ function usePointerDownOutside(onPointerDownOutside, args) {
+       }
+     }
+     __name(handleInteractionBubble, "handleInteractionBubble");
++    // Orkestrator: upstream adds the pointerdown listener in a timeout, so the
++    // press that opens a layer cannot also dismiss it. Browsers run a waiting
++    // touch before that timeout, so a touch just after the layer appeared was
++    // lost and the layer stayed open. Listen at once and skip only that press.
++    const eventDuringSetup = ownerDocument.defaultView?.event;
+     const handlePointerDown = /* @__PURE__ */ __name((event) => {
++      if (event === eventDuringSetup) return;
+       if (event.target && !isPointerInsideReactTreeRef.current) {
+         let handleAndDispatchPointerDownOutsideEvent2 = function() {
+           ownerDocument.removeEventListener("click", handleClickRef.current);
+@@ -416,11 +422,7 @@ function usePointerDownOutside(onPointerDownOutside, args) {
+       ownerDocument.addEventListener(eventName, handleInteractionCapture, true);
+       ownerDocument.addEventListener(eventName, handleInteractionBubble);
+     }
+-    const timerId = window.setTimeout(() => {
+-      timers.delete(timerId);
+-      ownerDocument.addEventListener("pointerdown", handlePointerDown);
+-    }, 0);
+-    timers.add(timerId);
++    ownerDocument.addEventListener("pointerdown", handlePointerDown);
+     return () => {
+       isListening = false;
+       resetOutsideInteraction();
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 89d8f971528135a027d5c526edc47b0e6955c108..51f88ae9ce4556bc3d02bc99040b7167b9137e91 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -316,7 +316,13 @@ function usePointerDownOutside(onPointerDownOutside, args) {
+       }
+     }
+     __name(handleInteractionBubble, "handleInteractionBubble");
++    // Orkestrator: upstream adds the pointerdown listener in a timeout, so the
++    // press that opens a layer cannot also dismiss it. Browsers run a waiting
++    // touch before that timeout, so a touch just after the layer appeared was
++    // lost and the layer stayed open. Listen at once and skip only that press.
++    const eventDuringSetup = ownerDocument.defaultView?.event;
+     const handlePointerDown = /* @__PURE__ */ __name((event) => {
++      if (event === eventDuringSetup) return;
+       if (event.target && !isPointerInsideReactTreeRef.current) {
+         let handleAndDispatchPointerDownOutsideEvent2 = function() {
+           ownerDocument.removeEventListener("click", handleClickRef.current);
+@@ -378,11 +384,7 @@ function usePointerDownOutside(onPointerDownOutside, args) {
+       ownerDocument.addEventListener(eventName, handleInteractionCapture, true);
+       ownerDocument.addEventListener(eventName, handleInteractionBubble);
+     }
+-    const timerId = window.setTimeout(() => {
+-      timers.delete(timerId);
+-      ownerDocument.addEventListener("pointerdown", handlePointerDown);
+-    }, 0);
+-    timers.add(timerId);
++    ownerDocument.addEventListener("pointerdown", handlePointerDown);
+     return () => {
+       isListening = false;
+       resetOutsideInteraction();

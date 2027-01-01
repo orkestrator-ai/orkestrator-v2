@@ -10,8 +10,8 @@ in `e2e/agent-testing/client-outage.spec.ts` (opt-in live spec,
 
 ## Observation
 
-- **Host and branch:** beelink2 (Linux), branch
-  `beelink2-restart-failure-b5978072af7f-r1`, base `963ffa6ab` (`main`). The
+- **Host and branch:** a 16-core x64 Linux machine, a branch with
+  base `963ffa6ab` (`main`). The
   branch fixes the spec's restart harness (to-do 7835, retired 2026-11-11) and
   moves the "To pipeline" toolbar poll onto the read coordinator; neither
   touches the reconnect ladder or the backend's start-up.
@@ -69,3 +69,16 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Reproduced with five real restarts and four clients on an isolated, credential-free profile (one worker). `ORKESTRATOR_AGENT_TEST_PROFILE=outage-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-out ORKESTRATOR_AGENT_TEST_LIVE_OUTAGE=1 mise run test:logged -- --name outage --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts client-outage.spec.ts --workers=1 --grep 'quick backend restarts'` failed 0/20 under 4 s. Backend stop to listening took 16,442, 12,946, 8,505, 6,366 and 7,855 ms respectively. The first answer for each round was at 20,730, 21,815, 9,023, 10,068 and 9,632 ms. Evidence in `output/agent-testing/f848-out/browser/artifacts/client-outage-quick-backen-45582--against-the-banner-s-delay/quick-restarts.json` and `/tmp/orkestrator-test-run.YqWTMM/outage.log.gz`. The host load average exceeded 30 on 12 CPUs. Each backend outage already exceeded the banner delay. Moving the start to listening would change the user-visible metric. Needs profiling of shutdown and startup under contention and a separate decision on how to qualify a fast restart. The profile was stopped and reset.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Still fails: 4 of 20 first reconnects came under 4 s (0.2; the rule needs more than
+half). The backend was down for 1.4, 2.1, 2.9, 4.8 and 5.3 s in the five rounds, and
+first reconnects took 1.6 to 12.5 s. The measured time includes the restart itself,
+so on a busy host the rule fails however fast the client reconnects.
+
+This needs a decision: measure from the moment the backend listens again, or keep
+a rule about what a person sees and accept that it depends on the host. Changing
+it without that would only weaken the check.

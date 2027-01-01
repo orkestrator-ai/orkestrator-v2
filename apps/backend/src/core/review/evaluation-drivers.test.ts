@@ -28,6 +28,7 @@ import {
   resolveEvaluationExecutable,
   runConsolidation,
 } from "../../../../../scripts/multi-review-evaluation-drivers.js";
+import { waitForFileScript } from "../../../../../tests/helpers/fake-script-wait.js";
 
 const repoRoot = path.join(import.meta.dir, "../../../../..");
 const temporaryDirectories: string[] = [];
@@ -224,7 +225,7 @@ ${body}
 const IGNORES_SIGTERM = `trap '' TERM
 for argument in "$@"; do echo "$argument"; done > "$FAKE_RECORD/argv"
 : > "$FAKE_RECORD/ready"
-while :; do sleep 1; done`;
+${waitForFileScript('"$FAKE_RECORD/never-written"')}`;
 
 /**
  * Drive the real timeout callback once the shell has installed its trap. The

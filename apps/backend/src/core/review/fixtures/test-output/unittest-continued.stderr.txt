@@ -1,0 +1,8 @@
+test_4 (tests.test_b.Tb.test_4) ... ok
+test_5 (tests.test_b.Tb.test_5) ... ok
+test_6 (tests.test_b.Tb.test_6) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK

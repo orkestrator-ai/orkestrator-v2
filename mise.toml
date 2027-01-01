@@ -124,6 +124,10 @@ run = "ORKESTRATOR_BUILD_COMMIT=\"$(bun scripts/build-commit.ts)\" bunx turbo --
 description = "Build the published CLI for tests, without a build commit"
 run = "env -u ORKESTRATOR_BUILD_COMMIT bunx turbo --cwd . run build --filter=orkestrator"
 
+[tasks."build:backend-renderer:test"]
+description = "Build the backend and the Electron renderer for tests, without a build commit"
+run = "env -u ORKESTRATOR_BUILD_COMMIT bunx turbo --cwd . run build --filter=@orkestrator/backend --filter=@orkestrator/web"
+
 [tasks."build:all:test"]
 description = "Build every workspace package for tests, without a build commit"
 run = "env -u ORKESTRATOR_BUILD_COMMIT bunx turbo --cwd . run build"
@@ -284,7 +288,7 @@ raw_args = true
 run = "bun scripts/run-logged.ts"
 
 [tasks."test:contention"]
-description = "Run a command with busy-loop burners pinned to its CPU core, to reproduce load-only flakes ([--core N] [--burners K] [--duration S] -- <command>)"
+description = "Run a command with busy-loop burners pinned to its CPU cores, to reproduce load-only flakes ([--core N | --cores A-B] [--burners K] [--duration S] -- <command>)"
 raw_args = true
 run = "bun scripts/test-under-contention.ts"
 
@@ -342,7 +346,7 @@ depends = ["build:cli:test", "playwright:install"]
 run = "bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts"
 
 [tasks."test:agent:browser:isolated"]
-description = "Start disposable profiles, run all browser agent tests, or only the specs named (<name>.spec.ts), split between them, then stop/reset them"
+description = "Start disposable profiles, run all browser agent tests, or only the specs named (<name>.spec.ts), split between them, then stop/reset them (--repeat-each <n> repeats named specs in one profile)"
 raw_args = true
 depends = ["build:cli:test", "playwright:install"]
 run = "bun apps/desktop/scripts/test-agent-browser-isolated.ts"
@@ -381,7 +385,7 @@ bun test --cwd apps/backend ./src/core/previews/docker.test.ts ./src/preview-rel
 [tasks."test:preview:browser"]
 description = "Opt-in Chromium, Firefox and WebKit private-origin checks (set ORKESTRATOR_TEST_PREVIEW_VITE_DIR for HMR, ORKESTRATOR_TEST_PREVIEW_NEXT_DIR for the Next.js fixture)"
 raw_args = true
-run = "bunx playwright test --config e2e/preview/playwright.preview.config.ts"
+run = "bash scripts/test-preview-browser.sh"
 
 [tasks."test:preview:webkit-libs"]
 description = "Prepare a private PLAYWRIGHT_BROWSERS_PATH whose WebKit has the Ubuntu 24.04 libraries an unsupported Linux host lacks"
@@ -449,8 +453,11 @@ description = "Coordinator typed message and mail fast-forward with a slow local
 run = "bun apps/desktop/scripts/test-agent-coordinator-slow-remote.ts"
 
 [tasks."test:agent:electron"]
-description = "Run agent tests in Electron"
-run = "bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts"
+description = "Run agent tests in Electron, on a private X display when the shell is on a Wayland desktop or has no display"
+raw_args = true
+# The local gateway transport spec starts the built backend and renderer.
+depends = ["build:backend-renderer:test", "playwright:install"]
+run = "bash scripts/test-agent-electron.sh bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts"
 
 [tasks."test:agent:electron:packaged"]
 description = "Run shipping package security smoke (macOS/Linux) and Linux packaged design journey; build shipping and packaged-test binaries first"

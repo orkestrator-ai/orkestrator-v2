@@ -17,6 +17,7 @@ import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { focusedWebContentsUrls, trackWebContentsFocus } from "./webcontents-focus";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 /**
  * A pull request link opens in the right-hand PR pane of the real desktop
@@ -279,6 +280,7 @@ test("a pull request link opens the PR pane without moving native window focus",
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);

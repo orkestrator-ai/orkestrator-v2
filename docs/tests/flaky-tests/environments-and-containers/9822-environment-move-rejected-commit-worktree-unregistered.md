@@ -28,7 +28,7 @@ Just before it the diff-stats watcher logged `scan.watcher-failed` with
 worktree's Git admin directory was missing when the watcher armed.
 
 The runner's automatic rerun of the owning file alone passed (5.7 s, "PASSED
-ALONE … likely a load flake"). Locally on 2026-11-18 (arktech-mini, macOS
+ALONE … likely a load flake"). Locally on 2026-11-18 (macOS
 arm64) `bun test src/core/environments/move.recovery.test.ts` from
 `apps/backend` passed: 23 pass, 0 fail. The same test passed in every other
 `main` run on 2026-11-18 (runs 44311961894, 44330445220, 44340094394,
@@ -66,9 +66,19 @@ passed (32.2 s, 60 runs). Reading `moveEnvironmentTask` for the
 The missing admin directory is still unexplained. The next step recorded
 above stands; it needs a Linux host under load.
 
+## Sweep note (2026-12-30)
+
+Superseded the same day: pull request 3093 was merged; see the resolution in this file.
+
+Not settled by the whole-app flake sweep (base `575588b6d`), which left this case to
+[pull request 3093](https://github.com/orkestrator-ai/orkestrator-v2/pull/3093).
+That one names a cause (Git's background `worktree-prune` during a move) and
+changes the move in the backend. Until it is merged the case stays open, because
+nothing on `main` has changed for it.
+
 ## Flaky sweep — 2026-12-08 (stays open)
 
-Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. This is the loaded Linux host the next step asked
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. This is the loaded Linux host the next step asked
 for:
 `mise run test:contention -- --burners 6 -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts ./src/core/environments/move.recovery.test.ts -t "rejected path commit" --isolate --rerun-each=30`
 passed 60 of 60 (126.5 s). Reading the `forceCopy=false` rollback again

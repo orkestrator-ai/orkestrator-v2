@@ -56,3 +56,10 @@ did not reproduce the simultaneous aggregate watchdog and late timer. Keep open
 until a recurrence captures per-worker timer lag and host scheduling at the
 stall, or a timely failure identifies a specific policy assertion. No deadline
 or policy check changed.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not run. The recorded stall also delayed the runner's own timer, which points at
+the host, but no host figures were kept. Needs load figures from a recurrence.

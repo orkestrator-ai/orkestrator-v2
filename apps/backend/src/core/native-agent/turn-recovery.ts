@@ -31,6 +31,7 @@ import {
   type StorageService,
 } from "./service-shared.js";
 import { nativeAgentPlatformPolicy } from "./platform-policy.js";
+import { continuedTurnFields } from "./plan-mode-guard.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("native-agent");
@@ -432,6 +433,7 @@ export class NativeAgentTurnRecovery {
           interactionPolicy: session.interactionPolicy,
           prompt: strategy.continuationPrompt(initialRecovery),
           requestId: strategy.requestId(initialRecovery),
+          ...continuedTurnFields(session.lastDispatchedTurn),
         },
         async (lockedSession, lockedProvider) => {
           if (this.deps.isStopped()) return { dispatch: false };

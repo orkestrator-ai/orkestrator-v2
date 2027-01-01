@@ -85,9 +85,16 @@ const REASONS: readonly (readonly [RegExp, (match: RegExpExecArray) => string])[
   [
     // The check gave no answer either way: no evidence that anything got through.
     new RegExp(
-      `${VERIFICATION}the (?:blocked-host probe did not record a valid status|name-check probe did not finish)$`,
+      `${VERIFICATION}the (?:blocked-host probe did not record a valid status|name-check probe did not finish|DNS check gave no result \\(.*\\))$`,
     ),
     () => "The firewall's own check did not finish. Retry the start.",
+  ],
+  [
+    // No answer is not a wrong answer. An image from before this line reports
+    // both as a name DNS did not refuse, which stays with the leaks below.
+    new RegExp(`${VERIFICATION}the name checks gave no answer to `),
+    () =>
+      "The gateway's name checks did not answer, so the firewall could not be checked. Retry the start.",
   ],
   [
     new RegExp(VERIFICATION),

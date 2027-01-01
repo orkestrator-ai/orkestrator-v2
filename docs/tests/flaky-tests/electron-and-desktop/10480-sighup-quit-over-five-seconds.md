@@ -26,3 +26,11 @@ The backend stand-in is slow on purpose and quitting may wait 3 seconds for it,
 which leaves 2 seconds for everything else. The one-minute load average was still
 25 shortly after the run, so the remaining steps may only have been slow.
 Not reproduced.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The quit cases passed 9 of 9 for each signal on Linux. The 6.2 s was on a loaded Mac, where 3 of the
+5 s are the app's deliberate wait for a slow backend. Needs the time of each quit
+step from a Mac.

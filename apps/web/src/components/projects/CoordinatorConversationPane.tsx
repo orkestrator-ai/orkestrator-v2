@@ -24,7 +24,10 @@ import { createSessionKey } from "@/lib/utils";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { useConfigStore } from "@/stores";
 import type { AgentPlatformBadge } from "@/components/chat/AgentModelPicker";
+import { parseStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
+import { standingWakeNotice } from "@orkestrator/protocol/coordinator-standing-wake";
 import { CoordinatorIntroCard } from "./CoordinatorIntro";
+import { CoordinatorStandingInstructionStrip } from "./CoordinatorStandingInstruction";
 import {
   COORDINATOR_COMPOSER_PLACEHOLDER,
   COORDINATOR_SIDE_AGENT_EXPLANATION,
@@ -71,6 +74,8 @@ interface CoordinatorConversationPaneProps {
   /** Clears this conversation's startup failure, so it connects again. */
   onRetryConversation: (conversationId: string) => void;
   onCloseConversation: (conversationId: string) => void;
+  /** The user clears (or dismisses) this conversation's standing instruction. */
+  onClearStandingInstruction: (conversationId: string, instructionId: string) => void;
 }
 
 /** Why a conversation cannot send, or undefined when it can. */
@@ -137,6 +142,7 @@ export function CoordinatorConversationPane({
   onRetry,
   onRetryConversation,
   onCloseConversation,
+  onClearStandingInstruction,
 }: CoordinatorConversationPaneProps) {
   const enabledPlatforms = useConfigStore((state) => state.config.global.enabledAgentPlatforms);
   const home = projectId === ORKESTRATOR_WORKSPACE_ID;
@@ -213,6 +219,11 @@ export function CoordinatorConversationPane({
     conversation.agent && !normalizeAgentPlatforms(enabledPlatforms).includes(conversation.agent),
   );
   const heldReason = sendingHeldReason(snapshot, conversation, platformOff);
+  const standing =
+    side || home ? undefined : parseStandingInstruction(conversation.standingInstruction);
+  const standingNotice = standing
+    ? standingWakeNotice(conversation, Date.parse(standing.savedAt))?.notice
+    : undefined;
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-col">
       {launchError ? (
@@ -236,6 +247,15 @@ export function CoordinatorConversationPane({
             <X className="size-3.5" />
           </Button>
         </div>
+      ) : null}
+      {standing ? (
+        <CoordinatorStandingInstructionStrip
+          key={conversation.id}
+          instruction={standing}
+          notice={standingNotice}
+          busy={conversationBusy}
+          onClear={() => onClearStandingInstruction(conversation.id, standing.id)}
+        />
       ) : null}
       {/* Conversation notices stay inside this pane, including when it is hidden.
           The stack belongs to the pane, not the conversation: switching tabs must

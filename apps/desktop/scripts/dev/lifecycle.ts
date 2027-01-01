@@ -32,6 +32,7 @@ import {
   initializeProfile,
   liveness,
   prefetchAgentToolchains,
+  processIdentity,
   processMatches,
   processStartTime,
   readProfile,
@@ -233,10 +234,30 @@ async function resolveStoredProfile(
   return readProfile(stored).catch(() => provisional);
 }
 
-function childStartTime(child: ChildProcess): number {
-  const pid = child.pid;
+/**
+ * The status fields that record `pid` as the profile's `name`. A name can be
+ * recorded again (Vite after the renderer build), so an identity that cannot be
+ * read also drops the earlier process's.
+ */
+export function recordedProcess(
+  status: Pick<RuntimeStatusManifest, "pids" | "processStartTimes">,
+  name: RuntimeProcessName,
+  pid: number | undefined,
+): Pick<RuntimeStatusManifest, "pids" | "processStartTimes"> {
   if (!pid) throw new Error("Spawned process has no PID");
-  return processStartTime(pid) ?? Date.now();
+  const { linuxIdentities: earlier, ...startTimes } = status.processStartTimes;
+  const linuxIdentities = { ...earlier };
+  delete linuxIdentities[name];
+  const identity = processIdentity(pid);
+  if (identity) linuxIdentities[name] = identity;
+  return {
+    pids: { ...status.pids, [name]: pid },
+    processStartTimes: {
+      ...startTimes,
+      [name]: processStartTime(pid) ?? Date.now(),
+      ...(Object.keys(linuxIdentities).length > 0 ? { linuxIdentities } : {}),
+    },
+  };
 }
 
 /**
@@ -358,15 +379,21 @@ const defaultRuntimeProcessControl: RuntimeProcessControl = {
   sleep: (milliseconds) => Bun.sleep(milliseconds),
 };
 
+function trackedProcessMatches(
+  status: RuntimeStatusManifest,
+  name: RuntimeProcessName,
+  control: Pick<RuntimeProcessControl, "matches">,
+): boolean {
+  const { [name]: startedAt, linuxIdentities } = status.processStartTimes;
+  return control.matches(status.pids[name], startedAt, linuxIdentities?.[name]);
+}
+
 function controlledLiveness(
   status: RuntimeStatusManifest,
   control: Pick<RuntimeProcessControl, "matches">,
 ): Record<RuntimeProcessName, boolean> {
   return Object.fromEntries(
-    RUNTIME_PROCESS_NAMES.map((name) => [
-      name,
-      control.matches(status.pids[name], status.processStartTimes[name]),
-    ]),
+    RUNTIME_PROCESS_NAMES.map((name) => [name, trackedProcessMatches(status, name, control)]),
   ) as Record<RuntimeProcessName, boolean>;
 }
 
@@ -377,8 +404,7 @@ function signalTrackedRuntimeProcess(
   control: RuntimeProcessControl,
 ): void {
   const pid = status.pids[name];
-  const startedAt = status.processStartTimes[name];
-  if (!pid || !control.matches(pid, startedAt)) return;
+  if (!pid || !trackedProcessMatches(status, name, control)) return;
   try {
     control.signal(pid, signal, signalsProcessGroup(name, signal));
   } catch {
@@ -407,7 +433,7 @@ export async function stopTrackedRuntimeProcesses(
   status: RuntimeStatusManifest,
   control: RuntimeProcessControl = defaultRuntimeProcessControl,
 ): Promise<RuntimeProcessName[]> {
-  if (control.matches(status.pids.launcher, status.processStartTimes.launcher)) {
+  if (trackedProcessMatches(status, "launcher", control)) {
     signalTrackedRuntimeProcess(status, "launcher", "SIGTERM", control);
     const survivors = await waitForTrackedRuntimeExit(status, 5_000, control);
     if (survivors.length === 0) return [];
@@ -945,7 +971,8 @@ export async function startDevelopment(
 
   await pruneOrphanedProfiles(existingProfile.id, dependencies.roots, dependencies.prune);
 
-  const launcherStart = processStartTime(process.pid) ?? Date.now();
+  const launcher = recordedProcess({ pids: {}, processStartTimes: {} }, "launcher", process.pid);
+  const launcherIdentity = launcher.processStartTimes.linuxIdentities?.launcher;
   // Recorded in the profile, so a restart without the flag keeps the port the
   // host firewall admits; `dev:reset` forgets it.
   const requestedAgentToolsPort =
@@ -957,7 +984,12 @@ export async function startDevelopment(
     // one's backend binds does not take the same port.
     const claim = {
       developmentRoot: developmentRootOfProfile(existingProfile.profileRoot),
-      owner: { profile: existingProfile.id, pid: process.pid, startTime: launcherStart },
+      owner: {
+        profile: existingProfile.id,
+        pid: process.pid,
+        startTime: launcher.processStartTimes.launcher!,
+        ...(launcherIdentity ? { identity: launcherIdentity } : {}),
+      },
       checkFree: dependencies.checkAgentToolsPort ?? assertAgentToolsPortFree,
     };
     if (requestedAgentToolsPort === "auto") {
@@ -1015,8 +1047,7 @@ export async function startDevelopment(
     statusPath,
     startedAt,
     updatedAt: startedAt,
-    pids: { launcher: process.pid },
-    processStartTimes: { launcher: launcherStart },
+    ...launcher,
   };
   // Before the tools are downloaded, so a caller waiting for this profile can
   // tell a slow download from a slow start.
@@ -1158,10 +1189,7 @@ export async function startDevelopment(
       attachLog(build, viteLog);
       const buildTail = outputTail(build);
       if (build.pid) {
-        await writeStatus({
-          pids: { ...status.pids, vite: build.pid },
-          processStartTimes: { ...status.processStartTimes, vite: childStartTime(build) },
-        });
+        await writeStatus(recordedProcess(status, "vite", build.pid));
       }
       const built = await buildFinished;
       if (shuttingDown) return;
@@ -1191,10 +1219,7 @@ export async function startDevelopment(
       attachLog(vite, viteLog);
       viteTail = outputTail(vite);
       if (!vite.pid) throw new Error("Vite failed to start");
-      await writeStatus({
-        pids: { ...status.pids, vite: vite.pid },
-        processStartTimes: { ...status.processStartTimes, vite: childStartTime(vite) },
-      });
+      await writeStatus(recordedProcess(status, "vite", vite.pid));
       const early = await waitForUrlWhileRunning(
         rendererUrl,
         viteExited,
@@ -1320,10 +1345,7 @@ export async function startDevelopment(
     // A child may fail while the status write is pending; keep its rejection
     // handled until we await the original promise below.
     void readiness.catch(() => undefined);
-    await writeStatus({
-      pids: { ...status.pids, electron: electron.pid },
-      processStartTimes: { ...status.processStartTimes, electron: childStartTime(electron) },
-    });
+    await writeStatus(recordedProcess(status, "electron", electron.pid));
 
     const ready = await readiness;
     assertElectronReadiness(ready, { flavor, fixture: args.fixture });
@@ -1344,11 +1366,7 @@ export async function startDevelopment(
       browserUrl: ready.browserUrl,
       authFile: ready.authFile,
       testProject,
-      pids: { ...status.pids, backend: ready.backendPid },
-      processStartTimes: {
-        ...status.processStartTimes,
-        backend: processStartTime(ready.backendPid) ?? Date.now(),
-      },
+      ...recordedProcess(status, "backend", ready.backendPid),
     });
     printHumanStatus(status, liveness(status));
 

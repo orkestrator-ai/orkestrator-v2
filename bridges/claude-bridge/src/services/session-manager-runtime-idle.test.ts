@@ -387,6 +387,41 @@ describe("a warm Claude CLI between turns", () => {
     expect(session.retainedContinuationRequestIds).toBeUndefined();
   });
 
+  test("a turn the agent starts when background work ends keeps the guard of its own turn", async () => {
+    controlIdleWindow();
+    const { session, call, firstPrompt } = await releaseWithBackgroundWork(
+      "guarded continuation",
+      "agent-bg",
+      { permissionMode: "bypassPermissions", preventPlanMode: true },
+    );
+    call.push({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "agent-bg",
+      tool_use_id: "agent-call",
+      status: "completed",
+    });
+    await waitFor(() => session.backgroundTasks?.["agent-bg"]?.status === "completed");
+    call.push({
+      type: "assistant",
+      message: {
+        id: "msg-continued",
+        model: "claude-sonnet-4-6",
+        content: [{ type: "text", text: "The survey is back." }],
+      },
+      parent_tool_use_id: null,
+    });
+    await waitFor(() => session.status === "running");
+
+    for (const name of ["EnterPlanMode", "ExitPlanMode"])
+      expect(await call.options.canUseTool!(name, {})).toMatchObject({ behavior: "deny" });
+    expect(session.planMode).not.toBe(true);
+
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await firstPrompt;
+  });
+
   test("a card waiting on the user keeps the CLI", async () => {
     const window = controlIdleWindow();
     const { session, call } = await idleAfterOneTurn("parked card");

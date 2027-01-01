@@ -329,7 +329,9 @@ const DOCKER_DAEMON_UNAVAILABLE: DockerAvailability = {
   available: false,
   reason: "daemon-unavailable",
 };
-const mockCheckDocker = mock<() => Promise<DockerAvailability>>(async () => DOCKER_AVAILABLE);
+const mockCheckDocker = mock<
+  (machine?: undefined, options?: { recheckPath?: boolean }) => Promise<DockerAvailability>
+>(async () => DOCKER_AVAILABLE);
 const mockSyncAllEnvironmentsWithDocker = mock(async () => [] as string[]);
 const mockCheckClaudeCli = mock(async () => true);
 const mockCheckClaudeConfig = mock(async () => true);
@@ -440,6 +442,7 @@ mock.module("@/lib/backend", () => ({
   prepareEnvironmentAgentLaunch: mockPrepareEnvironmentAgentLaunch,
   listBuildPipelines: mockListBuildPipelines,
   listUnfinishedDeletions: async () => [],
+  listStoppedCoordinators: async () => [],
   listMultiReviewWorkflows: mockListMultiReviewWorkflows,
   getMultiReviewWorkflowConditional: mockGetMultiReviewWorkflowConditional,
   listPromptQueues: mockListPromptQueues,
@@ -2293,6 +2296,8 @@ describe("App Docker availability", () => {
         expect(mockCheckDocker).toHaveBeenCalledTimes(3);
         expect(mockSyncAllEnvironmentsWithDocker).toHaveBeenCalledTimes(1);
       });
+      // Only the user's own check has the backend read the login shell's PATH now.
+      expect(mockCheckDocker.mock.calls).toEqual([[], [], [undefined, { recheckPath: true }]]);
     } finally {
       deferredConfirmation.restore();
     }
@@ -2346,7 +2351,7 @@ describe("App Docker availability", () => {
 
       await deferredConfirmation.releaseNext();
       expect(await screen.findByText("Docker is not installed")).toBeTruthy();
-      expect(screen.getByText(/Install Docker, then restart Orkestrator/i)).toBeTruthy();
+      expect(screen.getByText(/Install Docker to use container environments/i)).toBeTruthy();
       expect(mockCheckDocker).toHaveBeenCalledTimes(2);
     } finally {
       deferredConfirmation.restore();

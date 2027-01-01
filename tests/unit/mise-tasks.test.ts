@@ -333,6 +333,34 @@ test("one-shot browser tasks own setup/cleanup and reserve their workspace witho
   expect(policy.commandProfiles[full].covers).toContain(design);
 });
 
+// The scheduler matches a command's whole text. An unlisted name makes the inner
+// runner refuse to start, and a listed one without its profile loses the locks.
+test("a logged aggregate run is scheduled like the run it wraps", () => {
+  const { cooperativeCommands, commandProfiles } = JSON.parse(
+    read(".orkestrator-test-scheduler.json"),
+  ) as {
+    cooperativeCommands: string[];
+    commandProfiles: Record<string, { resources?: string[]; covers?: string[] }>;
+  };
+  const wrapped = cooperativeCommands.flatMap((command) => {
+    const inner = /^mise run test:logged -- --name \S+ -- (.+)$/.exec(command)?.[1];
+    return inner ? [{ command, inner }] : [];
+  });
+  expect(wrapped.map(({ command }) => command)).toContain(
+    "mise run test:logged -- --name default-suite -- mise run test",
+  );
+  expect(wrapped.map(({ command }) => command)).toContain(
+    "mise run test:logged -- --name slow-tier -- mise run test:slow",
+  );
+  for (const { command, inner } of wrapped) {
+    expect(cooperativeCommands, command).toContain(inner);
+    expect(commandProfiles[command]?.resources, command).toEqual(
+      commandProfiles[inner]!.resources!,
+    );
+    expect(commandProfiles[command]?.covers, command).toContain(inner);
+  }
+});
+
 // A new host or a Playwright upgrade otherwise fails every browser test with
 // "Executable doesn't exist" (review validation on a fresh machine, 2026-10-31).
 test("suites that launch Playwright's Chromium install it first without pruning other builds", () => {
@@ -418,9 +446,7 @@ test("opt-in service preview checks have tasks that never run by default", () =>
   // Docker journeys need an explicit image; nothing picks one silently.
   expect(docker).toContain(":?Set ORKESTRATOR_TEST_DOCKER_PREVIEW_IMAGE");
   expect(docker).toContain("./src/core/previews/docker.test.ts");
-  expect(tasks["test:preview:browser"]!.run).toBe(
-    "bunx playwright test --config e2e/preview/playwright.preview.config.ts",
-  );
+  expect(tasks["test:preview:browser"]!.run).toBe("bash scripts/test-preview-browser.sh");
   expect(tasks["test:preview:bench"]!.env).toEqual({
     ORKESTRATOR_PREVIEW_BENCH: "1",
     ORKESTRATOR_TEST_VERBOSE_CONSOLE: "1",
@@ -431,6 +457,20 @@ test("opt-in service preview checks have tasks that never run by default", () =>
     expect(read("scripts/test-all.ts")).not.toContain(name);
     for (const workflow of workflowFiles()) expect(read(workflow)).not.toContain(name);
   }
+});
+
+test("the Electron suite builds what its specs start", () => {
+  const tasks = miseTasks();
+  const suite = tasks["test:agent:electron"]!;
+  // The task names the config: the ownership guard reads mise.toml for it.
+  expect(suite.run).toBe(
+    "bash scripts/test-agent-electron.sh bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts",
+  );
+  expect(suite.depends).toEqual(["build:backend-renderer:test", "playwright:install"]);
+  const build = String(tasks["build:backend-renderer:test"]!.run);
+  expect(build).toStartWith("env -u ORKESTRATOR_BUILD_COMMIT ");
+  for (const name of ["@orkestrator/backend", "@orkestrator/web"])
+    expect(build).toContain(`--filter=${name}`);
 });
 
 // ui-performance 2007: it boots a profile and takes minutes, so it follows the

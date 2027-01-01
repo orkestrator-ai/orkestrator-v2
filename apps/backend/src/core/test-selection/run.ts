@@ -47,7 +47,15 @@ import {
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { claimConcerns, claimedNames, judgeClaims } from "./failing-tests.js";
-import { planTestRun, runnableItems } from "./planner.js";
+import type { EnvironmentTestLists, TestListRequest } from "./list-tests.js";
+import {
+  continueUnits,
+  forgetPartialRuns,
+  listRequests,
+  prunePartialRuns,
+  unmarkContinued,
+} from "./partial-runs.js";
+import { partialUnits, planTestRun, runnableItems } from "./planner.js";
 import { FAILURE_WAIT_MS, TEST_RUN_PREFIX } from "./run-id.js";
 import type { ChangeTestScan } from "./scanner.js";
 import type { TicketChecks } from "./ticket-checks.js";
@@ -56,6 +64,7 @@ import {
   LOST_WORKER,
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
+  neededAfterRun,
   requeueUnfinished,
   settleTestRun,
   SILENT_WORKER,
@@ -123,6 +132,7 @@ export interface ChangeTestRunIo {
       | "test-step.run-started"
       | "test-step.commit-moved"
       | "test-step.report-unavailable"
+      | "test-step.listing-unavailable"
     >,
     "info" | "warn"
   >;
@@ -169,6 +179,8 @@ export function forgetChangeTestRun(
 ): void {
   const entry = subject.tests?.runs.find((candidate) => candidate.runId === run?.id);
   if (entry) entry.completedAt ??= new Date().toISOString();
+  // It gave no result, so nothing was continued.
+  if (subject.tests && run) unmarkContinued(subject.tests, run.id);
   subject.archiveRun(run);
 }
 
@@ -184,7 +196,9 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     delete item.machineProblem;
     delete item.machineRetried;
     delete item.timedOut;
+    delete item.continued;
   }
+  forgetPartialRuns(state);
   state.attempts = 0;
   state.status = "listed";
   clearCapacityStop(state);
@@ -303,6 +317,12 @@ async function startRun(
   if (only !== undefined)
     for (const item of state.items) if (item.id === only) delete item.coveredBy;
 
+  prunePartialRuns(state, scan.head, scan.environment);
+  const units = partialUnits(state, scan, config, only);
+  const continued =
+    units.length === 0
+      ? []
+      : continueUnits(state, units, await listTests(subject, io, listRequests(units)));
   const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
   const planned = planTestRun({
     state,
@@ -311,13 +331,18 @@ async function startRun(
     listDirectory: `.orkestrator/review-artifacts/${runId}-files`,
     only,
     fixFollows: subject.fixFollows,
+    continued,
   })!;
   for (const file of planned.listFiles) {
     await io.writeArtifact(environmentId, file.path, Buffer.from(file.contents));
   }
   subject.archiveRun();
   const run = newReviewValidationRun(runId, planned.plan);
-  markRunStarted(state, run, planned.itemsByCommand, runReason(state));
+  markRunStarted(state, run, planned.itemsByCommand, runReason(state), {
+    partable: planned.partable,
+    continued: planned.continued,
+    ...(scan.environment ? { environment: scan.environment } : {}),
+  });
   subject.run = run;
   subject.resultPackage = undefined;
   // The run is on the record before the worker starts, so a restart between
@@ -330,6 +355,27 @@ async function startRun(
     entries: state.runs.at(-1)?.items ?? 0,
   });
   return { kind: "waiting" };
+}
+
+/**
+ * The tests of files that were stopped partway, and what is installed now. Without an
+ * answer they run as a whole.
+ */
+async function listTests(
+  { environmentId }: Pick<ChangeTestSubject, "environmentId">,
+  io: ChangeTestRunIo,
+  commands: TestListRequest[],
+): Promise<EnvironmentTestLists | undefined> {
+  try {
+    return await io.invoke<EnvironmentTestLists>("list_change_tests", { environmentId, commands });
+  } catch (error) {
+    io.log.warn("test-step.listing-unavailable", {
+      ...io.logFields,
+      commands: commands.length,
+      error: formatLogError(error),
+    });
+    return undefined;
+  }
 }
 
 /**
@@ -405,7 +451,19 @@ async function advanceRun(
   if (subject.resultPackage?.id !== run.id && !(await sealRun(subject, io, state, run))) {
     return { kind: "waiting" };
   }
-  settleTestRun(state, run, await testReports(subject, io, run));
+  const reports = await testReports(subject, io, run);
+  const asked = neededAfterRun(state, run, reports);
+  const now =
+    asked &&
+    (await listTests(
+      subject,
+      io,
+      asked.map(({ request }) => request),
+    ));
+  settleTestRun(state, run, reports, {
+    environment: now?.environment,
+    lists: new Map(asked?.map(({ item }, index) => [item, now?.lists[index] ?? null] as const)),
+  });
   // A stop or a pause is not the tests' doing.
   if (run.status === "cancelled" && !endedEarly(state, run))
     state.attempts = Math.max(0, state.attempts - 1);
@@ -417,7 +475,8 @@ async function advanceRun(
     run.status === "failed" &&
     !produced &&
     state.attempts >= MAX_TEST_RUN_ATTEMPTS &&
-    !requiresChangeTests(state)
+    !requiresChangeTests(state) &&
+    !state.partial?.some((partial) => partial.owed)
   ) {
     await subject.save();
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");

@@ -104,3 +104,10 @@ proto.clearIdle = function (this: { sockets?: Set<unknown> }) {
   The next step is to capture which wait is pending, together with the
   forward's socket and timer counts, when the test times out. The observing
   branch changed only coordinator prompt strings and documentation.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The whole file passed 6 of 6 with six busy processes on its core (150 checks).
+The 60 s hang of 2026-12-22 was not reproduced and its waiting step is unknown.

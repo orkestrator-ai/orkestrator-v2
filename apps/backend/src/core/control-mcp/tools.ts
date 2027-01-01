@@ -55,6 +55,7 @@ import { ACCOUNT_TOOL_CAPABILITIES } from "./account-tools.js";
 import { COORDINATOR_GOAL_TOOL_CAPABILITIES } from "./coordinator-goals.js";
 import { WORK_HISTORY_TOOL_CAPABILITIES } from "./work-history.js";
 import { PROJECT_NOTES_TOOL_CAPABILITIES } from "./project-notes.js";
+import { STANDING_INSTRUCTION_TOOL_CAPABILITIES } from "./coordinator-standing.js";
 import { COORDINATOR_SUBORK_TOOL_CAPABILITIES } from "./coordinator-suborks.js";
 import { SHOW_IMAGES_TOOL_CAPABILITIES } from "./show-images.js";
 import {
@@ -116,7 +117,6 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["create_linear_issue", "tickets"],
   ["update_linear_issue", "tickets"],
   ["add_linear_comment", "tickets"],
-  ["list_linear_board_options", "tickets"],
   // GitHub: read any repository, change the project's own
   // (docs/architecture/coordinator.md, "GitHub").
   ["github_read", "github"],
@@ -134,6 +134,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["open_multi_review_address_findings", "multi-review"],
   ["get_multi_review", "multi-review"],
   ["cancel_multi_review", "multi-review"],
+  ["resume_multi_review", "multi-review"],
   ["address_multi_review", "multi-review"],
   ["custom_address_multi_review", "multi-review"],
   // Saved graph templates (item 214, D6): run, never author.
@@ -164,6 +165,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...WORK_HISTORY_TOOL_CAPABILITIES,
   ...PROJECT_NOTES_TOOL_CAPABILITIES,
+  ...STANDING_INSTRUCTION_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
   ...SHOW_IMAGES_TOOL_CAPABILITIES,
   ...COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
@@ -183,12 +185,14 @@ export const COORDINATOR_CAPABILITIES = new Set([
  * Coordinator tools that were removed, with what does the same job now.
  *
  * Each duplicated a tool that takes nodeId (or, for start_multi_review, the
- * complete launch_multi_review) and did less. A saved schedule naming one is
+ * complete launch_multi_review) and did less; clear_worker_goal was folded into
+ * pause_worker_goal to make room for resume_multi_review. A saved schedule naming one is
  * refused at fire time with this replacement, and paused, rather than
  * failing as an unknown tool. The backend commands behind them stay, so an
  * older command node or leaf that calls them is unaffected.
  */
 export const RETIRED_COORDINATOR_TOOLS: ReadonlyMap<string, string> = new Map([
+  ["clear_worker_goal", "pause_worker_goal with clear true"],
   ["list_node_environments", "list_environments with nodeId"],
   ["launch_node_environment", "launch_environment with nodeId"],
   ["start_node_environment", "start_environment with nodeId"],
@@ -196,6 +200,7 @@ export const RETIRED_COORDINATOR_TOOLS: ReadonlyMap<string, string> = new Map([
   ["send_prompt_to_node_tab", "send_prompt_to_tab with nodeId"],
   ["send_node_message", "send_message with nodeId"],
   ["start_multi_review", "launch_multi_review"],
+  ["list_linear_board_options", "list_linear_issues with options true"],
 ]);
 
 /** Whether a coordinator scope may call `tool` (listed and granted). */

@@ -107,6 +107,7 @@ export {
   parseRuntimeStatusManifest,
   type RuntimeFlavor,
   type RuntimeProcessName,
+  type RuntimeProcessStartTimes,
   type RuntimeProfileRoots,
   type RuntimeStatusManifest,
   type RuntimeToolDownload,
@@ -407,6 +408,18 @@ export function hiddenWindowsForRuntime(
   return (
     flavor === "agent-test" && platform === "darwin" && env[AGENT_TEST_HIDDEN_WINDOWS_ENV] === "1"
   );
+}
+
+/**
+ * Whether a development window opens its detached DevTools by itself. An
+ * agent-test profile's never do: a test drives those windows, and the panel
+ * sends commands of its own while the page loads. One of them
+ * (`CSS.getMatchedStylesForNode`) can be interrupted by another, which crashes
+ * the renderer inside Chromium (flake 10267). **Help → Open Developer Tools**,
+ * shown while debug logging is on, still opens it.
+ */
+export function opensDevToolsForRuntime(flavor: RuntimeFlavor): boolean {
+  return flavor !== "agent-test";
 }
 
 /**

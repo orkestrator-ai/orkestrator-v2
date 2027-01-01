@@ -9,6 +9,20 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "GitHub confirmed a coordinator merge for the project, with PR number, method and commit.",
       "pr.merge-reconciled":
         "A coordinator merge whose answer was lost was read back from GitHub as merged; `pr.merged` follows.",
+      "standing-instruction.saved":
+        "The main coordinator saved the user's standing instruction in a turn the user started (`chars`, `ends`: whether it has an end time).",
+      "standing-instruction.finished":
+        "The main coordinator marked the standing instruction finished.",
+      "standing-instruction.cleared":
+        "The user cleared the standing instruction they saw, or dismissed one that had ended.",
+      "standing-instruction.needs-user":
+        "The main coordinator said that everything left under the standing instruction needs the user.",
+      "standing-wake.sent":
+        "An idle coordinator with an active standing instruction was woken (`attempt`: which one in a row without new work).",
+      "standing-wake.stopped":
+        "No more wakes are sent for a standing instruction until something changes, and the user's alerts say so (`reason`: `no-new-work` or `wake-budget`).",
+      "standing-wake.failed":
+        "One idle coordinator could not be looked at or woken; the next pass, a minute later, tries again.",
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
       "pr.merge-request-kept":
         "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",
@@ -83,6 +97,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "A usage-limit notice could not be sent; it stays in the ledger for the next attempt.",
       "wake.deliver-failed":
         "A workflow status wake could not be delivered; the next pass retries.",
+      "wake.follow-not-saved":
+        "The follow of a resumed Multi Review could not be saved or released; the coordinator was told when updates may not arrive.",
       "wake.waiting-check-failed": "A waiting worker could not be checked; the next pass retries.",
       "wake.resolve-report-failed": "A finished Resolve tab could not be reported.",
       "wake.waiting-report-failed": "A waiting worker could not be reported.",

@@ -22,6 +22,7 @@ import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
+import { claimSidebarAction, releaseSidebarAction } from "@/stores/sidebarActionStore";
 import {
   connectionList,
   installDesktopFake,
@@ -30,10 +31,10 @@ import {
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
 import { appCommandStore } from "@/test/app-command-store";
+import { FederationProvider } from "./FederationProvider";
 import { machineView, renderWithFederation } from "./federation-ui-test-fixture";
 import {
   RepositoryEnvironmentList,
-  repositorySubtitle,
   type BoundEnvironmentRendering,
 } from "./RepositoryEnvironmentList";
 import { repositoryCollapseKey } from "./useRevealMachineProject";
@@ -100,6 +101,7 @@ function bound(overrides: Partial<BoundEnvironmentRendering> = {}): BoundEnviron
   return {
     renderEnvironment: (id) => <span>{id}</span>,
     selectedEnvironmentId: null,
+    workingIds: new Set(),
     onDragEnd: () => undefined,
     onCreate: () => undefined,
     ...overrides,
@@ -129,12 +131,14 @@ afterEach(() => {
 });
 
 function fleet() {
-  const beelink = remote("bk_bee", "beelink", "blue", [
-    environment("bk_bee", "project-1", "b1", 0),
-    environment("bk_bee", "project-1", "b2", 1),
+  const laptop = remote("bk_laptop", "laptop", "blue", [
+    environment("bk_laptop", "project-1", "b1", 0),
+    environment("bk_laptop", "project-1", "b2", 1),
   ]);
-  const mini = remote("bk_mini", "mini", "violet", [environment("bk_mini", "project-1", "m1", 0)]);
-  return [mini, beelink];
+  const studio = remote("bk_studio", "studio", "violet", [
+    environment("bk_studio", "project-1", "m1", 0),
+  ]);
+  return [studio, laptop];
 }
 
 const rowNames = () =>
@@ -147,7 +151,7 @@ test("a repository lists every machine's environments directly under its heading
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={machines}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
@@ -155,31 +159,29 @@ test("a repository lists every machine's environments directly under its heading
   // No member headings, machine sections or project rows between heading and rows.
   expect(screen.queryByTestId("federated-project") === null).toBe(true);
   expect(screen.queryByTestId("machine-section-header") === null).toBe(true);
-  expect(screen.getByText("2 machines · 3 environments")).toBeTruthy();
+  expect(screen.getByText("2 machines · 0/3 environments")).toBeTruthy();
   expect(rowNames()).toEqual(["m1", "b1", "b2"]);
   // Each row's marker carries its own machine's colour.
   const rows = screen.getAllByTestId("federated-environment-row");
   expect(rows.map((row) => row.getAttribute("data-machine"))).toEqual([
-    "bk_mini",
-    "bk_bee",
-    "bk_bee",
+    "bk_studio",
+    "bk_laptop",
+    "bk_laptop",
   ]);
 });
 
 test("a repository with no environments shows only its machine count", () => {
-  expect(repositorySubtitle(2, 0)).toBe("2 machines");
-  expect(repositorySubtitle(1, 0)).toBe("1 machine");
-  expect(repositorySubtitle(1, 1)).toBe("1 machine · 1 environment");
   renderWithFederation(
     <RepositoryEnvironmentList
-      machines={[remote("bk_mini", "mini", "violet", [])]}
-      shownIds={new Set(["bk_mini"])}
+      machines={[remote("bk_studio", "studio", "violet", [])]}
+      shownIds={new Set(["bk_studio"])}
       ordering="machine"
       bound={bound()}
     />,
   );
-  expect(screen.getByText("1 machine")).toBeTruthy();
-  expect(screen.queryByText(/0 environments/) === null).toBe(true);
+  const heading = screen.getByRole("button", { name: /^Open .* on studio/ });
+  expect(within(heading).getByText("1 machine")).toBeTruthy();
+  expect(screen.queryByText(/environments/) === null).toBe(true);
 });
 
 test("the + button opens New environment for the repository; the keyboard collapses too", () => {
@@ -187,7 +189,7 @@ test("the + button opens New environment for the repository; the keyboard collap
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={machines}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
@@ -197,9 +199,9 @@ test("the + button opens New environment for the repository; the keyboard collap
   expect(screen.queryByRole("button", { name: /Collapse folder/ }) === null).toBe(true);
   fireEvent.click(add);
   // No command node copy here, so it opens on the first machine shown.
-  expect(createRequest()).toEqual({ nodeId: "bk_mini", projectId: "project-1" });
+  expect(createRequest()).toEqual({ nodeId: "bk_studio", projectId: "project-1" });
 
-  const heading = screen.getByRole("button", { name: "Open acme/app on mini" });
+  const heading = screen.getByRole("button", { name: "Open acme/app on studio" });
   const chevron = screen.getByTestId("repository-collapse-toggle");
   expect(chevron.getAttribute("aria-expanded")).toBe("true");
   fireEvent.keyDown(heading, { key: "ArrowLeft" });
@@ -228,7 +230,7 @@ test("the + button of the window's own copy opens this window's dialog", () => {
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={[local, ...fleet()]}
-      shownIds={new Set(["bk_self", "bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_self", "bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound({ onCreate })}
     />,
@@ -246,9 +248,9 @@ test("Manual follows the stored order across machines; By machine keeps machine 
       manualOrderSupported: true,
       environmentOrder: {
         [REPO]: [
-          environmentKey(environmentRef("bk_bee" as BackendId, "b2")),
-          environmentKey(environmentRef("bk_mini" as BackendId, "m1")),
-          environmentKey(environmentRef("bk_bee" as BackendId, "b1")),
+          environmentKey(environmentRef("bk_laptop" as BackendId, "b2")),
+          environmentKey(environmentRef("bk_studio" as BackendId, "m1")),
+          environmentKey(environmentRef("bk_laptop" as BackendId, "b1")),
         ],
       },
     },
@@ -258,7 +260,7 @@ test("Manual follows the stored order across machines; By machine keeps machine 
   const view = renderWithFederation(
     <RepositoryEnvironmentList
       machines={machines}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="manual"
       bound={bound()}
     />,
@@ -267,7 +269,7 @@ test("Manual follows the stored order across machines; By machine keeps machine 
   view.rerender(
     <RepositoryEnvironmentList
       machines={machines}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
@@ -279,85 +281,156 @@ test("a machine the filter hides takes its environments, and its heading's count
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={fleet()}
-      shownIds={new Set(["bk_bee"])}
+      shownIds={new Set(["bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
   );
   expect(rowNames()).toEqual(["b1", "b2"]);
-  expect(screen.getByText("1 machine · 2 environments")).toBeTruthy();
+  expect(screen.getByText("1 machine · 0/2 environments")).toBeTruthy();
+});
+
+test("a heading counts exactly the rows whose ring turns, and says it in words", () => {
+  const working = (id: string, extra: Partial<FederatedEnvironment> = {}) => ({
+    ...environment("bk_laptop", "project-1", id, 0),
+    activity: "working" as const,
+    ...extra,
+  });
+  const laptop = remote("bk_laptop", "laptop", "blue", [
+    working("b1"),
+    { ...environment("bk_laptop", "project-1", "b2", 1), buildActive: true },
+    environment("bk_laptop", "project-1", "b3", 2),
+    { ...environment("bk_laptop", "project-1", "b4", 3), activity: "waiting" },
+    working("b5", { status: "stopped", environmentType: "containerized" }),
+    working("b6", { deleting: true }),
+    working("b7", { isProjectHome: true }),
+  ]);
+  const local = {
+    ...remote("bk_self", "Desk", "teal", [
+      environment("bk_self", "project-1", "l1", 0),
+      { ...environment("bk_self", "project-1", "l2", 1), activity: "working" as const },
+    ]),
+    bound: true,
+  };
+  const list = (machines: MachineView[]) => (
+    <RepositoryEnvironmentList
+      machines={machines}
+      shownIds={new Set(["bk_self", "bk_laptop"])}
+      ordering="machine"
+      // This window's stores know more than its summary: l1 works, l2 no longer does.
+      bound={bound({ workingIds: new Set(["l1"]) })}
+    />
+  );
+  const view = renderWithFederation(list([local, laptop]));
+  const heading = screen.getByRole("button", { name: /^Open acme\/app on / });
+  const turning = () =>
+    screen
+      .getAllByTestId("environment-status-marker")
+      .filter((marker) => marker.getAttribute("data-state") === "working").length;
+  // Two remote rows turn; the window's own row is drawn by its stub.
+  expect(turning()).toBe(2);
+  expect(within(heading).getByText("2 machines · 3/8 environments")).toBeTruthy();
+  const description = () =>
+    heading
+      .getAttribute("aria-describedby")!
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+  expect(description()).toContain("2 machines, 3 of 8 environments active");
+
+  // An action in flight on a row replaces its ring by a spinner; the count follows.
+  const key = environmentKey(environmentRef("bk_laptop" as BackendId, "b1"));
+  act(() => void claimSidebarAction(key));
+  expect(turning()).toBe(1);
+  expect(within(heading).getByText("2 machines · 2/8 environments")).toBeTruthy();
+  act(() => releaseSidebarAction(key));
+  expect(within(heading).getByText("2 machines · 3/8 environments")).toBeTruthy();
+
+  // The other machine cannot be reached: its rows still count, and none is active.
+  view.rerender(
+    <FederationProvider>
+      {list([local, { ...laptop, transport: "unreachable" }])}
+    </FederationProvider>,
+  );
+  expect(turning()).toBe(0);
+  expect(within(heading).getByText("2 machines · 1/8 environments")).toBeTruthy();
 });
 
 test("a project with no repository is its own heading, named by the project", () => {
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={[
-        remote("bk_mini", "mini", "violet", [environment("bk_mini", "project-1", "m1", 0)], null),
+        remote(
+          "bk_studio",
+          "studio",
+          "violet",
+          [environment("bk_studio", "project-1", "m1", 0)],
+          null,
+        ),
       ]}
-      shownIds={new Set(["bk_mini"])}
+      shownIds={new Set(["bk_studio"])}
       ordering="machine"
       bound={bound()}
     />,
   );
-  expect(screen.getByRole("button", { name: "Open mini app on mini" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "New environment in mini app" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open studio app on studio" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "New environment in studio app" })).toBeTruthy();
 });
 
 test("the heading menu reaches each other machine's copy for a new environment", async () => {
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={fleet()}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
   );
   await act(async () => {
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Open acme/app on mini" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Open acme/app on studio" }));
   });
   const menu = await screen.findByRole("menu");
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "New environment on beelink" }));
-  expect(createRequest()).toEqual({ nodeId: "bk_bee", projectId: "project-1" });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "New environment on laptop" }));
+  expect(createRequest()).toEqual({ nodeId: "bk_laptop", projectId: "project-1" });
 });
 
 test("the heading menu lists the other machines in machine order, whatever the repository order", async () => {
-  const [mini, beelink] = fleet();
-  const omarchy = remote("bk_oma", "omarchy", "amber", []);
-  // The stored repository order names omarchy's copy before beelink's. Its
+  const [studio, laptop] = fleet();
+  const tower = remote("bk_tower", "tower", "amber", []);
+  // The stored repository order names tower's copy before laptop's. Its
   // revision keeps it when the fake command node's own layout is read.
   portalLayoutStore.setState({
     layout: {
       ...emptyPortalLayout(),
       revision: 99,
-      repositoryOrder: [mini!, omarchy, beelink!].map((machine) => machine.projects[0]!.key),
+      repositoryOrder: [studio!, tower, laptop!].map((machine) => machine.projects[0]!.key),
     },
     loaded: true,
     error: null,
   });
   renderWithFederation(
     <RepositoryEnvironmentList
-      machines={[mini!, beelink!, omarchy]}
-      shownIds={new Set(["bk_mini", "bk_bee", "bk_oma"])}
+      machines={[studio!, laptop!, tower]}
+      shownIds={new Set(["bk_studio", "bk_laptop", "bk_tower"])}
       ordering="machine"
       bound={bound()}
     />,
   );
   await act(async () => {
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Open acme/app on mini" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Open acme/app on studio" }));
   });
   const menu = await screen.findByRole("menu");
   expect(
     within(menu)
       .getAllByRole("menuitem", { name: /^New environment on / })
       .map((item) => item.textContent),
-  ).toEqual(["New environment on beelink", "New environment on omarchy"]);
+  ).toEqual(["New environment on laptop", "New environment on tower"]);
 });
 
 function renderFleet() {
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={fleet()}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />,
@@ -365,7 +438,7 @@ function renderFleet() {
   const folder = document.querySelector<HTMLElement>("[data-project-folder]")!;
   return {
     folder,
-    heading: () => screen.getByRole("button", { name: "Open acme/app on mini" }),
+    heading: () => screen.getByRole("button", { name: "Open acme/app on studio" }),
     add: () => screen.getByRole("button", { name: "New environment in acme/app" }),
     chevron: () => within(folder).getByTestId("repository-collapse-toggle"),
   };
@@ -410,7 +483,7 @@ test("the chevron right of the + hides and shows the project's environments", ()
   expect(chevron().querySelector("svg")!.getAttribute("class")).not.toContain("rotate-90");
   // The heading, its subtitle and its + stay.
   expect(heading()).toBeTruthy();
-  expect(within(folder).getByText("2 machines · 3 environments")).toBeTruthy();
+  expect(within(folder).getByText("2 machines · 0/3 environments")).toBeTruthy();
   expect(add()).toBeTruthy();
 
   fireEvent.click(chevron());
@@ -430,13 +503,13 @@ test("the chevron only toggles: it neither opens, drags nor creates, and they ne
 
   fireEvent.click(chevron());
   fireEvent.click(add());
-  expect(createRequest()).toEqual({ nodeId: "bk_mini", projectId: "project-1" });
+  expect(createRequest()).toEqual({ nodeId: "bk_studio", projectId: "project-1" });
   expect(useRemoteWorkspaceStore.getState().requests).toEqual({});
   expect(chevron().getAttribute("aria-expanded")).toBe("true");
 
   useAppDialogStore.getState().close();
   fireEvent.click(heading());
-  expect(useRemoteWorkspaceStore.getState().requests.bk_mini?.request).toMatchObject({
+  expect(useRemoteWorkspaceStore.getState().requests.bk_studio?.request).toMatchObject({
     projectId: "project-1",
   });
   expect(createRequest()).toBeNull();
@@ -512,7 +585,7 @@ test("the coordinator's activity rings the repository heading's tile", async () 
     renderWithFederation(
       <RepositoryEnvironmentList
         machines={[boundCopy(), ...fleet()]}
-        shownIds={new Set(["bk_self", "bk_mini", "bk_bee"])}
+        shownIds={new Set(["bk_self", "bk_studio", "bk_laptop"])}
         ordering="machine"
         bound={bound()}
       />,
@@ -547,20 +620,20 @@ test("the coordinator's activity rings the repository heading's tile", async () 
 });
 
 test("the heading follows the default remote coordinator across transitions and same-id copies", () => {
-  const [mini, bee] = fleet();
+  const [studio, laptop] = fleet();
   const view = (activity?: "waiting" | "working", offline = false) => (
     <RepositoryEnvironmentList
       machines={[
         {
-          ...mini!,
+          ...studio!,
           projects: [
-            { ...mini!.projects[0]!, ...(activity ? { coordinatorActivity: activity } : {}) },
+            { ...studio!.projects[0]!, ...(activity ? { coordinatorActivity: activity } : {}) },
           ],
           ...(offline ? { freshness: "stale" as const } : {}),
         },
-        { ...bee!, projects: [{ ...bee!.projects[0]!, coordinatorActivity: "working" }] },
+        { ...laptop!, projects: [{ ...laptop!.projects[0]!, coordinatorActivity: "working" }] },
       ]}
-      shownIds={new Set(["bk_mini", "bk_bee"])}
+      shownIds={new Set(["bk_studio", "bk_laptop"])}
       ordering="machine"
       bound={bound()}
     />

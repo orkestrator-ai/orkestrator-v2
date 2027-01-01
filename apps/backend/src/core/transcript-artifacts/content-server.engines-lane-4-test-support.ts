@@ -106,7 +106,7 @@ export function defineEngineLane4(engineName: EngineSpec["name"]): void {
         ...Object.fromEntries(
           ESCAPE_FRAMES.map((frame) => [
             `escape-${frame}`,
-            { html: doc("<p>escape</p>", escapeScript(frame, listeners.ports)) },
+            { html: doc("<p>escape</p>", escapeScript(frame, listeners)) },
           ]),
         ),
         takeover: { html: doc("<p>takeover</p>", TAKEOVER_SCRIPT) },

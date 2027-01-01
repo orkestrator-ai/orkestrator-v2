@@ -79,7 +79,7 @@ export function installQuitSignalHandlers(options: {
       );
       log.info("quit.signal-received", {
         signal,
-        backendWaitMs: Math.max(0, Math.ceil(backendDeadline - receivedAt)),
+        backendWaitMs: Math.max(0, Math.round(backendDeadline - receivedAt)),
         quitAlreadyRequested: beforeQuitAt !== undefined,
       });
       at(backendDeadline, backendExpired.resolve);

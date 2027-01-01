@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakeCursorAgentApi } from "./testing/fake-engine.js";
@@ -184,4 +184,21 @@ test("a held run keeps every steer it accepted, in order, without the frame", as
   // Settling the run keeps what it was steered with.
   expect(stored()).toMatchObject({ status: "cancelled", steers: ["turn left", "turn right"] });
   await agent[Symbol.asyncDispose]();
+});
+
+test("a held agent creation goes on once released, and fails when nothing releases it", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cursor-fake-gate-"));
+  directories.push(directory);
+  const storePath = join(directory, "vendor.json");
+  const createGate = join(directory, "gate");
+  writeFileSync(createGate, "held");
+
+  const abandoned = createFakeCursorAgentApi({ storePath, createGate, createGateLimitMs: 1 });
+  await expect(abandoned.create()).rejects.toThrow("The create gate was never released");
+
+  const released = createFakeCursorAgentApi({ storePath, createGate }).create();
+  const stillHeld = Bun.sleep(50).then(() => "held");
+  expect(await Promise.race([released.then(() => "created"), stillHeld])).toBe("held");
+  rmSync(createGate);
+  expect((await released).agentId).toBeTruthy();
 });

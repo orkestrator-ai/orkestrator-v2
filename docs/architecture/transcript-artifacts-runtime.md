@@ -399,7 +399,10 @@ readiness (`render_timeout`), an endless `requestAnimationFrame` animation
 (completes normally) and huge canvases (`worker-memory` / `renderer-crash`).
 Each ended within its deadline, the process tree or container was verified
 gone, nothing stayed running or quarantined, and the next calculator job
-passed. `preview-escape.test.ts` seeds canaries (an environment variable of
+passed. A document that navigates itself before it has loaded ends at once with
+`policy_denied`, in a preview and in a PDF print alike: once that navigation is refused Chromium never fires its
+`load`, so waiting would only end in `render_timeout`.
+`preview-escape.test.ts` seeds canaries (an environment variable of
 the backend process, a file in a fake `HOME`, and a session cookie from a
 local "application" server) and tries images, CSS, fonts, scripts,
 fetch/XHR, WebSocket, beacon, workers, EventSource, iframe, `<object>`,
@@ -521,9 +524,32 @@ own asset.
 
 Declarative only: `click`, `set-number`, `fill`, `expect-text`,
 `expect-number`, `wait-visible` against one unique
-`[data-artifact-test="<id>"]`, at most 20 steps of 2 s each, run by
+`[data-artifact-test="<id>"]`, at most 20 steps, run by
 application-owned Playwright code. The first failure stops the run with the
 step index and observed value.
+
+Each step may use 2 s (`wait-visible` waits for the probe's `timeoutMs`, 1 s by
+default, and then has the 2 s for its own checks), counted in time the page could use rather than on the wall clock
+(`preview-step-clock.ts`). The worker asks the page for a beat every 50 ms and
+charges 50 ms per answer, however long it took. While a beat is unanswered it
+charges the processor time the page's renderer spends meanwhile, as Chromium's
+`SystemInfo.getProcessInfo` reports it; work done while the page answers is not
+charged twice. A busy machine therefore slows the
+count down with the page. The preview's 30 s whole limit, less about 3 s to
+close the browser and answer, stays the hard stop, and the result says which
+limit ended the step:
+
+| Diagnostic | Meaning | Error |
+| --- | --- | --- |
+| `probe_action_failed`, `probe_not_visible` | The page answered for the whole limit, yet the control could not be used or never showed. The message says whether it is hidden, disabled or read-only, if the page still answers that within 2 s. | `validation_failed` |
+| `probe_step_timeout` | The page's own script kept the processor and never answered. | `render_timeout` if it still hangs afterwards, else `validation_failed` |
+| `probe_out_of_time` | The whole limit came first, so the operation's `semantics` is `not-assessed`. Errors and blocked requests the page had by then are in the diagnostics. | `render_timeout`, resource `probes`; `retryClass` is `after-refresh` (preview again), or `after-edit` when the page had such errors or requests |
+
+A page that neither answers nor computes cannot be told from a starved one, so it
+holds its slot until the whole limit. If the supervisor has to end the worker
+during the probes, its message names the step too and the class is
+`after-refresh` (the worker reports each step as it starts, and `capturing` once
+the steps are over).
 
 ### PDF output of HTML artifacts
 

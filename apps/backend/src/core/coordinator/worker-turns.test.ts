@@ -9,6 +9,7 @@ import { ControlMcpServer } from "../control-mcp/server.js";
 import { launchDelegationRequest } from "./delegation-request.js";
 import { CoordinatorService } from "./service.js";
 import type { ProviderCommandCatalogue, ProviderSendOptions } from "../native-agent/provider.js";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { cleanupSessionHarnesses, setActivity, setup } from "../public-api/test-provider.js";
 import { createEnvironment } from "../storage/service.js";
 
@@ -712,6 +713,33 @@ describe("worker slash commands", () => {
     await w.storage.updateEnvironment("env-1", { interactionMode: "interactive" });
     expect(await attempt("interactive")).toMatchObject({ command: "/plan", outcome: "accepted" });
     expect(w.stub.sends).toHaveLength(2);
+  });
+
+  test("another command builds in a tab left in Plan, except in an Interactive environment", async () => {
+    for (const [interactionMode, mode, guarded] of [
+      [undefined, "build", true],
+      ["task", "build", true],
+      ["interactive", "plan", undefined],
+    ] as const) {
+      const w = await world([command("/review"), command("/plan")]);
+      w.activity("idle");
+      await w.storage.updateEnvironment("env-1", { interactionMode });
+      await w.storage.updateNativeAgentSessionControls(
+        nativeAgentSessionStorageKey("env-1", "claude", `env-env-1:${w.tabId}`),
+        w.stub.sends[0]!.sessionId,
+        { mode: "plan" },
+      );
+      const run = async (name: string) => {
+        await w.run("run_coordinator_worker_command", {
+          input: { requestId: name, environmentId: "env-1", tabId: w.tabId, command: name },
+        });
+        return w.sendOptions().at(-1);
+      };
+      expect(await run("/review")).toMatchObject({ mode });
+      expect((w.sendOptions().at(-1) as { preventPlanMode?: boolean }).preventPlanMode).toBe(
+        guarded,
+      );
+    }
   });
 });
 

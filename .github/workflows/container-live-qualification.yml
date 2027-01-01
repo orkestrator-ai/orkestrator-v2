@@ -21,6 +21,8 @@ on:
       - "apps/backend/tests/container-live-rebuild-*.ts"
       - "apps/backend/tests/container-live-workspace.ts"
       - "apps/backend/tests/container-live-cleanup.ts"
+      - "apps/backend/tests/container-live-start.ts"
+      - "apps/backend/tests/conntrack-records.ts"
       - "apps/backend/tests/container-xattr-fixture.js"
       - "apps/backend/tests/claude-state-signal-docker.test.ts"
       - "apps/backend/tests/claude-terminal-failed-turn-docker.test.ts"
@@ -391,6 +393,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           bunx playwright install --with-deps chromium

@@ -576,6 +576,7 @@ function SidebarColumn() {
           bound={{
             renderEnvironment: () => null,
             selectedEnvironmentId: null,
+            workingIds: new Set<string>(),
             onDragEnd: () => {},
             onCreate: () => {},
           }}

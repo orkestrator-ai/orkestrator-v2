@@ -22,7 +22,13 @@ import {
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import type { ProjectBaseBranchTip } from "@/lib/launch-base";
 import { coordinatorApi as coordinatorDomainApi } from "@/lib/node-scope/domains/coordinator";
-import { commandBackendClient, type BackendClient } from "./client";
+import type { ResultOf } from "@orkestrator/protocol/contract/command";
+import type { listStoppedCoordinatorsCommand } from "@orkestrator/protocol/contract/domains/coordinator";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { commandBackendClient, type BackendClient, machineBackendClient } from "./client";
+
+/** A coordinator that is no longer woken although its standing instruction is active. */
+export type StoppedCoordinator = ResultOf<typeof listStoppedCoordinatorsCommand>[number];
 
 export const COORDINATOR_VIEW_COMMAND = "get_project_coordinator_view";
 
@@ -82,6 +88,14 @@ export function createCoordinatorApi(client: BackendClient) {
       .list_coordinator_activity(undefined as never)
       .then(parseCoordinatorActivitySnapshot);
 
+  /** Coordinators that stopped under an active standing instruction, on `machine` (null: this one). */
+  const listStoppedCoordinators = (
+    machine: BackendId | null,
+  ): Promise<readonly StoppedCoordinator[]> =>
+    coordinatorDomainApi(
+      machine ? machineBackendClient(client, machine) : client,
+    ).list_stopped_coordinators(undefined as never);
+
   /** Worker tabs whose launch overrode the default. Older backends answer "Unknown backend command". */
   const listCoordinatorLaunchOverrides = (): Promise<CoordinatorLaunchOverridesSnapshot> =>
     domain()
@@ -137,6 +151,18 @@ export function createCoordinatorApi(client: BackendClient) {
     conversationId: string,
   ): Promise<CoordinatorSnapshot> =>
     domain().close_coordinator_conversation({ projectId, conversationId });
+
+  /**
+   * The user clears the standing instruction they see; an ended one is
+   * dismissed. One that replaced it stays and is in the answer. Older backends
+   * answer "Unknown backend command".
+   */
+  const clearCoordinatorStandingInstruction = (
+    projectId: string,
+    conversationId: string,
+    instructionId: string,
+  ): Promise<CoordinatorSnapshot> =>
+    domain().clear_coordinator_standing_instruction({ projectId, conversationId, instructionId });
 
   const pauseProjectCoordinator = (projectId: string): Promise<CoordinatorSnapshot> =>
     domain().pause_project_coordinator({ projectId });
@@ -245,6 +271,7 @@ export function createCoordinatorApi(client: BackendClient) {
     retryCoordinatorConversation,
     getProjectCoordinatorView,
     listCoordinatorActivity,
+    listStoppedCoordinators,
     listCoordinatorLaunchOverrides,
     getCoordinatorCheckoutTurn,
     createCoordinatorConversation,
@@ -252,6 +279,7 @@ export function createCoordinatorApi(client: BackendClient) {
     selectCoordinatorConversation,
     closeCoordinatorConversation,
     convertCoordinatorToSideAgent,
+    clearCoordinatorStandingInstruction,
     pauseProjectCoordinator,
     resumeProjectCoordinator,
     getProjectGitStatus,
@@ -276,6 +304,7 @@ export const {
   retryCoordinatorConversation,
   getProjectCoordinatorView,
   listCoordinatorActivity,
+  listStoppedCoordinators,
   listCoordinatorLaunchOverrides,
   getCoordinatorCheckoutTurn,
   createCoordinatorConversation,
@@ -283,6 +312,7 @@ export const {
   selectCoordinatorConversation,
   closeCoordinatorConversation,
   convertCoordinatorToSideAgent,
+  clearCoordinatorStandingInstruction,
   pauseProjectCoordinator,
   resumeProjectCoordinator,
   getProjectGitStatus,

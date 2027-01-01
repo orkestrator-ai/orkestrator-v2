@@ -5,6 +5,7 @@ import {
   COORDINATOR_WORKER_NO_PR_INSTRUCTION,
   COORDINATOR_WORKER_VALIDATION_INSTRUCTION,
 } from "@orkestrator/protocol/review-evidence-frames";
+import { NO_PLAN_MODE_INSTRUCTION } from "@orkestrator/protocol/environment-interaction";
 import {
   COORDINATOR_REPLAYED_NOTE,
   COORDINATOR_REQUEST_ID_RULE,
@@ -154,6 +155,39 @@ describe("Orkestrator control MCP server", () => {
       );
     }
     expect(invocations.filter(({ command }) => command === "launch_control_job")).toHaveLength(1);
+  });
+
+  test("a delegated job is told to work without plan mode wherever its turn is guarded", async () => {
+    const descriptor = coordinatorCredential(["discovery", "environments", "jobs"]);
+    const environment = overrides.get("get_environment");
+    for (const [interactionMode, conversationMode, told] of [
+      [undefined, undefined, true],
+      ["task", undefined, true],
+      ["interactive", undefined, false],
+      [undefined, "plan", false],
+    ] as const) {
+      overrides.set("get_environment", (args) => ({
+        id: "env-1",
+        projectId: "project-1",
+        status: "running",
+        environmentType: "local",
+        ...(environment?.(args) as Record<string, unknown> | undefined),
+        interactionMode,
+      }));
+      const launched = await rpc(descriptor.url, descriptor.token, "tools/call", {
+        name: "launch_job",
+        arguments: {
+          requestId: `plan-text-${interactionMode}-${conversationMode}`,
+          environmentId: "env-1",
+          agent: "codex",
+          ...(conversationMode ? { conversationMode } : {}),
+          prompt: "Fix the parser.",
+        },
+      });
+      expect(launched.body.result?.isError).not.toBe(true);
+      const job = invocations.filter(({ command }) => command === "launch_control_job").at(-1)!;
+      expect(String(job.args?.prompt).includes(NO_PLAN_MODE_INSTRUCTION)).toBe(told);
+    }
   });
 
   test("a dispatched job explains delegation failure without suggesting another dispatch", async () => {

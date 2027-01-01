@@ -2,6 +2,8 @@
  * Test double for the preview worker process, used to exercise admission,
  * fairness and deadlines without Chromium. A mermaid job's source selects the
  * behaviour: `sleep:<ms>` answers after a delay, `hang` never answers,
+ * `probe-hang` reports that its third probe step started and then never answers,
+ * `capture-hang` does so after also reporting that the steps are over,
  * `spawn-child` starts a grandchild that ignores SIGTERM and then hangs,
  * `env-report` answers with its environment, cwd, and the contents of
  * `$HOME/canary.txt` if readable (the supervisor's scrubbing is observed
@@ -55,7 +57,11 @@ const pkg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
 const source = pkg.job.source ?? "";
 
 if (source === "spawn-child") {
-  const child = spawn("sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore" });
+  const child = spawn(
+    "sh",
+    ["-c", "trap '' TERM; n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 1; done"],
+    { stdio: "ignore" },
+  );
   childPid = child.pid ?? null;
 }
 process.stdout.write(
@@ -101,6 +107,11 @@ if (source === "split-utf8") {
     edges: 0,
   };
   process.stdout.write(`${JSON.stringify({ t: "result", result })}\n`, () => process.exit(0));
+} else if (source === "probe-hang" || source === "capture-hang") {
+  process.stdout.write(`${JSON.stringify({ t: "phase", phase: "probe", index: 2 })}\n`);
+  if (source === "capture-hang")
+    process.stdout.write(`${JSON.stringify({ t: "phase", phase: "capturing" })}\n`);
+  setInterval(() => undefined, 1_000);
 } else if (source === "hang" || source === "spawn-child") {
   setInterval(() => undefined, 1_000);
 } else {

@@ -701,6 +701,15 @@ never replaced.
   runtime may replace it when this login cannot serve it (the shipped Codex
   `gpt-5.4` on a ChatGPT login), exactly as a launch from the app does. Only a
   model named with `--model` is pinned.
+- A prompt or command sent here counts as automated, whoever runs the CLI, so
+  outside an Interactive environment the agent cannot switch itself to plan mode
+  on that turn
+  ([the rule](agent-engines.md#plan-mode-and-unattended-turns)). `--mode plan`
+  plans where it did before. Without `--mode` a prompt takes the mode a person
+  set in the tab, and an agent's own earlier switch only in an Interactive
+  environment. A steer counts as automated too. One that misses its turn becomes
+  a turn that cannot plan outside an Interactive environment, also in a tab a
+  person set to Plan.
 - Responses mean **submitted**. The receipt's `dispatch` is
   `accepted | rejected | unknown`; `execution` is
   `pending | running | waiting-for-input | completed | failed | cancelled | interrupted | unknown | unsupported`.

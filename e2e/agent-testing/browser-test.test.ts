@@ -6,7 +6,7 @@ import {
   withCleanup,
 } from "./conditional-reads-measurement";
 
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { BrowserContext, Page, Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -24,6 +24,7 @@ import {
   decodedBodyHeaders,
   directLoadOutcome,
   fetchModulesOutsideChromium,
+  type ModuleFetchOptions,
   isModuleLoad,
   isNetworkChangedNavigation,
   moduleStatusFailure,
@@ -310,90 +311,162 @@ describe("the browser suite's shared test", () => {
   });
 });
 
+type ModuleFetch = NonNullable<ModuleFetchOptions["fetch"]>;
+
+const MODULE_TEXT = "export const loaded = true;";
+const moduleResponse = (status = 200) =>
+  new Response(MODULE_TEXT, {
+    status,
+    headers: {
+      "content-type": "text/javascript",
+      "content-encoding": "gzip",
+      "content-length": "100",
+    },
+  });
+/** The module as the page gets it: decoded, without the headers of the wire. */
+const fulfilled = (status = 200) => ({
+  status,
+  headers: { "content-type": "text/javascript" },
+  body: Buffer.from(MODULE_TEXT),
+});
+
 /** Capture the real installed callback without replacing any shared module. */
-async function moduleHandler(install = fetchModulesOutsideChromium) {
+async function moduleHandler(send: ModuleFetch, options: { timeout?: number } = {}) {
   let handler: ((route: Route) => Promise<void>) | undefined;
+  let session = 0;
   const context = {
     on: mock((_event: string, _listener: unknown) => context),
+    // Each read answers with the session of a newer login.
+    cookies: mock(async (_url: string) => [{ name: "session", value: `s${++session}` }]),
     route: mock(async (pattern: RegExp, callback: (route: Route) => Promise<void>) => {
       expect(pattern).toBe(MODULE_ROUTE_URL);
       handler = callback;
     }),
   };
-  await install(context as unknown as BrowserContext);
+  await fetchModulesOutsideChromium(context as unknown as BrowserContext, {
+    ...options,
+    fetch: send,
+  });
   expect(context.route).toHaveBeenCalledTimes(1);
   if (!handler) throw new Error("Module route was not installed");
-  return handler;
+  return { handler, context };
 }
 
-function moduleRoute(options: { method?: string; resourceType?: string; status?: number } = {}) {
-  const body = Buffer.from("export const loaded = true;");
+const MODULE_URL = "http://127.0.0.1:5173/src/main.ts";
+
+function moduleRoute(options: { method?: string; resourceType?: string; url?: string } = {}) {
   const route = {
     request: () => ({
       method: () => options.method ?? "GET",
       resourceType: () => options.resourceType ?? "script",
-      url: () => "http://127.0.0.1:5173/src/main.ts",
+      url: () => options.url ?? MODULE_URL,
+      headers: () => ({ accept: "*/*" }),
     }),
-    fetch: mock(async (_options: Parameters<Route["fetch"]>[0]) => ({
-      status: () => options.status ?? 200,
-      headers: () => ({
-        "content-type": "text/javascript",
-        "content-encoding": "gzip",
-        "content-length": "100",
-      }),
-      body: async () => body,
-    })),
+    // Recorded by Playwright as a step of its own for each module: never used.
+    fetch: mock(async () => {
+      throw new Error("route.fetch() was called");
+    }),
     fulfill: mock(async (_response: unknown) => {}),
     fallback: mock(async () => {}),
     abort: mock(async () => {}),
   };
   return {
     route,
-    body,
     dispatch: (handler: (route: Route) => Promise<void>) => handler(route as unknown as Route),
   };
 }
 
 describe("installed module route handler", () => {
-  test("the browser fixture disables the module fetch timeout", async () => {
-    const handler = await moduleHandler((context) =>
-      browserContextFixture({ context, modulesThroughChromium: false }, async () => {}),
-    );
+  test("fetches in this process, signed in as the page, with one Playwright call", async () => {
+    const send = mock<ModuleFetch>(async () => moduleResponse());
+    const { handler } = await moduleHandler(send);
     const { route, dispatch } = moduleRoute();
     await dispatch(handler);
-    expect(route.fetch).toHaveBeenCalledWith({ maxRetries: 2, timeout: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toBe(MODULE_URL);
+    expect(send.mock.calls[0]![1].headers).toEqual({ accept: "*/*", cookie: "session=s1" });
+    expect(route.fulfill.mock.calls).toEqual([[fulfilled()]]);
+    for (const call of [route.fetch, route.fallback, route.abort])
+      expect(call).not.toHaveBeenCalled();
   });
 
-  test("a direct installation lets the fetch inherit the context timeout", async () => {
-    const { route, dispatch } = moduleRoute();
-    await dispatch(await moduleHandler());
-    expect(route.fetch.mock.calls).toStrictEqual([[{ maxRetries: 2 }]]);
+  test("limits a fetch to the caller's time, and not at all for 0", async () => {
+    const send = mock<ModuleFetch>(async () => moduleResponse());
+    for (const options of [{}, { timeout: 5_000 }, { timeout: 0 }])
+      await moduleRoute().dispatch((await moduleHandler(send, options)).handler);
+    expect(send.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  test("the browser fixture puts no limit on a module fetch", async () => {
+    // Slow modules must not end with a spec's action limit (flake 10142).
+    const send = spyOn(globalThis, "fetch").mockImplementation((async () =>
+      moduleResponse()) as unknown as typeof fetch);
+    try {
+      let handler: ((route: Route) => Promise<void>) | undefined;
+      const context = {
+        on: () => context,
+        cookies: async () => [],
+        route: async (_pattern: RegExp, callback: (route: Route) => Promise<void>) => {
+          handler = callback;
+        },
+      };
+      await browserContextFixture(
+        { context: context as unknown as BrowserContext, modulesThroughChromium: false },
+        async () => {},
+      );
+      await moduleRoute().dispatch(handler!);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0]![1]).toEqual({ headers: { accept: "*/*" } });
+    } finally {
+      send.mockRestore();
+    }
   });
 
   test("fetches a module once and fulfils a same-URL load from the context cache", async () => {
-    const handler = await moduleHandler();
-    const first = moduleRoute();
-    await first.dispatch(handler);
-    expect(first.route.fetch).toHaveBeenCalledTimes(1);
-    expect(first.route.fulfill).toHaveBeenCalledWith({
-      status: 200,
-      headers: { "content-type": "text/javascript" },
-      body: first.body,
-    });
+    const send = mock<ModuleFetch>(async () => moduleResponse());
+    const { handler } = await moduleHandler(send);
+    await moduleRoute().dispatch(handler);
     const reload = moduleRoute();
     await reload.dispatch(handler);
-    expect(reload.route.fetch).not.toHaveBeenCalled();
-    expect(reload.route.fulfill).toHaveBeenCalledWith(first.route.fulfill.mock.calls[0]![0]);
-    expect(first.route.fallback).not.toHaveBeenCalled();
-    expect(first.route.abort).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(reload.route.fulfill.mock.calls).toEqual([[fulfilled()]]);
 
-    const otherContext = moduleRoute();
-    await otherContext.dispatch(await moduleHandler());
-    expect(otherContext.route.fetch).toHaveBeenCalledTimes(1);
+    await moduleRoute().dispatch((await moduleHandler(send)).handler);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  test("reads the login once for each origin, and again when a module is refused", async () => {
+    // A case signed in again: the gateway takes only the newer session.
+    let accepted = "session=s1";
+    const send = mock<ModuleFetch>(async (_url, init) =>
+      moduleResponse((init.headers as Record<string, string>).cookie === accepted ? 200 : 401),
+    );
+    const { handler, context } = await moduleHandler(send);
+    for (const name of ["a", "b"])
+      await moduleRoute({ url: `http://127.0.0.1:5173/${name}.ts` }).dispatch(handler);
+    expect(context.cookies).toHaveBeenCalledTimes(1);
+
+    accepted = "session=s2";
+    const refused = moduleRoute({ url: "http://127.0.0.1:5173/c.ts" });
+    await refused.dispatch(handler);
+    expect(context.cookies).toHaveBeenCalledTimes(2);
+    expect(refused.route.fulfill.mock.calls).toEqual([[fulfilled()]]);
+
+    // Still refused with a fresh login: the page gets the answer, not a loop.
+    accepted = "none";
+    const denied = moduleRoute({ url: "http://127.0.0.1:5173/d.ts" });
+    await denied.dispatch(handler);
+    expect(denied.route.fulfill.mock.calls).toEqual([[fulfilled(401)]]);
+    expect(context.cookies).toHaveBeenCalledTimes(3);
   });
 
   test("falls back without fetching or fulfilling non-module requests", async () => {
-    const handler = await moduleHandler();
+    const send = mock<ModuleFetch>(async () => moduleResponse());
+    const { handler } = await moduleHandler(send);
     for (const options of [
       { resourceType: "document" },
       { resourceType: "fetch" },
@@ -402,38 +475,68 @@ describe("installed module route handler", () => {
       const { route, dispatch } = moduleRoute(options);
       await dispatch(handler);
       expect(route.fallback).toHaveBeenCalledTimes(1);
-      expect(route.fetch).not.toHaveBeenCalled();
       expect(route.fulfill).not.toHaveBeenCalled();
       expect(route.abort).not.toHaveBeenCalled();
     }
+    expect(send).not.toHaveBeenCalled();
   });
 
   test("fulfils unsuccessful responses but fetches them again on the next load", async () => {
-    const handler = await moduleHandler();
-    const missing = moduleRoute({ status: 404, resourceType: "stylesheet" });
+    let status = 404;
+    const send = mock<ModuleFetch>(async () => moduleResponse(status));
+    const { handler } = await moduleHandler(send);
+    const missing = moduleRoute({ resourceType: "stylesheet" });
     await missing.dispatch(handler);
-    expect(missing.route.fulfill).toHaveBeenCalledWith({
-      status: 404,
-      headers: { "content-type": "text/javascript" },
-      body: missing.body,
-    });
-    const retry = moduleRoute();
-    await retry.dispatch(handler);
-    expect(retry.route.fetch).toHaveBeenCalledTimes(1);
+    expect(missing.route.fulfill.mock.calls).toEqual([[fulfilled(404)]]);
+    status = 200;
+    await moduleRoute().dispatch(handler);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  test("tries a closed connection again, three times in all", async () => {
+    const send = mock<ModuleFetch>(async () => moduleResponse());
+    send.mockRejectedValueOnce(new Error("other side closed"));
+    send.mockRejectedValueOnce(new Error("other side closed"));
+    const { handler } = await moduleHandler(send);
+    const { route, dispatch } = moduleRoute();
+    await dispatch(handler);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(route.fulfill.mock.calls).toEqual([[fulfilled()]]);
+  });
+
+  test("does not try again after its own time limit ended the fetch", async () => {
+    // Three attempts would turn one 30 s limit into 90 s.
+    const send = mock<ModuleFetch>(
+      (_url, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+        }),
+    );
+    const { handler } = await moduleHandler(send, { timeout: 1 });
+    const { route, dispatch } = moduleRoute();
+    await dispatch(handler);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1].signal!.aborted).toBe(true);
+    expect(route.abort).toHaveBeenCalledTimes(1);
+    expect(route.fulfill).not.toHaveBeenCalled();
   });
 
   test("aborts a failed fetch without caching it, even if abort also rejects", async () => {
-    const handler = await moduleHandler();
+    let down = true;
+    const send = mock<ModuleFetch>(async () => {
+      if (down) throw new Error("connection refused");
+      return moduleResponse();
+    });
+    const { handler } = await moduleHandler(send);
     const failed = moduleRoute();
-    failed.route.fetch.mockRejectedValueOnce(new Error("Request closed"));
     failed.route.abort.mockRejectedValueOnce(new Error("Page closed"));
     await failed.dispatch(handler);
+    expect(send).toHaveBeenCalledTimes(3);
     expect(failed.route.abort).toHaveBeenCalledTimes(1);
     expect(failed.route.fulfill).not.toHaveBeenCalled();
-    expect(failed.route.fallback).not.toHaveBeenCalled();
+    down = false;
     const retry = moduleRoute();
     await retry.dispatch(handler);
-    expect(retry.route.fetch).toHaveBeenCalledTimes(1);
     expect(retry.route.fulfill).toHaveBeenCalledTimes(1);
   });
 });

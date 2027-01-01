@@ -600,7 +600,7 @@ describe("CL-05: machine identity visual rules", () => {
       expect(badge.textContent).toContain("3");
 
       await act(async () => {
-        fireEvent.focus(screen.getByRole("button", { name: /^feature, on Machine A/ }));
+        screen.getByRole("button", { name: /^feature, on Machine A/ }).focus();
       });
       const machineLine = await screen.findByTestId("environment-tooltip-machine");
       expect(machineLine.textContent).toBe("On Machine A");
@@ -640,15 +640,16 @@ describe("UI-01: machines with identical IDs and project names", () => {
     renderWithFederation(<RepositoryList />);
     await waitForRows(2);
 
-    for (const [name, color] of [
-      ["Machine A", "teal"],
-      ["Machine B", "rose"],
+    // Machine A's environment works; machine B's waits for an answer.
+    for (const [name, color, count] of [
+      ["Machine A", "teal", "1/1"],
+      ["Machine B", "rose", "0/1"],
     ] as const) {
       const heading = projectHeading("app", name);
       expect(
         within(heading).getByTestId("command-node-home-icon").getAttribute("data-machine-color"),
       ).toBe(color);
-      expect(within(heading).getByText("1 machine · 1 environment")).toBeTruthy();
+      expect(within(heading).getByText(`1 machine · ${count} environment`)).toBeTruthy();
     }
     expect(
       within(rowOf("bk_a")).getByRole("button", {

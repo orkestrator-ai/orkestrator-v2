@@ -452,9 +452,9 @@ export function multiReviewStatus(
       headline: "paused and has to be resumed",
       details: [
         ...errorLine,
-        "Nothing that finished is lost. The user resumes it with Resume in the review's tab. Do not cancel it or launch another one for this.",
+        "Nothing that finished is lost. Resume it with resume_multi_review. Do not cancel it or launch another one for this.",
       ],
-      tools: [read],
+      tools: [read, `resume_multi_review { "workflowId": "${workflowId}" }`],
       mode: "settled",
     };
   }

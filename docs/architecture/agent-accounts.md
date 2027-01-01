@@ -174,6 +174,12 @@ An account cannot be removed while it is active, while a live local bridge was
 launched on it, or while a terminal opened on it is still running. Removal
 deletes its directory and, on macOS, its Keychain entry.
 
+When the backend refuses a switch, rename, removal or automatic-switching
+change, Settings shows the refusal above the list and reads the list again. An
+account that no longer exists (`Unknown agent account`) therefore loses its
+row. If the list cannot be read, the row stays, but its usage line does not
+repeat the refusal.
+
 ## Login
 
 `start_agent_account_login` drives the provider CLI's own login from the
@@ -291,7 +297,9 @@ Every bridge that may hold the previous login is then flagged:
   container environment is flagged
   (`LocalServerRuntime.markContainerLoginStale`).
   `reconcileContainerAgentAccount` then pushes the new login in and replaces
-  the idle in-container bridge even when its marker already matches. The
+  the idle in-container bridge even when its marker already matches. A bridge
+  that misses the health check is stopped too, unless it is certainly gone: a
+  slow one would otherwise be reused on its old login. The
   in-process flag is only a hint: the durable `loginGeneration` in the
   container marker catches a renewal missed across a backend restart.
 

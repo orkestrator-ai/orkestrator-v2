@@ -19,6 +19,11 @@ export type DevArguments = {
   credentialSources: RuntimeProfile["credentialSources"];
   agentPlatforms: RuntimeProfile["agentPlatforms"];
   /**
+   * `--agent-platforms none`: the profile gets no agent tools and no `gh`, so
+   * its start downloads nothing. For a check that never needs an agent.
+   */
+  agentPlatformsDisabled?: boolean;
+  /**
    * `dev:test` only: place a new profile's worktrees in the production app's
    * dev worktree folder. Agent-test profiles otherwise keep them under the
    * profile, so test fixtures and moves see the same layout on every host.
@@ -190,8 +195,12 @@ function parseArguments(args: string[], options: ParseOptions): DevArguments {
         throw new Error("--agent-platforms is only supported by mise run dev:test");
       }
       const values = valueAfter(index++, argument).split(",").filter(Boolean);
+      if (values.length === 1 && values[0] === "none") {
+        result.agentPlatformsDisabled = true;
+        continue;
+      }
       if (values.some((value) => !isAgentPlatform(value))) {
-        throw new Error(`--agent-platforms accepts ${AGENT_PLATFORMS.join(", ")}`);
+        throw new Error(`--agent-platforms accepts ${AGENT_PLATFORMS.join(", ")}, or none alone`);
       }
       result.agentPlatforms.push(...(values as RuntimeProfile["agentPlatforms"]));
     } else if (argument === "--credential-source") {
@@ -211,6 +220,9 @@ function parseArguments(args: string[], options: ParseOptions): DevArguments {
   }
   result.credentialSources = [...new Set(result.credentialSources)];
   result.agentPlatforms = [...new Set(result.agentPlatforms)];
+  if (result.agentPlatformsDisabled && result.agentPlatforms.length > 0) {
+    throw new Error("--agent-platforms none cannot be combined with other platforms");
+  }
   if (result.agentCredentialsDisabled && result.credentialSources.length > 0) {
     throw new Error("--no-agent-credentials cannot be combined with --credential-source");
   }
@@ -238,7 +250,9 @@ function parseArguments(args: string[], options: ParseOptions): DevArguments {
  */
 export function applyAgentTestDefaults(args: DevArguments): DevArguments {
   const agentPlatforms =
-    args.agentPlatforms.length > 0 ? args.agentPlatforms : [...ALL_AGENT_PLATFORMS];
+    args.agentPlatforms.length > 0 || args.agentPlatformsDisabled
+      ? args.agentPlatforms
+      : [...ALL_AGENT_PLATFORMS];
   if (args.agentCredentialsDisabled || args.credentialSources.length > 0) {
     return { ...args, agentPlatforms };
   }

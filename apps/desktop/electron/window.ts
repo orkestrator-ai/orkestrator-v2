@@ -38,8 +38,9 @@ export type CreateMainWindowOptions = {
   beforeLoad?: (window: BrowserWindow) => void | Promise<void>;
   platform?: NodeJS.Platform;
   /**
-   * Development only. Off for hidden windows: detached DevTools is a window of
-   * its own, and it opens on the desktop.
+   * Development only. Off for an agent-test profile (`opensDevToolsForRuntime`):
+   * detached DevTools is a window of its own, which opens on the desktop, and
+   * its commands can crash a page a test is loading.
    */
   openDevTools?: boolean;
   /**

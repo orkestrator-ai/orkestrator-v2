@@ -21,6 +21,7 @@ import type { UserPromptPresentationKind } from "@orkestrator/protocol/review-ev
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import type { AgentMailKind, AgentMailNotice } from "@orkestrator/protocol/agent-mail";
+import type { TranscriptAnnotationSource } from "@orkestrator/protocol/transcript-annotations";
 import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
 import type { TranscriptMediaPipelineImage } from "@orkestrator/protocol/transcript-media-pins";
 
@@ -307,6 +308,11 @@ export interface NativeTranscriptReferencePart extends NativeBasePart {
   type: "transcript-reference";
   reference: number;
   comment?: string;
+  /**
+   * Where the quote was collected; absent for a transcript excerpt. With
+   * `browser` the comment is the page's content, never the user's own words.
+   */
+  source?: TranscriptAnnotationSource;
 }
 
 /**

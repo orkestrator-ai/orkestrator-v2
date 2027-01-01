@@ -8,6 +8,7 @@ import {
   type ActivityCreateTarget,
 } from "@/components/sidebar/ActivityEnvironmentList";
 import { SidebarReadError } from "@/components/sidebar/SidebarEmptyState";
+import { useEnvironmentWorking } from "@/hooks/useWorkingEnvironments";
 import { compareActivity, type ActivitySortKey } from "@/lib/activity-order";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
 import { RemoteEnvironmentItem, RemoteProjectHomeActivity } from "./RemoteMachineTree";
@@ -24,6 +25,7 @@ export function FederatedActivityList({
   order = "priority",
   renderBoundRow,
   boundActivity,
+  boundWorkingIds,
   renderBoundHome = () => null,
   boundSelectedId = null,
   onCreateBound,
@@ -36,6 +38,8 @@ export function FederatedActivityList({
   renderBoundRow: (environmentId: string) => ReactNode;
   /** The activity those rows display, so they sort on what they show. */
   boundActivity?: (environmentId: string) => AgentActivityState | undefined;
+  /** This window's rows that show the turning ring (`useWorkingEnvironmentIds`). */
+  boundWorkingIds?: ReadonlySet<string>;
   /** The activity button of one of this window's project homes (nothing while quiet). */
   renderBoundHome?: (environmentId: string) => ReactNode;
   /** The environment this window shows, when it is one of its own. */
@@ -48,6 +52,7 @@ export function FederatedActivityList({
 }) {
   const active = useRemoteWorkspaceStore((state) => state.active);
   const multiSelecting = useUIStore((state) => state.selectedEnvironmentIds.length > 0);
+  const isWorking = useEnvironmentWorking(boundWorkingIds);
   const rows = activityRows(machines, order, boundActivity);
   const mixed = machines.length > 1;
   const unavailable = machines.filter(
@@ -83,6 +88,7 @@ export function FederatedActivityList({
       testId="federated-activity-list"
       createTargets={createTargets}
       totalCount={rows.length}
+      activeCount={rows.filter((row) => isWorking(row.machine, row.environment)).length}
       loading={machines.some((machine) =>
         machine.bound
           ? !visibleBoundError && machine.boundEnvironmentsComplete !== true

@@ -3,7 +3,10 @@
  * test orders: before the reviewers, and after the fixes.
  */
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import {
+  multiReviewPausedByUser,
+  type MultiReviewWorkflow,
+} from "@orkestrator/protocol/multi-review";
 import type {
   ReviewValidationPlan,
   ReviewValidationRun,
@@ -188,7 +191,10 @@ describe("tests that run before the reviewers", () => {
       expect(host.calls).not.toContain("cancel_review_validation");
       const environment = await storage.getEnvironment("env-unread");
       expect(environment?.agentActivitySources?.["multi-review"]?.state).not.toBe("working");
-      expect(multiReviewStatus(stopped, id)).toMatchObject({ state: "paused", tone: "attention" });
+      const told = multiReviewStatus(stopped, id)!;
+      expect(told).toMatchObject({ state: "paused", tone: "attention" });
+      expect(told.details.join(" ")).toContain("Resume it with resume_multi_review");
+      expect(told.tools).toContain(`resume_multi_review { "workflowId": "${id}" }`);
       const calls = host.calls.length;
       await pass();
       await pass();
@@ -196,7 +202,9 @@ describe("tests that run before the reviewers", () => {
 
       host.down = undefined;
       host.ends = true;
-      await service.resumeStep(id, "prepare");
+      // As a coordinator resumes it: nobody paused it by hand, so that is allowed.
+      expect(multiReviewPausedByUser(stopped)).toBe(false);
+      await service.resumeStep(id, "prepare", true);
       await waitUntil(async () => {
         return (await pass()).reviewPackage !== undefined;
       });
@@ -240,6 +248,19 @@ describe("tests that run before the reviewers", () => {
       expect(paused.error).toBeUndefined();
       expect(host.calls.at(-1)).toBe("cancel_review_validation");
       expect(multiReviewStatus(paused, id)).toBeNull();
+    });
+  });
+
+  test("a person's Pause on a review that stopped by itself makes the pause theirs", async () => {
+    await withEarlyReview(async ({ service, host, id, pass, read }) => {
+      await pass();
+      host.down = TIMED_OUT;
+      expect(multiReviewPausedByUser(await untilStopped(pass))).toBe(false);
+      host.down = undefined;
+      expect(multiReviewPausedByUser(await service.pauseStep(id, "prepare"))).toBe(true);
+      await expect(service.resumeStep(id, "prepare", true)).rejects.toThrow("user paused");
+      expect(await read()).toMatchObject({ phase: "paused", pausedStep: "prepare" });
+      expect((await service.resumeStep(id, "prepare")).phase).toBe("preparing");
     });
   });
 

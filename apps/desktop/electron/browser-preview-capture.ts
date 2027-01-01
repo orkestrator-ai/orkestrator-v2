@@ -4,7 +4,8 @@
  * Main assigns the capture id and a per-install nonce, binds the page runtime
  * to the expected web contents and document generation, polls its bounded
  * status, and on selection takes a coherent screenshot: geometry is read
- * before and after `capturePage()`, one bounded retry is allowed for a
+ * before and after `capturePage()`, a frame drawn before the selection is
+ * refused until its deadline, one bounded retry is allowed for a
  * transient change, and anything still incoherent is spooled as stale. Page
  * output is always untrusted: every field is revalidated and rebuilt, messages
  * shown to the user are chosen here, and page identity comes from the actual
@@ -56,6 +57,7 @@ import {
   documentMask,
   maskCaptureImage,
   masksInViewport,
+  showsFrameBeforeSelection,
   unstableRegionsBetween,
 } from "./browser-preview-capture-image.js";
 import {
@@ -115,6 +117,8 @@ const DEFAULT_POLL_INTERVAL_MS = 250;
 /** Result captures: the whole stability window, and the quiet period that ends it early. */
 export const RESULT_STABILITY_DEADLINE_MS = 1_500;
 export const RESULT_STABILITY_QUIET_MS = 150;
+/** How long a capture waits for the frame that shows the selection, and how often it looks. */
+const SELECTED_FRAME = { deadlineMs: 2_000, retryMs: 50 };
 const ERROR_MESSAGES = CAPTURE_ERROR_MESSAGES;
 
 export type CaptureStoreLike = Pick<
@@ -151,6 +155,8 @@ export interface BrowserPreviewCaptureOptions {
   stability?: { deadlineMs: number; quietMs: number };
   /** Wait between the screenshot and the unstable-region sample (tests shorten it). */
   unstableSampleDelayMs?: number;
+  /** How long to wait for the frame that shows the selection (tests shorten it). */
+  selectedFrame?: { deadlineMs: number; retryMs: number };
 }
 
 /** Long enough for a typical animation frame or carousel step to show movement. */
@@ -837,6 +843,33 @@ export class BrowserPreviewCaptureSessions {
   }
 
   /**
+   * `capturePage()` returns the last frame the compositor drew. The two animation
+   * frames `prepare` waits for say that the page handed over a newer one, not that
+   * it is on screen: on a busy machine the picture can still be the page as it was
+   * before the selection, with its hover outline, tooltip and pins (flake 9806).
+   * Ask again until it is not, or answer null when the page never catches up.
+   */
+  private async captureAfterSelection(
+    session: CaptureSession,
+    before: Probe,
+  ): Promise<CaptureImageLike | null> {
+    const { deadlineMs, retryMs } = this.options.selectedFrame ?? SELECTED_FRAME;
+    const deadline = Date.now() + deadlineMs;
+    for (;;) {
+      const image = await session.contents.capturePage();
+      if (!showsFrameBeforeSelection(image, before.rect, before.viewport)) return image;
+      if (Date.now() >= deadline) return null;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, retryMs);
+        timer.unref?.();
+      });
+      if (this.sessions.get(session.tabId) !== session || session.contents.isDestroyed()) {
+        return null;
+      }
+    }
+  }
+
+  /**
    * Read geometry before and after `capturePage()`. One retry for a transient
    * change; never a loop. Navigation drops the pixels, which may show another page.
    */
@@ -886,9 +919,9 @@ export class BrowserPreviewCaptureSessions {
         image = null;
         break;
       }
-      let captured: CaptureImageLike;
+      let captured: CaptureImageLike | null;
       try {
-        captured = await session.contents.capturePage();
+        captured = await this.captureAfterSelection(session, before);
       } catch {
         throw new CaptureFailure("capture-failed");
       }
@@ -899,6 +932,11 @@ export class BrowserPreviewCaptureSessions {
         ).catch(() => null),
         session,
       );
+      if (!captured) {
+        reason = STALE_REASONS.paintUnconfirmed;
+        image = null;
+        break;
+      }
       image = captured;
       // The prepare-time masks cannot cover fields added or moved during its
       // paint wait or capturePage. Only retain pixels if both scans completed

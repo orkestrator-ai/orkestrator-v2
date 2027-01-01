@@ -141,6 +141,19 @@ export function selectLoopbackBinding(
   return best ? { host: best.host, family: best.family, port: best.port } : null;
 }
 
+/** How often a family probe checks its limit; see {@link defaultProbeFamily}. */
+const PROBE_TICK_MS = 50;
+
+/**
+ * Whether something on this machine accepts connections at `host:port`.
+ *
+ * The kernel answers a loopback connect at once, so an answer that seems late
+ * is one this process was too busy to read. A single timer that came due
+ * during such a stall fired before the waiting answer was read, an IPv6-only
+ * server was taken for absent, and the preview dialled 127.0.0.1 instead
+ * (flake 2880). The limit is therefore counted in ticks: a stall of any length
+ * uses up one of them.
+ */
 export function defaultProbeFamily(
   host: "127.0.0.1" | "::1",
   port: number,
@@ -149,13 +162,17 @@ export function defaultProbeFamily(
   return new Promise((resolve) => {
     const socket = connect({ host, port, family: host === "::1" ? 6 : 4 });
     const done = (value: boolean) => {
-      clearTimeout(timer);
+      clearInterval(timer);
       socket.removeAllListeners();
       socket.on("error", () => undefined);
       socket.destroy();
       resolve(value);
     };
-    const timer = setTimeout(() => done(false), timeoutMs);
+    let ticksLeft = Math.ceil(timeoutMs / PROBE_TICK_MS);
+    const timer = setInterval(() => {
+      ticksLeft -= 1;
+      if (ticksLeft <= 0) done(false);
+    }, PROBE_TICK_MS);
     socket.once("connect", () => done(true));
     socket.once("error", () => done(false));
   });

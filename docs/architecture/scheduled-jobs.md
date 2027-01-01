@@ -272,6 +272,11 @@ runs once, so a receipt could never match and nothing would ever delete it.
 | `launch` | `environment.launch` | Refused | `launch_environment` (with `nodeId`) |
 | `graph` | Operator only: the graph launch service | Refused | Refused: schedule its own `launch_graph` (`kind: "action"`) |
 
+A scheduled turn has nobody to approve a plan, so outside an Interactive
+environment its agent cannot switch itself to plan mode
+([the rule](agent-engines.md#plan-mode-and-unattended-turns)). A schedule that
+asks for plan mode by name still plans where the same tool may.
+
 An event automation can also use [`tell`](automations.md#telling-someone).
 
 `mail.send` is accepted on every surface and means "send agent mail as the

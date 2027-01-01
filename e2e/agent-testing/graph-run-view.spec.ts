@@ -8,6 +8,7 @@ import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profi
 import { enableExperimentalGraphs } from "./experimental-graphs";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { invokeRequestBody } from "./invoke-request";
+import { devTestRestartArgs, type StoredProfileSelection } from "./profile-restart-args";
 
 /**
  * The run view's read side against the real backend (item 211): the
@@ -629,27 +630,12 @@ async function restartProfile(profile: string, logPath: string): Promise<void> {
   });
   const stored = JSON.parse(
     readFileSync(path.join(runtime.profileRoot, "profile.json"), "utf8"),
-  ) as {
-    credentialSources?: string[];
-    agentPlatforms?: string[];
-  };
+  ) as StoredProfileSelection;
   expect(await runAsync("mise", ["run", "dev:stop", "--profile", profile], 90_000)).toBe(0);
-  const credentials = stored.credentialSources ?? [];
-  const args = [
-    "apps/desktop/scripts/dev-test.ts",
-    "--profile",
-    profile,
-    ...(credentials.length
-      ? credentials.flatMap((source) => ["--credential-source", source])
-      : ["--no-agent-credentials"]),
-    ...(stored.agentPlatforms?.length
-      ? ["--agent-platforms", stored.agentPlatforms.join(",")]
-      : []),
-  ];
   const log = openSync(logPath, "a");
   // The launcher is a foreground supervisor; it outlives this test and is
   // stopped with the profile, like the one the caller started.
-  const launcher = spawn("bun", args, {
+  const launcher = spawn("bun", devTestRestartArgs(profile, stored), {
     cwd: repositoryRoot,
     detached: true,
     env: outlivingProcessEnv(),

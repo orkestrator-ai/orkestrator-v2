@@ -1,7 +1,7 @@
 # Design canvas times out in the parallel browser suite
 
 - **ID:** 0174
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-09-28
 - **Test:** `canvas edits, script isolation, missed events, conflict and reload`
 - **File:** `e2e/DesignCanvas.spec.ts:16`
@@ -299,7 +299,7 @@ deadline or implementation changed. Exact commands and evidence are recorded in
 
 ## Linux reproduction and fix — 2026-11-01
 
-Host: beelink, Linux 7.1.8, Intel Core Ultra 9 285H (16 logical CPUs),
+Host: Linux 7.1.8, Intel Core Ultra 9 285H (16 logical CPUs),
 Playwright 1.64.0 with Chromium 156, shared with other builds throughout
 (load averages 3–77; see each run). Base `93b99bfb`. Port 52741.
 
@@ -370,3 +370,21 @@ import graph are additive optional fields and validators in `packages/protocol`.
   styles fix, the remaining failure is the 30-second budget running out while
   the page is starved of CPU. The step that is running at the deadline varies.
   No implementation, assertion, timeout or skip changed.
+
+## Reopened (2026-12-31)
+
+`mise run test:browser` in the Test step of `flaky-app-tests-10c342c8be06-r1` at
+`01c704c19`, merge base `fdc1f5c3e`, on a 16-core x64 Linux machine. The branch changes no
+design canvas code or test. `mise run flaky:recurrence -- 0174 --base
+fdc1f5c3e --registry-ref origin/main` reported a real recurrence.
+
+- **Failure:** mobile-chromium, both attempts, at the test deadline with the page
+  load time already added back (133 s on the retry, in the click at line 243).
+- **Host:** the traces show uniform slowness: single clicks took 8 to 13 s and
+  reloads 13 to 15 s. The suite took 3,148 s, against 1,429 s on the same branch
+  at `a93b8bee9` an hour earlier, where this test passed. The 15-minute load
+  average was 94 just after the suite ended, from other projects' builds and tests.
+- **Reruns:** the complete owning file has not been rerun alone.
+- **Assessment:** the 2026-11-01 fix keeps page loads out of the budget; here
+  the steps themselves used it up. No step stalled. No assertion, timeout or
+  skip changed.

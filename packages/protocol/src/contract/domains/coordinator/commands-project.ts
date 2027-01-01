@@ -36,6 +36,7 @@ import { coordinatorDomain } from "./domain.js";
 import {
   ApplyRootChangesOutcomeSchema,
   ApprovedProjectHomeMessageSchema,
+  ControllerMultiReviewResumeSchema,
   CoordinatorActivitySnapshotSchema,
   CoordinatorApprovalRequestSchema,
   CoordinatorBuildPipelineSchema,
@@ -58,6 +59,8 @@ import {
   MultiReviewActionResultSchema,
   NullableCoordinatorEnvironmentSchema,
   NullableCoordinatorSnapshotSchema,
+  MultiReviewResumeSchema,
+  StoppedCoordinatorsSchema,
   PipelineStepRestartSchema,
   ProjectBaseBranchTipSchema,
   ProjectBaseContainmentSchema,
@@ -975,6 +978,39 @@ export const runControllerWorkerCommandCommand = defineCommand({
   critical: ["key", "expectedBindingRevision"],
 });
 
+/** Resumes a Multi Review that paused by itself, or one its user asks to go on. */
+export const resumeCoordinatorMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_coordinator_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: MultiReviewResumeSchema,
+  critical: [],
+});
+
+/** The same resume on the node that owns the review (node link only). */
+export const resumeControllerMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_controller_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    workflowId: Schema.String,
+    kind: Schema.String,
+    /** Refuse a review its user paused, also one paused since the caller read it. */
+    keepUserPause: Schema.Boolean,
+  }),
+  result: ControllerMultiReviewResumeSchema,
+  critical: ["keepUserPause"],
+});
+
 /** Restarts a step of a failed build pipeline. */
 export const restartCoordinatorBuildPipelineStepCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1321,6 +1357,71 @@ export const sendApprovedProjectHomeMessageCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * The project coordinator's own save or finish of its standing instruction
+ * (`standing_instruction` in its tools). Internal: it trusts the scope its
+ * caller names and checks, in the handler, that a save came in a turn the user
+ * started. Finishing is allowed in any turn, and so is saying that everything
+ * left needs the user.
+ */
+export const setCoordinatorStandingInstructionCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "set_coordinator_standing_instruction",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: Schema.Struct({
+    outcome: Schema.Literals(["saved", "finished", "waiting", "none"]),
+    summary: Schema.optionalKey(Schema.String),
+    endsAt: Schema.optionalKey(Schema.String),
+    endsWhen: Schema.optionalKey(Schema.String),
+    /** The zone an end time without an offset was read in. */
+    timeZoneUsed: Schema.optionalKey(Schema.String),
+  }),
+  critical: [],
+});
+
+/**
+ * The user clears the standing instruction they see (`instructionId`). It
+ * stops counting at once and the coordinator is told on its next turn. One that
+ * already ended is dismissed. When another one has replaced it, nothing
+ * changes and the answer shows the one that stands.
+ */
+export const clearCoordinatorStandingInstructionCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "clear_coordinator_standing_instruction",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    conversationId: Schema.String,
+    instructionId: Schema.String,
+  }),
+  result: CoordinatorSnapshotSchema,
+  critical: [],
+});
+
+/**
+ * Every project coordinator on this machine that is no longer woken although
+ * its standing instruction is active, for the alerts list. Content-free: the
+ * user's words stay in the coordinator's view.
+ */
+export const listStoppedCoordinatorsCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "list_stopped_coordinators",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  result: StoppedCoordinatorsSchema,
+  critical: [],
+});
+
 /** The project part of `COORDINATOR_COMMANDS`. */
 export const COORDINATOR_PROJECT_COMMANDS = [
   ensureProjectCoordinatorCommand,
@@ -1338,6 +1439,9 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   selectCoordinatorConversationCommand,
   closeCoordinatorConversationCommand,
   convertCoordinatorToSideAgentCommand,
+  setCoordinatorStandingInstructionCommand,
+  clearCoordinatorStandingInstructionCommand,
+  listStoppedCoordinatorsCommand,
   pauseProjectCoordinatorCommand,
   resumeProjectCoordinatorCommand,
   getProjectGitStatusCommand,
@@ -1379,6 +1483,8 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   listControllerWorkerCommandsCommand,
   runControllerWorkerCommandCommand,
   restartCoordinatorBuildPipelineStepCommand,
+  resumeCoordinatorMultiReviewCommand,
+  resumeControllerMultiReviewCommand,
   restartControllerBuildPipelineStepCommand,
   setCoordinatorWorkerGoalCommand,
   getCoordinatorWorkerGoalCommand,

@@ -300,7 +300,8 @@ original tools remain:
   public action that deletes a ticket, so the tool is not registered for them.
 - Coordinators only: work a project's linked Linear board
   (`list_linear_issues`, `get_linear_issue`, `create_linear_issue`,
-  `update_linear_issue`, `add_linear_comment`, `list_linear_board_options`;
+  `update_linear_issue`, `add_linear_comment`; `list_linear_issues` with
+  `options: true` returns the board's states, labels and members;
   [tickets.md](tickets.md#linear)). Kanban stays the default board.
 - Coordinators only (main role): read any GitHub repository and change the
   project's own with `github_read` and `github_write`
@@ -672,7 +673,7 @@ for work it started, the main coordinator reads it in `get_tab_state` (`plan`)
 and accepts it or sends it back at once, with the same tool's `plan` field; see
 [`coordinator.md`](coordinator.md#reading-and-answering-a-workers-plan).
 It can give a tab it launched or prompted a goal (`set_worker_goal`,
-`get_worker_goal`, `pause_worker_goal`, `clear_worker_goal`); see
+`get_worker_goal`, `pause_worker_goal`); see
 [`coordinator.md`](coordinator.md#worker-goals).
 The main coordinator can propose saving durable decisions to the
 `## Orkestrator` section of the project's root `AGENTS.md`

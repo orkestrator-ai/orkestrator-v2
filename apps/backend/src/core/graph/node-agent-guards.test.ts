@@ -13,6 +13,7 @@ import {
   TEST_TICKET,
   TEST_WORKSPACE,
   agentTestTemplate,
+  fakeAgentTools,
   graphAgentWorld,
   submittingScript,
   turnSlots,
@@ -109,6 +110,30 @@ describe("read-only guard", () => {
     expect(refusals[0]).toContain("worktree_changed");
     expect(refusals[0]).toContain("notes.md");
     expect(done.status).toBe("complete");
+  });
+
+  test("a result submitted before the pass has saved the step as running is checked too", async () => {
+    const early: Array<{ state: string; answer: string }> = [];
+    const { world, run } = await launch(submittingScript());
+    // The provider has the prompt, but its send has not returned to the pass.
+    world.provider.beforeSend = async (turn) => {
+      const start = world.repo.head;
+      world.repo.commit();
+      const answer = await fakeAgentTools(turn.options.agentMcp!).call("submit_description", {
+        resultKey: turnSlots(turn).description,
+        result: TEST_DESCRIPTION,
+      });
+      early.push({
+        state: activationOf(await world.run(run.id)).state,
+        answer: JSON.stringify(answer),
+      });
+      world.repo.reset(start);
+    };
+    const done = await world.drive(run.id);
+    expect(early.map((entry) => entry.state)).toEqual(["admitting"]);
+    expect(early[0]!.answer).toContain("worktree_changed");
+    expect(done.status).toBe("complete");
+    expect(guard(activationOf(done), "read-only")?.outcome).toBe("passed");
   });
 
   test("a commit discovered when the result is consumed fails the activation with evidence", async () => {

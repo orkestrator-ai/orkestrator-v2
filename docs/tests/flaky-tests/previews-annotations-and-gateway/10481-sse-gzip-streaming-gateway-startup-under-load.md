@@ -51,3 +51,10 @@ owner then passed with one worker (2 passed, 18.7 s). `mise run
 flaky:recurrence -- 10481 --base 0fc289553933619d741a145f9b25f690f543647b
 --registry-ref origin/main` reported `open`. No assertion, deadline, retry or
 skip changed.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not examined: a component browser spec outside the whole-app suites this sweep
+covered.

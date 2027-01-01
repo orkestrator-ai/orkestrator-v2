@@ -1,0 +1,8 @@
+
+running 3 tests
+test t_6 ... ok
+test t_5 ... ok
+test t_4 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s
+

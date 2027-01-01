@@ -232,6 +232,8 @@ draft, does the following before making the release public:
    builds it, with the build commit), smoke-tests that exact tarball
    (`smoke-packed.ts --tarball`), and publishes it with
    `npm publish --provenance --tag <channel's dist-tag>`.
+   The script that prepares the runner's package sources comes from the
+   workflow's own commit, because an older tag may not contain it.
 5. When the run succeeds, `release:publish` makes the draft public. A failed or
    cancelled run leaves the draft alone: fix the cause and run
    `release:publish` again, which starts a new run. The registry can take
@@ -660,6 +662,9 @@ AppImage. `app-update.yml` is only embedded by the release configs, so local
 
 It checks 30 seconds after launch and every 6 hours, downloads in the
 background, then asks the user to restart. "Later" installs on the next quit.
+On macOS the update installs after the app has quit; opening the app meanwhile
+is described in
+[host-updates.md](../architecture/host-updates.md#if-the-app-is-reopened-during-a-macos-install).
 **Orkestrator AI → Check for Updates…** (**Help → Check for Updates…** on
 Windows and Linux) runs a check on demand.
 

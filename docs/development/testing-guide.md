@@ -422,14 +422,65 @@ Tailwind's CSS unoptimized and nothing minified.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
   loopback wrapper retries these collisions on fresh ports in review
-  validation. Set `ORKESTRATOR_E2E_PORT` to run beside another run, and a
-  separate `--output` folder: Playwright clears its folder at launch, which
-  deletes the open traces of a run that shares it. In review validation each
-  command has its own, `output/playwright/review-validation/<run id>/validation-<nn>`.
+  validation. A run you start keeps the default port, 1422 (4423 for the
+  public site). On Linux the `test:browser*` tasks give each run a private
+  network, so two of them do not clash. On macOS, on the host network
+  (`ORKESTRATOR_E2E_HOST_NETWORK=1`, or a host that refuses the namespace),
+  and when you call Playwright directly, set `ORKESTRATOR_E2E_PORT` (or
+  `ORKESTRATOR_PUBLIC_E2E_PORT`) to a free port for a run beside another. Each
+  run already writes to a folder of its own
+  ([Where a browser run's output goes](#where-a-browser-runs-output-goes)).
 - `ORKESTRATOR_E2E_FIXTURE_SERVER=dev` serves the page through the dev server
   instead. Outside CI, runs can reuse a dev server that identifies itself as
   serving this checkout. That suits iterating on a fixture with hot reload.
   It runs about twice as slowly.
+
+### Where a browser run's output goes
+
+Playwright empties its output folder when a run starts. When every run of a
+suite shared one folder, a second run started in the same checkout deleted the
+traces the first was still writing, and its tests failed on
+`browserContext.close: ENOENT`
+([flake 10430](../tests/flaky-tests/aggregate-validation-runs/10430-concurrent-playwright-output.md)).
+So each run of the component, public-site and preview suites writes to a
+folder of its own (`tests/playwright-run-output.ts`), and two runs in one
+checkout can go on side by side as long as each has its own port
+([The fixture server](#the-fixture-server)). Containers that share the
+checkout count too:
+
+| Suite | A person's run folders are in | In review validation they are in |
+| --- | --- | --- |
+| Component (`e2e/playwright.config.ts`) | `output/playwright/runs/component/` | `output/playwright/review-validation/<run id>/validation-<nn>/`, one per command |
+| Public site (`e2e/public-site/playwright.config.ts`) | `output/playwright/runs/public-site/` | `output/playwright/public-site/` |
+| Preview (`e2e/preview/playwright.preview.config.ts`) | `output/playwright/runs/preview/` | `output/playwright/preview-results/` |
+
+Each run's folder there is named `<start>-<pid>-<random>`:
+
+- `<start>` is the run's UTC start time (`20261231-204148`) and `<pid>` its
+  Playwright runner's process ID, so the newest folder sorts last. `<random>`
+  keeps apart two containers whose runners share a process ID. The run
+  prints its folder when it starts (`[playwright] this run's traces and
+  screenshots: …`) and again at the end when anything was left there. Passing
+  tests leave screenshots too, so that line does not mean a test failed;
+  Playwright's own report names each failure's files.
+- Each run keeps the newest ten run folders in the place it writes to, and
+  removes older ones that have not changed for an hour. A running runner refreshes its folder's
+  modification time every 15 seconds, so a running run's folder is never that
+  old, wherever its runner is. Process IDs play no part.
+- `--last-failed` reads the `last-run.json` beside the run folders. A
+  run writes its result to a file of its own and moves it there when it exits,
+  so the last run to finish wins and overlapping runs never mix theirs.
+- The public-site suite also builds its site into a folder of its own per run,
+  in the runner's temporary directory (`e2e/public-site/public-site-dist.ts`).
+- An explicit `--output <dir>` still wins: that run writes there, and
+  Playwright empties that folder at launch as before.
+- Review validation keeps the folders it had, and each run writes to a
+  subfolder. It runs commands of one suite side by side, and one command can
+  start two runs, so a folder per command did not keep every run apart.
+- CI uploads `output/playwright/runs/component` when a mobile shell job fails.
+- Files a checkout wrote before this layout (directly in
+  `output/playwright/test-results`, `output/playwright/public-site` or
+  `output/playwright/preview-results`) are not removed for you.
 
 ### Component suite workers
 
@@ -795,6 +846,16 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   named by that run's Turbo summaries (`scripts/ci-turbo-cache-prune.ts`). A
   failed test can still leave reusable build entries. Test tasks are
   `"cache": false`, so every test still runs.
+- A workflow step that installs Ubuntu packages on a hosted runner, `playwright
+  install --with-deps` included, first runs `scripts/ci-ubuntu-apt-sources.sh`.
+  It limits APT to Ubuntu's own sources, so an outage of a third-party source on
+  the runner image cannot stop the job. Put the call on its own line, before the
+  first `apt` or `apt-get` command and not inside a branch that command is
+  outside of. A job that checks out another ref, as `publish-npm.yml` does with
+  a release tag, takes the script from `$GITHUB_SHA` instead, because that ref
+  may not contain it. `tests/unit/ci-workflows.test.ts` fails for a step that
+  breaks either rule. It skips commands passed to `docker run` and `docker
+  exec`, which use the container's sources.
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
   Linux x64 and arm64) runs on pull requests and merges
   only when Bun, dependencies, Docker or packaging inputs change, and nightly
@@ -888,6 +949,7 @@ process, in about four seconds: the source-guard ratchet against
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
 citation scan, the instruction file size limits, the
+[theme colour names](linting.md#theme-colour-names), the
 [rules for tests that search source files](#change-test-rules), the patched-dependency install check, and the flaky-test, to-do
 and number-claim register tests
 (run alongside the scans in Bun children grouped by preload). The scans
@@ -907,7 +969,10 @@ and nowhere else, including when the file runs alone (flake
 The check reads linked installs, verifies exact version pins and checks each
 patched hunk at its target lines, including surrounding context. It also checks
 that files deleted by a patch are absent. The remedy is
-`mise exec -- bun install`. The focused runner (`mise run test:files`) checks
+`mise exec -- bun install`. In the guard stage it also fails when `bun.lock`
+resolves a version of a patched package that no patch covers, such as a newer
+copy that only an upgraded library depends on; recreate the patch for that
+version or remove it. The focused runner (`mise run test:files`) checks
 the selected suites' installs before launching Bun. Refresh dependencies after
 a patch change before running other test files directly with Bun.
 
@@ -1015,6 +1080,10 @@ says whether one is armed, and `restore()` reports any it drops. The
 `GlobalSettings`, `PersistentTerminal`, `AddProjectDialog` and desktop
 `BackendProcess` suites use it.
 
+- Never use a fixed date as "the future" or "just now" against the real clock:
+  the test fails on every branch once the date passes. Use fixed dates in a known
+  order, an injected `now`, or dates made from one base time
+  ([case 11051](../tests/flaky-tests/web-ui/11051-fixed-date-used-as-the-future.md)).
 - A negative assertion needs evidence that its deadline has passed or cannot
   arrive: advance the captured timer, or show that none is armed. Do not
   shorten a sleep without that.
@@ -1282,10 +1351,10 @@ ORKESTRATOR_TEST_DOCKER_PREVIEW_IMAGE=orkestrator-v2:latest \
   mise run test:logged -- --name preview-docker -- mise run test:preview:docker
 
 # Real Chromium, Firefox and WebKit against private preview origins.
-# Install the engines once: mise exec -- bunx playwright install chromium firefox webkit
-# On Linux that Playwright does not support (Arch), WebKit lacks ICU 74, libxml2 2.9
-# and flite: run mise run test:preview:webkit-libs, then prefix the command with the
-# PLAYWRIGHT_BROWSERS_PATH it prints (checksummed Ubuntu libraries, no system change).
+# The task installs the pinned engines first. On Linux without apt (Arch), WebKit
+# lacks ICU 74, libxml2 2.9 and flite, so it also prepares and uses the private
+# directory of mise run test:preview:webkit-libs (checksummed Ubuntu libraries, no
+# system change). With PLAYWRIGHT_BROWSERS_PATH set it installs nothing and uses that.
 # Add the Vite variable for HMR and the Next.js one for the app-router fixture
 # (installed copies of test-fixtures/preview-vite and test-fixtures/preview-next);
 # --project=firefox or --grep can narrow the run.
@@ -2184,7 +2253,7 @@ The limits are:
 | Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
-| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
+| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for each group of `mise run test:slow` and for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
 | Waiting for the machine | 2 hours for a group in all; a single queue wait gives up after 30 minutes |
 | Permissions | Directory `0700`, files `0600` |
 | Retention | Completed run directories expire after 7 days |
@@ -2226,7 +2295,12 @@ Every aggregate group and `test:logged` child has two watchdogs:
   (`mise run test:logged -- --name browser -- mise run test:browser`) has ninety
   minutes: on a busy host it is still passing tests after thirty, and the shorter
   deadline cut healthy runs off just before their end. No other wrapped command
-  gets more (`loggedCommandGroup` in `scripts/test-all.ts`).
+  gets more (`loggedCommandGroup` in `scripts/test-all.ts`). Each group of
+  `mise run test:slow` also has ninety minutes (`SLOW_TIER_GROUP_TIMEOUT_MS`):
+  with about 280 slow backend files on two workers, a busy Mac cut off three of
+  three runs that were still passing tests (2026-12-31). Wrapped in
+  `test:logged`, the whole run still has thirty minutes unless you set
+  `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS`, which then also applies to its groups.
 
 **Give your own background command a limit to match.** An agent's shell tool has
 a limit of its own, often 30 minutes, and stops the command whatever this runner
@@ -2387,9 +2461,51 @@ Applying them here:
   process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
-  its own process group, so nothing stops it: one polled for 15 hours. Write the
-  wait with `waitForFileScript()` from `tests/helpers/fake-script-wait.ts`,
-  which ends once the test's folder is gone or after a fixed number of looks.
+  its own process group, so nothing stops it: one polled for 15 hours. Take the
+  wait from `tests/helpers/fake-script-wait.ts`. Each one ends with status 1 once
+  the test's folder is gone, or after three minutes:
+
+  | The fake is | Wait |
+  | --- | --- |
+  | a shell script file, started by its absolute path | `waitForFileScript('"$FAKE_LOG.release"')` |
+  | a command for `sh -c`, also in a container | `waitForFileCommand('"$1/release"', '"$1"')` |
+  | JavaScript that Bun runs | `waitForFileSource(JSON.stringify(release))` |
+
+  ```ts
+  await writeFile(
+    path.join(bin, "docker"),
+    `#!/bin/sh
+  : > ${shellWord(started)}
+  ${waitForFileScript(shellWord(release))}
+  echo container-1
+  `,
+    { mode: 0o755 },
+  );
+  ```
+
+  Give a path to a shell as `shellWord(path)`, never as `JSON.stringify(path)`:
+  between double quotes the shell expands a `$` or a backtick in it.
+
+  A test in `packages/protocol` writes the wait out itself, with the same two
+  ends, as `essential-log-concurrency.test.ts` does. That package's build type
+  checks its tests, also in checkouts that hold no root `tests/` folder, such as
+  the one `bridge-turbo-cache.integration.test.ts` makes.
+
+  A fake that is to run until it is killed waits the same way, for a file that
+  nothing writes, or counts its rounds. Never write `while :; do sleep 1; done`:
+  the kill that the test is about does not come when the test itself is killed.
+  The same goes for a fake that listens or idles: start it with
+  `setTimeout(() => process.exit(1), 180_000)`. Older fakes that only idle on
+  `setInterval(() => {}, 1000)` remain in many tests. They poll nothing, so they
+  were left; do not copy them, and bound one when you change its test. A stopped
+  process (`SIGSTOP`) counts neither time nor rounds, so its end has to come from
+  a process that is not stopped with it, such as `guardFrozen` in
+  `validation-worker.silent.test.ts`.
+
+  A wait may do without a limit of its own only when a process that outlives the
+  test ends it, as the validation worker does with `timeoutMs`. A fake that reads
+  what the released file holds needs the file written under another name and then
+  renamed, or it can read it empty.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.
@@ -2783,9 +2899,12 @@ resource guesses for exact root-directory commands.
 This repository declares its aggregate commands in
 `.orkestrator-test-scheduler.json`. They reserve their constituent groups and
 publish bounded scheduling state through a private per-command channel, avoiding
-double reservations. `cooperativeCommands` lists eligible alternatives, not a
-checklist. `commandProfiles[command].covers` explicitly declares overlapping
-coverage: when both commands appear, the worker runs the covering command once,
+double reservations. Entries match a command's whole text, so an aggregate run
+through `test:logged` needs its own entry and profile for each `--name`. With an
+unlisted name the inner runner refuses to start (exit 75) and runs no test.
+`cooperativeCommands` lists eligible alternatives, not a checklist.
+`commandProfiles[command].covers` explicitly declares overlapping coverage: when
+both commands appear, the worker runs the covering command once,
 then records the redundant entry as skipped with its covering command ID. Failed
 coverage remains incomplete. Coverage is deduplicated only when the covering
 command also depends on the required prerequisites and no dependency cycle is
@@ -2954,6 +3073,18 @@ exited. On a host shared with other builds, `/private/tmp` gains
 the owner PID's working directory while it is alive. For an exited owner,
 compare its `node-compile-cache` entries with your own run's: Node keys them
 by script path, so another checkout's directory shares none.
+
+A test that writes hundreds of megabytes or more does not use the temporary
+directory. On Linux
+`/tmp` is often a tmpfs with a limit per user that `statfs` does not report, and
+one test that reaches it fails that user's other tests too (flake 10818), or
+fails itself when other work has filled it (flake 10967). Use
+`createLargeTempDir` from `tests/large-temp-dir.ts` and tell it how many bytes the
+test needs: it makes a PID-named directory in `/var/tmp`, or in the temporary
+directory when `/var/tmp` has too little room and the temporary directory is on
+disk, and removes what a killed run left there. When no place has the room the
+test fails; it must not return early, which would count as a pass. On such a host,
+name a directory with room in `ORKESTRATOR_TEST_LARGE_TMPDIR`.
 
 A test removes a temporary directory it made itself, after whatever holds the
 directory open has finished, and awaits the removal so the process cannot exit
@@ -3179,7 +3310,8 @@ unchanged code would have passed it too. Work in this order:
      ```
 
      `mise run test:contention -- [--core N] [--burners K] [--duration S] -- <command>`
-     is the same runner. It propagates the command's exit status and prints
+     is the same runner. One core is too little for a spec that starts the
+     whole app; `--cores 8-15 --burners 8` shares a range of cores instead. It propagates the command's exit status and prints
      one summary line (core, burners, elapsed, exit). Without `taskset`
      (macOS) the burners run unpinned and it says the condition is weaker.
 2. **Show the fix passes under the same condition.** Rerun the same

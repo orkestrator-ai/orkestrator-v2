@@ -20,7 +20,9 @@ import {
   resolveRuntimeProfile,
 } from "../../apps/desktop/electron/runtime-profile";
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
+import { createLargeTempDir } from "../../tests/large-temp-dir";
 import { ownProcessGroup, stopProcessGroup, withCleanup } from "../process-cleanup";
+import { recordProcessOutput } from "./electron-diagnostics";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { dismissStartupDialogsOnPage } from "./electron-startup-dialogs";
 import { seedLegacyTransportOptOut } from "./local-window-transport-config";
@@ -770,6 +772,7 @@ for (const transport of ["default", "legacy"] as const) {
           },
         ),
       );
+      recordProcessOutput(`packaged app, ${transport}`, child);
       child.on("error", () => {
         spawnError = true;
       });
@@ -790,7 +793,17 @@ for (const transport of ["default", "legacy"] as const) {
       browser = await chromium.connectOverCDP(devtools.exec(stderr)![1]!);
       const renderer = pathToFileURL(path.join(pkg.resources, "web/index.html")).href;
       const pages = () => browser!.contexts().flatMap((c) => c.pages());
-      await expect.poll(() => pages().map((p) => p.url()), { timeout: 60_000 }).toContain(renderer);
+      await expect
+        .poll(
+          () => {
+            // An app that quit also lists no pages; say which of the two it was.
+            expect(child!.exitCode, "the packaged app quit before its window opened").toBeNull();
+            expect(child!.signalCode, "the packaged app was killed").toBeNull();
+            return pages().map((p) => p.url());
+          },
+          { timeout: 60_000 },
+        )
+        .toContain(renderer);
       const page = pages().find((p) => p.url() === renderer)!;
       await expect
         .poll(() => page.evaluate(() => "orkestrator" in window).catch(() => false), {
@@ -938,7 +951,8 @@ for (const attack of ["asar-header", "app-folder"] as const) {
       process.env.ORKESTRATOR_SHIPPED_APP_EXECUTABLE?.trim() || undefined,
     );
     expect((await verifyShippingPackage(pkg)).passed).toBe(true);
-    const scratch = await mkdtemp(path.join(os.tmpdir(), "ork-tamper-"));
+    // The copy is the whole package, over 700 MB on Linux: too much for `/tmp`.
+    const scratch = createLargeTempDir("ork-tamper-", 1.5 * 1024 ** 3);
     const source =
       process.platform === "darwin"
         ? path.resolve(pkg.executable, "../../..")

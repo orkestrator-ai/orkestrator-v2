@@ -64,6 +64,7 @@ import {
 import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
 import { openDesignWindow, runDesignCanvasJourney } from "./design-canvas-electron-journey";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const packageRoot = path.join(repositoryRoot, "apps", "desktop");
@@ -122,6 +123,7 @@ test("design canvas opens, edits, exports, downloads, takes shortcuts and opens 
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);

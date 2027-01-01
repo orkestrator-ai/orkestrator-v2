@@ -17,6 +17,7 @@ import {
   coordinatorDelegationAvailable,
   coordinatorRepairJob,
   CoordinatorService,
+  CoordinatorStandingWakes,
   CoordinatorUsageLimitNotices,
   type CoordinatorWaiting,
   defaultCoordinatorHostCapabilities,
@@ -25,6 +26,8 @@ import {
   findCoordinatorCheckoutTurn,
   lastAssistantText,
   runCoordinatorMaintenance,
+  standingWakeHost,
+  type StandingWakeSession,
   waitingBlocker,
 } from "./coordinator/index.js";
 import { usageLimitAccountRouting } from "./coordinator/usage-limit-account-routing.js";
@@ -540,6 +543,8 @@ export class OrkestratorBackend {
   readonly diagnostics: BackendDiagnostics;
   private accountAutoSwitch!: AgentAccountAutoSwitcher;
   private usageLimitNotices!: CoordinatorUsageLimitNotices;
+  /** Wakes of an idle coordinator whose standing instruction is active. */
+  private standingWakes!: CoordinatorStandingWakes;
   private claudeLoginKeeper: ContainerClaudeLoginKeeper | null = null;
   private codexLoginRefresher: ((home: string) => Promise<void>) | null = null;
   private containerLoginFileWatcher: ContainerLoginFileWatcher | null = null;
@@ -1434,6 +1439,33 @@ export class OrkestratorBackend {
       }),
     });
     this.coordinators.noticeRouter.setUsageLimitStops(this.usageLimitNotices);
+    const standingSessionKey = (session: StandingWakeSession) =>
+      nativeAgentSessionStorageKey(session.environmentId, session.agent, session.logicalSessionKey);
+    this.standingWakes = new CoordinatorStandingWakes({
+      storage,
+      readings: this.coordinators.workReadings,
+      host: standingWakeHost({
+        readSession: (session) => storage.getNativeAgentSession(standingSessionKey(session)),
+        // Both are built further down; no sweep runs before `init()`.
+        nativeAgents: {
+          mailInjectPresence: (input) => this.nativeAgents.mailInjectPresence(input),
+          sessionActivitySnapshot: (...args) => this.nativeAgents.sessionActivitySnapshot(...args),
+          sessionTurnActivitySnapshot: (...args) =>
+            this.nativeAgents.sessionTurnActivitySnapshot(...args),
+          sessionTurnOutcome: (input) => this.nativeAgents.sessionTurnOutcome(input),
+        },
+        runningSuborks: (session) =>
+          this.suborks
+            ?.views(standingSessionKey(session))
+            ?.filter((call) => call.status === "running").length ?? 0,
+        providerAllowed: (platform, projectId) =>
+          this.coordinators.providerAllowed(platform, projectId),
+        limits: this.accountAutoSwitch,
+        signInState: async (platform) =>
+          ((await this.invoke("get_agent_sign_in_status", { platform })) as { state?: string })
+            .state,
+      }),
+    });
     // The OpenCode server of a local or container environment; see
     // opencode2/host-server.ts and opencode2/container-server-lifecycle.ts.
     const openCodeServer = (environmentId: string, options: { start: boolean }) =>
@@ -1793,8 +1825,14 @@ export class OrkestratorBackend {
           context.projectGit
             ? syncBeforeCoordinatorMessage(context.projectGit, projectId)
             : undefined,
-        beforeMailInject: (environmentId) =>
-          fastForwardBeforeCoordinatorMail({ storage, git: context.projectGit }, environmentId),
+        beforeMailInject: async (environmentId) => {
+          // Best effort: mail must not wait for, or fail over, the accounting of a wake.
+          await this.standingWakes.beforeMail(environmentId).catch(() => undefined);
+          await fastForwardBeforeCoordinatorMail(
+            { storage, git: context.projectGit },
+            environmentId,
+          );
+        },
         coordinatorCheckoutChanges: async (projectId, from, to) =>
           context.projectGit?.checkoutChanges(projectId, from, to) ?? null,
         beginCoordinatorTurn: (projectId) => {
@@ -3393,7 +3431,9 @@ export class OrkestratorBackend {
                 // A delegation closed by an edge whose wake never reached the mail
                 // store — a crash, a storage fault — is finished here. The wake is
                 // idempotent on `wokenAt`, so a delivered one is not repeated.
-                .then(() => this.coordinators.reconcileWorkerDelegations()),
+                .then(() => this.coordinators.reconcileWorkerDelegations())
+                // Last, so what the steps above reported is on its way already.
+                .then(() => this.standingWakes.sweep()),
             )
             .then(() =>
               activityLog.recovered("job.failed", `${this.logScope}:coordinator-workflows`),
@@ -4139,6 +4179,7 @@ export class OrkestratorBackend {
     );
     stopStepNow("coordinator-status-wakes", () => this.coordinators.stopStatusWakes());
     stopStepNow("usage-limit-notices", () => this.usageLimitNotices.stop());
+    stopStepNow("standing-wakes", () => this.standingWakes.stop());
     stopStepNow("stored-failure-correction", () => this.storedFailureCorrection.stop());
     stopStepNow("graph-run-attention", () => this.graphRunAttention.stop());
     stopStepNow("build-pipeline-activity", () => this.buildPipelineActivity.stop());

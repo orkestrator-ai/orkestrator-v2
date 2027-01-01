@@ -149,6 +149,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "coordinator_node_ticket",
   // A coordinator saves the notes of its own project, on its own node.
   "save_coordinator_project_notes",
+  // A coordinator keeps its own standing instruction on its own node.
+  "set_coordinator_standing_instruction",
   "launch_coordinator_node_multi_review",
   "coordinator_node_multi_review_surface",
   // Worker surfaces of a coordinator on this node (coordinator.md, "Worker surfaces"), and the
@@ -178,6 +180,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "send_approved_project_home_message",
   "stop_coordinator_worker_turn",
   "restart_coordinator_build_pipeline_step",
+  "resume_coordinator_multi_review",
   "list_coordinator_worker_commands",
   "run_coordinator_worker_command",
   // A coordinator's goals on its own workers: this node holds the ownership.

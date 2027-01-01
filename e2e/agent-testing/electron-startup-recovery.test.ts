@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { EventEmitter } from "node:events";
 import { describe, expect, test } from "bun:test";
 import {
+  HELD_LOG_WAIT_MS,
   MODULE_IMPORT_FAILED,
   NETWORK_CHANGED,
   RendererStartupError,
@@ -119,6 +120,29 @@ describe("waitForRendererStart", () => {
       RendererStartupError,
     );
     expect(state.reloads).toBe(0);
+  });
+
+  test("waits for the failed import the renderer still holds back, then reloads", async () => {
+    const time = clock();
+    const { window, state } = fakeWindow([
+      { ready: false, console: [ABORTED] },
+      { ready: true, console: [] },
+    ]);
+    const drain = window.drainConsole;
+    window.drainConsole = () =>
+      state.reloads === 0 && time.now() >= 5_000 ? [...drain(), IMPORT_FAILED] : drain();
+    expect(await waitForRendererStart(window, TITLE, time)).toBe(1);
+    expect(time.now()).toBe(5_000);
+  });
+
+  test("an abort without a failed import still fails, once the held line had its time", async () => {
+    const time = clock();
+    const { window, state } = fakeWindow([{ ready: false, console: [ABORTED] }]);
+    await expect(waitForRendererStart(window, TITLE, time)).rejects.toThrow(
+      "not a network-change module failure",
+    );
+    expect(state.reloads).toBe(0);
+    expect(time.now()).toBe(HELD_LOG_WAIT_MS);
   });
 
   test("gives up after the reload budget", async () => {

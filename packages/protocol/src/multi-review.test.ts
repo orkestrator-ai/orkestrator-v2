@@ -12,8 +12,10 @@ import {
   isStartMultiReviewCustomAddressFindingsInput,
   isStartMultiReviewInput,
   isLaunchMultiReviewActionInput,
+  multiReviewPausedByUser,
   omitMultiReviewListDetail,
 } from "./multi-review";
+import { newReviewValidationRun } from "./review-validation";
 import type { StructuredReviewReport } from "./structured-review";
 
 const report: StructuredReviewReport = {
@@ -971,4 +973,21 @@ describe("multi review list rows", () => {
     expect(row.reviewers[0]!.report).toBe(report);
     expect("reviewPackagePaths" in row).toBe(false);
   });
+});
+
+test("only a pause whose tests could not be read is not a person's", () => {
+  const run = newReviewValidationRun("run-1", {
+    headRef: "a".repeat(40),
+    commands: [],
+    limitations: ["None"],
+  });
+  const unread = { tries: 30, retryAt: new Date(0).toISOString() };
+  const stopped = { ...run, unread: { ...unread, exhausted: true as const } };
+  expect(multiReviewPausedByUser({ phase: "paused", validationRun: stopped })).toBe(false);
+  // A release from before the automatic pause wrote no such note.
+  expect(multiReviewPausedByUser({ phase: "paused" })).toBe(true);
+  expect(multiReviewPausedByUser({ phase: "paused", validationRun: { ...run, unread } })).toBe(
+    true,
+  );
+  expect(multiReviewPausedByUser({ phase: "preparing" })).toBe(false);
 });

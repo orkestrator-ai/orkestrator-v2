@@ -92,6 +92,7 @@ export {
   reviewPackageFileContents,
   reviewPackageReference,
 } from "./package.js";
+export { INSTALLED_PACKAGES_FILE } from "./package-install.js";
 export {
   DEFAULT_STALL_ABANDON_MS,
   DEFAULT_STALL_WARNING_MS,

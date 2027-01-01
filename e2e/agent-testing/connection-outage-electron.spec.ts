@@ -12,11 +12,13 @@ import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scri
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 import { startOutageLink, type OutageLink } from "./client-outage-support";
 import { closeElectronWithin } from "./design-electron-cleanup";
+import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment, startElectronSpecBackend } from "./electron-spec-environment";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 /**
  * The desktop half of client freshness
@@ -60,6 +62,24 @@ const coordinatorDisconnected = (window: Page): Promise<boolean> =>
     const { getReadCoordinator } = await import(/* @vite-ignore */ modulePath);
     return getReadCoordinator().getDiagnostics().disconnected as boolean;
   });
+
+/**
+ * Records in the page when the outage banner first shows. A check from here can
+ * come too late: a startup dialog that opens meanwhile is dismissed first.
+ */
+const recordBannerShown = (window: Page): Promise<void> =>
+  window.evaluate(() => {
+    const record = globalThis as unknown as { bannerShownAt?: number };
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="connection-status-banner"]')) return;
+      record.bannerShownAt = Date.now();
+      observer.disconnect();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  });
+
+const bannerShownAt = (window: Page): Promise<number | undefined> =>
+  window.evaluate(() => (globalThis as unknown as { bannerShownAt?: number }).bannerShownAt);
 
 test.beforeAll(() => {
   const build = spawnSync("bun", ["scripts/electron-bundle.ts"], {
@@ -141,15 +161,17 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
     vite = spawn("bun", ["run", "dev"], {
       cwd: webRoot,
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
+    recordProcessOutput("vite", vite);
     await waitForUrl(rendererUrl);
     app = await electron.launch({
       executablePath: electronExecutable,
@@ -165,13 +187,13 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
         ORKESTRATOR_CONTROL_MCP_PORT: "0",
       }),
     });
+    recordElectronDiagnostics(app);
     const startup = watchElectronStartup(app);
     dismissStartupDialogs(app);
     const window = await app.firstWindow();
     window.setDefaultTimeout(20_000);
     // Reloads only a start that lost its modules to ERR_NETWORK_CHANGED (flake 2340).
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
-    startup.dispose();
 
     // The token stays in this test and the renderer's secure connection store.
     const connectionId = await window.evaluate(
@@ -183,6 +205,13 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
         ).activeConnectionId,
       { address: link.url, token },
     );
+    // As the app does after a connect (`reloadAfterConnectionChange`). The page
+    // keeps the Local gateway it loaded with, and main no longer authorizes this
+    // window there: an event stream that was not open yet by then never opens,
+    // and the page reports an outage for good (flake 10716).
+    await window.reload();
+    await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
+    startup.dispose();
     const transport = () =>
       window.evaluate(
         async (id) =>
@@ -199,14 +228,14 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
     await expect.poll(() => coordinatorDisconnected(window)).toBe(false);
 
     // A real backend restart.
+    await recordBannerShown(window);
     const stoppedAt = Date.now();
     await remote.stop();
     await expect.poll(transport, { timeout: 15_000 }).toBe("reconnecting");
     const reconnectingAfterMs = Date.now() - stoppedAt;
-    await window.waitForTimeout(Math.max(0, stoppedAt + BANNER_DELAY_MS - 1_000 - Date.now()));
-    await expect(banner).toHaveCount(0);
-    await expect(banner).toBeVisible({ timeout: 10_000 });
-    const bannerAfterMs = Date.now() - stoppedAt;
+    await expect(banner).toBeVisible({ timeout: 13_000 });
+    const bannerAfterMs = (await bannerShownAt(window))! - stoppedAt;
+    expect(bannerAfterMs).toBeGreaterThanOrEqual(BANNER_DELAY_MS - 1_000);
     await expect.poll(() => coordinatorDisconnected(window)).toBe(true);
 
     const startingAt = Date.now();
@@ -243,7 +272,6 @@ test("a remote connection shows the banner, pauses reads and recovers, on a rest
       description: JSON.stringify(evidence),
     });
     console.log(`[connection-outage] electron-remote ${JSON.stringify(evidence)}`);
-    expect(bannerAfterMs).toBeGreaterThanOrEqual(BANNER_DELAY_MS - 1_000);
   } finally {
     await closeElectronWithin(app).catch(() => undefined);
     await remote.stop().catch(() => undefined);

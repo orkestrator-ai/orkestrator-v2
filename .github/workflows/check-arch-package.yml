@@ -69,7 +69,7 @@ jobs:
           mkdir -p release
           gh api -H "Accept: application/octet-stream" \
             "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" > release/orkestrator.pacman
-          echo "$SHA256  release/orkestrator.pacman" | sha256sum --check
+          echo "$SHA256  release/orkestrator.pacman" | sha256sum --check -
       - name: Install it in a clean Arch container
         run: bun scripts/arch-package-check.ts release/orkestrator.pacman
 
@@ -88,6 +88,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install bsdtar, which packs pacman packages
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes libarchive-tools
       - run: mise run download:bun

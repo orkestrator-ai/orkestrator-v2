@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="5" assertions="0" failures="0" skipped="5" time="0.002088167">
+  <testsuite name="names.test.ts" file="names.test.ts" tests="5" assertions="0" failures="0" skipped="5" time="0.000471375" hostname="" timestamp="2027-01-01T00:33:43.380Z">
+    <testsuite name="prices (net)" file="names.test.ts" line="2" tests="4" assertions="0" failures="0" skipped="4" time="0" hostname="" timestamp="2027-01-01T00:33:43.380Z">
+      <testsuite name="in $ &amp; €" file="names.test.ts" line="3" tests="1" assertions="0" failures="0" skipped="1" time="0" hostname="" timestamp="2027-01-01T00:33:43.380Z">
+        <testcase name="rounds 1.5 &gt; 1" classname="in $ &amp; € &gt; prices (net)" time="0" file="names.test.ts" assertions="0">
+          <skipped />
+        </testcase>
+      </testsuite>
+      <testcase name="adds 1" classname="prices (net)" time="0" file="names.test.ts" line="4" assertions="0">
+        <skipped />
+      </testcase>
+      <testcase name="adds 2" classname="prices (net)" time="0" file="names.test.ts" line="4" assertions="0">
+        <skipped />
+      </testcase>
+      <testcase name="is left out" classname="prices (net)" time="0" file="names.test.ts" line="5" assertions="0">
+        <skipped />
+      </testcase>
+    </testsuite>
+    <testcase name="says &quot;a|b&quot; [x]*" classname="" time="0" file="names.test.ts" line="7" assertions="0">
+      <skipped />
+    </testcase>
+  </testsuite>
+</testsuites>

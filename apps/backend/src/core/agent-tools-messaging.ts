@@ -3,6 +3,7 @@ import {
   AGENT_MAIL_MAX_BODY_BYTES,
   AGENT_MAIL_HOURLY_LIMIT_REASON,
   AGENT_MAIL_LOOP_BUDGET_REASON,
+  AGENT_MAIL_PLAN_MODE_REASON,
   refusedForRoom,
   type AgentMailIdentity,
   type AgentMailMessage,
@@ -191,7 +192,10 @@ export function deliveryHint(
       return "held by unattended message budget, awaiting resume or a new delegation";
     return "held, delivery pending";
   }
-  if (placement === "pending-inject") return "queued, delivers when idle";
+  if (placement === "pending-inject")
+    return placementReason === AGENT_MAIL_PLAN_MODE_REASON
+      ? "queued, delivers once a person takes the recipient's tab out of Plan mode"
+      : "queued, delivers when idle";
   if (placement === "injected") return "delivered to recipient";
   return injectPolicy === "idle" ? "stored, delivery pending" : "stored, recipient pulls";
 }

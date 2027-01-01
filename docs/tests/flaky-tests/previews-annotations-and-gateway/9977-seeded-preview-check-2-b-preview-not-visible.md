@@ -6,8 +6,8 @@
 - **Test:** `2. with both servers running each environment opens only its own, and a moved server is offered as a move`
 - **File:** `e2e/agent-testing/service-preview-seeded-electron.spec.ts:606`
   (failing assertion at line 321)
-- **Original command:** `ORKESTRATOR_AGENT_TEST_RUN_ID=7062-mbp3-electron mise run test:logged -- --name agent-electron -- mise run test:agent:electron`
-  on mbp3's own display (to-do 7062 (retired), branch
+- **Original command:** `ORKESTRATOR_AGENT_TEST_RUN_ID=7062-mac-electron mise run test:logged -- --name agent-electron -- mise run test:agent:electron`
+  on a Mac's own display (to-do 7062 (retired), branch
   `electron-network-recovery-6f0e256abdac-r1`, base `0cc406750`).
 - **Worker configuration:** macOS 27.2 arm64, Bun 1.4.4, Playwright 1.65.0,
   Electron 45.2.3, one worker, the whole Electron suite. Other worktrees'
@@ -19,7 +19,7 @@
   passed, 4 failed, 15 skipped of 85.
 - **Isolated rerun:** `ORKESTRATOR_AGENT_TEST_RUN_ID=7062-rerun-service-preview-seeded-electron mise run test:logged -- --name rerun-service-preview-seeded-electron -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-seeded-electron.spec.ts`
   passed (6 passed, 55.3 s).
-- **Evidence:** `output/agent-testing/7062-mbp3-electron/electron/` in that
+- **Evidence:** `output/agent-testing/7062-mac-electron/electron/` in that
   worktree (git-ignored): `results.json`, `error-context.md`,
   `electron-diagnostics.txt` and the trace.
 - **Hypothesis:** none established. Same test as
@@ -59,3 +59,10 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. This check passed once in the headless Electron run (20 passed, 3 skipped, 5 did not run, 0940 failed later). `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=preview-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts service-preview-seeded-electron.spec.ts --workers=1` Both repeats with N+1 occupied also passed (12/12 checks, see 4470). This exercises B's visibility on Linux. A failed macOS native view list is still needed to distinguish lost creation from a hidden view.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The seeded spec passed 4 of 4 whole runs. Not reproduced here, and no cause is established. Seen once on a Mac's own display.
+Needs a Mac.

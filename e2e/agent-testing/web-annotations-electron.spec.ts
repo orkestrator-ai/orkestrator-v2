@@ -80,6 +80,7 @@ import {
   SYNTHETIC_SECRET_VALUES,
   TEST_IDS,
   briefInertness,
+  cancelAnnotationRequest,
   findSyntheticSecrets,
   resetFixture,
   focusAnnotationDraft,
@@ -2848,14 +2849,10 @@ async function keyboardAnnotationCase(afterFocusRead?: () => Promise<void>): Pro
         if (requestId) expect(requests.some((request) => request.id === requestId)).toBe(true);
         for (const request of requests) {
           if (request.state !== "cancelled") {
-            const cancelled = await invoke<{ request: WebAnnotationRequest; outcome: string }>(
-              C.requestCancel,
-              {
-                environmentId: s().environmentId,
-                requestId: request.id,
-                expectedRevision: request.revision,
-              },
-            );
+            const cancelled = await cancelAnnotationRequest(invoke, {
+              environmentId: s().environmentId,
+              requestId: request.id,
+            });
             expect(cancelled.outcome).toBe("cancelled");
           }
           const got = await invoke<{ request: WebAnnotationRequest }>(C.requestGet, {
@@ -3126,10 +3123,9 @@ async function heldRequest(annotationId: string) {
       })
     ).request;
     if (latest.state !== "cancelled") {
-      const cancelled = await invoke<{ outcome: string }>(C.requestCancel, {
+      const cancelled = await cancelAnnotationRequest(invoke, {
         environmentId: s().environmentId,
         requestId: request.id,
-        expectedRevision: latest.revision,
       });
       expect(cancelled.outcome).toBe("cancelled");
     }

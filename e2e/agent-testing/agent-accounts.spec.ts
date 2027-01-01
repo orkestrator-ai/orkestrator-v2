@@ -201,8 +201,17 @@ test("account switching and errors rehydrate from the real backend", async ({ pa
     ).toBeVisible();
 
     accountRegistry(status.dataDir, "write", { version: 1, active: {}, accounts: [] });
+    // The row's usage line can read the missing account before anyone uses it
+    // (flake 11032). Make it do so, so that the case always starts from there.
+    await added.getByRole("button", { name: "Refresh usage for Fixture account" }).click();
+    await expect(added.getByText("Unknown agent account", { exact: true })).toBeVisible();
+    const switchAnswer = page.getByRole("region", { name: "Codex accounts" }).getByRole("alert");
+    await expect(switchAnswer).toHaveCount(0);
     await added.getByRole("button", { name: "Use" }).click();
-    await expect(page.getByText("Unknown agent account", { exact: true })).toBeVisible();
+    // The answer to the switch, not the usage line: the gone account's row goes.
+    await expect(switchAnswer).toHaveText("Unknown agent account");
+    await expect(added).toHaveCount(0);
+    await expect(page.getByText("Unknown agent account", { exact: true })).toHaveCount(1);
     await page.reload();
     await openCodexAccounts(page);
     await expect(page.getByRole("listitem", { name: "Fixture account" })).toHaveCount(0);

@@ -126,6 +126,23 @@ export const CoordinatorActivitySnapshotSchema = Schema.Struct({
   lastUserPromptAt: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
+/** Coordinators no longer woken under an active standing instruction. */
+export const StoppedCoordinatorsSchema = Schema.Array(
+  openRecord({
+    projectId: Schema.String,
+    projectName: Schema.String,
+    conversationId: Schema.String,
+    /** When the wakes stopped (ISO); a new time is a new stop. */
+    stoppedAt: Schema.String,
+    /** A `StandingWakeStopReason`; a newer backend may name another. */
+    reason: Schema.String,
+    /** How many wakes in a row started no new work. */
+    wakes: Schema.Number,
+    /** When its instruction ends by itself (ISO), and the stop with it. No event tells of that. */
+    endsAt: Schema.optional(Schema.String),
+  }),
+);
+
 /** `CoordinatorLaunchOverridesSnapshot`; `remoteOverrides` rows name their node. */
 export const CoordinatorLaunchOverridesSnapshotSchema = Schema.Struct({
   overrides: Schema.Array(
@@ -392,6 +409,24 @@ export const PipelineStepRestartSchema = openRecord({
   error: optionalString,
   followed: optionalBoolean,
   ...receipt,
+});
+
+/** What `resume_coordinator_multi_review` answers. */
+export const MultiReviewResumeSchema = openRecord({
+  workflowId: Schema.String,
+  /** The step it went on from. */
+  step: Schema.String,
+  phase: optionalString,
+  nodeId: optionalString,
+  /** Whether status updates about it reach this coordinator; false when saving that failed. */
+  followed: Schema.Boolean,
+});
+
+/** What `resume_controller_multi_review` answers: still `paused`, with why, when work could not be stopped. */
+export const ControllerMultiReviewResumeSchema = openRecord({
+  workflowId: Schema.String,
+  phase: Schema.String,
+  error: optionalString,
 });
 
 /** A worker tab's goal answers (`set`/`get`/`pause`/`clear_coordinator_worker_goal`). */

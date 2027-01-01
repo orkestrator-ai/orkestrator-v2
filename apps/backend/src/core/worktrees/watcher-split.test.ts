@@ -110,6 +110,10 @@ function split(
     plan: context.io,
     perDirectoryWatches: true,
     resolveGitPaths: async () => ({ gitDir: "/wt/.git", commonDir: "/wt/.git", linked: false }),
+    // The tree is fake, so nothing at these paths is a file. The default asks the
+    // real file system, and a slow answer reported a burst after the next one
+    // (flake 10596).
+    isRegularFile: () => false,
     onChange: (hint) => {
       if (hint) hints.push(hint);
     },

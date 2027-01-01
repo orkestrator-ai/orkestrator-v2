@@ -25,6 +25,18 @@ export type RuntimeToolDownload = {
   bytesTotal: number;
 };
 
+/**
+ * When each process started, in epoch milliseconds, and on Linux its exact
+ * identity (`linuxProcessIdentity`: boot id and start ticks), which neither a
+ * clock correction nor a reused PID can match by accident. The identities sit
+ * in here and not in a field of their own because readers released before them
+ * refuse a manifest with a top-level field they do not know, and would then
+ * take a running profile for a missing one.
+ */
+export type RuntimeProcessStartTimes = Partial<Record<RuntimeProcessName, number>> & {
+  linuxIdentities?: Partial<Record<RuntimeProcessName, string>>;
+};
+
 export type RuntimeStatusManifest = {
   version: 1;
   status: "starting" | "ready" | "stopping" | "stopped" | "failed";
@@ -43,7 +55,7 @@ export type RuntimeStatusManifest = {
   error?: string;
   toolDownload?: RuntimeToolDownload;
   pids: Partial<Record<RuntimeProcessName, number>>;
-  processStartTimes: Partial<Record<RuntimeProcessName, number>>;
+  processStartTimes: RuntimeProcessStartTimes;
 };
 
 const RUNTIME_STATUS_KEYS = new Set([

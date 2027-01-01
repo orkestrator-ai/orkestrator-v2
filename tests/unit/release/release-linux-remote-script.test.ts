@@ -26,6 +26,7 @@ import {
   parseBuilderState,
 } from "../../../scripts/release-linux-builders";
 import { REMOTE_SCRIPT_PATH } from "../../../scripts/release-linux-remote";
+import { shellWord, waitForFileScript } from "../../helpers/fake-script-wait";
 
 const VERSION = "9.9.9-beta";
 const OTHER_VERSION = "9.9.10-beta";
@@ -233,7 +234,9 @@ beforeEach(() => {
       '[ "$1" = --version ] && exit 0',
       'echo "build-called: $*"',
       'echo "built in $(pwd)"',
-      'if [ -n "${FAKE_BUILD_GATE:-}" ]; then while [ ! -e "$FAKE_BUILD_GATE" ]; do sleep 0.05; done; fi',
+      'if [ -n "${FAKE_BUILD_GATE:-}" ]; then',
+      waitForFileScript('"$FAKE_BUILD_GATE"'),
+      "fi",
       'echo "final build line"',
       'exit "${FAKE_BUILD_EXIT:-0}"',
     ].join("\n"),
@@ -571,6 +574,45 @@ describe("release-linux-remote.sh", () => {
     expect(claims()).toBe("");
   }, 60_000);
 
+  test("two builders that claim in the same second with the same $RANDOM do not both build", async () => {
+    const other = otherBuilder();
+    const head = commit("second");
+    // Everything a claim is made from is the same for both: the second, and
+    // $RANDOM, which bash can seed alike in two scripts started together.
+    const sameNumbers = path.join(dir, "same-numbers.sh");
+    writeFileSync(sameNumbers, "unset RANDOM\nRANDOM=7\n");
+    stub("date", "echo 20270101T000000Z");
+    // Neither makes its claim before both have seen that there is none.
+    const both = [home, other.HOME!].map((owner) => path.join(owner, "claiming"));
+    stub(
+      "git",
+      [
+        'if [ "$1" = commit-tree ]; then',
+        '  : >"$HOME/claiming"',
+        ...both.map((file) => waitForFileScript(shellWord(file))),
+        "fi",
+        `exec ${shellWord(Bun.which("git")!)} "$@"`,
+      ].join("\n"),
+    );
+    const same = {
+      BASH_ENV: sameNumbers,
+      GIT_AUTHOR_DATE: "2027-01-01T00:00:00Z",
+      GIT_COMMITTER_DATE: "2027-01-01T00:00:00Z",
+      FAKE_BUILD_GATE: gate,
+    };
+    const starts = [same, { ...same, ...other }].map((env) =>
+      startScript(["build", CHECKOUT, head, VERSION], env),
+    );
+    const settled = (start: (typeof starts)[number]) =>
+      start.child.exitCode !== null || start.output().includes(STARTED);
+    await waitFor("both starts to build or be refused", () => starts.every(settled));
+    const building = starts.filter((start) => start.output().includes(STARTED));
+    expect(building.length, starts.map((start) => start.output()).join("\n")).toBe(1);
+    const refused = starts.find((start) => start !== building[0])!;
+    expect(refused.child.exitCode, refused.output()).toBe(5);
+    expect(refused.output()).toContain(`another machine or account claimed ${VERSION}`);
+  }, 60_000);
+
   test("a claim left by a build that died is taken up by its own checkout only", async () => {
     const other = otherBuilder();
     const head = commit("second");
@@ -669,8 +711,12 @@ describe("release-linux-remote.sh", () => {
         '      : > "$FAKE_UNLOCK_GATE.held"',
         '      : > "$FAKE_UNLOCK_GATE.waiting.$PPID"',
         // A build killed meanwhile never gets to remove the lock; say so
-        // rather than exiting silently, so the test can wait for it.
+        // rather than exiting silently, so the test can wait for it. Should the
+        // test end first, both end with its folder or after three minutes.
+        "      looks=0",
         '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do',
+        '        if [ ! -f "$0" ] || [ "$looks" -ge 3600 ]; then exit 1; fi',
+        "        looks=$((looks + 1))",
         '        if ! kill -0 "$PPID" 2>/dev/null; then',
         '          : > "$FAKE_UNLOCK_GATE.abandoned"',
         "          exit 1",

@@ -30,7 +30,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { formatCompactRelativeTime } from "@/lib/format-relative-time";
-import { ALL_MACHINES, type MachineView } from "@/lib/federation/aggregate";
+import { ALL_MACHINES, environmentCountText, type MachineView } from "@/lib/federation/aggregate";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { shownSidebarView } from "@/lib/federation/shown-sidebar-view";
 import { projectLandingBoardTab, windowGroupingFor } from "@/lib/federation/window-grouping";
@@ -231,6 +231,7 @@ function ProjectSearchRow({
           ? "merge-ready"
           : null;
   const nameSignalDescriptionId = useId();
+  const countDescriptionId = useId();
   const rowProps = {
     ref: rowRef,
     type: "button" as const,
@@ -242,11 +243,16 @@ function ProjectSearchRow({
     "data-availability": hit.machine ? hit.availability : undefined,
     "aria-selected": isActive,
     "aria-label": hitLabel(hit),
-    "aria-describedby": nameSignal ? nameSignalDescriptionId : undefined,
+    // A project row without a label is named by its content, the count included.
+    "aria-describedby": nameSignal
+      ? nameSignalDescriptionId
+      : hit.type === "project" && hit.machine
+        ? countDescriptionId
+        : undefined,
     onMouseEnter: onHighlight,
     onClick: () => onSelect(hit),
     className: cn(
-      "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors",
+      "relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors",
       isActive ? "bg-zinc-800 text-foreground" : "text-zinc-200 hover:bg-zinc-800/70",
       // A machine's last-known rows while it is offline, stale or loading.
       hit.availability !== "live" && "opacity-60",
@@ -254,13 +260,17 @@ function ProjectSearchRow({
   };
 
   if (hit.type === "project") {
+    const count = environmentCountText({ active: hit.activeCount, total: hit.environmentCount });
     return (
       <button {...rowProps}>
         <FolderGit2 className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-sm">{hit.project.name}</span>
         <HitMachineLabel hit={hit} />
-        <span className="shrink-0 tabular-nums text-[11px] text-zinc-500">
-          {hit.environmentCount}
+        <span aria-hidden="true" className="shrink-0 tabular-nums text-[11px] text-zinc-500">
+          {count.ratio}
+        </span>
+        <span id={countDescriptionId} className="sr-only">
+          {count.spoken}
         </span>
       </button>
     );

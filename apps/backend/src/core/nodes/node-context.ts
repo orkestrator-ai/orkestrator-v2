@@ -15,8 +15,9 @@ import { inlineCoordinatorContextText } from "@orkestrator/protocol/coordinator-
  *   mail to the command node's coordinator, which is also where anything it
  *   cannot do itself goes.
  * - Command node: it can work across the connected nodes, creates on the node
- *   the user names, else on its own unless load or OS says otherwise, and
- *   deletes only on the user's request.
+ *   the user names, else on its own unless load or OS says otherwise, spreads
+ *   work over the free nodes when the user asks for that, and deletes only on
+ *   the user's request.
  * - Standalone: no role to add.
  *
  * Machine names are user-edited and the context block carries these lines
@@ -32,6 +33,14 @@ export function coordinatorNodeContext(
     : "";
   return `${machine}${nodeRole(status, connectedNodes) ?? ""}` || null;
 }
+
+/**
+ * What changes when the user asks for every free machine. Coordinators kept to
+ * one or two machines even then. Every turn carries it, so it stays short; it
+ * names no machine, because the project notes do that.
+ */
+const SPREAD_WORK_RULE =
+  "When the user's own message or standing instruction asks for all free machines or as much as possible, read list_nodes, then start independent work at the same time on each connected machine, this one included, that suits it and is not busy, until all are in use or no such work is left. Work on the same files still runs one after another. Project notes win here: machines to avoid, environment limits, work only some machines suit. Only a node the user names overrides them.";
 
 function nodeRole(status: NodeStatus, connectedNodes: number): string | null {
   if (status.mode === "leaf") {
@@ -52,7 +61,7 @@ function nodeRole(status: NodeStatus, connectedNodes: number): string | null {
     return (
       `Nodes: this is a command node with ${connectedNodes} connected node${connectedNodes === 1 ? "" : "s"} (list_nodes). ` +
       `Every environment and workflow tool takes an optional nodeId and works on that node's copy of this project exactly as on this one: launch_environment, launch_job, send_prompt_to_tab, send_message, the tab reads, start_build_pipeline and the Multi Review tools. ` +
-      `A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. For another node take baseBranch and baseCommit from get_launch_options with its nodeId. ` +
+      `A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. ${SPREAD_WORK_RULE} For another node take baseBranch and baseCommit from get_launch_options with its nodeId. ` +
       `list_environments shows this project's environments on the other nodes too; calls you are told to make about work on another node already carry its nodeId. ` +
       `Tickets: this project's board syncs to every connected node with a copy, under the same ticket ids, so to build on another node create the ticket (create_ticket, optionally with its nodeId) and call start_build_pipeline with that nodeId and the ticket's id. Do not relay that work through the node's own coordinator. ` +
       `A disconnected node gets ticket changes when it reconnects, but launches, builds and reviews on it are refused, not queued. ` +

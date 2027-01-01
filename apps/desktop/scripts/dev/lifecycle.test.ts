@@ -613,7 +613,13 @@ describe("Electron readiness", () => {
         expect(bridges).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
         expect(postSpawnWritePending).toBe(true);
         expect(reachedReady).toBe(true);
-        expect(await readFile(path.join(profile.logDir, "electron.log"), "utf8")).toContain(frame);
+        // The launcher appends output without waiting for the write.
+        const electronLog = path.join(profile.logDir, "electron.log");
+        const readLog = () => readFile(electronLog, "utf8").catch(() => "");
+        const logDeadline = performance.now() + 2_000;
+        while (!(await readLog()).includes(frame) && performance.now() < logDeadline)
+          await Bun.sleep(5);
+        expect(await readLog()).toContain(frame);
       } finally {
         notice.mockRestore();
         cache.mockRestore();

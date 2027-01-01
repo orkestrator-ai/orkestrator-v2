@@ -17,7 +17,7 @@ modules. Other startup-title failures are tracked in
 
 ## Resolution (2026-12-11)
 
-Investigated on beelink (Linux, Electron under `xvfb-run`) against main at
+Investigated on a 16-core machine (Linux, Electron under `xvfb-run`) against main at
 `69d1013513d1fd6336385285997d3119fe7fec19`. The original run recorded a
 profile-title timeout and 504 responses. Its artifacts were no longer on
 disk during the investigation, and whether another server was running
@@ -56,7 +56,8 @@ remains unconfirmed.
   `web-annotations`, `multi-node-window`, `scope-proof`) still shared the
   cache at that point. [0470](0470-electron-launch-title-timeout-under-load.md)
   later isolated the artifact host, independent-window and terminal-resume
-  servers.
+  servers. Since 2026-12-30 every server that a spec listed here starts has its own cache
+  ([2399](../previews-annotations-and-gateway/2399-service-preview-startup-title-timeout.md)).
 
 ### Reproduction (2026-12-11)
 

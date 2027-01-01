@@ -48,6 +48,10 @@ import {
   UnfinishedDeletionObserver,
   type OnUnfinishedDeletionRead,
 } from "./UnfinishedDeletionAlertObserver";
+import {
+  StoppedCoordinatorObserver,
+  type OnStoppedCoordinatorRead,
+} from "./StoppedCoordinatorAlertObserver";
 
 interface Owner {
   nodeId: BackendId | null;
@@ -419,6 +423,7 @@ function useAttentionReads(
   accountReads: Readonly<Record<string, AccountRead>>,
   automationReads: Readonly<Record<string, AccountRead>>,
   deletionReads: Readonly<Record<string, AccountRead>>,
+  coordinatorReads: Readonly<Record<string, AccountRead>>,
   nodes: ReturnType<typeof useRemoteMachineViews>,
 ): void {
   const scope = useNodeScope();
@@ -458,6 +463,7 @@ function useAttentionReads(
       failed: failedOn(automationReads),
     };
     const deletions = { loading: !deletionReads[""], failed: failedOn(deletionReads) };
+    const coordinators = { loading: !coordinatorReads[""], failed: failedOn(coordinatorReads) };
     const unavailable: UnavailableMachine[] = [];
     if (projectsFailed) environments.failed.push("this machine");
     else if (!projectsLoaded) environments.loading = true;
@@ -485,6 +491,7 @@ function useAttentionReads(
         environments.loading = true;
         accounts.loading = true;
         deletions.loading = true;
+        coordinators.loading = true;
       } else if (
         node.transport !== "connected" ||
         node.freshness === "stale" ||
@@ -499,14 +506,16 @@ function useAttentionReads(
       if (node.transport === "connected") {
         account(node.backendId, node.name);
         if (!deletionReads[node.backendId]) deletions.loading = true;
+        if (!coordinatorReads[node.backendId]) coordinators.loading = true;
       }
     }
-    return { environments, accounts, automations, deletions, unavailable };
+    return { environments, accounts, automations, deletions, coordinators, unavailable };
   }, [
     accountReads,
     automationReads,
     automationsWanted,
     deletionReads,
+    coordinatorReads,
     configFailed,
     nodes,
     projects,
@@ -587,7 +596,14 @@ export function AlertObserver() {
     (nodeId, read) => setDeletionReads((held) => withRead(held, nodeId, read)),
     [],
   );
-  useAttentionReads(accountReads, automationReads, deletionReads, nodes);
+  const [coordinatorReads, setCoordinatorReads] = useState<Readonly<Record<string, AccountRead>>>(
+    {},
+  );
+  const onCoordinatorRead = useCallback<OnStoppedCoordinatorRead>(
+    (nodeId, read) => setCoordinatorReads((held) => withRead(held, nodeId, read)),
+    [],
+  );
+  useAttentionReads(accountReads, automationReads, deletionReads, coordinatorReads, nodes);
   const complete = loaded && projects.every((project) => authoritative.has(project.id));
   useEffect(() => subscribeAlertsAcrossWindows(), []);
   // A machine removed from the roster has no observer left to resolve its
@@ -617,6 +633,7 @@ export function AlertObserver() {
       <AccountObserver nodeId={null} onRead={onRead} />
       <AutomationObserver nodeId={null} onRead={onAutomationRead} />
       <UnfinishedDeletionObserver nodeId={null} onRead={onDeletionRead} />
+      <StoppedCoordinatorObserver nodeId={null} onRead={onCoordinatorRead} />
       <EnvironmentObserver nodeId={null} issues={local} complete={complete} />
       {nodes
         .filter((node) => node.transport === "connected")
@@ -627,6 +644,7 @@ export function AlertObserver() {
             onRead={onRead}
             onAutomationRead={onAutomationRead}
             onDeletionRead={onDeletionRead}
+            onCoordinatorRead={onCoordinatorRead}
           />
         ))}
     </>
@@ -638,11 +656,13 @@ function RemoteObserver({
   onRead,
   onAutomationRead,
   onDeletionRead,
+  onCoordinatorRead,
 }: {
   node: ReturnType<typeof useRemoteMachineViews>[number];
   onRead: OnAccountRead;
   onAutomationRead: OnAutomationRead;
   onDeletionRead: OnUnfinishedDeletionRead;
+  onCoordinatorRead: OnStoppedCoordinatorRead;
 }) {
   const issues = useMemo(
     () =>
@@ -664,6 +684,11 @@ function RemoteObserver({
         nodeId={node.backendId}
         machine={node.name}
         onRead={onDeletionRead}
+      />
+      <StoppedCoordinatorObserver
+        nodeId={node.backendId}
+        machine={node.name}
+        onRead={onCoordinatorRead}
       />
       {node.freshness === "current" && (
         <EnvironmentObserver nodeId={node.backendId} issues={issues} complete={!node.truncated} />

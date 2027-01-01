@@ -313,8 +313,6 @@ describe("KeyboardShortcutsDialog", () => {
         if (dismiss === "Escape") fireEvent.keyDown(search, { key: "Escape" });
         else if (dismiss === "toggle") emit("toggle");
         else {
-          // DismissableLayer subscribes after the opening pointer has finished.
-          await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
           fireEvent.pointerDown(document.body, { pointerType: "mouse", button: 0 });
           fireEvent.pointerUp(document.body, { pointerType: "mouse", button: 0 });
           fireEvent.click(document.body, { button: 0 });

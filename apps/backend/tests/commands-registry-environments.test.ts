@@ -9,6 +9,7 @@ import { lowPriorityCommand } from "../src/core/process-priority";
 import * as shell from "../src/core/shell";
 
 import { createCommandFixtures } from "./command-fixtures";
+import { shellWord, waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 const {
   ASYNC_TEST_BUDGET_MS,
@@ -1461,7 +1462,6 @@ exit 0
       const startedPath = path.join(gateDirectory, "started");
       const releasePath = path.join(gateDirectory, "release");
       const shellStartedPath = startedPath.replaceAll("'", "'\\''");
-      const shellReleasePath = releasePath.replaceAll("'", "'\\''");
 
       await withFakeGh(
         `#!/bin/sh
@@ -1475,7 +1475,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${shellStartedPath}'
-    while [ ! -f '${shellReleasePath}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-background\\n'
     ;;
   start|exec)
@@ -1558,7 +1558,6 @@ esac
       const commands = createCommandRegistry();
       const gateDirectory = await createTempDir("ork-background-dedupe-");
       const releasePath = path.join(gateDirectory, "release");
-      const shellReleasePath = releasePath.replaceAll("'", "'\\''");
 
       await withFakeGh("#!/bin/sh\nexit 1\n", async () => {
         await withFakeDocker(
@@ -1567,7 +1566,7 @@ printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 ${ownedContainerInspect()}
 case "$1" in
   create)
-    while [ ! -f '${shellReleasePath}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-deduplicated\\n'
     ;;
   start|exec) exit 0 ;;
@@ -1961,7 +1960,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-stop-race\\n'
     ;;
   start|stop|exec) exit 0 ;;
@@ -2017,7 +2016,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-delete-race\\n'
     ;;
   start|exec|rm) exit 0 ;;
@@ -2119,7 +2118,7 @@ ${ownedContainerInspect()}
 case "$1:$2" in
   rm:-f)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     ;;
 esac
 case "$1" in
@@ -2287,7 +2286,7 @@ printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 ${ownedContainerInspect()}
 if [ "$1" = "stop" ]; then
   : > '${stopStartedPath.replaceAll("'", "'\\''")}'
-  while [ ! -f '${releaseStopPath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+  ${waitForFileScript(shellWord(releaseStopPath))}
   exit 0
 fi
 exit 0
@@ -2369,7 +2368,7 @@ printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 ${ownedContainerInspect()}
 case "$1" in
   create)
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-foreground-dedupe\\n'
     ;;
   start|exec) exit 0 ;;
@@ -2500,7 +2499,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-first\\n'
     ;;
   start|stop|exec|rm) exit 0 ;;
@@ -2566,7 +2565,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'container-dedupe\\n'
     ;;
   start|stop|exec) exit 0 ;;
@@ -2636,7 +2635,7 @@ ${ownedContainerInspect()}
 case "$1" in
   create)
     : > '${startedPath.replaceAll("'", "'\\''")}'
-    while [ ! -f '${releasePath.replaceAll("'", "'\\''")}' ]; do sleep 0.01; done
+    ${waitForFileScript(shellWord(releasePath))}
     printf 'provisioning refused\\n' >&2
     exit 1
     ;;

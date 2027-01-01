@@ -740,7 +740,8 @@ describe("controls and interactions", () => {
       resources: { dispatchRequestId: steerId },
     });
     expect(stub.sends).toHaveLength(2);
-    expect(stub.sends[1]).toMatchObject({ requestId: steerId });
+    // The CLI sent it, so the turn is as guarded as any other automated one.
+    expect(stub.sends[1]).toMatchObject({ requestId: steerId, preventPlanMode: true });
     expect(stub.sends[1]!.prompt).toContain(secret);
     // Receipts stay content-free.
     expect(JSON.stringify(steer.receipt)).not.toContain(secret);
@@ -781,6 +782,7 @@ describe("controls and interactions", () => {
     expect(queues.map((queue) => queue.messages)).toMatchObject([
       [{ id: steerId, text: "use the new schema" }],
     ]);
+    expect(queues[0]!.messages[0]).not.toHaveProperty("fromPerson");
   });
 
   test("a steer bound to its run is still refused once that turn is over", async () => {

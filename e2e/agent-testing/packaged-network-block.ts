@@ -179,7 +179,7 @@ export async function measurePackagedNetworkBlock(
         csp: buildInteractiveCsp([inlineScriptHash(script)], [DESKTOP_RENDERER_ANCESTOR]),
       });
     define(SIBLING, "document.body.dataset.ran = 'true';");
-    for (const frame of ESCAPE_FRAMES) define(frame, escapeScript(frame, listeners.ports));
+    for (const frame of ESCAPE_FRAMES) define(frame, escapeScript(frame, listeners));
     const shellUrl = (name: string) => {
       const { bytes, csp } = documents.get(name)!;
       const live = server.mint({

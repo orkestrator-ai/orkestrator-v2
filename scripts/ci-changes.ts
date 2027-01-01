@@ -77,6 +77,7 @@ export const CHANGE_FLAGS = {
     "e2e/**",
     "packages/**",
     "scripts/build-component-fixture.sh",
+    "scripts/ci-ubuntu-apt-sources.sh",
     "scripts/stage-playwright-apt-archives.ts",
     "tests/playwright-*.ts",
   ],

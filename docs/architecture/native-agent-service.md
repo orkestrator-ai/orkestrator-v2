@@ -489,7 +489,9 @@ change together.
 - A browser page's quote returns to a draft with its note in `pageNote` and no
   `source`. A `source: "browser"` note would be handed to a web annotation
   thread and no longer sent; this one is sent again as the page's content, and
-  its note is never shown as the person's comment.
+  its note is never shown as the person's comment. A prompt restored by a fork or
+  a rewind brings its page quotes back the same way (`getForkPromptDraft`,
+  `reconcileForkPromptDraft`).
 - When in-place editing is unavailable the renderer checks for a safe
   composer transfer. Older nodes without it refuse the edit before removal.
 
@@ -501,7 +503,8 @@ the transcript uses, so one message reads the same in both places. The row shows
 the typed text; with none, the comments on the quotes; with no comment either,
 the quoted text in quotation marks. A sign counts the quotes. A quote with
 `source: "browser"` is content of that page, so its comment is never shown as
-the user's. A web annotation request, known by its `origin`, is named instead of
+the user's; the sent message's card and its copied text call it "Note from the
+page" too (`transcriptReferenceNoteLabel`). A web annotation request, known by its `origin`, is named instead of
 printing the brief written for the agent, and an interactive card's decision
 reads as its title and summary.
 

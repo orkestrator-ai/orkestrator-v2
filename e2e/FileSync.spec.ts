@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
+import { WARNING_TEXT_COLOR, renderedContrast } from "./rendered-contrast";
 
 /**
  * "Sync across machines…" in the All files list, against a fake command
@@ -89,3 +90,31 @@ test("a file syncs across machines after counts, a diff preview and a confirmati
   });
   await snap(page, "file-sync-results");
 });
+
+for (const { state, text, name } of [
+  { state: "missing", text: ".env is not a file here.", name: "file-sync-unavailable" },
+  {
+    state: "changing",
+    text: "The file changed while the machines were compared. Check the new counts.",
+    name: "file-sync-changed",
+  },
+]) {
+  test(`a file sync's warning is in the warning colour (source ${state})`, async ({ page }) => {
+    await page.goto(`/file-sync?source=${state}`);
+    await page.getByRole("button", { name: ".env", exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Sync across machines…" }).click();
+    const dialog = page.getByTestId("file-sync-dialog");
+    if (state === "changing") {
+      // One at a time, so the two comparisons read different versions of the file.
+      await page.getByRole("checkbox", { name: "Build box" }).click();
+      await page.getByRole("checkbox", { name: "Laptop" }).click();
+      await expect(page.getByTestId("file-sync-row-bk_laptop")).toContainText("New file (+5)");
+      await dialog.getByRole("button", { name: "Sync", exact: true }).click();
+    }
+    const warning = dialog.getByText(text);
+    await expect(warning).toBeVisible();
+    await snap(page, name);
+    await expect(warning).toHaveCSS("color", WARNING_TEXT_COLOR);
+    expect(await renderedContrast(dialog, warning)).toBeGreaterThanOrEqual(4.5);
+  });
+}

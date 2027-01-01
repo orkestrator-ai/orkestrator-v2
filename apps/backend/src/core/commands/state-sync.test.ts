@@ -3462,12 +3462,16 @@ describe("prompt queue commands", () => {
   test("wakes the native dispatcher after durable enqueue", async () => {
     const notifyPromptQueueChanged = mock((_queueKey: string) => undefined);
     await withCommands(
-      async (invoke) => {
+      async (invoke, storage) => {
         await invoke("enqueue_prompt_queue_message", {
           queueKey: "opencode\u0000env-e1:review-tab",
           environmentId: "e1",
           message: { id: "review-1", text: "Review" },
         });
+        // Only the app queues through this command, so a person sent it.
+        expect((await storage.getPromptQueue("opencode\u0000env-e1:review-tab"))?.messages).toEqual(
+          [{ id: "review-1", text: "Review", fromPerson: true }],
+        );
 
         expect(notifyPromptQueueChanged).toHaveBeenCalledWith("opencode\u0000env-e1:review-tab");
       },

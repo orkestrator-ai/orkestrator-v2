@@ -758,8 +758,9 @@ Coordinators run on the top-level command node only. A coordinator can:
 
 - **Create environments** — on the node the user names, otherwise on its own
   node unless load or OS gives a clear reason to use another connected node
-  (`list_nodes` reports both; see
-  [coordinator.md](coordinator.md#choosing-a-machine)).
+  (`list_nodes` reports both). When the user asks for all free machines, it
+  spreads independent work over them within the project notes; see
+  [coordinator.md](coordinator.md#choosing-a-machine).
 - **Control environments on every connected node** — start, stop, prompt,
   answer — including on command nodes acting as leaves.
 - **Delete environments only when the user asks.** A coordinator never

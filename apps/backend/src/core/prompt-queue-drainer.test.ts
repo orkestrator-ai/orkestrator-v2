@@ -5,6 +5,7 @@ import path from "node:path";
 import { StorageService } from "./storage/service.js";
 import { PromptQueueDrainer } from "./prompt-queue-drainer.js";
 import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "./tmux/draft-hold.js";
+import { TmuxSubmitHeldByPlanModeError } from "./tmux/plan-mode.js";
 
 const ENVIRONMENT_ID = "env-1";
 const TAB_ID = "tab-1";
@@ -180,6 +181,52 @@ describe("PromptQueueDrainer", () => {
       expect(counts()).toEqual({ environment: 2, queue: 2, draft: 0, fresh: 1 });
     } finally {
       for (const spy of Object.values(reads)) spy.mockRestore();
+      await context.dispose();
+    }
+  });
+
+  test("tmux mail is guarded by who sent it and the environment's kind, whoever opened the tab", async () => {
+    const context = await harness();
+    const mail = { environmentId: ENVIRONMENT_ID, tabId: TAB_ID, text: "mail" };
+    try {
+      for (const [interactionMode, queuedByPerson, guarded] of [
+        [undefined, undefined, true],
+        [undefined, true, undefined],
+        ["task", undefined, true],
+        ["task", true, true],
+        ["interactive", undefined, undefined],
+      ] as const) {
+        if (interactionMode)
+          await context.storage.updateEnvironment(ENVIRONMENT_ID, { interactionMode });
+        context.calls.length = 0;
+        expect(
+          await context.drainer.dispatchMailInject({
+            ...mail,
+            ...(queuedByPerson ? { queuedByPerson } : {}),
+          }),
+        ).toEqual({ outcome: "accepted" });
+        expect(context.submits()).toHaveLength(1);
+        expect(context.submits()[0]!.args.preventPlanMode).toBe(guarded);
+      }
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test("tmux mail refused by a tab in Plan mode is held, not lost or doubted", async () => {
+    const context = await harness();
+    context.onSubmit = async () => {
+      throw new TmuxSubmitHeldByPlanModeError();
+    };
+    try {
+      expect(
+        await context.drainer.dispatchMailInject({
+          environmentId: ENVIRONMENT_ID,
+          tabId: TAB_ID,
+          text: "mail",
+        }),
+      ).toEqual({ outcome: "held", reason: "plan-mode" });
+    } finally {
       await context.dispose();
     }
   });

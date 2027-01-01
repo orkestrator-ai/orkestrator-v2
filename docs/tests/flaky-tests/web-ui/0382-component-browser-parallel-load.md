@@ -1418,7 +1418,7 @@ their own and are fixed:
   of 6 without the fix and passed 6 of 6 with it. Those runs slept 100 ms
   after the lift; since the review it waits for the `mousedown` itself
   (`e2e/slow-tap.ts`). `FocusVisibility.spec.ts` has the same case for the
-  dropdown menu.
+  dropdown menu; its own failure is [11123](11123-menu-misses-touch-as-it-opens.md).
 - **Animation fix:** `e2e/held-time.ts` pauses the animation, or the page's
   clock, until the test has read it. No assertion was removed. Pausing the
   clock is tried again when the host took longer than a second to get to it.

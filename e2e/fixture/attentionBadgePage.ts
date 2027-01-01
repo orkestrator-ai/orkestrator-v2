@@ -28,7 +28,7 @@ let leafScope: NodeScope | undefined;
 function rowFor(environmentId: string) {
   const row = alerts().rows.find(
     ({ active, target }) =>
-      active && target.kind !== "account" && target.environmentId === environmentId,
+      active && "environmentId" in target && target.environmentId === environmentId,
   );
   if (!row) throw new Error(`No alert for ${environmentId}`);
   return row;

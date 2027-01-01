@@ -53,7 +53,7 @@ function EntryButton({
       <span className="text-xs text-muted-foreground">
         {entry.savedBy === "coordinator" ? "Coordinator" : "You"} on {entry.machineName}
       </span>
-      {entry.conflict && <span className="text-xs text-warning">Set aside: choose</span>}
+      {entry.conflict && <span className="text-xs text-amber-300">Set aside: choose</span>}
     </button>
   );
 }

@@ -486,3 +486,27 @@ two-worker run without retries (44 passed, 4 skipped, 2.9 min, host load about
 27). `mise run flaky:recurrence -- 9924 --base 0fc289553933619d741a145f9b25f690f543647b
 --registry-ref origin/main` reported `open`. No assertion, deadline, retry or
 skip changed.
+
+### Recurrence (2026-12-30) during the whole-app flake fixes' Test step
+
+`flaky-app-tests-10c342c8be06-r1` at `fcbbecedab`, merge base `fdc1f5c3e`. The
+branch changes no transcript, coordinator or style file, and neither this spec,
+its fixture nor its Playwright configuration. `cd '.' && mise run test:browser`
+ran to its end (2,655 passed, 2 failed, 4 flaky, 41.6 min). Host load was 63 to
+87 on 16 cores, averaged over the last 1 to 15 minutes, a minute after it ended.
+
+| Browser project | Case | First attempt | Retry |
+| --- | --- | --- | --- |
+| mobile-chromium | `:246` jump glow (desktop) | glow already faded to alpha 0 (`:265`) | glow removed before it was measured (`:217`) |
+| desktop-chromium | `:246` jump glow (desktop) | glow gone before it was sampled (`:276`) | passed |
+| desktop-chromium | `:246` jump glow (narrow) | glow already faded to alpha 0 (`:265`) | passed |
+| mobile-chromium | `:319` reduced motion | no glow at the second reading (`:330`) | passed |
+| desktop-chromium | `:319` reduced motion | no glow at the second reading (`:330`) | the same |
+
+All of them read the glow too late. It lasts 2.5 s of real time from the jump
+(`CONVERSATION_TARGET_HIGHLIGHT_MS`), and the cases measure it in several steps
+from outside the page; the reduced-motion case also sleeps 1.5 s of that time
+before its second reading. A fix would hold the page's clock while the glow is
+measured. Review triage: undetermined. The owner was not rerun alone this time.
+`mise run flaky:recurrence -- 9924 --base fdc1f5c3e --registry-ref origin/main`
+reported `open`. No assertion, deadline, retry or skip changed.

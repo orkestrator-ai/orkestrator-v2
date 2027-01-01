@@ -17,6 +17,7 @@ import {
   ALLOWED_URL,
   BLOCKED_URL,
   PLATFORMS,
+  TURN_TIMEOUT_MS,
   approveFromCard,
   ask,
   curlCommand,
@@ -33,6 +34,7 @@ import {
   type PaneLayout,
   type Platform,
 } from "./container-engine-cells-support";
+import { watchInteractionAnswers } from "./turn-diagnosis";
 
 /**
  * Cursor and Pi cells of the Docker fixture (todo 0001, task 8): a native tab
@@ -351,8 +353,26 @@ test("Docker fixture Pi cell runs the container bridge under the container polic
       expect(inContainer(containerId, `test -e ${marker} && echo ran || echo held`).trim()).toBe(
         "held",
       );
+      // A wait that fails has to tell a lost click, a refused answer and a
+      // stalled turn apart, so what the page sends from here on is kept.
+      const watch = watchInteractionAnswers(page);
       await approveFromCard(page, pending);
-      const reply = await waitForReply(asking.label, asking.projection, previous, toolResult);
+      const reply = await waitForReply(
+        asking.label,
+        asking.projection,
+        previous,
+        toolResult,
+        TURN_TIMEOUT_MS,
+        {
+          page,
+          answers: watch.answers,
+          containerId,
+          marker,
+          bridgeLog: "/tmp/pi-bridge.log",
+          showText: true,
+        },
+      );
+      watch.stop();
       expect(reply).toContain("approved");
       expect(inContainer(containerId, `test -e ${marker} && echo ran || echo held`).trim()).toBe(
         "ran",

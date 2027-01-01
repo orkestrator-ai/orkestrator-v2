@@ -34,6 +34,7 @@ import { claudeProjectSlug } from "../src/core/claude-project-slug";
 import { registrarFrom } from "../src/core/commands/registry-contracts";
 import type { CommandContext } from "../src/core/commands/context";
 import type { Environment } from "../src/core/models";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 export const tempDirs: string[] = [];
 
@@ -154,9 +155,7 @@ case "$command" in
     fi
     if [ -n "\${FAKE_TMUX_NEW_SESSION_BARRIER:-}" ]; then
       : > "$FAKE_TMUX_NEW_SESSION_BARRIER.started"
-      while [ ! -f "$FAKE_TMUX_NEW_SESSION_BARRIER.release" ]; do
-        sleep 0.01
-      done
+      ${waitForFileScript('"$FAKE_TMUX_NEW_SESSION_BARRIER.release"')}
     fi
     mkdir -p "$FAKE_TMUX_ALIVE"
     if [ -n "$session_name" ]; then
@@ -247,9 +246,7 @@ case "$command" in
     # marks load-buffer.started and waits for load-buffer.release.
     if [ -f "$FAKE_TMUX_ALIVE/load-buffer.barrier" ]; then
       : > "$FAKE_TMUX_ALIVE/load-buffer.started"
-      while [ ! -f "$FAKE_TMUX_ALIVE/load-buffer.release" ]; do
-        sleep 0.01
-      done
+      ${waitForFileScript('"$FAKE_TMUX_ALIVE/load-buffer.release"')}
     fi
     exit 0
     ;;
@@ -788,6 +785,29 @@ export async function waitFor(
     await delay(25);
   }
   throw new Error("timed out waiting for condition");
+}
+
+/**
+ * What the fake tmux was asked to do since its log read `before`, without the
+ * poll loop's own reads of `session`. A started tab reads its pane and asks
+ * whether its session lives on its own timer, and right after keys are sent,
+ * so those lines can land between any two reads of the log (flake 11099).
+ * Only those exact lines are left out: input, or any other command, is kept.
+ */
+export async function tmuxCommandsSince(
+  log: string,
+  before: string,
+  session: string,
+): Promise<string[]> {
+  const after = await fs.readFile(log, "utf8");
+  if (!after.startsWith(before)) throw new Error("the fake tmux log was rewritten");
+  const liveness = `has-session -t ${session}`;
+  const paneRead = `capture-pane -t ${session} -p -J`;
+  const pollReads = new Set([liveness, paneRead, `${liveness} ; ${paneRead}`]);
+  return after
+    .slice(before.length)
+    .split("\n")
+    .filter((line) => line !== "" && !pollReads.has(line));
 }
 
 export function deferred<T>(): {

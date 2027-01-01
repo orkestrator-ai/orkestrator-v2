@@ -360,6 +360,11 @@ export class FakeWebAnnotationBackend {
       case "web_annotation_request_cancel": {
         const input = args as WebAnnotationCommandArgs["web_annotation_request_cancel"];
         const request = this.requests.get(input.requestId)!;
+        if (request.revision !== input.expectedRevision) {
+          throw conflict(
+            `request revision ${input.expectedRevision} is stale (current ${request.revision})`,
+          );
+        }
         const outcome = request.state === "queued" ? "cancelled" : "cancelling";
         request.state = outcome === "cancelled" ? "cancelled" : "cancelling";
         request.revision += 1;

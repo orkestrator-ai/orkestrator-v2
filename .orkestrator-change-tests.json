@@ -375,7 +375,8 @@
         "e2e/agent-testing/browser-test.test.ts",
         "e2e/agent-testing/invoke-request.test.ts",
         "e2e/agent-testing/terminal-visible-text.test.ts",
-        "tests/unit/electron-spec-environment.test.ts"
+        "tests/unit/electron-spec-environment.test.ts",
+        "tests/unit/private-tmpdir.test.ts"
       ],
       "reason": "It searches the specs that need a running app"
     },
@@ -604,6 +605,7 @@
       "apps/desktop/**/*.live.test.ts",
       "apps/desktop/scripts/dev/isolated-browser.test.ts",
       "apps/desktop/tests/backend-process.test.ts",
+      "apps/desktop/tests/mac-install-notice.test.ts",
       "apps/desktop/tests/startup-deadline.test.ts",
       "apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx",
       "apps/web/src/hooks/useArtifactPublications.test.ts",

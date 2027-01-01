@@ -1,5 +1,5 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
-import { scrollQuiet } from "./scroll-quiet";
+import { expect, test, type Page } from "@playwright/test";
+import { correctionsOver, scrollQuiet, tailSettled } from "./scroll-quiet";
 import { slowEveryFrame } from "./slow-frames";
 import {
   LAYOUT_ANIMATIONS,
@@ -37,34 +37,6 @@ async function distanceFromBottom(page: Page) {
   return page
     .locator(scrollerSelector)
     .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
-}
-
-/**
- * Resolves once the list has shown its latest row at an unchanged size for
- * eight consecutive frames. A list being opened first shows estimated rows and
- * shrinks as it measures them: a release given then is taken back when the
- * browser clamps the offset to the shorter list (flakes 0207 and 0631). Eight
- * frames alone did not say whether that was over.
- */
-async function tailSettled(scroller: Locator) {
-  await scroller.evaluate(
-    (element) =>
-      new Promise<void>((resolve) => {
-        let height = -1;
-        let quietFrames = 0;
-        const frame = () => {
-          const end = element.scrollHeight - element.clientHeight;
-          const atTail =
-            element.querySelector("[data-chat-message-index]") !== null &&
-            end - element.scrollTop < 2;
-          quietFrames = atTail && element.scrollHeight === height ? quietFrames + 1 : 0;
-          height = element.scrollHeight;
-          if (quietFrames >= 8) resolve();
-          else requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
-      }),
-  );
 }
 
 async function releaseStickyScroll(page: Page) {
@@ -429,12 +401,13 @@ test("rows that leave the rendered window take their exact height with them", as
   expect(Math.abs(rounded - exact)).toBeGreaterThan(0.5);
   // Past the 400 px kept rendered above the viewport, by less than a sixth row.
   const target = exact + 400 + heights[5]! / 2;
-  // Only into rows that are measured. Rows past them stand for 320 px each until
-  // they mount and measure about a quarter of that, so a reader whose top edge is
-  // in one does not stay where the scroll put them. Under load the test reached
-  // this scroll with seven rows mounted (about 616 px measured), and within
-  // 125 ms the window was back at the top (flake 10971).
+  // Only into rows that are measured: each row past them stands for 320 px until
+  // it mounts and measures about a quarter of that.
   await expect.poll(async () => (await windowAbove()).measured).toBeGreaterThan(target);
+  // And only once Virtuoso has dropped the "up" direction of the scrolls above.
+  // Sooner, it took this scroll for an upward one and moved the list back by
+  // 696 px for the rows that came into view below (flake 10971).
+  await correctionsOver(scroller);
   await scroller.evaluate((element, top) => element.scrollTo({ top, behavior: "instant" }), target);
   await expect.poll(async () => (await windowAbove()).spacer).toBeGreaterThan(0);
   await scrollQuiet(scroller);

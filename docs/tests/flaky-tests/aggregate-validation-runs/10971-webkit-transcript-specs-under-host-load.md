@@ -254,8 +254,8 @@ cases also failed once, as in the first Test step.
 
 ## Two more cases from the Test step (2027-01-01)
 
-Both are in `e2e/StreamingTranscript.spec.ts`. Neither is a fault in the app: the
-list behaved as it does for any reader, and each test asked too early.
+Both are in `e2e/StreamingTranscript.spec.ts`, and in both the test asked too
+early. The second also met an app fault, which has its own ticket.
 
 - **`a real wheel after a history jump is never pulled back`.** The test read
   `scrollTop` ten frames after a wheel of 240 px, and again one second later.
@@ -270,25 +270,61 @@ list behaved as it does for any reader, and each test asked too early.
   unchanged). After it: 30 of 30 runs passed, and 144 of 144 in the whole file
   (`--repeat-each=4`, six workers, 32 busy loops on 16 cores).
 - **`rows that leave the rendered window take their exact height with them`.**
-  It failed in several runs of the Test step (most passed on the retry), in two ways: the spacer was 0 after the
-  scroll (off by 439.75, the height of the five leaving rows), or it never rose
-  above 0 in 30 s. The trace of one run shows the list at the top with seven rows
-  mounted (about 616 px measured) when the test scrolled to 887 px; a moment later
-  rows 4 to 11 were mounted, and within 125 ms the window was back to rows 0 to
-  13 with no spacer. The test scrolled into rows Virtuoso had not measured yet
-  (each stands for 320 px until it mounts), and under load it got there before
-  the top window had filled: five quiet frames are not the same as a full window.
-  With the window full (12 rows, 1050 px measured) the same scroll put the window
-  at row 5 with a spacer of 439.75 px in every frame, in 4 of 4 runs beside 16
-  busy loops. The test now waits until the measured rows reach below the scroll's
-  target before it scrolls. It was not reproduced here: 80 of 80 runs passed
-  before the change, in the file alone and beside 16 to 48 busy loops, so the
-  cause above is read from the trace and a test of the window, not proved by a
-  failure that then stops. After the change: 144 of 144 runs of the file passed
-  (same load as above).
+  It failed in several runs of the Test step (most passed on the retry), in two
+  ways: the spacer was 0 after the scroll (off by 439.75, the height of the five
+  leaving rows), or it never rose above 0 in 30 s. An earlier version of this
+  record blamed rows that were not measured yet under load. That was wrong: the
+  test fails on a quiet machine and passes on a busy one.
+  - **Cause, proved:** for 200 ms after a `scrollBy` of its own, Virtuoso keeps
+    the scroll direction it had. The test scrolls up twice, and Virtuoso corrects
+    the first of these with a `scrollBy`. The scroll down to 883 px came within
+    the 200 ms, so Virtuoso took it for an upward one and "corrected" it by
+    -695.75 px, for three rows that came into view below. The list landed at
+    187 px and the first five rows mounted again. In 80 runs timed in Chromium,
+    all 7 that jumped scrolled 173 to 199 ms after the last `scrollBy`, and none
+    that scrolled after 201 ms or more did.
+  - **Not from `itemSize`:** the jump came in 12 of 20 runs without it, and in 15
+    of 20 on `main`'s app. The 200 ms are the library's own, not our patch's. A
+    reader who scrolls down right after scrolling up could meet the jump too; that
+    was not tried by hand.
+  - **Before:** in Chromium with one worker, 65 of 84 failed at a load average of
+    1 to 6 on 16 cores, and 0 of 80 at 7 to 43. Load hides this failure.
+  - **Fix:** the test waits until the list has not scrolled for 250 ms
+    (`correctionsOver` in `e2e/scroll-quiet.ts`) before it scrolls down. Every
+    scroll starts that wait again. The wait for measured rows stays; no check was
+    loosened.
+  - **After:** 80 of 80 passed in Chromium with one worker, at a load average of
+    12 to 18. The old test beside them failed 1 of 20, 185 ms after the last
+    `scrollBy`. In the 40 new runs that were timed the gap was 434 to 572 ms, so
+    none scrolled inside the 200 ms. The machine did not get quiet enough to run
+    the new test where the old one fails most of the time.
+
+## The dock notice wheel that moved nothing (2027-01-01)
+
+- **What was seen:** in WebKit, `desync notice clears a long transcript and
+  preserves the history anchor through growth` failed its retry in the Test step,
+  and `refresh` cases failed once each: the wheel of 1600 px left the list at its
+  end, so the "Scroll to bottom" button never came in 30 s. Measured alone, the
+  `desync` case failed this way in 2 of 280 runs, in 1 of 160 without the
+  `itemSize` change, and in 1 of 280 on `main`. So that change is not needed for it.
+- **Seen in the traces:** the list is at its end (28630 px on a phone viewport)
+  when the wheel turns, and at a lower end (28408 px) afterwards.
+- **Not proved:** the likely cause is the one in "The wheel in
+  `ToolGroupFold.spec.ts`" above. The wheel's first step mounts a row that
+  measures shorter, the browser clamps the list to its new end, and the rest of
+  the animation is lost. No failing run was recorded with its scroll events.
+- **Change:** `readHistory` waits for the list to settle at its end
+  (`tailSettled`, now shared from `e2e/scroll-quiet.ts`) before the wheel. The
+  wheel then comes 182 to 354 ms after the list last moved, not 33 to 177 ms.
+- **Not shown to be a fix:** with the change 440 of 440 runs of the `desync` case
+  passed in WebKit, but so did 300 of 300 of the old test beside them, at a load
+  average of 11 to 23. In the 320 of these that were recorded, old and new, the
+  list had the same end when the wheel turned and shrank after it. The wait does
+  not remove that step, so the failure may come back.
 
 ## Still open
 
+- **Not proved fixed:** the dock notice wheel that moved nothing.
 - **Not explained:** the prompt rail's one `expired` outcome; whether the wheel
   fault of the first table is this mechanism; whether real Safari shows any of
   it (macOS, Safari and iOS were not tested).

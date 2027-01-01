@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { scrollQuiet } from "./scroll-quiet";
+import { scrollQuiet, tailSettled } from "./scroll-quiet";
 import { slowEveryFrame, waitForFrames } from "./slow-frames";
 import {
   LAYOUT_ANIMATIONS,
@@ -64,6 +64,10 @@ async function readHistory(page: Page) {
   const scroller = page.locator(scrollerSelector);
   await expect(scroller).toBeVisible();
   await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(3000);
+  // The wheel turns on a list at rest, not 30 ms after its last movement. Twice in
+  // 280 WebKit runs it left the list at its end, and the button below never came.
+  // That this wait prevents it is not proved (flake 10971).
+  await tailSettled(scroller);
   await scroller.hover();
   await page.mouse.wheel(0, -1600);
   await expect(

@@ -4169,7 +4169,10 @@ carries a `deliveryNote` saying which. Peer mail never starts an environment.
 
 When a new main starts after the old one was closed, unhandled mail from the
 old main's inbox moves to it — a report still owed to a delegation stays held
-for that delegation, anything else is delivered.
+for that delegation, anything else is delivered. Mail bound to the conversation
+that asked never moves: an update on
+[work Orkestrator delegated](agent-messaging.md#delegated-work-in-orkestrator)
+is dropped with the home conversation it was for.
 
 Coordinator sessions participate in the same activity reconciler as environment
 sessions, so `idle` is an observed edge. That edge drains mail and the prompt

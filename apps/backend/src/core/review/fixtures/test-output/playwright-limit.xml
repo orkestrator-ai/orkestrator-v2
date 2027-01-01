@@ -1,0 +1,44 @@
+<testsuites id="" name="" tests="12" failures="0" skipped="6" errors="0" time="2.20182">
+<testsuite name="a.spec.ts" timestamp="2026-12-31T21:09:59.384Z" hostname="" tests="3" failures="0" skipped="0" time="0.151" errors="0">
+<testcase name="a 1" classname="a.spec.ts" time="0.051">
+</testcase>
+<testcase name="a 2" classname="a.spec.ts" time="0.05">
+</testcase>
+<testcase name="a 3" classname="a.spec.ts" time="0.05">
+</testcase>
+</testsuite>
+<testsuite name="b.spec.ts" timestamp="2026-12-31T21:09:59.384Z" hostname="" tests="6" failures="0" skipped="3" time="1.508" errors="0">
+<testcase name="b 1" classname="b.spec.ts" time="0.503">
+</testcase>
+<testcase name="b 2" classname="b.spec.ts" time="0.502">
+</testcase>
+<testcase name="b 3" classname="b.spec.ts" time="0.503">
+</testcase>
+<testcase name="b 4" classname="b.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+<testcase name="b 5" classname="b.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+<testcase name="b 6" classname="b.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+<testsuite name="c.spec.ts" timestamp="2026-12-31T21:09:59.384Z" hostname="" tests="3" failures="0" skipped="3" time="0" errors="0">
+<testcase name="c 1" classname="c.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+<testcase name="c 2" classname="c.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+<testcase name="c 3" classname="c.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+</testsuites>

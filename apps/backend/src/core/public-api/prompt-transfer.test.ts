@@ -1,4 +1,5 @@
 import { operator, checkColdReaders, type Operator } from "./ownership-test-support.js";
+import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { afterEach, beforeEach, test, expect } from "bun:test";
 import { createPublicApiHarness, type PublicApiHarness } from "./test-support.js";
@@ -158,6 +159,27 @@ test("native command keeps the selected binding and settings on reload", async (
     },
   });
   expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
+});
+
+// Clients released before drafts were taken apart read only `text` and send it
+// as it stands, so the quotes must be in it.
+test("a prompt with quotes keeps them in the draft text for every client", async () => {
+  const native = "codex\0env-env-1:one";
+  const quoted = buildPromptWithTranscriptAnnotations("Fix this", [
+    { id: "a", text: "First", comment: "Too slow" },
+  ]);
+  await h.storage.savePromptQueue(native, environmentId, [
+    {
+      id: message.id,
+      text: quoted,
+      command: { kind: "literal" },
+    },
+  ]);
+  const queue = await h.storage.getPromptQueue(native);
+  await start({ ...(await intent()), queueKey: native, queueRevision: queue!.revision });
+  expect(await h.storage.getComposeDraft("codex:env-1:env-env-1%3Aone")).toMatchObject({
+    value: { text: quoted, annotations: [] },
+  });
 });
 
 test("a stale drain cannot claim the next item after an edit installs a draft", async () => {

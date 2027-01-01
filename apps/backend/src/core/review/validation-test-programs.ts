@@ -52,6 +52,10 @@ export function createTestProgramScanner(): TestProgramScanner {
     started?: boolean;
     /** In what `--show-output` prints of the tests that passed. */
     successes?: boolean;
+    /** Its totals leave out tests of the same file, which another program runs. */
+    unsure?: boolean;
+    /** It printed its totals without running every test it had collected. */
+    stopped?: boolean;
   }
   interface CargoHeader {
     id: string;
@@ -227,8 +231,15 @@ export function createTestProgramScanner(): TestProgramScanner {
           header.source,
           (crates.get(header.source) ?? new Set<string>()).add(header.crate ?? header.id),
         );
+    // The examples in a crate's sources run last, in a program of their own.
+    const documented = new Set(
+      entries.flatMap(({ program, header }) =>
+        program.totals && header?.source === null ? [header.crate] : [],
+      ),
+    );
     for (const { program, header } of entries) {
       if (!header) continue;
+      program.unsure = /\bunittests\b/.test(header.id) && !documented.has(header.crate);
       // The same program run twice by one command holds the same tests.
       program.scope = "cargo:" + header.id;
       program.file = header.source;
@@ -422,6 +433,9 @@ export function createTestProgramScanner(): TestProgramScanner {
       subFailed: [] as string[],
       errors: new Set<string>(),
       teardown: 0,
+      /** What its totals have to add up to, where it said so. */
+      collected: undefined as number | undefined,
+      stopped: false,
     }));
   const pytestLine = (stream: number, prefix: string, body: string): boolean => {
     const key = "pytest\0" + stream + "\0" + prefix;
@@ -437,6 +451,24 @@ export function createTestProgramScanner(): TestProgramScanner {
     const rootdir = /^rootdir: (\S.*?)(?:, |$)/.exec(body);
     if (rootdir && states.has(key)) {
       states.get(key).root = rootdir[1];
+      return true;
+    }
+    // `collected 9 items / 1 error / 2 deselected / 7 selected`, or with xdist
+    // `4 workers [9 items]`. A module that failed or skipped as a whole is no item.
+    const collected =
+      /^(?:collecting \.\.\. )?collected (\d+) items?\b(.*)$/.exec(body) ??
+      /^\d+ workers? \[(\d+) items?\](.*)$/.exec(body);
+    if (collected && states.has(key)) {
+      const modules = Array.from(collected[2]!.matchAll(/(\d+) (?:errors?|skipped)\b/g));
+      states.get(key).collected = modules.reduce(
+        (sum, match) => sum + Number(match[1]),
+        Number(collected[1]),
+      );
+      return true;
+    }
+    // `!!!! KeyboardInterrupt !!!!`, `!!!! stopping after 1 failures !!!!`
+    if (/^!+ .+ !+$/.test(body) && states.has(key)) {
+      states.get(key).stopped = true;
       return true;
     }
     if (/^_+ ERROR at teardown of .+ _+$/.test(body)) {
@@ -514,6 +546,9 @@ export function createTestProgramScanner(): TestProgramScanner {
       ),
       skipped: (counts.skipped ?? 0) + (counts.xfailed ?? 0),
     };
+    const { passed: ok, failed, skipped } = program.totals;
+    program.stopped =
+      state.stopped || ok + failed + skipped + (counts.deselected ?? 0) < (state.collected ?? 0);
     states.delete(key);
     return true;
   };
@@ -534,8 +569,16 @@ export function createTestProgramScanner(): TestProgramScanner {
       }
       const cases: ProgramTestCase[] = [];
       for (const program of programs) {
-        for (const test of program.tests.values()) cases.push({ test, scope: program.scope });
         const totals = program.totals;
+        // Only its totals say that a program is done, and pytest also prints them when
+        // it stops early. The next file starting does not: pytest may run a file's tests
+        // in two places (`--ff`, a session's parameters, a project's own order).
+        const fileComplete =
+          totals && program.unsure ? undefined : totals !== undefined && !program.stopped;
+        for (const test of program.tests.values()) {
+          if (test.file !== null && fileComplete !== undefined) test.fileComplete = fileComplete;
+          cases.push({ test, scope: program.scope });
+        }
         if (!totals) {
           if (program.tests.size > 0 || program.started) lowerBound = true;
           continue;
@@ -557,6 +600,7 @@ export function createTestProgramScanner(): TestProgramScanner {
               status,
               count,
               runner: program.runner,
+              ...(program.file !== null && fileComplete !== undefined ? { fileComplete } : {}),
             },
           });
         }

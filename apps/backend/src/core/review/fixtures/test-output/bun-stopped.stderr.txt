@@ -1,0 +1,10 @@
+
+a.test.ts:
+(pass) a 1 [50.48ms]
+(pass) a 2 [50.57ms]
+(pass) a 3 [50.59ms]
+
+b.test.ts:
+(pass) b 1 [502.45ms]
+(pass) b 2 [502.00ms]
+(pass) b 3 [502.64ms]

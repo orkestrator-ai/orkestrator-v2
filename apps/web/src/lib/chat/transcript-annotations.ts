@@ -13,6 +13,7 @@ export {
   parsePromptTranscriptReferences,
   sendableTranscriptAnnotations,
   stripTranscriptAnnotations,
+  transcriptAnnotationsFromReferences,
 } from "@orkestrator/protocol/transcript-annotations";
 export type {
   PromptTranscriptReference,

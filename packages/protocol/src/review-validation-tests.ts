@@ -106,6 +106,18 @@ export interface ReviewValidationTestCase {
   namesMissing?: string[];
   /** What reported it: `junit`, or the runner whose output named it. */
   runner: string;
+  /**
+   * Whether all tests of this row's file ran: true when the runner showed that
+   * the file was done, false when it was or may have been left partway. Absent
+   * when nothing says, as in most JUnit reports.
+   */
+  fileComplete?: boolean;
+  /**
+   * Set beside `fileComplete: true` when only this shows it: the runner went on to
+   * this file. It shows nothing when nobody asked for that file, because a test may
+   * have started a run of its own.
+   */
+  nextFile?: string;
 }
 
 export interface ReviewValidationTestSummary {
@@ -243,6 +255,9 @@ export function isReviewValidationTestCase(value: unknown): value is ReviewValid
       bounded(value.message, REVIEW_VALIDATION_TEST_MESSAGE_MAX_LENGTH)) &&
     (value.missing === undefined || isReviewValidationMissingList(value.missing)) &&
     listOf(value.namesMissing, REVIEW_VALIDATION_MISSING_MAX, missingName) &&
+    (value.fileComplete === undefined || typeof value.fileComplete === "boolean") &&
+    (value.nextFile === undefined ||
+      bounded(value.nextFile, REVIEW_VALIDATION_TEST_FILE_MAX_LENGTH)) &&
     bounded(value.runner, REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH)
   );
 }

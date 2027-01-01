@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
+import { webAnnotationRequestMarker } from "@orkestrator/protocol/web-annotations";
 import { QueuedPromptsDialog, WEB_ANNOTATION_QUEUE_REMOVE_WARNING } from "./QueuedPromptsDialog";
 import {
   PromptQueueActionError,
@@ -430,6 +432,33 @@ describe("QueuedPromptsDialog", () => {
   });
 });
 
+describe("QueuedPromptsDialog quotes", () => {
+  test("names a prompt by the comment on its quote and says how many it carries", () => {
+    render(
+      <QueuedPromptsDialog
+        open
+        onOpenChange={() => {}}
+        messages={[
+          {
+            id: "one",
+            text: buildPromptWithTranscriptAnnotations("", [
+              { id: "a", text: "The cache is never cleared", comment: "Is this true?" },
+            ]),
+          },
+          { id: "two", text: "Plain" },
+        ]}
+        onEdit={() => {}}
+        onMove={() => {}}
+        onRemove={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Is this true?" })).toBeTruthy();
+    expect(screen.getAllByTestId("queued-prompt-quotes")).toHaveLength(1);
+    expect(screen.getByTestId("queued-prompt-quotes").textContent).toBe("1 quote");
+    expect(document.body.innerHTML).not.toContain("orkestrator_transcript_annotations");
+  });
+});
+
 describe("QueuedPromptsDialog web annotation requests", () => {
   const annotationItem = {
     id: "annotation-item",
@@ -470,6 +499,13 @@ describe("QueuedPromptsDialog web annotation requests", () => {
     expect(screen.getByRole("button", { name: "First prompt" })).toBeTruthy();
     const row = document.querySelector('[data-web-annotation-request="true"]');
     expect(row?.textContent).toContain("Fix the header spacing");
+  });
+
+  test("names the request instead of printing the brief written for the agent", () => {
+    const brief = `${webAnnotationRequestMarker("req-1", "implement", 1)}\n\n# Browser annotation request`;
+    renderDialog({ messages: [{ ...annotationItem, text: brief }] });
+    expect(screen.getByText("Web annotation request · change request · 1 note")).toBeTruthy();
+    expect(screen.queryByText(/# Browser annotation request/) === null).toBe(true);
   });
 
   test("links to the annotation thread and closes on success", async () => {

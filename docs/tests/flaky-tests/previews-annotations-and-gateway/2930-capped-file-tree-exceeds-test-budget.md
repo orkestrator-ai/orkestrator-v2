@@ -291,7 +291,27 @@ assertion, in the phone layout after the final reload.
   `build/.turbo` and the projects drawer, not this folder. The trace again
   exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
 
-## Recurrence on 2026-12-31, the same empty `src`
+## Second recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `f6c3deff8`, branch `webkit-scroll-jump-4208da2ad5c4-r1` at
+`293e8348c`, which changes only the transcript scroll controller and its helpers,
+two component browser specs with a helper, and documents. The Test step of a build
+ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
+50, 36 and 12 cases passed and this one failed, at the same last assertion
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`) with the same message.
+
+- **Seen in the failure snapshot:** the same state as above. `build` and `.turbo`
+  were expanded with `fresh.o` and `inactive.o` listed, and `src` was expanded
+  with an empty list, no error and no loading text. The open tab was a terminal
+  and no transcript was on the page.
+- **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
+  imports the changed scroll modules, and the earlier recurrence shows the same
+  state without them.
+- **Not known at the time:** why the list stayed empty; the resolution below has
+  the cause. The trace again exceeded the 64 MiB sanitizer limit, which
+  the run also reported as an error outside any test. The case was not rerun alone.
+
+## Third recurrence on 2026-12-31, the same empty `src`
 
 Linux, base `a5d1ed3e8`, branch `recovery-copies-error-86b4fff9609b-r1` at
 `23c55d280`, which changes the recovery copies section of Environment settings,
@@ -305,13 +325,13 @@ visible within 30 s in the phone layout after the final reload.
 - **Seen in the failure snapshot:** the same page as in the section above.
   `src` was expanded with an empty list, and `build` and `.turbo` listed
   `fresh.o` and `inactive.o`.
-- **Not known:** the cause. The trace again exceeded the 64 MiB sanitizer limit,
-  and the case was not rerun alone.
+- **Not known at the time:** the cause; the next section has it. The trace again
+  exceeded the 64 MiB sanitizer limit, and the case was not rerun alone.
 
 ## Recurrence and resolution (2026-12-31), `src` open but out of view
 
-- **Answers both 2026-12-31 recurrences above:** same assertion, same layout, and
-  their bases `9459fc71d` and `a5d1ed3e8` contain the change named below.
+- **Answers all three recurrences above:** same assertion, same layout, and their
+  bases `9459fc71d`, `f6c3deff8` and `a5d1ed3e8` contain the change named below.
 - **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
   alone: after the last reload, at phone width, `cap-source.ts` was not visible
   within 30 s. This was a steady failure, not a flake.

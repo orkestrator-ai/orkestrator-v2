@@ -871,3 +871,26 @@ may belong in the app and not only in the test.
 **Not caused by the branch.** It changes only the scripts that start and clean up test
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
+
+### The same failure once more, 2027-01-01
+
+**Base.** `5857403eccbd6a9707a261ebef311a9557b351c3`, branch
+`provider-tool-download-d40b1d4f9412-r1` at `5545b40493`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS, three
+profiles side by side. The case failed at line 309 with the same message. Its profile
+finished with 22 passed, 9 skipped and this one failed; the other two had no failure
+(57 and 18 passed). It was not rerun alone.
+
+The kept trace shows the same order. The test clicked the project at 21,613 ms and
+**Open projects and environments** at 21,832 ms. The drawer was there at 22,059 ms, and
+the click on **Repository settings** began at 22,070 ms. It found the button, which was
+then "detached from the DOM", and the last screenshot shows the drawer closed. The
+request for the Home environment was not found in this trace, so that step is taken
+from the record above.
+
+**Not caused by the branch.** It installs a missing agent tool when a provider is
+enabled, which an `agent-test` profile such as this one never starts
+(`apps/backend/src/main.ts`). In the renderer it changes only a provider's tool section
+and one sentence in Settings. No test was changed.

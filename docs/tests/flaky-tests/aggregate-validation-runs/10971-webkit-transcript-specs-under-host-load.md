@@ -205,9 +205,14 @@ cases also failed once, as in the first Test step.
   spacer differed from the rows by up to half a pixel each: five rows of 88.75
   and 86.75 px left the list 1.25 px taller, and with nothing scrolling there
   was nothing to correct it. The rows rested at 17.5 px or 16.5 px where the
-  test wants 16 within 1. Chromium's heights are whole pixels at its zoom, so it
-  rested at 15.5 (0.5 off). Traced in a page: the trim follows convergence with
+  test wants 16 within 1. Traced in a page: the trim follows convergence with
   no `scroll` event between, and the spacer's padding went from 0 to 441 px.
+- **Chromium has the same fault, but this case does not show it.** Its rows are
+  88.75 and 86.75 px too, and its spacer was 441 px for rows of 439.75 px. In 3 of
+  3 runs with rounded heights (2027-01-01) the spacer already had that height while
+  the glide still moved, so the glide's last steps made up for it and the row
+  rested at 15.5 px, 0.5 off. WebKit can trim as the glide converges, with
+  `scrollTop` unchanged. Why the two differ in that is not known.
 - **Fix:** `VirtualizedMessageList` passes `itemSize` that reads the fraction
   (`getBoundingClientRect`). A unit test pins it, and a browser case checks the
   spacer equals the leaving rows' height (it failed by 1.25 px on the base's
@@ -218,8 +223,16 @@ cases also failed once, as in the first Test step.
   rows on screen stay in place: 8 of 30 failed by that on the base's code too
   (`scrollTop` 6032 where more than 10066 was expected). The test now follows a
   row's place, not the offset, and still needs the wheel to move the list by 60 px.
-- **Result:** the rail case passed 40 of 40 in WebKit with both fixes; on the
-  base's app the new test failed 9 of 37, all by the 1.5 px.
+- **Made stricter in review (2027-01-01):** the test waited for the list to rest
+  before it read the place it compares with, so a pull-back or a glide that went
+  on during that wait passed, and so did a row that had left the page. The row
+  must now be there and rest 60 to 92 px from where the 90 px wheel found it, and
+  the cancelled glide may not write again. In a page that ran the same steps the
+  row rested exactly 90 px on, with no write after the cancel, in 15 of 15 WebKit
+  and 3 of 3 Chromium runs (load average 36 to 40 on 16 cores).
+- **Result, before the stricter check:** the rail case passed 40 of 40 in WebKit
+  with both fixes; on the base's app the new test failed 9 of 37, all by the
+  1.5 px.
 - **Once, unexplained:** `lastOutcome` was `expired`, not `converged`, in one of
   40 runs on the fixed app with two workers beside other load. Not seen again in
   70 runs.

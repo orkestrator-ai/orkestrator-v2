@@ -1524,7 +1524,8 @@ What each enforced platform actually does:
   shell: it allows a fixed
   list of reading commands (also as the commands of a `;`, `&&`, `||` list or
   plain pipe, quoted or not, each checked on its own and run as the words
-  checked) and refuses redirection, substitution, globs, `cd` or `git -C`
+  checked; file patterns are expanded by the hook, and output may go to
+  `/dev/null`) and refuses any other redirection, substitution, `cd` or `git -C`
   outside the checkout, Git reads from nested repositories, writing arguments
   (`uniq in out`, `sort -o`, `git diff --output`), path-qualified programs and the
   network-only `gh`, `curl` and `git ls-remote`. The SDK sandbox's default lets
@@ -1976,7 +1977,10 @@ and digest with the package before each reviewer is dispatched. The
 reviewer instructions say to read that file when the session refuses Git
 (another agent's read-only session, or a Claude bridge older than this); an
 OpenCode reviewer first tries the plain command once by itself
-([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)). A
+([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)), and a
+Codex reviewer in a container reads it first. Which commands a read-only shell
+runs, and why, is in
+[Reading commands in read-only shells](agent-engines.md#reading-commands-in-read-only-shells). A
 diff over 16 MiB, or one Git or the write could not produce, is left out
 and the package's limitations say so; the review itself never fails for
 it. The runner decodes the output as UTF-8. If it contains a replacement
@@ -2091,17 +2095,23 @@ Before the thread of such a turn starts, the bridge writes its own rules file,
 `CODEX_HOME/rules/orkestrator-read-only.rules`
 (`bridges/codex-bridge/src/codex-read-only-exec-rules.ts`), which Codex reads
 whenever a thread starts or resumes. It allows `basename`, `cat`, `cmp`,
-`comm`, `cut`, `diff`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
+`comm`, `cut`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
 `readlink`, `realpath`, `stat`, `tail` and `wc`, and `git status`,
 `git rev-parse`, `git ls-files` and `git merge-base`, also chained with pipes,
 `&&` or `;` inside `bash -lc`. A prefix rule lets any arguments follow, so
 only programs none of whose options writes a file or runs another program are
 listed: `rg` (`--pre`), `sed`, `find`, `awk`, `sort`, `xargs`, `env` and
-`git diff`/`show`/`log` (`--output=<file>`) are not. A command with a
-redirection or subshell is not split into plain commands, matches no rule and
-asks. The thread's developer instructions name the allowed commands, so the
-model reads diffs from its review package with `cat` rather than spending the
-turn on refused commands. The bridge rewrites the file only when its content
+`git diff`/`show`/`log` (`--output=<file>`) are not, nor is `diff`, whose `-l`
+starts the system's `pr`. A second rule forbids `--help` straight after one of
+the Git subcommands, because it starts the manual viewer; `-h` prints the usage.
+It holds for every Codex session on that `CODEX_HOME`. A command with a
+redirection, a subshell, a variable or an unquoted file pattern is not split into
+plain commands, matches no rule and asks, so one pattern loses the whole command.
+The thread's developer instructions name the allowed commands and these limits,
+and a container reviewer's prompt (`withCodexReviewerShell`) tells it to read the
+prepared diff first and not to run the package's `diffCommand`. Codex words the
+refusal its model reads, so a declined command cannot name the part there; the
+transcript does (`codexReadOnlyDeclineDetail`). The bridge rewrites the file only when its content
 differs; it is not an exec-policy amendment, which the bridge never offers.
 Other Codex sessions on that `CODEX_HOME` (the same container) also run these
 programs without asking afterwards. A failed write is logged

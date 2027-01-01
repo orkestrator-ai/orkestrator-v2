@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isReadOnlyShellCommand } from "./read-only-policy.js";
-import { parseReadOnlyShell, serializeShellList } from "./read-only-shell-syntax.js";
+import {
+  parseReadOnlyShell,
+  serializeShellList,
+  type ShellListItem,
+} from "./read-only-shell-syntax.js";
 
 /**
  * The read-only policy judges the words `parseReadOnlyShell` reads, and the
@@ -38,6 +42,14 @@ const ADMITTED: [string, string][] = [
   // `p` always succeeds, so a command after `||` would not run here.
   [`cat a; cat b && cat c`, `p cat a; p cat b && p cat c`],
   [`cat a |\n wc -l`, `p cat a |\n p wc -l`],
+  [`echo === a=b`, `p echo === a=b`],
+  [`grep "foo$" 'a$' b$ "$"`, `p grep "foo$" 'a$' b$ "$"`],
+  [`find . ! -name "x"`, `p find . ! -name "x"`],
+  [`cat {a,b}.{x,y} q{,z} {c,} d{e{f,g},h}`, `p cat {a,b}.{x,y} q{,z} {c,} d{e{f,g},h}`],
+  [`git show HEAD@{1} {} {a} '{b,c}' \\{d,e}`, `p git show HEAD@{1} {} {a} '{b,c}' \\{d,e}`],
+  // The printer writes to stderr, so only its stdout may be sent away here.
+  [`ls a2>/dev/null '2'>/dev/null`, `p ls a2>/dev/null '2'>/dev/null`],
+  [`ls a >&2 | cat b`, `p ls a >&2 | p cat b`],
 ];
 
 /** What bash passes each command of `text`, with every program made a printer. */
@@ -55,7 +67,7 @@ function bashWords(text: string, commands: number): string[][] {
 }
 
 /** `text` with each command's program name replaced by `p`, by position in the original. */
-function asPrinters(items: NonNullable<ReturnType<typeof parseReadOnlyShell>>): string {
+function asPrinters(items: ShellListItem[]): string {
   return serializeShellList(
     items.map((item) => ({
       ...item,
@@ -67,8 +79,8 @@ function asPrinters(items: NonNullable<ReturnType<typeof parseReadOnlyShell>>): 
 describe("parseReadOnlyShell agrees with bash", () => {
   test("each admitted command passes bash's own words, as written and serialized", () => {
     for (const [command, prefixed] of ADMITTED) {
-      const items = parseReadOnlyShell(command);
-      expect({ command, admitted: items !== null }).toEqual({ command, admitted: true });
+      const { items } = parseReadOnlyShell(command);
+      expect({ command, admitted: items !== undefined }).toEqual({ command, admitted: true });
       // Every command here runs (`p` always succeeds) and prints one record.
       const parsed = items!.flatMap((item) => item.pipeline);
       const flat = [...parsed].sort();

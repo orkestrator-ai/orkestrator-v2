@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { tryLockProfile } from "./profile-lock.js";
+import { checkoutIsGone } from "./profile-ownership.js";
 import {
   developmentRootOfProfile,
   releaseAgentToolsPortClaims,
@@ -427,9 +428,10 @@ async function lastUsedAt(
 /**
  * Remove development profiles nobody can use any more.
  *
- * A profile is removed when the checkout it was created from no longer
- * exists, or, with `olderThanDays`, when it has not been started or stopped
- * within that window. Running profiles and directories whose `profile.json`
+ * A profile is removed when the checkout it was created from is gone
+ * (`checkoutIsGone`), or, with `olderThanDays`, when it has not been started or
+ * stopped within that window. What is left at the checkout's path is never
+ * touched. Running profiles and directories whose `profile.json`
  * does not describe them are kept. A valid sentinel is required except for
  * empty reset skeletons, which only the age rule can remove under a startup lock.
  */
@@ -515,7 +517,7 @@ export async function pruneProfiles(options: PruneProfilesOptions = {}): Promise
       continue;
     }
 
-    const orphaned = !existsSync(profile.repositoryRoot);
+    const orphaned = checkoutIsGone(profile.repositoryRoot);
     let reason: string | null = orphaned ? "its checkout no longer exists" : null;
     if (!reason && options.olderThanDays !== undefined) {
       const idleDays = (now() - (await lastUsedAt(profile, status))) / DAY_MS;

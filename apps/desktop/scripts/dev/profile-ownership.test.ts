@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
@@ -70,6 +70,38 @@ describe("the owner record", () => {
   );
 });
 
+describe("whether the checkout is gone", () => {
+  test("a missing folder and one with only test output are gone", async () => {
+    const root = path.join(await temporaryDirectory(), "checkout");
+    expect(checkoutIsGone(root)).toBe(true);
+    await mkdir(path.join(root, "output", "agent-testing"), { recursive: true });
+    expect(checkoutIsGone(root)).toBe(true);
+  });
+
+  test.each([".git", "mise.toml"])("a folder with %s is a checkout", async (marker) => {
+    const root = await temporaryDirectory();
+    await mkdir(path.join(root, "output"));
+    await writeFile(path.join(root, marker), "");
+    expect(checkoutIsGone(root)).toBe(false);
+  });
+
+  test("an empty folder, as an unmounted disk leaves, is not gone", async () => {
+    expect(checkoutIsGone(await temporaryDirectory())).toBe(false);
+  });
+
+  // Root reads every folder, whatever its mode.
+  test.skipIf(process.getuid?.() === 0)("a folder that cannot be read is not gone", async () => {
+    const root = await temporaryDirectory();
+    await mkdir(path.join(root, "output"));
+    await chmod(root, 0o000);
+    try {
+      expect(checkoutIsGone(root)).toBe(false);
+    } finally {
+      await chmod(root, 0o700);
+    }
+  });
+});
+
 describe("watching the owner and the checkout", () => {
   async function checkout(): Promise<string> {
     const root = await temporaryDirectory();
@@ -134,9 +166,9 @@ describe("watching the owner and the checkout", () => {
   test("a deleted checkout is reported, also when something creates its folder again", async () => {
     const root = await checkout();
     const { reasons, poll } = watch(null, root);
-    await rm(path.join(root, "mise.toml"));
+    await rm(root, { recursive: true });
+    await mkdir(path.join(root, "output", "agent-testing"), { recursive: true });
     expect(existsSync(root)).toBe(true);
-    expect(checkoutIsGone(root)).toBe(true);
     poll(2);
     expect(reasons).toEqual(["The profile's checkout was deleted"]);
   });
@@ -144,7 +176,7 @@ describe("watching the owner and the checkout", () => {
   test("nothing is reported once the watch has stopped", async () => {
     const root = await checkout();
     const { reasons, stop, poll, clock } = watch(null, root);
-    await rm(path.join(root, "mise.toml"));
+    await rm(root, { recursive: true });
     poll();
     stop();
     expect(clock.pendingCount()).toBe(0);

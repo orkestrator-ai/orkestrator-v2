@@ -94,6 +94,14 @@ async function writeStatus(
 }
 
 const gone = () => path.join(root, "deleted-checkout");
+/** A deleted checkout whose folder a browser suite created again for its output. */
+async function recreated(): Promise<{ folder: string; output: string }> {
+  const folder = path.join(root, "recreated-checkout");
+  const output = path.join(folder, "output", "agent-testing", "run", "browser", "trace.txt");
+  await mkdir(path.dirname(output), { recursive: true });
+  await writeFile(output, "trace");
+  return { folder, output };
+}
 const actions = (outcomes: Awaited<ReturnType<typeof pruneProfiles>>) =>
   Object.fromEntries(outcomes.map((outcome) => [outcome.id, outcome.action]));
 
@@ -106,6 +114,7 @@ beforeEach(async () => {
   };
   checkout = path.join(root, "checkout");
   await mkdir(checkout, { recursive: true });
+  await writeFile(path.join(checkout, "mise.toml"), "");
   dockerCalls = [];
   securityCalls = [];
 });
@@ -544,6 +553,53 @@ describe("pruneProfiles", () => {
     expect(await isRemovedProfileSkeleton(orphan.profileRoot)).toBe(true);
     expect(existsSync(path.join(roots.developmentRoot, "profiles", "current"))).toBe(true);
   });
+
+  test("removes a stopped profile whose deleted checkout's folder holds only test output", async () => {
+    const { folder, output } = await recreated();
+    const orphan = await createProfile("orphan", folder);
+    await writeStatus(orphan, { status: "stopped", updatedAt: new Date().toISOString() });
+    await writeFile(path.join(orphan.dataDir, "state.json"), "{}");
+    const current = await createProfile("current");
+    await writeStatus(current, { status: "stopped", updatedAt: new Date().toISOString() });
+
+    const outcomes = await pruneProfiles({ roots, run, keychainRoots: roots });
+
+    expect(outcomes).toEqual([
+      { id: "current", action: "kept", reason: "in use" },
+      { id: "orphan", action: "removed", reason: "its checkout no longer exists" },
+    ]);
+    expect(await isRemovedProfileSkeleton(orphan.profileRoot)).toBe(true);
+    expect(existsSync(path.join(current.profileRoot, "profile.json"))).toBe(true);
+    expect(dockerCalls).toContainEqual(["image", "rm", orphan.dockerImage]);
+    // The folder itself is not the clean-up's to delete.
+    expect(await readFile(output, "utf8")).toBe("trace");
+  });
+
+  test.each(["ready", "starting"])(
+    "keeps a %s profile whose folder holds only test output",
+    async (status) => {
+      const profile = await createProfile("live", (await recreated()).folder);
+      await writeStatus(profile, {
+        status,
+        updatedAt: new Date().toISOString(),
+        pids: { launcher: 1 },
+      });
+
+      const outcomes = await pruneProfiles({
+        roots,
+        run,
+        isLive: ({ pids }) => ({
+          launcher: pids.launcher === 1,
+          vite: false,
+          electron: false,
+          backend: false,
+        }),
+      });
+
+      expect(outcomes).toEqual([{ id: "live", action: "kept", reason: "running" }]);
+      expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+    },
+  );
 
   test("keeps running, excluded, and unverifiable profiles even when orphaned", async () => {
     const running = await createProfile("running", gone());

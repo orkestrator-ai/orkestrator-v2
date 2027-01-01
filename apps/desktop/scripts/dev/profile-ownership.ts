@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { IntervalTimers } from "@orkestrator/protocol/timers";
 import type { RuntimeStatusManifest } from "../../electron/runtime-profile.js";
@@ -49,12 +49,24 @@ export function parseProfileOwner(value: string | undefined): ProfileOwner | nul
   }
 }
 
+/** What a checkout has in its root; either one shows that it is still there. */
+const CHECKOUT_MARKERS = [".git", "mise.toml"];
+
 /**
- * Whether the checkout is gone. Asks for a file every checkout has and not for
- * the folder: a process still writing its output can create the folder again.
+ * Whether the checkout is gone: the one rule for stopping a profile and for
+ * removing its data. It is gone when its folder is, and also when the folder
+ * holds files but neither {@link CHECKOUT_MARKERS marker}, because a process
+ * still writing its output can create the folder again. A folder that cannot be
+ * listed or is empty is not proof: an unmounted disk leaves an empty one.
  */
 export function checkoutIsGone(root: string): boolean {
-  return !existsSync(path.join(root, "mise.toml"));
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return !existsSync(root);
+  }
+  return entries.length > 0 && !CHECKOUT_MARKERS.some((marker) => entries.includes(marker));
 }
 
 export const OWNERSHIP_POLL_MS = 2_000;

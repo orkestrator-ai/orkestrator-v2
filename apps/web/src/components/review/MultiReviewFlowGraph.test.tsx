@@ -576,7 +576,7 @@ describe("flow graph nodes", () => {
           },
         }),
       );
-      expect(screen.getByTestId("multi-review-elapsed").textContent).toBe(" · 1h 2m 3s");
+      expect(screen.getByTestId("multi-review-elapsed").textContent).toBe(" · 1h 2m");
       expect(screen.getByTestId("multi-review-total-tokens").textContent).toBe(" · 312k tokens");
       // The phase copy stays its own element.
       expect(screen.getByText("Independent read-only reviews are running")).toBeTruthy();

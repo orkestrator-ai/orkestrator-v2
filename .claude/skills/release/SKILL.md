@@ -325,6 +325,11 @@ It should print `Releasing v<version> ...` and must not print `Creating the draf
 (it should find the Mac's). The first run after a Bun bump installs that Bun via
 mise before the `Releasing` line.
 
+A build that ends with `ARCH PACKAGE INSTALL CHECK NOT RUN: <reason>` and `EXIT=0` is
+good so far: go on. The builder could not test-install the Arch package (it may have no
+Docker), and `release:publish` has GitHub check the x86-64 package before anything is
+published ([The install check](../../../docs/development/releasing.md#the-install-check)).
+
 Watch both logs with bounded polls, e.g. a few minutes at a time:
 
 ```bash
@@ -419,11 +424,17 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    mkdir -p "${F%/*}" && { mise run release:publish > "$F" 2>&1; echo "EXIT=$?" >> "$F"; }
    ```
 
-2. Poll every ~3 s for at most ~4 min for the workflow's review request or `EXIT=`:
+2. Poll every ~3 s, at most ~4 min at a time, for the npm workflow's review request or
+   `EXIT=`:
 
    ```bash
-   for i in $(seq 1 80); do grep -qE 'workflow: waiting|EXIT=' "$F" && break; sleep 3; done
+   for i in $(seq 1 80); do grep -qE 'workflow: waiting|EXIT=' "$F" && break; sleep 3; done; tail -3 "$F"
    ```
+
+   Before the npm workflow starts, GitHub test-installs the uploaded Arch package. The
+   log shows `Arch package check: queued` or `in_progress` for a few minutes; that is
+   normal and needs no approval. If a poll ends without a match, run the same poll
+   again. Never start a second publish while this one runs.
 
 3. When `npm publish workflow: waiting (https://github.com/.../actions/runs/<id>)`
    appears, the run is waiting for the `npm-publish` deployment review (a desktop
@@ -453,7 +464,17 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    badge, which the npm page for the version should show: the first CI release is a
    checklist item in `docs/todo/manual-test/7568-manual-test-checklist.md`, so ask
    the user to record the result there.
-5. If the run fails, `release:publish` leaves the draft alone and names the run.
+5. If the log says `the Arch package check ended failure`, this publish put nothing on npm
+   and the release is still a draft. A `FAILED:` line below it means the package cannot
+   be installed or misses a library: don't retry, follow
+   [The install check](../../../docs/development/releasing.md#the-install-check). A
+   `NOT RUN:` line means the check did not finish: fix the reason it gives, then run
+   `release:publish` again. With neither line the cause is unknown, because the log also
+   lacks them when GitHub's run log could not be read: find it in the run the message
+   names (`gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`, or its
+   page) before you decide. Publish again only once you know the package is not at fault.
+
+   If the npm run fails, `release:publish` leaves the draft alone and names the run.
    Read it with `gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`.
    An identity-token or 404 error at the publish step means the trusted publisher's
    file name, repository or environment on npm does not match (`npm trust list
@@ -467,8 +488,12 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    again for the same tag (no rebuild); it starts a new run (a run in flight is
    joined, and one that already succeeded counts as published).
 
-**Fallback** (`mise run release:publish -- --npm-local`, for a day when GitHub Actions
-is down; no provenance): check npm auth with `bunx npm whoami` first (a 401 shows up
+**Fallback** (`mise run release:publish -- --npm-local --arch-check-local`, for a day
+when GitHub Actions is down; no provenance): the npm publish and the Arch package check
+both use GitHub Actions, so it takes both flags. Run it in a checkout of the release tag
+on an x86-64 machine with Docker, not on the Mac
+([The install check](../../../docs/development/releasing.md#the-install-check)). On that
+machine, check npm auth with `bunx npm whoami` first (a 401 shows up
 as a misleading 404 on publish) and **ask the user** to log in if needed. Then poll
 for `npmjs.com/auth|EXIT=` instead, and as soon as the
 `https://www.npmjs.com/auth/cli/...` URL appears **ask the user** to approve it and
@@ -516,7 +541,10 @@ then waits for the input command.
 - **Two drafts for the tag:** list both by id with their assets. Delete only the
   empty one this run created, after checking it is empty; never one with assets.
 - **Linux reported failure after uploading:** if its log shows every file uploaded,
-  the only missing step is `toolchain-pins.json`, which the Mac run also uploads.
+  the only missing step is `toolchain-pins.json`, which the Mac run also uploads. Not so
+  if it says the `.pacman` file `cannot be released`: that package failed its install
+  check, so don't publish; see
+  [The install check](../../../docs/development/releasing.md#the-install-check).
 - **GitHub listing flakes:** the releases list API has returned empty pages. Since
   #1168 the script retries a fully empty listing (~30 s) and says so ("GitHub listed
   no releases at all; retrying"); a listing missing only some releases is still

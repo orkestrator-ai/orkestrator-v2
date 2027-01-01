@@ -1,6 +1,6 @@
 # Slow tier cut off by its group deadline on a busy Mac
 
-- **ID:** 11007
+- **ID:** 11049
 - **Status:** open
 - **Date observed:** 2026-12-31
 - **Base:** `d2a95f4b3`, branch commit `c3dd4911d` (macOS update install)

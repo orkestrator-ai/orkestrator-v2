@@ -978,26 +978,37 @@ export function startPaneLayoutPersistence(
       const input = createPersistedPaneLayoutInput(environment);
       const serialized = JSON.stringify(input);
 
+      let previousInput = previousEnvironment
+        ? createPersistedPaneLayoutInput(previousEnvironment)
+        : input;
+
       // A completed hydration represents the backend snapshot we just read.
-      // Prime the cache without echoing it back to the backend on connect.
+      // Prime the cache without echoing it back to the backend on connect. A
+      // tab opened here while that read was out is not in the snapshot: it is
+      // a local edit made over it, and is saved below like any other.
       if (previousHydration !== "done") {
+        const base = state.hydrationBase.get(environmentId);
+        const held =
+          base === undefined
+            ? input
+            : base === null
+              ? emptyMergeBase(input)
+              : createPersistedPaneLayoutInput(base);
         cancelTimer(environmentId);
         cancelSelectionTimer(environmentId);
         pendingWrites.delete(environmentId);
         pendingSelectionWrites.delete(environmentId);
-        lastEnqueued.set(environmentId, serialized);
+        lastEnqueued.set(environmentId, JSON.stringify(held));
         authoritative.set(environmentId, {
-          input,
+          input: held,
           revision: environment.backendRevision ?? 0,
         });
-        continue;
+        if (base === undefined) continue;
+        previousInput = held;
       }
 
       if (lastEnqueued.get(environmentId) === serialized) continue;
 
-      const previousInput = previousEnvironment
-        ? createPersistedPaneLayoutInput(previousEnvironment)
-        : input;
       const selectionIntent = selectionIntentBetween(previousInput, input);
       const selectionOnly =
         previousEnvironment &&

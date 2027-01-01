@@ -18,6 +18,7 @@ import {
   onPaneLayoutWriteSettled,
   startPaneLayoutPersistence,
 } from "./pane-layout-persistence";
+import { mergePersistedPaneLayouts } from "./pane-layout-merge";
 import { reconcilePersistedLayout } from "./pane-layout-restore";
 import { mockToastError } from "../../../../tests/mocks/sonner";
 import { appCommandStore } from "@/test/app-command-store";
@@ -757,7 +758,11 @@ describe("pane layout persistence", () => {
     store.initialize("container-1", "env-1");
     store.addTab("default", { id: "tab-1", type: "plain", initialPrompt: "one shot" }, "env-1");
     store.beginHydration("env-1");
-    store.finishHydration("env-1");
+    // The stored layout holds this tab already, so hydrating it writes nothing.
+    store.finishHydration(
+      "env-1",
+      appCommandStore(paneLayoutStore).getState().environments.get("env-1"),
+    );
 
     appCommandStore(paneLayoutStore).getState().clearTabInitialPrompt("tab-1", "env-1");
     await waitForTimers();
@@ -2429,6 +2434,117 @@ describe("pane layout persistence", () => {
       stop();
       applyIntent.mockRestore();
       localStorage.removeItem("orkestrator.pane-selection.v1");
+    }
+  });
+
+  /** The backend's half of an intent: the real three-way merge over one stored row. */
+  function storedLayoutBackend(initial: LayoutInput | null) {
+    let stored = initial;
+    let revision = initial ? 4 : 0;
+    const applyIntent = spyOn(backend, "applyPaneLayoutIntent").mockImplementation(
+      async (environmentId, base, desired, selectionIntent) => {
+        stored = stored
+          ? (mergePersistedPaneLayouts(base, desired, stored, { selectionIntent }) as LayoutInput)
+          : desired;
+        revision += 1;
+        return { ...savedResult(environmentId, stored), revision };
+      },
+    );
+    return {
+      applyIntent,
+      tabIds: () => (stored?.root as PaneLeaf | undefined)?.tabs.map((t) => t.id),
+    };
+  }
+
+  function leafLayout(tabIds: string[], activeTabId: string | null): EnvironmentPaneState {
+    return {
+      containerId: "container-1",
+      activePaneId: "default",
+      backendRevision: 4,
+      root: {
+        kind: "leaf",
+        id: "default",
+        tabs: tabIds.map((id) => ({ id, type: "plain" as const })),
+        activeTabId,
+      },
+    };
+  }
+
+  const openFile = (id: string) =>
+    appCommandStore(paneLayoutStore)
+      .getState()
+      .addTab(
+        "default",
+        { id, type: "file", fileData: { filePath: `${id}.md` } } as TabInfo,
+        "env-1",
+      );
+  const shownTabIds = () =>
+    (appCommandStore(paneLayoutStore).getState().getRoot("env-1") as PaneLeaf).tabs.map(
+      (tab) => tab.id,
+    );
+
+  test.each([
+    { name: "no stored layout", stored: [] as string[] },
+    { name: "a stored layout", stored: ["default"] as string[] },
+  ])(
+    "saves a tab opened while the layout was still being read, over $name (flake 10848)",
+    async ({ stored }) => {
+      const restored = stored.length > 0 ? leafLayout(stored, "default") : undefined;
+      const node = storedLayoutBackend(restored ? createPersistedPaneLayoutInput(restored) : null);
+      const stop = startPaneLayoutPersistence({
+        timers: clock,
+        hydrateDependencies: async () => undefined,
+      });
+      try {
+        const store = appCommandStore(paneLayoutStore).getState();
+        store.initialize("container-1", "env-1");
+        store.beginHydration("env-1");
+        openFile("opened-early");
+        await waitForTimers();
+        expect(node.applyIntent).not.toHaveBeenCalled();
+
+        store.finishHydration("env-1", restored);
+        await waitForTimers();
+        // A reload reads this row, so the tab has to be in it.
+        expect(node.tabIds()).toEqual([...stored, "opened-early"]);
+        expect(node.applyIntent).toHaveBeenCalledTimes(1);
+
+        // The next edit must not read the early tab as one removed elsewhere.
+        openFile("opened-later");
+        await waitForTimers();
+        expect(node.tabIds()).toEqual([...stored, "opened-early", "opened-later"]);
+        expect(shownTabIds()).toEqual([...stored, "opened-early", "opened-later"]);
+      } finally {
+        stop();
+        node.applyIntent.mockRestore();
+      }
+    },
+  );
+
+  test("does not save again after a reset and a restore that added nothing", async () => {
+    const restored = leafLayout(["default"], "default");
+    const node = storedLayoutBackend(createPersistedPaneLayoutInput(restored));
+    const stop = startPaneLayoutPersistence({
+      timers: clock,
+      hydrateDependencies: async () => undefined,
+    });
+    try {
+      const store = appCommandStore(paneLayoutStore).getState();
+      store.initialize("container-1", "env-1");
+      store.beginHydration("env-1");
+      openFile("opened-early");
+      store.finishHydration("env-1", restored);
+      await waitForTimers();
+      expect(node.applyIntent).toHaveBeenCalledTimes(1);
+
+      store.reset("env-1");
+      store.beginHydration("env-1");
+      store.finishHydration("env-1", leafLayout(["default", "opened-early"], "opened-early"));
+      await waitForTimers();
+      expect(node.applyIntent).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      node.applyIntent.mockRestore();
     }
   });
 

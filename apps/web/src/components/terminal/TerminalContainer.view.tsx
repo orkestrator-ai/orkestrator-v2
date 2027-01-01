@@ -1048,10 +1048,15 @@ export function TerminalContainer({
                 readStoredPaneSelection(environmentId, paneLayoutScope),
               )
             : restoredSnapshot;
-        if (!restored && !paneStore.environments.has(environmentId)) {
+        if (
+          !restored &&
+          paneStore.environments.get(environmentId)?.containerId !== latestContainerId
+        ) {
           // Same empty-hydration contract as a rejected fetch: the
           // pane-store record must exist before hydration is marked done,
-          // or deferred pane-layout refreshes no-op.
+          // or deferred pane-layout refreshes no-op. A record made by a tab
+          // opened during the read keeps its tabs and takes the container id,
+          // without which the backend refuses to save them.
           paneStore.initialize(latestContainerId, environmentId);
         }
         const layoutRead = persisted && trace?.layoutReads.get(persisted);

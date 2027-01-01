@@ -212,6 +212,14 @@ export interface PaneLayoutState extends EmbeddedTabActions {
   environments: Map<string, EnvironmentPaneState>;
   // Restore-on-connect state (keyed by environmentId)
   hydration: Map<string, PaneLayoutHydrationStatus>;
+  /**
+   * What the backend held when hydration finished, kept only for an
+   * environment whose tabs were added here while that read was out: `null`
+   * when the read gave no layout to restore. Those tabs are in no stored
+   * layout yet, so persistence saves them over this base instead of taking
+   * the merged tree for the backend's own.
+   */
+  hydrationBase: Map<string, EnvironmentPaneState | null>;
   // Currently active environment ID
   activeEnvironmentId: string | null;
   /** In-memory signal for revealing a tab explicitly selected again. */
@@ -612,6 +620,7 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
   withEmbeddedTabs((set, get) => ({
     environments: new Map(),
     hydration: new Map(),
+    hydrationBase: new Map(),
     activeEnvironmentId: null,
     tabReselection: null,
 
@@ -707,7 +716,9 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
       // rather than seed a default terminal over an empty local copy.
       const hydration = new Map(state.hydration);
       hydration.delete(envId);
-      set({ environments: newEnvs, hydration });
+      const hydrationBase = new Map(state.hydrationBase);
+      hydrationBase.delete(envId);
+      set({ environments: newEnvs, hydration, hydrationBase });
     },
 
     beginHydration: (environmentId) => {
@@ -722,19 +733,23 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
       const state = get();
       const hydration = new Map(state.hydration);
       hydration.set(environmentId, "done");
+      const hydrationBase = new Map(state.hydrationBase);
+      hydrationBase.delete(environmentId);
+      const current = state.environments.get(environmentId);
 
       if (!restored) {
-        set({ hydration });
+        if (current && getAllLeaves(current.root).some((leaf) => leaf.tabs.length > 0)) {
+          hydrationBase.set(environmentId, null);
+        }
+        set({ hydration, hydrationBase });
         return;
       }
 
       const environments = new Map(state.environments);
-      const reconciled = mergeTabsAddedDuringHydration(
-        state.environments.get(environmentId),
-        restored,
-      );
+      const reconciled = mergeTabsAddedDuringHydration(current, restored);
+      if (reconciled !== restored) hydrationBase.set(environmentId, restored);
       environments.set(environmentId, reconciled);
-      set({ environments, hydration });
+      set({ environments, hydration, hydrationBase });
     },
 
     applyAuthoritativeLayout: (environmentId, restored) => {

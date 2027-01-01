@@ -228,11 +228,14 @@ export class PromptRejectedError extends Error {
    * succeed; a resend needs a new id.
    */
   readonly requestIdRetired: boolean;
+  /** The provider account is signed out. Nothing was sent, so the same prompt can go once it is not. */
+  readonly signInRequired: boolean;
 
-  constructor(message: string, options?: { requestIdRetired?: boolean }) {
+  constructor(message: string, options?: { requestIdRetired?: boolean; signInRequired?: boolean }) {
     super(message);
     this.name = "PromptRejectedError";
     this.requestIdRetired = options?.requestIdRetired === true;
+    this.signInRequired = options?.signInRequired === true;
   }
 }
 

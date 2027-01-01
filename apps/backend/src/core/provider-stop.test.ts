@@ -57,6 +57,17 @@ describe("describeProviderStop", () => {
     expect(stop.cause).toBeUndefined();
   });
 
+  test.each([
+    ["single quotes", "password='exampleSecret123' token='exampleToken456'"],
+    ["double quotes with spaces", 'password="exampleSecret123 exampleToken456"'],
+    ["quoted names", "{'password': 'exampleSecret123', 'token': 'exampleToken456'}"],
+  ])("a credential in %s never reaches the stored error", (_name, words) => {
+    const { message } = say({ error: `API Error: 418 refused ${words}` });
+    expect(message).toStartWith("The fix session failed: API Error: 418 refused");
+    expect(message).not.toContain("exampleSecret123");
+    expect(message).not.toContain("exampleToken456");
+  });
+
   test("without any words it says that, and a bare failure stays bare", () => {
     expect(say({ error: FIXED }).message).toBe(
       "The fix session failed: the provider gave no reason.",

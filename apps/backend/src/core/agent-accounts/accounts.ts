@@ -1,5 +1,5 @@
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -149,7 +149,9 @@ async function readLoginState(
 
 /**
  * When an account was last signed in or renewed, as its login says: Claude's
- * token expiry, Codex's last refresh. Never a token. `null` without a login.
+ * token expiry, Codex's last refresh. A login that says neither, such as a Codex
+ * API key, is told from its successor by a digest. Never a token. `null` without
+ * a login.
  */
 export async function readAgentLoginStamp(
   context: CommandContext,
@@ -168,7 +170,9 @@ export async function readAgentLoginStamp(
     return null;
   }
   const stamp = platform === "claude" ? login?.claudeAiOauth?.expiresAt : login?.last_refresh;
-  return typeof stamp === "number" || typeof stamp === "string" ? stamp : null;
+  if (typeof stamp === "number" || typeof stamp === "string") return stamp;
+  const own = platform === "claude" ? login?.claudeAiOauth : login;
+  return own ? createHash("sha256").update(JSON.stringify(own)).digest("hex").slice(0, 32) : null;
 }
 
 function usageIdentityOf(

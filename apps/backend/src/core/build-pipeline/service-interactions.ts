@@ -299,6 +299,8 @@ export class BuildPipelineInteractions {
       consumeResult?: { sessionId: string; resultKey: string };
       /** How often the step went on by itself, and what it waits for now. */
       providerRecovery?: PipelineProviderRecovery;
+      /** The step's prompt was refused before it was sent; a step that goes on sends it. */
+      keepPromptAttempt?: boolean;
     } = {},
   ): Promise<void> {
     const record = await this.ctx.storage.getBuildPipeline(pipelineId);
@@ -340,7 +342,7 @@ export class BuildPipelineInteractions {
     pipeline.phase = "failed";
     if (options.providerRecovery) pipeline.providerRecovery = options.providerRecovery;
     else dropPendingProviderRecovery(pipeline);
-    delete pipeline.pendingPromptAttempt;
+    if (!options.keepPromptAttempt) delete pipeline.pendingPromptAttempt;
     delete pipeline.stageRetryRequested;
     delete pipeline.stallWarning;
     delete pipeline.planWaiting;

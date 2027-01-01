@@ -15,6 +15,14 @@ function testName(targets: readonly string[]): string {
   return `${targets[0]!.slice(0, PR_PIPELINE_TEST_NAME_MAX - more.length)}${more}`;
 }
 
+/** The earliest start first. A command without a usable start time comes after every dated one. */
+function byStart(left: { startedMs: number }, right: { startedMs: number }): number {
+  const leftDated = Number.isFinite(left.startedMs);
+  const rightDated = Number.isFinite(right.startedMs);
+  if (leftDated && rightDated) return left.startedMs - right.startedMs;
+  return Number(rightDated) - Number(leftDated);
+}
+
 /**
  * Counts what this check has to run: what waits, and what its own runs took. A
  * file whose suite is listed runs with that suite, so it is not counted twice.
@@ -59,8 +67,12 @@ export function checkProgress(
   if (total === 0) return null;
   // The longest running one shows whether something is stuck.
   const [now] = [...runningTargets]
-    .map(([id, targets]) => ({ name: testName(targets), since: results.get(id)?.startedAt }))
-    .sort((left, right) => (left.since ?? "~").localeCompare(right.since ?? "~"));
+    .map(([id, targets]) => {
+      const since = results.get(id)?.startedAt;
+      const startedMs = Date.parse(since ?? "");
+      return { name: testName(targets), since, startedMs };
+    })
+    .sort(byStart);
   return {
     done,
     total,

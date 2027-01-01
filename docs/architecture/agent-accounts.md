@@ -397,11 +397,15 @@ Two kinds of stop pass, and the build does not wait for a person then
 - **Signed out.** The build fails and says so, then looks every 15 seconds
   whether its machine has another login for the step: one that is signed in and
   is not the one the step was refused on. An automatic move brings one, and so
-  does signing in, also to the same account. A login is its account and when it
-  was last signed in or renewed, stored as a digest. The build goes on when no
-  other work holds the environment's bridge on the old login. At most three
-  times per step (`MAX_ACCOUNT_CONTINUATIONS`), then it stays stopped and says
-  how often it was refused.
+  does signing in, also to the same account. A login is its account and when that
+  account was last signed in or renewed, stored as a digest; renewing another
+  account changes nothing. A login without a date, such as a Codex API key, is
+  told apart by a digest of itself. When the login could not be read as the step
+  stopped, the first signed-in one that can be read is tried. The build goes on
+  when no other work holds the environment's bridge on the old login and no graph
+  run holds the checkout. At most three times per step
+  (`MAX_ACCOUNT_CONTINUATIONS`), then it stays stopped and says how often it was
+  refused.
 - **Overloaded, rate limited or no network.** The step stays active and is tried
   again after 30 seconds, 2, 5 and 10 minutes, or later when the provider asks
   for it. A wait over 15 minutes, or a fifth failure, fails the build.
@@ -412,10 +416,26 @@ tried again. A used-up limit has its own path
 
 The step goes on in its own session with one continuation message. Before it is
 sent, the session is read again: a turn that runs is left alone, and a result
-that was already submitted is taken. A prompt whose arrival is unsettled is
-settled first. A review keeps its finished reports, and only its failed
-reviewers and the consolidation run again; a review the user stopped a reviewer
-of is left to them. A session that is gone starts the step again.
+that was already submitted is taken, also when the session itself is gone. A
+prompt whose arrival is unsettled is settled first. A prompt the provider refused
+because nobody was signed in was never sent, so it goes out itself instead of the
+continuation. Without a result, a session that is gone starts the step again.
+
+A review keeps its finished reports and runs again only what the stop ended:
+
+- A stopped consolidation runs again alone, on its own cause. A reviewer that
+  failed before it does not start again.
+- Without any report, the reviewers that met a passing error run again together,
+  after the longest wait one of their providers asked for. Without such an error,
+  the signed-out reviewers of the provider that has an account again do.
+- A reviewer with another failure (billing, a refused request, another provider's
+  sign-in) waits for Retry, as does a review the user stopped a reviewer of. When
+  the review package cannot be verified any more and such a reviewer exists, the
+  build stops and asks for Retry, because a new panel would start all of them.
+
+While a build waits for an account it has not ended: its ticket keeps its column
+and its issue gets no comment. Both hear once how it ended. A ticket that a later
+build took over keeps that build's column.
 
 All of it is in the build's record (`providerRecovery`), so a restart neither
 loses nor repeats it. Retry, restart and pause drop it, and a cancel ends it.

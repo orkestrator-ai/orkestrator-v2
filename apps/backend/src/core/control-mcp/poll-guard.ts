@@ -179,15 +179,21 @@ export function environmentListFingerprint(result: {
 }
 
 export function environmentFingerprint(environment: JsonRecord): string {
-  // A merge whose repeated tests move on is not an unchanged environment.
+  // A merge whose tests move on is not an unchanged environment: every part of
+  // the progress a caller is shown counts, a command that just started included.
   const tests = isRecord(environment.prMergeTests) ? environment.prMergeTests : {};
   const now = isRecord(tests.now) ? tests.now : {};
   return JSON.stringify([
     ...environmentState(environment),
     tests.state ?? null,
     tests.done ?? null,
+    tests.total ?? null,
+    tests.running ?? null,
     tests.failed ?? null,
+    tests.left ?? null,
+    tests.retryAt ?? null,
     now.name ?? null,
+    now.since ?? null,
   ]);
 }
 

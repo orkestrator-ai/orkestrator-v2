@@ -298,6 +298,22 @@ describe("build pipeline obligations", () => {
       buildPipelineObligation({ ...withSource, completionCommentStatus: "posted" }),
     ).toBeNull();
     expect(buildPipelineObligation({ phase: "building" })).toBeNull();
+    // A build that waits for an account has not ended, whatever its source is owed.
+    const waiting = {
+      ...withSource,
+      providerRecovery: {
+        phase: "building" as const,
+        iteration: pipeline.iteration,
+        pending: {
+          state: "account" as const,
+          cause: "authentication" as const,
+          agent: "claude" as const,
+          since: new Date(0).toISOString(),
+        },
+      },
+    } as BuildPipeline;
+    expect(needsBuildTerminalReconciliation(waiting)).toBe(false);
+    expect(buildPipelineObligation(waiting)).toBe("account-wait");
     const discovered = await discoverBuildPipelines(context.storage);
     expect(discovered).toMatchObject({ scanned: 2, complete: true });
     expect(discovered.entries.map((entry) => entry.key)).toEqual(context.active);

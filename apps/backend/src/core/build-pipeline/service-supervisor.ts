@@ -175,7 +175,9 @@ import { observePipelinePass } from "./pass-observation.js";
 import {
   BuildPipelineProviderRecovery,
   dropPendingProviderRecovery,
+  duePanelRetry,
   dueSessionContinuation,
+  reviewerGoesOnByItself,
   reviewPanelError,
 } from "./provider-recovery.js";
 import {
@@ -471,8 +473,10 @@ export class BuildPipelineSupervisor {
       record.revision = pipeline.backendRevision;
     }
     if (!isActiveBuildPhase(pipeline.phase)) {
-      await this.recovery.reconcileTerminalState(pipeline);
+      // A build that waits for an account has not ended. Only once it stops
+      // waiting do its ticket and source hear how it ended.
       await this.providerRecovery.continueWithAccount(pipeline);
+      await this.recovery.reconcileTerminalState(pipeline);
       return;
     }
 
@@ -664,16 +668,33 @@ export class BuildPipelineSupervisor {
     if (await this.testStep.advance(pipeline)) return;
     if (await this.providerRecovery.hold(pipeline)) return;
 
+    const automatic = duePanelRetry(pipeline);
     if (
-      pipeline.stageRetryRequested &&
+      (pipeline.stageRetryRequested || automatic) &&
       pipeline.phase === "reviewing" &&
       usesReviewFanout(pipeline) &&
       pipeline.reviewFanout
     ) {
       delete pipeline.stageRetryRequested;
-      if (await this.reviewFanout().retryAfterFailure(pipeline)) {
+      if (automatic) {
+        dropPendingProviderRecovery(pipeline);
+        delete pipeline.error;
+      }
+      if (await this.reviewFanout().retryAfterFailure(pipeline, automatic)) {
         await this.advanceReviewFanout(pipeline);
         return;
+      }
+      if (
+        automatic &&
+        pipeline.reviewFanout.reviewers.some(
+          (reviewer) =>
+            reviewer.status !== "completed" && !reviewerGoesOnByItself(reviewer, automatic),
+        )
+      ) {
+        // A whole new panel would ask the other failed reviewers again too.
+        throw new Error(
+          "The review did not go on by itself: its review package could not be verified. Press Retry to run the whole review again.",
+        );
       }
       // No panel to keep, or a package that no longer verifies.
       await this.startStage(pipeline, "review", "reviewing");
@@ -787,8 +808,8 @@ export class BuildPipelineSupervisor {
     // otherwise a stale `reconnectAttempt` outlives the harness it accused —
     // and the `error` branch, which is the only one that fails the stage with
     // the provider's own explanation rather than an anonymous read fault.
+    let { status } = observed.status;
     const {
-      status,
       error: statusDetail,
       failureKind,
       failureReason,
@@ -820,15 +841,39 @@ export class BuildPipelineSupervisor {
       await this.ctx.save(pipeline, record.revision);
       return;
     }
-    const continuation = dueSessionContinuation(pipeline, session);
-    if (status === "missing") {
-      if (continuation) {
+    let continuation = dueSessionContinuation(pipeline, session);
+    const gone = status === "missing";
+    if (gone) {
+      // What the result tool was given is kept outside the session, so a result
+      // submitted before the session went away still finishes the step.
+      const kept =
+        session.resultTransport === "tool-v1" && session.structuredRequestId
+          ? await this.ctx.readWorkflowResult<unknown>(
+              provider,
+              session,
+              session.structuredRequestId,
+            )
+          : null;
+      if (kept?.ok === true) {
+        if (continuation) {
+          dropPendingProviderRecovery(pipeline);
+          delete pipeline.error;
+          continuation = undefined;
+        }
+        if (pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId) {
+          delete pipeline.pendingPromptAttempt;
+        }
+        await this.ctx.save(pipeline, record.revision);
+        record.revision = pipeline.backendRevision;
+        status = "idle";
+      } else if (continuation) {
         // Nothing to go on in: the step starts again in a new session.
         delete continuation.sessionId;
         await this.ctx.save(pipeline, record.revision);
         return;
+      } else {
+        throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
       }
-      throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
     // Before anything can fail, dispatch or advance: a steer this turn stopped
     // without reading goes back to the queue.
@@ -1115,6 +1160,10 @@ export class BuildPipelineSupervisor {
     const transcriptChanged = await this.refreshMovedTranscript(session, provider, {
       force: wasRunning,
       read: transcript.read,
+    }).catch((error: unknown) => {
+      // A session that is gone has no transcript left; its stored copy stays.
+      if (gone) return false;
+      throw error;
     });
     const usageChanged = await recordPipelineSessionUsage(
       session,
@@ -1175,14 +1224,18 @@ export class BuildPipelineSupervisor {
       if (hold) return;
     }
 
-    if (pipeline.pendingUserMessages?.length) {
-      await this.dispatchUserMessage(pipeline, provider, session);
-      return;
-    }
+    // Nothing more can be sent to a session that is gone: a queued message goes
+    // to the next step's.
+    if (!gone) {
+      if (pipeline.pendingUserMessages?.length) {
+        await this.dispatchUserMessage(pipeline, provider, session);
+        return;
+      }
 
-    // Mail queued for this worker while its turn ran is its next turn, before
-    // the pipeline moves on and the worker ends.
-    if (await this.dispatchWorkerMail(pipeline, provider, session)) return;
+      // Mail queued for this worker while its turn ran is its next turn, before
+      // the pipeline moves on and the worker ends.
+      if (await this.dispatchWorkerMail(pipeline, provider, session)) return;
+    }
 
     // A stage whose long checks have not reached it does not finish yet.
     if (await this.holdForLongChecks(pipeline, provider, session)) return;
@@ -1798,7 +1851,7 @@ export class BuildPipelineSupervisor {
   async advanceReviewFanout(pipeline: BuildPipeline): Promise<void> {
     const step: ReviewFanoutStep = await this.reviewFanout().advance(pipeline);
     if (step.kind === "working") return;
-    if (step.kind === "failed") throw reviewPanelError(pipeline, step.error);
+    if (step.kind === "failed") throw reviewPanelError(pipeline, step);
     const report = pipeline.structuredReview ?? pipeline.reviewFanout?.report;
     if (!report) throw new Error("The consolidated review report is missing");
     // The consolidated report routes exactly as a single reviewer's does:
@@ -1892,6 +1945,9 @@ export class BuildPipelineSupervisor {
     phase: ResumableBuildPhase,
     override?: StageOverride,
   ): Promise<void> {
+    // Whatever starts a step ends what a stopped one waited for. Otherwise the
+    // wait would come due later and start this step a second time.
+    dropPendingProviderRecovery(pipeline);
     await this.ctx.refreshWorkflowRollout();
     // A pipeline retains reports only for its newest review attempt. This is
     // both the retry boundary and the iteration boundary, and prevents up to a

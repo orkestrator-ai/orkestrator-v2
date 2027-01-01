@@ -4,7 +4,12 @@
  */
 import { describe, expect, setSystemTime, spyOn, test, afterEach } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
-import { ProviderUnavailableError, type ProviderSessionObservation } from "./provider.js";
+import {
+  AmbiguousPromptDispatchError,
+  PromptRejectedError,
+  ProviderUnavailableError,
+  type ProviderSessionObservation,
+} from "./provider.js";
 import { buildPipelineObligation } from "./scheduling.js";
 import type { StepSignIn } from "./provider-recovery.js";
 import {
@@ -261,6 +266,153 @@ describe("a step stopped by a signed-out account", () => {
     );
   });
 
+  test("a result handed in before the session went away is taken, and no step starts again", async () => {
+    const login = accounts();
+    await withPipeline(
+      async (context) => {
+        const { service, read, provider, workflowResults } = context;
+        const state: { failure: Failure | null; status?: "missing" } = { failure: SIGNED_OUT };
+        const step = await buildingStep(context, state, { keepResults: true });
+        const before = step.sent().length;
+        const builds = () => provider.created.filter(({ phase }) => phase === "build").length;
+        const started = builds();
+        await service.advanceNow(step.id);
+        expect((await read(step.id)).phase).toBe("failed");
+
+        const requestId = step.session.structuredRequestId!;
+        const result = await provider.structured<unknown>(step.session.sdkSessionId, requestId);
+        await workflowResults!.submit(
+          { environmentId: "env-1", projectId: "project-1" },
+          requestId,
+          result?.ok ? result.value : undefined,
+        );
+        login.move("b");
+        state.failure = null;
+        state.status = "missing";
+        const messages = provider.messages.bind(provider);
+        provider.messages = async (sessionId, options) => {
+          if (sessionId === step.session.sdkSessionId) throw new Error("session not found");
+          return messages(sessionId, options);
+        };
+        await service.advanceNow(step.id);
+        await service.advanceNow(step.id);
+        expect((await read(step.id)).phase).toBe("reviewing");
+        expect(step.sent()).toHaveLength(before);
+        expect(builds()).toBe(started);
+      },
+      { stepSignIn: login.read, toolMode: true, toolKinds: ["review-preparation"] },
+    );
+  });
+
+  test("a login that could not be read when the step stopped is tried once it can be", async () => {
+    const login = accounts();
+    let readable = false;
+    await withPipeline(
+      async (context) => {
+        const { service, read } = context;
+        const step = await buildingStep(context, { failure: SIGNED_OUT });
+        const before = step.sent().length;
+        await service.advanceNow(step.id);
+        await service.advanceNow(step.id);
+        const waiting = await read(step.id);
+        expect(waitOf(waiting)).toMatchObject({ state: "account" });
+        expect(waitOf(waiting)).not.toHaveProperty("loginKey");
+
+        // The user signed in to another account before the first readable look.
+        readable = true;
+        login.move("b");
+        await service.advanceNow(step.id);
+        expect((await read(step.id)).phase).toBe("building");
+        await service.advanceNow(step.id);
+        expect(step.sent()).toHaveLength(before + 1);
+
+        // Refused again on that login: it is known now, so it is not tried twice.
+        login.use();
+        for (let pass = 0; pass < 4; pass += 1) await service.advanceNow(step.id);
+        expect(waitOf(await read(step.id))).toMatchObject({ state: "account", loginKey: "b" });
+        expect(step.sent()).toHaveLength(before + 1);
+      },
+      {
+        stepSignIn: async () => {
+          if (!readable) throw new Error("the login is locked");
+          return login.read();
+        },
+      },
+    );
+  });
+
+  test("a prompt the provider refused for the sign-in goes out itself, once", async () => {
+    const login = accounts();
+    await withPipeline(
+      async (context) => {
+        const { service, read, provider } = context;
+        const send = provider.send.bind(provider);
+        const attempts: string[] = [];
+        provider.send = async (sessionId, prompt, options) => {
+          attempts.push(prompt);
+          if (!login.state.signedIn) {
+            throw new PromptRejectedError("Claude isn't signed in. Run /login.", {
+              signInRequired: true,
+            });
+          }
+          return send(sessionId, prompt, options);
+        };
+        const { id } = await service.start(startInput());
+        const failed = await advanceUntil(service, read, id, "failed");
+        expect(failed.error).toBe(
+          "The build session failed: the Claude account is signed out. Its message: Claude isn't signed in. Run /login. The build goes on by itself once this machine has a signed-in Claude account.",
+        );
+        expect(failed.failureContext?.phase).toBe("building");
+        expect(waitOf(failed)).toMatchObject({ state: "account", loginKey: "a" });
+        await service.advanceNow(id);
+        expect(attempts).toHaveLength(1);
+
+        provider.structured = async () => null;
+        login.move("b");
+        for (let pass = 0; pass < 3; pass += 1) await service.advanceNow(id);
+        expect((await read(id)).phase).toBe("building");
+        expect(provider.sent).toHaveLength(1);
+        expect(provider.sent[0]!.prompt).toBe(attempts[0]!);
+        expect(attempts).toHaveLength(2);
+        expect(provider.created.filter(({ phase }) => phase === "build")).toHaveLength(1);
+      },
+      { stepSignIn: login.read },
+    );
+  });
+
+  test("a step whose session never opened starts once, in its own phase", async () => {
+    const login = accounts();
+    await withPipeline(
+      async (context) => {
+        const { service, read, provider } = context;
+        const create = provider.createSession.bind(provider);
+        provider.createSession = async (...args) => {
+          if (!login.state.signedIn) throw new Error("Claude isn't signed in");
+          return create(...args);
+        };
+        const { id } = await service.start(startInput());
+        const failed = await advanceUntil(service, read, id, "failed");
+        expect(failed.sessions).toHaveLength(0);
+        expect(failed.failureContext?.phase).toBe("building");
+        expect(waitOf(failed)).toMatchObject({ state: "account", agent: "claude" });
+        expect(waitOf(failed)).not.toHaveProperty("sessionId");
+
+        provider.structured = async () => null;
+        login.move("b");
+        await service.advanceNow(id);
+        expect((await read(id)).phase).toBe("building");
+        for (let pass = 0; pass < 3; pass += 1) await service.advanceNow(id);
+        const current = await read(id);
+        expect(current.phase).toBe("building");
+        expect(current.sessions).toHaveLength(1);
+        expect(provider.created).toHaveLength(1);
+        expect(provider.sent).toHaveLength(1);
+        expect(waitOf(current)).toBeUndefined();
+      },
+      { stepSignIn: login.read },
+    );
+  });
+
   test("a stopped environment holds the wait, and a week ends it", async () => {
     const login = accounts();
     await withPipeline(
@@ -366,6 +518,50 @@ describe("a step stopped by an error that passes", () => {
         expect(current.providerRecovery).toMatchObject({ phase: "building", retries: 1 });
       },
       { providerRetryDelaysMs: [60_000, 120_000] },
+    );
+  });
+
+  test("a restart does not resend a continuation nobody can say arrived", async () => {
+    await withPipeline(
+      async (context) => {
+        const { service, createService, read, provider } = context;
+        const step = await buildingStep(context, { failure: OVERLOADED });
+        const before = step.sent().length;
+        const send = provider.send.bind(provider);
+        let attempts = 0;
+        let lost = true;
+        provider.journalIncomplete = true;
+        provider.send = async (...args) => {
+          attempts += 1;
+          if (lost) throw new AmbiguousPromptDispatchError("no answer");
+          return send(...args);
+        };
+        await service.advanceNow(step.id);
+        await service.advanceNow(step.id);
+        expect(attempts).toBe(1);
+        const journaled = (await read(step.id)).pendingPromptAttempt!;
+        expect(journaled.dispatchingAt).toBeDefined();
+        expect(journaled.sessionId).toBe(step.session.sdkSessionId);
+
+        const restarted = createService();
+        try {
+          lost = false;
+          for (let pass = 0; pass < 3; pass += 1) await restarted.advanceNow(step.id);
+          expect(attempts).toBe(1);
+          expect((await read(step.id)).pendingPromptAttempt?.requestId).toBe(journaled.requestId);
+
+          // The bridge proves that it never took the prompt: now it may go.
+          provider.journalIncomplete = false;
+          await restarted.advanceNow(step.id);
+          expect(attempts).toBe(2);
+          expect(step.sent()).toHaveLength(before + 1);
+          expect(provider.sent.at(-1)!.requestId).toBe(journaled.requestId);
+          expect((await read(step.id)).pendingPromptAttempt).toBeUndefined();
+        } finally {
+          await restarted.shutdown();
+        }
+      },
+      { providerRetryDelaysMs: [0] },
     );
   });
 

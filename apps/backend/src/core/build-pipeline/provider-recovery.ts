@@ -9,8 +9,15 @@
  *
  * A step goes on in its own session, so its work is kept. Before anything is
  * sent the session is read again: a running turn, or a result that was already
- * submitted, is never done twice. A review panel keeps the reports it has and
- * runs only the failed reviewers again.
+ * submitted, is never done twice. A prompt the signed-out provider refused was
+ * never sent, so it goes out itself instead of a continuation. A review panel
+ * keeps the reports it has. Only what this reason stopped runs again: the
+ * consolidation alone, or the reviewers it ended. A reviewer that failed for
+ * another reason, or that the user stopped, waits for Retry.
+ *
+ * A waiting build has not ended, so its ticket is not moved or commented on
+ * (`scheduling.ts`, `reconcileTerminalState`), and it goes on only when no graph
+ * run holds the environment (`workspace-writers.ts`).
  *
  * Everything here is in the pipeline's record (`providerRecovery`), so a
  * restart neither loses nor repeats it. There is no timer: the pipeline
@@ -32,9 +39,12 @@ import {
   type PipelineProviderStop,
 } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import type { ReviewerRecord } from "@orkestrator/protocol/review-fanout";
+import { PromptRejectedError } from "../agent-provider-contract.js";
 import {
   providerAccountLabel,
   ProviderStopError,
+  providerStopError,
   sessionFailureCause,
   type ProviderStop,
 } from "../provider-stop.js";
@@ -45,9 +55,11 @@ import {
   errorMessage,
   PreSessionStageStartError,
   resumablePhase,
+  sessionAgent,
   sessionForCurrentPhase,
   sessionPhaseFor,
 } from "./service-helpers.js";
+import { buildPipelineSessionStage, usesReviewFanout } from "./stages.js";
 
 const log = createLogger("build-pipeline");
 
@@ -107,35 +119,103 @@ export function dueSessionContinuation(
   return pending && pending.sessionId === session.sdkSessionId ? pending : undefined;
 }
 
+/** The stop a review panel goes on from now, or undefined. Ask after {@link BuildPipelineProviderRecovery.hold}. */
+export function duePanelRetry(pipeline: BuildPipeline): PipelineProviderStop | undefined {
+  const pending = pipeline.providerRecovery?.pending;
+  return isReviewPanel(pipeline) && pending?.state !== "account" ? pending : undefined;
+}
+
+function isReviewPanel(pipeline: BuildPipeline): boolean {
+  return (
+    pipeline.phase === "reviewing" &&
+    usesReviewFanout(pipeline) &&
+    pipeline.reviewFanout !== undefined
+  );
+}
+
+/**
+ * Whether a failed reviewer runs again when its build goes on from `stop` by
+ * itself: an error that passes, or the sign-in of the provider that has an
+ * account again. Another provider's sign-in, a billing problem or a refused
+ * request would only fail, and cost, a second time.
+ */
+export function reviewerGoesOnByItself(
+  reviewer: Pick<ReviewerRecord, "status" | "error" | "agent">,
+  stop: Pick<PipelineProviderStop, "cause" | "agent">,
+): boolean {
+  if (reviewer.status !== "failed") return false;
+  const cause = sessionFailureCause(reviewer.error);
+  return stop.cause === "authentication"
+    ? cause === "authentication" && reviewer.agent === stop.agent
+    : isPassingProviderCause(cause);
+}
+
+/** What is left of the wait a failed reviewer's provider asked for. */
+function remainingRetryAfterMs(reviewer: ReviewerRecord): number {
+  const failedAt = Date.parse(reviewer.completedAt ?? "");
+  const elapsed = Number.isFinite(failedAt) ? Math.max(0, Date.now() - failedAt) : 0;
+  return Math.max(0, (reviewer.providerRetryAfterMs ?? 0) - elapsed);
+}
+
 /**
  * The error of a review that ended without a report, with the cause that could
- * pass when a failed reviewer or the consolidation named one. A panel the user
- * stopped part of is left to them: trying again would start their stopped
- * reviewers too.
+ * pass. Once the panel reached its consolidation only that session's own stop
+ * counts: a reviewer that failed earlier did not end the review. Before it, the
+ * failed reviewers name the cause, and the longest wait any of their providers
+ * asked for holds for all that run again. A panel the user stopped part of is
+ * left to them.
  */
-export function reviewPanelError(pipeline: BuildPipeline, error: string): Error {
+export function reviewPanelError(
+  pipeline: BuildPipeline,
+  { error, stop: own }: { error: string; stop?: ProviderStop },
+): Error {
   const fanout = pipeline.reviewFanout;
-  const own = sessionFailureCause(error);
-  if (own && fanout?.consolidation) {
-    return new ProviderStopError(error, {
-      cause: own,
+  if (fanout?.consolidation) {
+    const stop = own ?? {
+      cause: sessionFailureCause(error),
       agent: fanout.consolidation.agent as BuildPipelineAgent,
-    });
+    };
+    return stop.cause ? new ProviderStopError(error, stop) : new Error(error);
   }
   const reviewers = fanout?.reviewers ?? [];
   if (reviewers.some((reviewer) => reviewer.status === "cancelled")) return new Error(error);
   const stops = reviewers
     .filter((reviewer) => reviewer.status === "failed")
-    .map((reviewer) => ({
-      cause: sessionFailureCause(reviewer.error),
-      agent: reviewer.agent as BuildPipelineAgent,
-    }));
-  const stop =
-    stops.find(({ cause }) => isPassingProviderCause(cause)) ??
-    stops.find(({ cause }) => cause === "authentication");
-  return stop?.cause
-    ? new ProviderStopError(error, { cause: stop.cause, agent: stop.agent })
-    : new Error(error);
+    .flatMap((reviewer) => {
+      const cause = sessionFailureCause(reviewer.error);
+      return cause === "authentication" || isPassingProviderCause(cause)
+        ? [{ cause, agent: reviewer.agent as BuildPipelineAgent }]
+        : [];
+    });
+  const stop = stops.find(({ cause }) => isPassingProviderCause(cause)) ?? stops[0];
+  if (!stop) return new Error(error);
+  const retryAfterMs = Math.max(
+    0,
+    ...reviewers
+      .filter((reviewer) => reviewerGoesOnByItself(reviewer, stop))
+      .map(remainingRetryAfterMs),
+  );
+  return new ProviderStopError(error, {
+    ...stop,
+    ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+  });
+}
+
+/** Whether a later build took over this one's ticket, or with `environment` its environment. */
+export async function laterBuildTookOver(
+  storage: Pick<BuildPipelineContext["storage"], "listAllBuildPipelines">,
+  pipeline: BuildPipeline,
+  scope: { environment: boolean },
+): Promise<boolean> {
+  const created = Date.parse(pipeline.createdAt);
+  return (await storage.listAllBuildPipelines()).some(({ id, snapshot }) => {
+    if (id === pipeline.id || !isBuildPipeline(snapshot)) return false;
+    return (
+      Date.parse(snapshot.createdAt) > created &&
+      ((scope.environment && snapshot.environmentId === pipeline.environmentId) ||
+        (snapshot.projectId === pipeline.projectId && snapshot.taskId === pipeline.taskId))
+    );
+  });
 }
 
 function minutesOrSeconds(ms: number): string {
@@ -155,10 +235,12 @@ export class BuildPipelineProviderRecovery {
    * Settles a step that stopped on an error: it waits for another try, or the
    * build fails, with or without waiting for an account.
    */
-  async settle(pipelineId: string, error: unknown): Promise<void> {
+  async settle(pipelineId: string, failure: unknown): Promise<void> {
     const record = await this.ctx.storage.getBuildPipeline(pipelineId);
     if (!record || !isBuildPipeline(record.snapshot)) return;
     const pipeline = record.snapshot;
+    const refused = refusedForSignIn(pipeline, failure);
+    const error = refused?.stop ?? failure;
     const phase = resumablePhase(pipeline.phase);
     const stop = phase && this.recoverable(pipelineId, error);
     if (!phase || !stop) return this.interactions.fail(pipelineId, error);
@@ -179,7 +261,10 @@ export class BuildPipelineProviderRecovery {
             ? `${message} The build goes on by itself once this machine has a signed-in ${label} account.`
             : `${message} This step already went on ${times(ledger.accountContinuations ?? 0)} after an account change and was refused each time, so the build stays stopped.`,
         ),
-        { providerRecovery: recovery },
+        {
+          providerRecovery: recovery,
+          keepPromptAttempt: refused?.promptKept === true && recovery.pending !== undefined,
+        },
       );
     }
     const tried = ledger.retries ?? 0;
@@ -245,6 +330,9 @@ export class BuildPipelineProviderRecovery {
     if (pending.state === "retry" && Date.now() < Date.parse(pending.retryAt!)) return true;
     const session = sessionForCurrentPhase(pipeline);
     if (session && dueSessionContinuation(pipeline, session)) return false;
+    // The supervisor's next step takes it from `duePanelRetry`: the panel needs
+    // the reason to tell which reviewers run again.
+    if (isReviewPanel(pipeline)) return false;
     delete recovery.pending;
     delete pipeline.error;
     if (sessionPhaseFor(recovery.phase)) pipeline.stageRetryRequested = true;
@@ -255,7 +343,9 @@ export class BuildPipelineProviderRecovery {
   /**
    * One look at a failed build that waits for an account. It goes on only with
    * a signed-in login other than the one it was refused on, in an environment
-   * that still runs, and never beside a newer build of the same work.
+   * that still runs, and never beside a newer build of the same work. A graph
+   * run that holds the checkout keeps it waiting: the claim then throws
+   * `WorkspaceBusyError` before anything here changed, as a stage start does.
    */
   async continueWithAccount(pipeline: BuildPipeline): Promise<void> {
     const pending = pipelineAccountWait(pipeline);
@@ -263,9 +353,10 @@ export class BuildPipelineProviderRecovery {
     if (!pending || !recovery) return;
     if (
       Date.now() - Date.parse(pending.since) > MAX_ACCOUNT_WAIT_MS ||
-      (await this.replaced(pipeline))
+      (await laterBuildTookOver(this.ctx.storage, pipeline, { environment: true }))
     ) {
       delete recovery.pending;
+      delete pipeline.pendingPromptAttempt;
       pipeline.error = `${pipeline.error ?? "The build stopped."} It no longer waits for an account.`;
       await this.ctx.save(pipeline, pipeline.backendRevision);
       return;
@@ -274,15 +365,49 @@ export class BuildPipelineProviderRecovery {
     if (environment?.status !== "running") return;
     const login = await this.readLogin(pipeline, pending.agent, pending.sessionId);
     if (!login) return;
-    if (!login.signedIn || pending.loginKey === undefined) {
+    if (!login.signedIn) {
       // Signing the same account in again is then a change too.
       if (pending.loginKey === login.next) return;
       pending.loginKey = login.next;
       await this.ctx.save(pipeline, pipeline.backendRevision);
       return;
     }
+    // No key: the login could not be read when the step stopped. Whether this
+    // is another one is unknown, so the step tries it, within its usual limit.
     if (login.next === pending.loginKey || login.busy) return;
 
+    const sessionPhase = sessionPhaseFor(recovery.phase);
+    const use =
+      sessionPhase && buildPipelineSessionStage(sessionPhase).turn === "read-only"
+        ? "read"
+        : "write";
+    const claim = this.ctx.options.workspaceWriters?.claim(
+      { kind: "build-pipeline", id: pipeline.id },
+      pipeline.environmentId,
+      use,
+    );
+    try {
+      await this.reactivate(pipeline, recovery, pending);
+    } finally {
+      // The save already noted the record, so the projection shows the step.
+      claim?.release();
+    }
+    log.info("step.account-continued", {
+      pipelineId: pipeline.id,
+      phase: recovery.phase,
+      provider: pending.agent,
+      attempt: recovery.accountContinuations,
+    });
+    // Reconnecting is what moves the bridge to the new login.
+    const cached = this.ctx.providers.get(`${pipeline.environmentId}:${pending.agent}`);
+    if (cached) await this.agents.evictUnreachableProvider(pipeline, pending.agent, cached);
+  }
+
+  private async reactivate(
+    pipeline: BuildPipeline,
+    recovery: PipelineProviderRecovery,
+    pending: PipelineProviderStop,
+  ): Promise<void> {
     const now = new Date().toISOString();
     pipeline.phase = recovery.phase;
     recovery.accountContinuations = (recovery.accountContinuations ?? 0) + 1;
@@ -301,15 +426,6 @@ export class BuildPipelineProviderRecovery {
       delete session.error;
     }
     await this.ctx.save(pipeline, pipeline.backendRevision);
-    log.info("step.account-continued", {
-      pipelineId: pipeline.id,
-      phase: recovery.phase,
-      provider: pending.agent,
-      attempt: recovery.accountContinuations,
-    });
-    // Reconnecting is what moves the bridge to the new login.
-    const cached = this.ctx.providers.get(`${pipeline.environmentId}:${pending.agent}`);
-    if (cached) await this.agents.evictUnreachableProvider(pipeline, pending.agent, cached);
   }
 
   /** What stopped the step, when that is a reason that can pass. */
@@ -395,19 +511,31 @@ export class BuildPipelineProviderRecovery {
       return undefined;
     }
   }
+}
 
-  /** Whether a later build took over this one's ticket or environment. */
-  private async replaced(pipeline: BuildPipeline): Promise<boolean> {
-    const created = Date.parse(pipeline.createdAt);
-    return (await this.ctx.storage.listAllBuildPipelines()).some(({ id, snapshot }) => {
-      if (id === pipeline.id || !isBuildPipeline(snapshot)) return false;
-      return (
-        Date.parse(snapshot.createdAt) > created &&
-        (snapshot.environmentId === pipeline.environmentId ||
-          (snapshot.projectId === pipeline.projectId && snapshot.taskId === pipeline.taskId))
-      );
-    });
+/**
+ * A prompt the provider refused because nobody is signed in, as the stop it is.
+ * Nothing was sent, so `promptKept` says the step's own prompt can still go.
+ */
+function refusedForSignIn(
+  pipeline: BuildPipeline,
+  error: unknown,
+): { stop: ProviderStopError; promptKept: boolean } | undefined {
+  if (!(error instanceof PromptRejectedError) || !error.signInRequired) return undefined;
+  const stop = (subject: string, agent: string) =>
+    providerStopError({ subject, agent, failureReason: "authentication", error: error.message });
+  if (pipeline.phase === "reviewing" && pipeline.reviewFanout) {
+    const { consolidation } = pipeline.reviewFanout;
+    return consolidation
+      ? { stop: stop("consolidation session", consolidation.agent), promptKept: false }
+      : undefined;
   }
+  const session = sessionForCurrentPhase(pipeline);
+  if (!session) return undefined;
+  return {
+    stop: stop(session.label.toLowerCase(), sessionAgent(pipeline, session)),
+    promptKept: pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId,
+  };
 }
 
 /** The counts of this step in this round; a step that moved on starts new ones. */

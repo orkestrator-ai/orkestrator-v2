@@ -2068,7 +2068,7 @@ export class OrkestratorBackend {
           ...workflowProviderDependencies,
           usageLimitStops: this.accountAutoSwitch,
         },
-        stepSignIn: stepSignInReader(context, {
+        stepSignIn: stepSignInReader({
           session: (environmentId, platform) =>
             readSessionAgentAccount(context, environmentId, platform),
           busy: (environmentId, platform) =>

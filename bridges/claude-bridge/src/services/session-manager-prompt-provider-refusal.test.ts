@@ -322,3 +322,16 @@ test("an API error nobody classified keeps the CLI's own words, without a creden
     "Claude ended the turn on an API error: API Error: 418 gateway refused Bearer [redacted] try later",
   );
 });
+
+test("an API error nobody classified keeps no quoted credential", async () => {
+  const { session } = await runFailedTurn("provider-refusal-quoted", [
+    apiErrorReply(
+      "unknown",
+      "API Error: 418 refused password='exampleSecret123' token='exampleToken456'",
+    ),
+    { type: "result", subtype: "success", is_error: true, result: "My private answer" },
+  ]);
+  expect(session.error).toStartWith("Claude ended the turn on an API error: API Error: 418");
+  expect(session.error).not.toContain("exampleSecret123");
+  expect(session.error).not.toContain("exampleToken456");
+});

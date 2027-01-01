@@ -3,7 +3,7 @@ import type {
   AgentAccountSummary,
   AgentSessionAccount,
 } from "@orkestrator/protocol/agent-accounts";
-import { readStepSignIn } from "./step-sign-in.js";
+import { readStepSignIn, stepSignInReader } from "./step-sign-in.js";
 
 const account = (id: string, signedIn: boolean): AgentAccountSummary => ({
   id,
@@ -63,6 +63,41 @@ describe("readStepSignIn", () => {
     const old = await readStepSignIn(deps(session), "env", "claude");
     const renewed = await readStepSignIn(deps(session, { stamp: "2" }), "env", "claude");
     expect(renewed!.next).not.toBe(old!.ranOn);
+  });
+
+  test("only the account's own renewal is another login, not another account's", async () => {
+    const stamps = new Map<string | undefined, number>([
+      ["first", 1],
+      ["second", 1],
+      [undefined, 1],
+    ]);
+    const asked: Array<string | undefined> = [];
+    const on = (id: string) =>
+      stepSignInReader({
+        session: async () => ({
+          platform: "claude",
+          source: "account",
+          account: account(id, true),
+          running: false,
+        }),
+        busy: () => false,
+        loginStamp: async (_platform, accountId) => {
+          asked.push(accountId);
+          return stamps.get(accountId) ?? null;
+        },
+      })("env", "claude");
+    const first = (await on("first"))!.next;
+    const own = (await on("default"))!.next;
+    stamps.set("second", 2);
+    expect((await on("first"))!.next).toBe(first);
+    expect((await on("default"))!.next).toBe(own);
+    stamps.set("first", 2);
+    expect((await on("first"))!.next).not.toBe(first);
+    stamps.set(undefined, 2);
+    expect((await on("default"))!.next).not.toBe(own);
+    // The machine's own account is asked for without an id.
+    expect(asked).toContain(undefined);
+    expect(asked).not.toContain("default");
   });
 
   test("a bridge that other work uses keeps its login; a stopped one holds nothing", async () => {

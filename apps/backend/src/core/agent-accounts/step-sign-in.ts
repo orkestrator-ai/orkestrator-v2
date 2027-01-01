@@ -6,15 +6,13 @@ import {
   type AgentAccountSummary,
   type AgentSessionAccount,
 } from "@orkestrator/protocol/agent-accounts";
-import type { CommandContext } from "../commands/index.js";
-import { agentAccountLoginKey } from "./store.js";
 
 interface StepSignInDeps {
   session(
     environmentId: string,
     platform: AgentAccountPlatform,
   ): Promise<AgentSessionAccount | null>;
-  /** Changes whenever the account is signed in again or its login is renewed. */
+  /** Changes whenever this account, and no other, is signed in again or its login is renewed. */
   stamp(platform: AgentAccountPlatform, accountId: string): Promise<string>;
   busy(environmentId: string, platform: AgentAccountPlatform): boolean | Promise<boolean>;
 }
@@ -57,7 +55,6 @@ export async function readStepSignIn(
  * domain's public surface.
  */
 export function stepSignInReader(
-  context: CommandContext,
   deps: Pick<StepSignInDeps, "session" | "busy"> & {
     /** What the login itself says; `undefined` is the machine's own account. */
     loginStamp(
@@ -66,15 +63,14 @@ export function stepSignInReader(
     ): Promise<string | number | null>;
   },
 ): (environmentId: string, agent: string) => ReturnType<typeof readStepSignIn> {
-  const stamp: StepSignInDeps["stamp"] = async (platform, accountId) => {
-    const store = await context.storage.agentAccounts.loadAgentAccounts();
-    return JSON.stringify([
-      agentAccountLoginKey(accountId, store.loginGeneration?.[platform]),
+  // Only what this account's own login says. The platform's login generation
+  // also moves when another account is renewed, which is no new login here.
+  const stamp: StepSignInDeps["stamp"] = async (platform, accountId) =>
+    JSON.stringify(
       await deps.loginStamp(
         platform,
         accountId === DEFAULT_AGENT_ACCOUNT_ID ? undefined : accountId,
       ),
-    ]);
-  };
+    );
   return (environmentId, agent) => readStepSignIn({ ...deps, stamp }, environmentId, agent);
 }

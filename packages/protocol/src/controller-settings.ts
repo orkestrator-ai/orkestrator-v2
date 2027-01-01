@@ -11,10 +11,15 @@
  * when the command node detaches.
  *
  * Only preferences travel. Machine-specific settings (paths, credentials,
- * installed platforms, container budgets, network policy) stay with each
- * machine. See `docs/architecture/command-nodes.md` ("Settings").
+ * container budgets, network policy) stay with each machine. Which agent
+ * platforms are enabled belongs to each machine too, but the command node's
+ * list travels beside the preferences: a leaf enables what was newly enabled
+ * there in its own config and lays nothing over it
+ * (`newlyEnabledAgentPlatforms`). See `docs/architecture/command-nodes.md`
+ * ("Settings").
  */
 
+import { normalizeAgentPlatforms, type AgentPlatform } from "./agent-platforms.js";
 import { isBackendId, type BackendId } from "./federation.js";
 
 export const SYNC_CONTROLLER_SETTINGS_COMMAND = "sync_controller_settings";
@@ -46,6 +51,9 @@ export type InheritedGlobalSettingKey = (typeof INHERITED_GLOBAL_SETTING_KEYS)[n
 /** The inherited subset of a global config. Values are validated by the leaf's own normalizers. */
 export type InheritedGlobalSettings = Partial<Record<InheritedGlobalSettingKey, unknown>>;
 
+/** What a command node sends: the preferences, and the agent platforms it has enabled. */
+export type HandedDownSettings = InheritedGlobalSettings & { enabledAgentPlatforms?: unknown };
+
 /** Bound on one command node's serialized settings. */
 export const MAX_INHERITED_SETTINGS_BYTES = 256 * 1024;
 
@@ -57,6 +65,39 @@ export function pickInheritedGlobalSettings(global: object): InheritedGlobalSett
     if (source[key] !== undefined) picked[key] = source[key];
   }
   return picked;
+}
+
+/** What a command node hands down from its global config. */
+export function pickHandedDownSettings(global: object): HandedDownSettings {
+  const { enabledAgentPlatforms } = global as HandedDownSettings;
+  return {
+    ...pickInheritedGlobalSettings(global),
+    ...(enabledAgentPlatforms === undefined ? {} : { enabledAgentPlatforms }),
+  };
+}
+
+/**
+ * The agent platforms in settings a command node sent, or `undefined` from one
+ * that does not send them. Platforms this release does not know are dropped.
+ */
+export function handedDownAgentPlatforms(settings: unknown): AgentPlatform[] | undefined {
+  const value = (settings as HandedDownSettings | null | undefined)?.enabledAgentPlatforms;
+  return Array.isArray(value) ? normalizeAgentPlatforms(value, []) : undefined;
+}
+
+/**
+ * The platforms a leaf takes over: those its command node has enabled and had
+ * not when it last sent its list. A command node that was just attached sent
+ * nothing before, so all of its platforms are new. One whose settings were kept
+ * here without a list (from before lists were sent) has none that are known to
+ * be new; its list is only remembered.
+ */
+export function newlyEnabledAgentPlatforms(
+  previous: Pick<ControllerSettingsEntry, "enabledAgentPlatforms"> | undefined,
+  platforms: readonly AgentPlatform[],
+): AgentPlatform[] {
+  const known = previous ? (previous.enabledAgentPlatforms ?? platforms) : [];
+  return platforms.filter((platform) => !known.includes(platform));
 }
 
 /**
@@ -94,6 +135,11 @@ export interface ControllerSettingsEntry {
   settings: InheritedGlobalSettings;
   /** When the leaf last received a change to them. */
   changedAt: string;
+  /**
+   * The command node's enabled platforms that this leaf has dealt with, so that
+   * one the user disables here stays disabled. Never laid over the leaf's own.
+   */
+  enabledAgentPlatforms?: AgentPlatform[];
 }
 
 export interface ControllerSettingsStore {
@@ -120,11 +166,13 @@ export function parseControllerSettingsStore(value: unknown): ControllerSettings
       !Number.isFinite(Date.parse(record.changedAt))
     )
       continue;
+    const enabledAgentPlatforms = handedDownAgentPlatforms(record);
     try {
       parsed.push({
         controllerId: record.controllerId,
         settings: parseInheritedGlobalSettings(record.settings),
         changedAt: record.changedAt,
+        ...(enabledAgentPlatforms ? { enabledAgentPlatforms } : {}),
       });
     } catch {
       // A corrupt entry is dropped; the command node sends it again on its next attach.

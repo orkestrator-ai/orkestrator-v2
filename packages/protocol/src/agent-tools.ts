@@ -1,5 +1,5 @@
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "./agent-platforms.js";
-import type { HostMaintenanceSnapshot } from "./host-maintenance.js";
+import type { HostMaintenanceSnapshot, HostTask } from "./host-maintenance.js";
 
 /**
  * The managed tool each agent platform runs, by its name in
@@ -61,4 +61,15 @@ export function toolsWaitingForRestart(
     snapshot.tools?.filter((tool) => tool.source !== "managed").map((tool) => tool.name),
   );
   return installed.filter((name) => unused.has(name));
+}
+
+/**
+ * When the machine tries a failed automatic install again, in milliseconds
+ * since the epoch; null when it will not. The task outlives a restart, which
+ * starts afresh, so a time that has passed says nothing.
+ */
+export function nextToolInstallAttempt(task: HostTask | null, now: number): number | null {
+  const at = task?.state === "failed" ? task.result?.nextAttemptAt : undefined;
+  const time = typeof at === "string" ? Date.parse(at) : Number.NaN;
+  return time > now ? time : null;
 }

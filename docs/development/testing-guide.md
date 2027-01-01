@@ -1568,7 +1568,9 @@ The Electron specs under `e2e/agent-testing/` do the same through
 every launch, Playwright's `electron.launch` or a bare spawn of the Electron
 binary, builds its `env` there (`packagedLaunchEnvironment` calls it), which
 sets the variable to `off` unless the spec passes its own value. The runner's
-own value is ignored. Agent-test backends keep the variable
+own value is ignored. `ORKESTRATOR_AUTOMATIC_TOOL_INSTALL` is `off` there by the
+same rule, so a backend that is not agent-test flavoured does not download the
+real agent tools over a spec's fakes. Agent-test backends keep the variable
 (`AGENT_TEST_SAFE_ENV_NAMES`). `tests/unit/electron-spec-environment.test.ts`
 fails on a launch that builds its `env` any other way, including one with no
 `env` at all. Besides the leaked network (todo 7470), the probe's container
@@ -2465,9 +2467,9 @@ Applying them here:
   the launcher `childEnvironment()`, and a backend
   `isolatedBackendEnvironment(home)`, both from
   `tests/helpers/child-environment.ts`. The second also turns off the boot
-  Docker probe and refuses a portable worker's environment. Pass one even with
-  nothing to override: `Bun.spawn` without `env` hands over everything the test
-  process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
+  Docker probe and the automatic download of missing agent tools, and refuses a
+  portable worker's environment. Pass one even with nothing to override:
+  `Bun.spawn` without `env` hands over everything the test process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
   its own process group, so nothing stops it: one polled for 15 hours. Take the

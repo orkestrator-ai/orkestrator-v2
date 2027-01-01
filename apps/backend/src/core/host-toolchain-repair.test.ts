@@ -49,7 +49,10 @@ test("the repair command loads the models of the platform it added, and no other
   const check = mock(async () => undefined);
   const context = {
     hostMaintenance: service,
-    storage: { getDataDir: () => dataDir },
+    storage: {
+      getDataDir: () => dataDir,
+      loadConfig: async () => ({ global: { enabledAgentPlatforms: ["claude", "grok"] } }),
+    },
     runtime: { localServers: { catalogSeeds: { requestSignInRefresh, check } } },
     resourceRoot: dataDir,
     appRoot: dataDir,

@@ -28,7 +28,7 @@ stub("../options.ts", {
   assertSupportedPlatform: () => {},
   parseOptions: () => ({
     dataDir: directory,
-    runtimeFlavor: "agent-test",
+    runtimeFlavor: scenario === "production" ? "production" : "agent-test",
     credentialSources: [],
     standaloneUpdaterDir: standaloneLayout(directory).root,
   }),
@@ -134,6 +134,9 @@ stub("../core/index.ts", {
   OrkestratorBackend: class {
     previews = { reservePorts: () => {} };
     hostMaintenance = { markReady: () => event("maintenance:ready") };
+    startAutomaticToolInstalls() {
+      event("tool-installs:start");
+    }
     async init() {
       event("backend:init");
       if (scenario === "init-fails") throw new Error("fixture init failure");

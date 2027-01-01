@@ -86,7 +86,8 @@ export function assertNotPortableWorker(env: NodeJS.ProcessEnv): NodeJS.ProcessE
  *
  * The boot host-reachability probe is off unless `overrides` sets it: a test
  * backend is a new Docker owner each time, so nothing would reap the network
- * the probe leaves.
+ * the probe leaves. So is the automatic install of missing agent tools, which
+ * would download hundreds of megabytes into the test's directory.
  */
 export function isolatedBackendEnvironment(
   home: string,
@@ -106,6 +107,7 @@ export function isolatedBackendEnvironment(
   const env = childEnvironment(
     {
       ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+      ORKESTRATOR_AUTOMATIC_TOOL_INSTALL: "off",
       HOME: home,
       ZDOTDIR: home,
       XDG_CONFIG_HOME: path.join(home, ".config"),

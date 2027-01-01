@@ -154,6 +154,41 @@ describe("settings inherited from a command node", () => {
       expect(effective.global.allowedDomains).toEqual(["leaf.test"]);
     });
   });
+  test("platforms taken over are added to the leaf's own and keep everything else", async () => {
+    await withStorage(async (storage) => {
+      await storage.patchGlobalConfig({
+        enabledAgentPlatforms: ["claude"],
+        terminalScrollback: 1_234,
+        githubToken: "leaf-token",
+      });
+      storage.inheritedGlobalSettings = () => ({
+        terminalScrollback: 9_000,
+        agentSettings: { defaultAgent: "codex" },
+      });
+      const before = (await storage.loadOwnConfig()).global;
+      let changes = 0;
+      storage.addResourceChangeListener((change) => {
+        if (change.resource === "config") changes += 1;
+      });
+
+      await storage.enableAgentPlatforms(["claude", "codex"]);
+      const own = (await storage.loadOwnConfig()).global;
+      expect(own).toEqual({ ...before, enabledAgentPlatforms: ["claude", "codex"] });
+      expect(own.terminalScrollback).toBe(1_234);
+      expect(own.githubToken).toBe("leaf-token");
+      expect(changes).toBe(1);
+
+      // Enabled already: nothing is written or announced.
+      await storage.enableAgentPlatforms(["codex"]);
+      expect(changes).toBe(1);
+      // They stay when the command node detaches.
+      storage.inheritedGlobalSettings = () => null;
+      expect((await storage.loadConfig()).global.enabledAgentPlatforms).toEqual([
+        "claude",
+        "codex",
+      ]);
+    });
+  });
   test("machine-only saves preserve own preferences even after an intervening controller sync", async () => {
     await withStorage(async (storage) => {
       const own = await storage.loadOwnConfig();

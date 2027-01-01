@@ -1276,7 +1276,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   const renderPlatforms = () => (
     <SettingsPageLayout
       title="Agent platforms"
-      description="Enabled systems appear in the toolbar, review picker, and build workflow. Newly enabled binaries are downloaded on the next app launch."
+      description="Enabled systems appear in the toolbar, review picker, and build workflow. The machine downloads the tool of a newly enabled system by itself."
     >
       <SettingField setting="platforms.enabled" className="space-y-3">
         <div className={cn(SETTINGS_CARD_CLASS, "overflow-hidden")}>

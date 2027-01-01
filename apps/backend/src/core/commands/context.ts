@@ -65,6 +65,11 @@ export type CommandContext = {
    * the PATH of terminals and bridges only: agents run the pinned set's tools.
    */
   suppliedToolchainBinDir?: string;
+  /**
+   * The automatic install attempt that is still due, in the form a failed
+   * repair records it (`AutomaticToolInstaller.pendingRetry`).
+   */
+  pendingToolInstallRetry?: () => Record<string, unknown> | undefined;
   agentTools?: {
     connection(
       environmentId: string,

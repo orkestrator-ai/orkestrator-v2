@@ -238,6 +238,7 @@ test("controller settings round-trip, filter corruption and ignore detached cont
       storage: reopened,
       attachedName: () => null,
       onChange: () => undefined,
+      enableAgentPlatforms: async () => undefined,
       now: Date.now,
     });
     await leaf.start();

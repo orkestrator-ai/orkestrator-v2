@@ -298,7 +298,9 @@ the running attempt.
 
 Other backend recurrence is event-scheduled lifecycle work rather than a
 standing timer: native projection hydration and display-tail debounce (B23),
-merge cleanup (B25). OpenCode agent-tool re-verification on a 5 min connected
+merge cleanup (B25), and the install of an enabled provider's missing tool,
+which reacts to `config` changes and retries three times
+([host-updates.md](host-updates.md#when-tools-are-downloaded)). OpenCode agent-tool re-verification on a 5 min connected
 TTL (B24) went with OpenCode 1.x on 2026-11-11: each OpenCode 2 session
 registers its own Orkestrator MCP servers.
 

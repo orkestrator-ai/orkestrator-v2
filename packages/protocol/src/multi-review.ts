@@ -1,4 +1,4 @@
-import { isExcusedValidationFailures } from "./fix-report-entries.js";
+import { isExcusedValidationFailures } from "./excused-failures.js";
 import type { ReviewAddressFindingsResult } from "./review-results.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import type { AgentPlatform } from "./agent-platforms.js";

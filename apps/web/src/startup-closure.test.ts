@@ -341,6 +341,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
  * conversation stores about them, which is types only, out of `coordinator.ts`
  * took 2,881 bytes off the graph, under the unchanged budget.
+ * The branch naming what blocks a Fix report measured 804 modules and 6,969,489
+ * bytes, over the bytes: checking a stored review pulled in all the handling of
+ * refused reports. Keeping the one check it needs in `excused-failures.ts` left
+ * 804 modules and 6,945,027 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

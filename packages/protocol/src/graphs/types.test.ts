@@ -224,12 +224,16 @@ describe("domain validators", () => {
   });
 
   test("fix results are consistent", () => {
-    expect(
-      codes("address-findings-result@1", {
-        ...example("address-findings-result@1"),
-        limitations: ["CI down"],
-      }),
-    ).toEqual(["invalid_value"]);
+    const issues = validateGraphArtifactValue(builtIn("address-findings-result@1"), {
+      ...example("address-findings-result@1"),
+      limitations: ["CI down"],
+    });
+    // One for the claim that it is complete, and one for the entry that contradicts it.
+    expect(issues.map(({ path, code }) => [path, code])).toEqual([
+      ["$.complete", "invalid_value"],
+      ["$.limitations[0]", "invalid_value"],
+    ]);
+    expect(issues[1]!.message).toContain("CI down");
   });
 
   test("PR results are github.com pull requests", () => {

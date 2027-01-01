@@ -433,6 +433,7 @@ describe("coordinator status wakes", () => {
       multiReviewStatus(
         {
           phase: "completed",
+          autoPr: true,
           autoPrLaunch: { state: "skipped", message: "The branch could not be pushed." },
           addressFindingsResult: {
             complete: true,

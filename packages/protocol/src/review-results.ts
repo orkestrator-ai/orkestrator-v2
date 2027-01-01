@@ -4,12 +4,8 @@
  * and the graph Address Findings and PR result types reuse them, so both live
  * here where the browser can run them too.
  */
-import {
-  EXCUSE_REASONS,
-  FixReportBlockedError,
-  hasFixReportBlockers,
-  isExcusedValidationFailures,
-} from "./fix-report-entries.js";
+import { EXCUSE_REASONS, isExcusedValidationFailures } from "./excused-failures.js";
+import { FixReportBlockedError, hasFixReportBlockers } from "./fix-report-entries.js";
 import type { JsonSchema } from "./structured-output.js";
 
 export interface ReviewAddressFindingsResult {

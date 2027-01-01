@@ -410,7 +410,7 @@ describe("structured output transport", () => {
       summary: "Fixed it.",
       filesChanged: [],
       commandsRun: [],
-      notes: [],
+      notes: [] as string[],
       limitations: [] as string[],
     };
     const template = agentTestTemplate();
@@ -441,7 +441,7 @@ describe("structured output transport", () => {
     expect(repair).toContain(FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION);
     const artifact = await world.artifacts.get(run.id, activationOf(done).outputs.fix!);
     const stored = artifact && "value" in artifact.body ? artifact.body.value : undefined;
-    expect((stored as typeof fix & { notes: string[] }).notes).toEqual([
+    expect((stored as typeof fix).notes).toEqual([
       `${KEPT_ENTRY_NOTE_PREFIX}limitation: ${limitation}`,
     ]);
   });

@@ -8,6 +8,7 @@ import { REVIEW_VALIDATION_PLAN_SCHEMA } from "./validation-prompts.js";
 import { randomUUID } from "node:crypto";
 import { captureReviewWorktreeSnapshot } from "./fanout.js";
 import { testGeneratedReviewPackage } from "../build-pipeline/test-fixtures.js";
+import { FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import { expect, jest, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +51,7 @@ import { BackendRuntime } from "../backend-runtime.js";
 import {
   BLOCKED_REASON,
   Provider,
+  REVIEW_FINGERPRINT,
   REVIEW_HEAD,
   autoPrInvoker,
   consolidatedReport,
@@ -388,59 +390,77 @@ test("MultiReviewService keeps what a repair dropped when the backend restarts i
 test("MultiReviewService keeps an entry refused before a pause when the resumed turn drops it", async () => {
   const provider = new Provider(false);
   provider.statusValue = "running";
-  const environmentId = "env-fix-pause-entries";
+  const environmentId = "env-prepare-pause-entries";
   const scope = { environmentId, projectId: "project-1" };
-  const report = {
+  const handover = {
     complete: true,
-    summary: "Addressed every finding",
-    filesChanged: ["src/a.ts"],
+    summary: "The change is committed and ready for review",
+    filesChanged: ["src/app.ts"],
     commandsRun: [],
     notes: [],
     limitations: [] as string[],
+    testList: testList(["src/app.test.ts"], { fullSuiteRequest: null, cannotRunHere: [] }),
   };
+  const repo = new FakeRepository();
+  const pr = autoPrInvoker();
+  let packaged: string[] | undefined;
   await withService(
     environmentId,
     provider,
-    async ({ service, storage, snapshot, workflowResults }) => {
-      const workflowId = await seedLegacyFixingWorkflow(storage, environmentId);
-      await mutateStoredWorkflow(storage, workflowId, (workflow) => {
-        delete workflow.activeRequest;
-      });
+    async ({ service, snapshot, start, workflowResults }) => {
+      const workflowId = (await start()).id;
       const sentAfter = async (previous?: string) => {
         await waitUntil(async () => {
           await service.advanceNow(workflowId);
           const request = (await snapshot(workflowId))?.activeRequest;
           return request?.state === "sent" && request.requestId !== previous;
-        });
+        }, 10_000);
         return (await snapshot(workflowId))!.activeRequest!;
       };
       const first = await sentAfter();
-      expect(first.resultTransport).toBe("tool-v1");
+      expect(first).toMatchObject({ kind: "prepare", resultTransport: "tool-v1" });
       expect(
         await workflowResults!.submit(scope, first.requestId, {
-          ...report,
+          ...handover,
           limitations: ["Not tested on Windows."],
         }),
-      ).toMatchObject({ ok: false });
+      ).toMatchObject({
+        ok: false,
+        error: { issues: [{ path: "$.complete" }, { path: "$.limitations[0]" }] },
+      });
       // The provider confirms the stop; the resumed turn runs until it has reported.
       provider.statusValue = "idle";
-      await service.pauseStep(workflowId, "address-findings");
-      await service.resumeStep(workflowId, "address-findings");
+      await service.pauseStep(workflowId, "prepare");
+      await service.resumeStep(workflowId, "prepare");
       provider.statusValue = "running";
       const second = await sentAfter(first.requestId);
-      expect(await workflowResults!.submit(scope, second.requestId, report)).toMatchObject({
+      expect(await workflowResults!.submit(scope, second.requestId, handover)).toMatchObject({
         ok: true,
       });
       provider.statusValue = "idle";
       await waitUntil(async () => {
         await service.advanceNow(workflowId);
-        return (await snapshot(workflowId))?.phase === "completed";
-      });
-      expect((await snapshot(workflowId))?.addressFindingsResult?.notes).toEqual([
-        `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`,
-      ]);
+        return packaged !== undefined;
+      }, 10_000);
+      // The package's limitations are all that is stored of a preparation's report.
+      expect(packaged).toContain(`${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`);
     },
-    { toolMode: true },
+    {
+      toolMode: true,
+      packageFlow: true,
+      testOrder: "after-fixes",
+      invoke: async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+        if (command === "generate_review_package")
+          packaged = (args.preparation as { limitations: string[] }).limitations;
+        const answered = repo.intercept(command, args);
+        if (answered === undefined) return pr.invoke<T>(command, args);
+        return (
+          command === "get_environment_uncommitted_paths"
+            ? { fingerprint: REVIEW_FINGERPRINT, ...(answered as object) }
+            : answered
+        ) as T;
+      },
+    },
   );
 });
 

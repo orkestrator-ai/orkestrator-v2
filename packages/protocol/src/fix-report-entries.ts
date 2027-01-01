@@ -13,6 +13,7 @@
  * Texts are redacted and bounded before they are stored or shown. What tells
  * two entries apart is {@link RefusedReportEntry.id}, never the shown text.
  */
+import { isExcusedValidationFailures } from "./excused-failures.js";
 import { sha256Hex } from "./graphs/sha256.js";
 import { redactSecrets, redactShellSecrets } from "./secret-redaction.js";
 import type { WorkflowResultValidationIssue } from "./workflow-results.js";
@@ -70,8 +71,6 @@ const MAX_REPORT_NOTES = 512;
 const MAX_REPORT_NOTE_LENGTH = 100_000;
 /** Input bound of the redaction and matching passes. */
 const MAX_SCANNED_CHARS = 16_384;
-/** Why a failed command may be no fault of the change (`excusedFailures`). */
-export const EXCUSE_REASONS = ["pre-existing", "flaky", "unrelated", "environmental"] as const;
 
 interface ReportCommand {
   command: string;
@@ -133,27 +132,6 @@ function texts(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
     : [];
-}
-
-/** Whether `excusedFailures` names at least one failure, each with a reason and evidence. */
-export function isExcusedValidationFailures(value: unknown): boolean {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.length <= 128 &&
-    value.every(
-      (entry) =>
-        record(entry) &&
-        Object.keys(entry).length === 3 &&
-        typeof entry.failure === "string" &&
-        entry.failure.length <= 16_384 &&
-        entry.failure.trim().length > 0 &&
-        EXCUSE_REASONS.some((reason) => reason === entry.reason) &&
-        typeof entry.evidence === "string" &&
-        entry.evidence.length <= 16_384 &&
-        entry.evidence.trim().length > 0,
-    )
-  );
 }
 
 /** A failure with an excuse its contract accepts. Any other excuse leaves it a failure. */

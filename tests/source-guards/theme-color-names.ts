@@ -45,14 +45,63 @@ export const NOT_CLASSES: ReadonlySet<string> = new Set([
 /** A whole token, behind any variants: `hover:text-warning/50`, `[&>svg]:text-warning`. */
 const COLOR_UTILITY =
   /(?:^|:)!?((?:text|bg|border(?:-[xytrblse])?|ring|ring-offset|inset-ring|outline|fill|stroke|divide|accent|caret|decoration|shadow|inset-shadow|drop-shadow|text-shadow|placeholder|from|via|to)-[a-z](?:[a-z0-9-]*[a-z0-9])?(?:\/[\w.%[\]()-]+)?)!?$/;
-/** `from-`, `via-` and `to-` start ordinary words too, so they count only beside a gradient. */
+/**
+ * `from-`, `via-` and `to-` start ordinary words too. A stop counts beside a
+ * gradient, and in a string with no prose in it, because the gradient may be in
+ * another string or another file (`wash: "from-sky-500/10"`).
+ */
 const GRADIENT_STOP = /^(?:from|via|to)-/;
 const GRADIENT = /\bbg-(?:gradient|linear|radial|conic)\b/;
+/** A word of prose, unless Tailwind knows it as a class (`flex`) or as a marker. */
+const PLAIN_WORD = /^(?!(?:group|peer)$)[A-Za-z']+[.,;:!?]*$/;
 /** `var(--color-x)` and the `text-(--color-x)` short form. */
-const COLOR_VARIABLE = /\(\s*(--color-[a-z0-9-]*[a-z0-9])(?![\w-]|\$\{)/g;
+const COLOR_VARIABLE = /\(\s*(--color-[a-z0-9-]*[a-z0-9])(?![\w$-])/g;
 const COLOR_DECLARATION = /(--color-[a-z0-9-]+)["'`\]]*\s*:/g;
 const CLASS_SELECTOR = /\.([a-z][\w-]*)/g;
 const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+/** The tokens of one literal, and of a whole source file, where quotes end a token too. */
+const LITERAL_TOKEN = /\S+/g;
+const SOURCE_TOKEN = /[^\s"'`]+/g;
+
+/** Blanks that keep every offset and line where it was. */
+const blank = (text: string) => text.replace(/[^\n]/g, " ");
+
+interface ParsedSource {
+  program: AnyNode;
+  /** The source with its comments blanked. */
+  code: string;
+}
+
+function parseSource(file: string, source: string): ParsedSource {
+  const { program, comments, errors } = parseSync(file, source, { astType: "js" });
+  // A file that does not parse must not pass by yielding a partial tree.
+  if (errors.length > 0) throw new Error(`${file}: ${errors[0]!.message}`);
+  let code = "";
+  let at = 0;
+  for (const { start, end } of comments) {
+    code += source.slice(at, start) + blank(source.slice(start, end));
+    at = end;
+  }
+  return { program: program as unknown as AnyNode, code: code + source.slice(at) };
+}
+
+/**
+ * The text between a string's or template's delimiters, as written, so an offset
+ * in it is an offset from `start` in the source. Each `${expression}` becomes as
+ * many `$`, so a token it completes does not read as whole.
+ */
+function literalText(node: AnyNode, source: string): { text: string; start: number } | null {
+  const start = node.start + 1;
+  let text = "";
+  if (node.type === "Literal" && typeof node.value === "string")
+    text = source.slice(start, node.end - 1);
+  else if (node.type === "TemplateLiteral")
+    for (const quasi of node.quasis as AnyNode[])
+      text += "$".repeat(quasi.start - start - text.length) + source.slice(quasi.start, quasi.end);
+  else return null;
+  // An escaped line break or tab separates classes as a real one does.
+  return { text: text.replace(/\\[nrt]/g, "  "), start };
+}
 
 interface DesignSystem {
   candidatesToCss(candidates: string[]): Array<string | null>;
@@ -116,10 +165,7 @@ export async function findUnknownThemeColors(
   );
   // Comments become blanks, so a name in one counts for nothing and lines stay put.
   const styles = new Map(
-    stylesheets.map((file) => [
-      file,
-      (index.read(file) ?? "").replace(CSS_COMMENT, (comment) => comment.replace(/[^\n]/g, " ")),
-    ]),
+    stylesheets.map((file) => [file, (index.read(file) ?? "").replace(CSS_COMMENT, blank)]),
   );
   const plainClasses = new Set<string>();
   const declared = new Set<string>();
@@ -127,33 +173,37 @@ export async function findUnknownThemeColors(
     for (const match of text.matchAll(CLASS_SELECTOR)) plainClasses.add(match[1]!);
     for (const match of text.matchAll(COLOR_DECLARATION)) declared.add(match[1]!);
   }
-  for (const file of sources)
-    for (const match of (index.read(file) ?? "").matchAll(COLOR_DECLARATION))
+  for (const file of sources) {
+    const source = index.read(file);
+    // Only the few files that seem to declare one are parsed, to leave their comments out.
+    if (source === null || source.search(COLOR_DECLARATION) === -1) continue;
+    for (const match of parseSource(file, source).code.matchAll(COLOR_DECLARATION))
       declared.add(match[1]!);
+  }
 
   const answers = new Map<string, boolean>();
-  const isUnknownClass = (name: string): boolean => {
-    let unknown = answers.get(name);
-    if (unknown === undefined) {
-      unknown =
-        !NOT_CLASSES.has(name) &&
-        !plainClasses.has(name) &&
-        system.candidatesToCss([name])[0] === null;
-      answers.set(name, unknown);
+  const isClass = (name: string): boolean => {
+    let known = answers.get(name);
+    if (known === undefined) {
+      known = plainClasses.has(name) || system.candidatesToCss([name])[0] !== null;
+      answers.set(name, known);
     }
-    return unknown;
+    return known;
   };
   const unknownVariables = (text: string) =>
     [...text.matchAll(COLOR_VARIABLE)]
       .filter(([, name]) => !declared.has(name!) && system.resolveThemeValue(name!) === undefined)
       .map((match) => ({ name: match[1]!, offset: match.index }));
-  const unknownClasses = (text: string, separator: RegExp) =>
-    text
-      .split(separator)
-      .map((token) => COLOR_UTILITY.exec(token)?.[1])
-      .filter((name) => name !== undefined)
-      .filter((name) => !GRADIENT_STOP.test(name) || GRADIENT.test(text))
-      .filter(isUnknownClass);
+  const unknownClasses = (text: string, token: RegExp) =>
+    [...text.matchAll(token)].flatMap((match) => {
+      const name = COLOR_UTILITY.exec(match[0])?.[1];
+      return name === undefined || NOT_CLASSES.has(name) || isClass(name)
+        ? []
+        : [{ name, offset: match.index }];
+    });
+  const mayHoldGradientStops = (text: string) =>
+    GRADIENT.test(text) ||
+    !(text.match(LITERAL_TOKEN) ?? []).some((token) => PLAIN_WORD.test(token) && !isClass(token));
 
   const findings: UnknownThemeColor[] = [];
   const report = (file: string, text: string, offset: number, name: string) =>
@@ -166,18 +216,17 @@ export async function findUnknownThemeColors(
     const source = index.read(file);
     if (source === null) continue;
     // A cheap look at the whole text, comments included, decides which few files to parse.
-    if (unknownClasses(source, /[\s"'`]+/).length === 0 && unknownVariables(source).length === 0)
+    if (unknownClasses(source, SOURCE_TOKEN).length === 0 && unknownVariables(source).length === 0)
       continue;
-    const { program } = parseSync(file, source, { astType: "js" });
-    walk(program as unknown as AnyNode, (node) => {
-      let text: string;
-      if (node.type === "Literal" && typeof node.value === "string") text = node.value;
-      else if (node.type === "TemplateLiteral")
-        // `${}` stands for each expression, so a token it completes does not read as whole.
-        text = node.quasis.map((quasi: AnyNode) => quasi.value.raw as string).join("${}");
-      else return;
-      for (const name of unknownClasses(text, /\s+/)) report(file, source, node.start, name);
-      for (const { name } of unknownVariables(text)) report(file, source, node.start, name);
+    walk(parseSource(file, source).program, (node) => {
+      const literal = literalText(node, source);
+      if (literal === null) return;
+      const { text, start } = literal;
+      for (const { name, offset } of unknownClasses(text, LITERAL_TOKEN))
+        if (!GRADIENT_STOP.test(name) || mayHoldGradientStops(text))
+          report(file, source, start + offset, name);
+      for (const { name, offset } of unknownVariables(text))
+        report(file, source, start + offset, name);
     });
   }
   return findings;

@@ -390,6 +390,9 @@ refuses `var(--color-x)` and `text-(--color-x)` when nothing declares
 
 - A word that only looks like a class, such as the state name `text-range`, goes
   in the module's `NOT_CLASSES`.
+- `from-`, `via-` and `to-` start ordinary words too. A gradient stop is checked
+  beside a gradient class, and in any string without prose, so
+  `wash: "from-sky-500/10"` is checked and "start from-scratch" is not.
 - A name built from parts (`` `text-${tone}` ``) is not checked. Tailwind cannot
   generate it either, so write class names whole.
 - The check uses `__unstable__loadDesignSystem`, which Tailwind may change in any

@@ -267,6 +267,34 @@ describe("a command node's merge of a worker's pull request", () => {
     }
   });
 
+  test("the pull request's own branch reaches the decision, and an older machine sends none", async () => {
+    for (const [headBranch, expected] of [
+      [" feature ", "feature"],
+      ["  ", undefined],
+      [undefined, undefined],
+    ] as const) {
+      const asked: { headBranch?: string }[] = [];
+      const lanes = new MergeLanes();
+      const { run } = harness({
+        environment,
+        mergeDecisions: {
+          lanes,
+          requiresChecks: async () => false,
+          decide: async (input: { headBranch?: string }) => {
+            asked.push(input);
+            return { kind: "testing", reason: "The tests are running." };
+          },
+        },
+      });
+      await run("prepare_controller_merge", {
+        ...request,
+        ...(headBranch === undefined ? {} : { headBranch }),
+      });
+      expect(asked.map((input) => input.headBranch)).toEqual([expected]);
+      lanes.stop();
+    }
+  });
+
   test("an answer that merges nothing keeps no turn", async () => {
     for (const [decision, requiresChecks] of [
       [{ kind: "testing", reason: "The tests are running." }, false],

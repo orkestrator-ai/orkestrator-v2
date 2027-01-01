@@ -82,3 +82,44 @@ test("a lease does not wait for ever, a repeated one replaces the first, and sto
     lanes.stop();
   }
 });
+
+test("environments asked about the same merge share its turn, which ends with the last of them", async () => {
+  const lanes = new MergeLanes();
+  try {
+    const waitMs = 5;
+    const first = (await lanes.lease("acme/repo", "env-1", { merge: "7@a" }))!;
+    // Another commit, or another pull request, is another merge.
+    for (const merge of ["7@b", "8@a", undefined])
+      expect(
+        await lanes.lease("acme/repo", "env-3", { waitMs, ...(merge ? { merge } : {}) }),
+      ).toBeNull();
+    const second = (await lanes.lease("Acme/Repo", "env-2", { waitMs, merge: "7@a" }))!;
+    expect(second).toBeString();
+    expect(second).not.toBe(first);
+    let ran = false;
+    const own = lanes.run("acme/repo", async () => void (ran = true));
+    // Asked again after a lost answer, one of them stays in the same turn.
+    const again = (await lanes.lease("acme/repo", "env-1", { waitMs, merge: "7@a" }))!;
+    expect(lanes.endLease("env-1", first)).toBe(false);
+    expect(lanes.endLease("env-1", again)).toBe(true);
+    await Bun.sleep(0);
+    expect(ran).toBe(false);
+    expect(lanes.endLease("env-2", second)).toBe(true);
+    await own;
+    expect(ran).toBe(true);
+  } finally {
+    lanes.stop();
+  }
+});
+
+test("a shared turn also ends when one of its environments never gives it back", async () => {
+  const lanes = new MergeLanes();
+  try {
+    const first = (await lanes.lease("acme/repo", "env-1", { merge: "7@a" }))!;
+    expect(await lanes.lease("acme/repo", "env-2", { merge: "7@a", heldMs: 5 })).toBeString();
+    expect(lanes.endLease("env-1", first)).toBe(true);
+    expect(await lanes.run("acme/repo", async () => "after it lapsed")).toBe("after it lapsed");
+  } finally {
+    lanes.stop();
+  }
+});

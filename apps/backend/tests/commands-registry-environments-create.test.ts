@@ -2521,6 +2521,22 @@ printf '%s\\n' '{}' > "$out"
     }
   });
 
+  shimTest("a node summary read names the branch a checkout is on only when asked to", async () => {
+    const worktreePath = await createGitRepoOnBranch("feature/live");
+    const environment = createEnvironment({ branch: "feature/recorded", worktreePath });
+    const { context } = createContext(environment);
+    const read = async (args: Record<string, unknown>) =>
+      (await createCommandRegistry().get("get_environment_snapshots")!(
+        { projectId: environment.projectId, ...args },
+        context,
+      )) as Array<Record<string, unknown>>;
+    const [asked] = await read({ includePrMonitorHealth: true, includeCheckoutBranch: true });
+    expect(asked).toMatchObject({ branch: "feature/recorded", checkoutBranch: "feature/live" });
+    // Read from Git on each call, so the regular summaries leave it out.
+    const [summary] = await read({ includePrMonitorHealth: true });
+    expect(summary).not.toHaveProperty("checkoutBranch");
+  });
+
   test("a node summary read joins the PR monitor's health; an ordinary read does not", async () => {
     const prUrl = "https://github.com/o/r/pull/1";
     const environment = createEnvironment({

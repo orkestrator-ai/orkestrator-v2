@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:997a160ca54d8129696480d3c0cecf9f53ea16d9635df2b7a31ca05e4dd65e4b",
+  "digest": "sha256:aac1a57ae0d9030d4ba2d193a7857aaee09b9bc1a0b2757225459b1c0ebc06a3",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -9,6 +9,7 @@
       "properties": {
         "baseRef": {},
         "environmentId": {},
+        "headBranch": {},
         "headSha": {},
         "prUrl": {},
         "projectId": {},

@@ -1044,6 +1044,20 @@ function onAnotherMachine(
         ],
       }),
       invokeOnNode: async (input: { command: string; args: Record<string, unknown> }) => {
+        // What the search for the pull request's environments reads.
+        if (input.command === "get_environment_snapshots")
+          return {
+            outcome: "ok",
+            result: [
+              {
+                id: "env-9",
+                projectId: "p-worker",
+                branch: "feature",
+                prUrl: url,
+                prState: "open",
+              },
+            ],
+          };
         routed.push(input.command);
         options.interfere?.(input.command, routed.length);
         return { outcome: "ok", result: await handlers.get(input.command)!(input.args, worker) };

@@ -13,6 +13,7 @@ import {
   reviewValidationArtifactPaths,
 } from "@orkestrator/protocol/review-artifacts";
 import { REVIEW_PREPARATION_OUTPUT_CONTRACT } from "../build-pipeline/index.js";
+import { GIT_REFUSED_RULE } from "../reviewer-shell-instructions.js";
 
 // Fix and PR results are shared with graph types; their home is the protocol.
 export {
@@ -305,7 +306,7 @@ export const TESTS_NOT_RUN_YET_RULE =
 export const PACKAGED_REVIEW_WORKING_RULES = `### How to work
 
 - The package names the reviewed range and the exact \`diffCommand\` that produces it. When there are no \`diffChunks\`, run that command yourself to read the diff.
-- When this session refuses Git commands (some read-only sessions do), do not retry them: read the diff from the file the package's \`diffArtifact.path\` names instead, which Orkestrator wrote from the same range and verified before dispatch. If the package has no \`diffArtifact\`, its limitations say why; review the \`changedFiles\` it lists and record that you could not read the diff as a limitation.
+${GIT_REFUSED_RULE}
 - Read any file you need. Use \`git show <headRef>:<path>\` when the worktree may have moved past the reviewed commit; where Git is refused, read the file from the worktree and record any doubt that it still matches \`headRef\` as a limitation.
 - Anchor every location to the reviewed commit. Each \`line\` you report (issues, strengths, key code changes) is the 1-based line in the file as it is at \`headRef\`: as \`git show <headRef>:<path>\` prints it, or as the new side of the package's diff numbers it. Never take a line number from a worktree, editor or later commit that may have moved past \`headRef\`. When you cannot place a finding at \`headRef\` with certainty, set \`line\` to \`null\` and name the \`symbol\` instead.
 - When the package lists \`diffChunks\`, the diff is too large to read in one pass, so it was split into numbered parts at file, hunk, or byte boundaries, each a file with the changed paths it covers. Review your share in depth: as reviewer N of a panel of M (your panel position is at the end of these instructions), your share is the parts whose \`index\` is N, N + M, N + 2M and so on; with no panel position you are the only reviewer and every part is yours. Read each part in your share in full, from its \`path\`. A file can span parts. A continuation can start inside a hunk, so read adjacent context or use \`git show <headRef>:<path>\` for its line anchors. Then read the \`files\` lists of the other parts and open them only where a change in your share depends on them; in a panel, the other reviewers cover those parts in depth. Name the parts you reviewed in depth in \`reviewScope.limitations\`, and never call the whole diff reviewed when you read only a share of it.

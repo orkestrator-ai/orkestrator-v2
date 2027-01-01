@@ -5,6 +5,7 @@
  * Test-only. Runs are driven by the test (`finishRun`), not by a model.
  */
 import { OpenCode2Client } from "./client.js";
+import { OPENCODE2_REVIEW_SHELL_PLUGIN_ID } from "./review-shell-plugin.js";
 
 type Row = Record<string, unknown> & { id: string; type: string };
 
@@ -183,6 +184,8 @@ export class FakeOpenCode2Server {
       features: { server: true },
       state: { status: "active" },
     },
+    // A reviewer's turn is refused without it (`turn-grants.ts`).
+    { id: OPENCODE2_REVIEW_SHELL_PLUGIN_ID, state: { status: "active" } },
   ];
   agents: Array<Record<string, unknown>> = [
     { id: "build", name: "Build", mode: "primary", hidden: false, description: "Default" },

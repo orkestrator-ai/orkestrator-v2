@@ -11,6 +11,8 @@ import {
   openCode2SessionMcpServer,
   openCode2TabMcpServer,
 } from "./permissions.js";
+import type { OpenCode2Client } from "./client.js";
+import { OPENCODE_REVIEW_SHELL_MARKER } from "./policy-rules.js";
 import { OpenCode2Provider } from "./provider.js";
 import type { OpenCode2PermissionRule } from "./types.js";
 
@@ -375,6 +377,55 @@ test("an auto-approved reviewer retains its current user MCP selection", async (
   expect(effect("linear_*")).toBe("deny");
   expect(effect("extra_*")).toBe("deny");
   expect(effect("docs_*")).toBe("allow");
+});
+
+test("a reviewer's shell is granted only where its guard is active", async () => {
+  const { server, provider } = setup();
+  const [builtin, guard] = server.plugins;
+  const { OpenCode2TurnGrants } = await import("./turn-grants.js");
+  const begin = async (
+    turn: { readOnly?: boolean; reviewShellPolicy?: NativeAgentExecutionPolicy },
+    awaitPlugins?: OpenCode2Client["awaitPlugins"],
+  ) => {
+    const id = await provider.createSession("review", "r", {
+      policy: POLICY,
+      reviewerSession: true,
+    });
+    const before = structuredClone(rulesOf(server, id));
+    const client = server.client();
+    if (awaitPlugins) client.awaitPlugins = awaitPlugins;
+    const error = await new OpenCode2TurnGrants(client).begin(id, { requestId: "r", ...turn }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    const marked = rulesOf(server, id).some((rule) => rule.action === OPENCODE_REVIEW_SHELL_MARKER);
+    return { error, marked, unchanged: Bun.deepEquals(rulesOf(server, id), before) };
+  };
+  const reviewer = { readOnly: true, reviewShellPolicy: POLICY };
+  expect(await begin(reviewer)).toMatchObject({ error: undefined, marked: true });
+
+  const refused = async (state: string, awaitPlugins?: OpenCode2Client["awaitPlugins"]) => {
+    const outcome = await begin(reviewer, awaitPlugins);
+    expect(outcome.error).toBeInstanceOf(ProviderDispatchPreparationError);
+    expect((outcome.error as Error).message).toContain(`guard is not active (${state})`);
+    expect(outcome).toMatchObject({ marked: false, unchanged: true });
+  };
+  server.plugins = [builtin!];
+  await refused("missing");
+  server.plugins = [builtin!, { ...guard, state: { status: "failed" } }];
+  await refused("failed");
+  await refused("timeout", async () => "timeout");
+  const unreadable = await begin(reviewer, async () => Promise.reject(new Error("unreachable")));
+  expect(unreadable.error).toBeInstanceOf(ProviderDispatchPreparationError);
+  expect(unreadable.unchanged).toBe(true);
+
+  // A turn without the reviewer's shell does not need the guard.
+  expect(await begin({ readOnly: true })).toMatchObject({ error: undefined, marked: false });
+  const noShell = { ...POLICY, toolPolicy: { deny: ["bash"] } };
+  expect(await begin({ readOnly: true, reviewShellPolicy: noShell })).toMatchObject({
+    error: undefined,
+    marked: false,
+  });
 });
 
 test("a reviewer refuses dispatch when its current MCP inventory cannot be validated", async () => {

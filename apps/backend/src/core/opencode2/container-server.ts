@@ -42,6 +42,10 @@ import {
   persistentStateExports,
 } from "../containers/index.js";
 import {
+  OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
+  buildOpenCode2ReviewShellPluginSource,
+} from "./review-shell-plugin.js";
+import {
   OPENCODE2_CREDENTIAL_PLUGIN_ID,
   OPENCODE2_FLAGS,
   buildOpenCode2CredentialPluginSource,
@@ -113,6 +117,7 @@ export function openCode2ContainerPlugins(): ReadonlyArray<{ id: string; source:
       source: buildOpenCode2CredentialPluginSource({ hardened: "refuse-tools" }),
     },
     { id: OPENCODE2_GITHUB_ENV_PLUGIN_ID, source: buildOpenCode2GitHubEnvironmentPluginSource() },
+    { id: OPENCODE2_REVIEW_SHELL_PLUGIN_ID, source: buildOpenCode2ReviewShellPluginSource() },
   ];
 }
 

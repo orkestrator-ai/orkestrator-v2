@@ -718,11 +718,15 @@ describe("dev:test bridge builds", () => {
       // the desktop app or reading provider credentials. The Electron stand-in
       // reports its backend then exits only after the launcher persisted "ready".
       const launchStandIn = (
-        command: string,
-        _args?: readonly string[],
+        shell: string,
+        gated: readonly string[],
         options?: childProcess.SpawnOptions,
       ) => {
         expect(order).toContain("record");
+        // `spawnUntilRecorded`: the stand-in keeps its real gate, so nothing
+        // here runs unless the launcher recorded it and let it through.
+        expect([shell, gated[2]]).toEqual(["/bin/sh", "start-gate"]);
+        const command = gated[3];
         const vite = command === "bun";
         if (!vite) {
           const stored = JSON.parse(
@@ -760,7 +764,11 @@ describe("dev:test bridge builds", () => {
             if (status.status === "ready") process.exit(0);
           }, 10);
         `;
-        const child = spawn(process.execPath, ["-e", script], options ?? {});
+        const child = spawn(
+          shell,
+          [...gated.slice(0, 3), process.execPath, "-e", script],
+          options ?? {},
+        );
         children.push(child);
         return child;
       };
@@ -771,6 +779,7 @@ describe("dev:test bridge builds", () => {
         const started = startDevelopment(args, "agent-test", {
           roots,
           prune: async () => [],
+          startGuardian: () => () => {},
           typecheck: () => {
             order.push("typecheck");
             return { status: 0 };

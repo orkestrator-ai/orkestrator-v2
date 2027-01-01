@@ -1,13 +1,16 @@
 /**
  * A coordinator merges a pull request that no environment recorded: its branch
  * says which environment it is from, and that one's results decide. Real merge
- * decisions and real commands on each machine; GitHub and the links are fakes.
+ * decisions, real turns and real commands on each machine; GitHub and the links
+ * are fakes.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import type { CommandContext } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
+import { git, TemporaryRepositories } from "../merge-decisions/git-test-support.js";
 import {
   buildPipelineRecord,
   MergeHarness,
@@ -22,21 +25,39 @@ const commands = createCommandRegistry();
 const OTHER_PR = "https://github.com/acme/repo/pull/5";
 
 let logs: ReturnType<typeof captureLogs>;
+const machines: Machine[] = [];
 beforeEach(() => void (logs = captureLogs()));
-afterEach(() => logs.restore());
+afterEach(() => {
+  for (const machine of machines.splice(0)) machine.harness.service.stop();
+  logs.restore();
+});
+
+const repositories = new TemporaryRepositories();
+afterAll(() => repositories.removeAll());
+/** A checkout that is on `branch`, whatever branch its environment recorded. */
+const checkoutOn = (branch: string): string => {
+  const root = repositories.folder();
+  git(root, "init", "-q", "-b", branch);
+  return root;
+};
 
 /** A machine with the project, whose one environment recorded no pull request. */
 class Machine {
   readonly harness = new MergeHarness();
   readonly environments: Environment[] = [this.harness.environment];
   readonly calls: string[] = [];
-  /** Answers instead of the machine, or throws. */
+  /** Runs before the machine answers, and may throw. */
   interfere: (command: string) => void = () => {};
+  /** Its version does not say which branch a checkout is on. */
+  older = false;
+  /** Each environment's own builds, where it has more than one environment. */
+  private readonly builds = new Map<string, BuildPipeline[]>();
   readonly context: CommandContext;
 
   constructor(change: Partial<Environment> = {}) {
     Object.assign(this.harness.environment, { prUrl: null, prState: null, ...change });
     this.harness.upToDate = true;
+    machines.push(this);
     this.context = {
       storage: Object.assign(this.harness.storage, {
         loadEnvironments: async () => this.environments,
@@ -45,12 +66,26 @@ class Machine {
         getEnvironmentsByProject: async () => this.environments,
         getProject: async () => ({ gitUrl: "git@github.com:acme/repo.git" }),
         listBuildPipelines: async () =>
-          this.harness.pipelines.map((snapshot) => ({
-            id: snapshot.id,
-            projectId: "project",
-            environmentId: snapshot.environmentId,
-            snapshot,
-          })),
+          this.environments.flatMap(({ id }) =>
+            this.buildsOf(id).map((snapshot) => ({
+              id: snapshot.id,
+              projectId: "project",
+              environmentId: id,
+              snapshot,
+            })),
+          ),
+        listBuildPipelinesForEnvironment: async (_projectId: string, id: string) =>
+          this.buildsOf(id).map((snapshot) => ({ id: snapshot.id, updatedAt: "", snapshot })),
+        updateEnvironment: async (
+          id: string,
+          change: Partial<Environment>,
+          predicate?: (environment: Environment) => boolean,
+        ) => {
+          const environment = this.environments.find((item) => item.id === id)!;
+          return !predicate || predicate(environment)
+            ? Object.assign(environment, change)
+            : environment;
+        },
         getAgentMailSummary: async () => ({ mailboxes: [] }),
       }),
       runtime: {
@@ -73,10 +108,31 @@ class Machine {
     return this.harness.environment;
   }
 
-  invoke(command: string, args: Record<string, unknown>) {
+  private buildsOf(id: string): BuildPipeline[] {
+    return this.builds.get(id) ?? (id === this.environment.id ? this.harness.pipelines : []);
+  }
+
+  /** Another environment with its own builds, on the pull request's branch unless told otherwise. */
+  add(id: string, builds: BuildPipeline[], change: Partial<Environment> = {}): Environment {
+    const added = { ...this.environment, id, prUrl: null, prState: null, ...change };
+    this.environments.push(added);
+    this.builds.set(id, builds);
+    return added;
+  }
+
+  async invoke(command: string, args: Record<string, unknown>) {
     this.calls.push(command);
     this.interfere(command);
-    return commands.get(command)!(args, this.context);
+    const answer = await commands.get(command)!(args, this.context);
+    if (!this.older || command !== "get_environment_snapshots") return answer;
+    return (answer as Record<string, unknown>[]).map(({ checkoutBranch: _unknown, ...row }) => row);
+  }
+
+  /** A merge of this machine's own in the same repository: whether it ran, and when it does. */
+  ownMerge() {
+    const state = { ran: false };
+    const done = this.harness.service.lanes.run("acme/repo", async () => void (state.ran = true));
+    return { state, done };
   }
 }
 
@@ -132,8 +188,11 @@ function connect(here: Machine, links: Record<string, Link>): void {
 }
 
 /** GitHub's side: one open pull request from `feature`, whose checks may fail. */
-function gitHub(options: { branch?: string; checksFail?: boolean } = {}): typeof fetch {
+function gitHub(
+  options: { branch?: string; checksFail?: boolean; fork?: boolean } = {},
+): typeof fetch {
   const repo = { full_name: "acme/repo" };
+  const from = options.fork ? { full_name: "someone/repo" } : repo;
   return (async (input) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/pulls/7"))
@@ -145,7 +204,7 @@ function gitHub(options: { branch?: string; checksFail?: boolean } = {}): typeof
         mergeable_state: options.checksFail ? "unstable" : "clean",
         user: { login: "viewer" },
         base: { repo, ref: "main" },
-        head: { repo, ref: options.branch ?? "feature", sha: sha("a") },
+        head: { repo: from, ref: options.branch ?? "feature", sha: sha("a") },
       });
     if (path.endsWith("/reviews")) return Response.json([]);
     if (path.endsWith("/check-runs"))
@@ -247,25 +306,56 @@ describe("an environment here is on the pull request's branch", () => {
 
   test("two on the branch must both allow it", async () => {
     const here = new Machine();
-    here.environments.push({ ...here.environment, id: "env-2" });
-    const byEnvironment = {
-      "env-1": [buildPipelineRecord()],
-      "env-2": [failedBuild()],
-    } as Record<string, ReturnType<typeof buildPipelineRecord>[]>;
-    Object.assign(here.context.storage, {
-      listBuildPipelinesForEnvironment: async (_projectId: string, id: string) =>
-        byEnvironment[id]!.map((snapshot) => ({ id: snapshot.id, updatedAt: "", snapshot })),
-      updateEnvironment: async (id: string, change: Partial<Environment>) =>
-        Object.assign(
-          here.environments.find((item) => item.id === id)!,
-          change,
-        ),
-    });
-    await expect(decide(here)).rejects.toThrow("did not end successfully");
-    byEnvironment["env-2"] = [];
+    const builds = [failedBuild()];
+    here.add("env-2", builds);
+    // Trying again changes nothing, although the first one recorded the pull request by now.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(decide(here)).rejects.toThrow("did not end successfully");
+      expect(here.environment.prUrl).toBe(PR_URL);
+    }
+    builds.length = 0;
     // What one environment tested is not "untested" because the other tested nothing.
     expect((await decide(here)).report).toEqual([]);
   });
+
+  test("one with another open pull request has no say once the right one is known", async () => {
+    const here = new Machine({ prUrl: PR_URL, prState: "open" });
+    const other = here.add("env-2", [failedBuild()], { prUrl: OTHER_PR, prState: "open" });
+    expect((await decide(here)).requireChecks).toBe(false);
+    expect(other.prUrl).toBe(OTHER_PR);
+  });
+
+  test("the branch its checkout is on counts, not the one it recorded", async () => {
+    const swapped = () => {
+      const here = new Machine({ branch: "old", worktreePath: checkoutOn("feature") });
+      const left = here.add("env-2", [], { branch: "feature", worktreePath: checkoutOn("next") });
+      return { here, left };
+    };
+    const failed = swapped();
+    failed.here.harness.pipelines = [failedBuild()];
+    await expect(decide(failed.here)).rejects.toThrow("did not end successfully");
+    const passed = swapped();
+    passed.here.harness.pipelines = [withoutPullRequest()];
+    const decision = await decide(passed.here, { checksFail: true });
+    expect(decision).toMatchObject({ requireChecks: false, environmentId: "env-1" });
+    expect(decision.report?.join(" ")).not.toContain(NOTHING_FOUND);
+    // Cleanup deletes the recorded branch, so the merge does not change it.
+    expect(passed.here.environment).toMatchObject({ prUrl: PR_URL, branch: "old" });
+    expect([failed.left.prUrl, passed.left.prUrl]).toEqual([null, null]);
+  });
+});
+
+test("a fork's branch of the same name belongs to no environment", async () => {
+  for (const requireChecks of [false, true]) {
+    const here = new Machine();
+    here.harness.requireChecks = requireChecks;
+    const there = new Machine();
+    connect(here, { bk_worker: { machine: there, name: "Build box" } });
+    await expect(decide(here, { fork: true })).rejects.toThrow();
+    expect([here.environment.prUrl, there.environment.prUrl]).toEqual([null, null]);
+    expect(there.calls).not.toContain("set_environment_pr");
+    expect(there.calls).not.toContain("prepare_controller_merge");
+  }
 });
 
 describe("the environment is on a connected machine", () => {
@@ -287,6 +377,8 @@ describe("the environment is on a connected machine", () => {
     expect(there.environment).toMatchObject({ prUrl: PR_URL, prState: "open" });
     await decision.release?.();
     expect(there.calls).toEqual([
+      "get_environment_snapshots",
+      // Right before it is recorded, the machine says once more what it has.
       "get_environment_snapshots",
       "set_environment_pr",
       "prepare_controller_merge",
@@ -329,6 +421,120 @@ describe("the environment is on a connected machine", () => {
     expect(there.environment.prUrl).toBe(PR_URL);
   });
 
+  test("its veto stands when it is asked again, next to good results here", async () => {
+    for (const [build, reason] of [
+      [failedBuild(), "did not end successfully"],
+      [buildPipelineRecord({ phase: "reviewing" }), "Its build pipeline is still working."],
+    ] as const) {
+      const here = new Machine();
+      const there = new Machine();
+      there.harness.pipelines = [build];
+      connect(here, { bk_worker: { machine: there, name: "Build box" } });
+      for (let attempt = 0; attempt < 2; attempt += 1)
+        await expect(decide(here)).rejects.toThrow(reason);
+      expect(here.environment.prUrl).toBe(PR_URL);
+      there.harness.pipelines = [];
+      const decision = await decide(here);
+      expect(decision).toMatchObject({ requireChecks: false, report: [] });
+      await decision.release?.();
+    }
+  });
+
+  test("two of its environments share one turn, which ends with the merge", async () => {
+    const { here, there } = worker((machine) => void machine.add("env-2", [buildPipelineRecord()]));
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const decision = await decide(here);
+      expect(decision).toMatchObject({ requireChecks: false, report: [] });
+      const own = there.ownMerge();
+      await Bun.sleep(0);
+      expect(own.state.ran).toBe(false);
+      await decision.release?.();
+      await own.done;
+      expect(own.state.ran).toBe(true);
+    }
+    expect(there.environments.map((environment) => environment.prUrl)).toEqual([PR_URL, PR_URL]);
+  });
+
+  test("one of two that objects gives the turn of the other back", async () => {
+    const { here, there } = worker((machine) => void machine.add("env-2", [failedBuild()]));
+    await expect(decide(here)).rejects.toThrow("did not end successfully");
+    await there.ownMerge().done;
+  });
+
+  test("the branch its checkout is on counts there too", async () => {
+    for (const older of [false, true]) {
+      const { here, there } = worker((machine) => {
+        Object.assign(machine.environment, {
+          branch: "old",
+          worktreePath: checkoutOn("feature"),
+        });
+        machine.harness.pipelines = [failedBuild()];
+        machine.older = older;
+      });
+      if (!older) {
+        await expect(decide(here)).rejects.toThrow("did not end successfully");
+        continue;
+      }
+      // That version only says which branch it recorded, so nothing is known for sure.
+      const decision = await decide(here);
+      expect(decision.requireChecks).toBe(true);
+      expect(decision.report?.join(" ")).toContain("Build box runs an older version");
+      expect(decision.report?.join(" ")).not.toContain(NOTHING_FOUND);
+      await expect(decide(here, { checksFail: true })).rejects.toThrow("failing or pending");
+      expect(there.environment.prUrl).toBeNull();
+    }
+  });
+
+  test("an older machine's recorded branch still finds its environment", async () => {
+    const { here, there } = worker((machine) => {
+      machine.older = true;
+      machine.harness.pipelines = [withoutPullRequest()];
+    });
+    const decision = await decide(here, { checksFail: true });
+    expect(decision.requireChecks).toBe(false);
+    await decision.release?.();
+    expect(there.environment.prUrl).toBe(PR_URL);
+  });
+
+  test("a last summary from before its next pull request replaces nothing", async () => {
+    const here = empty();
+    const there = new Machine({ prUrl: OTHER_PR, prState: "open" });
+    let failures = 1;
+    there.interfere = (command) => {
+      if (command === "get_environment_snapshots" && failures-- > 0)
+        throw new Error("connection lost");
+    };
+    const row = {
+      ref: { environmentId: "env-1" },
+      projectId: "project",
+      branch: "feature",
+      deleting: false,
+      isProjectHome: false,
+    };
+    connect(here, { bk_worker: { machine: there, name: "Build box", rows: [row] } });
+    await expect(decide(here)).rejects.toThrow(OTHER_PR);
+    expect(there.environment.prUrl).toBe(OTHER_PR);
+    expect(there.calls).not.toContain("set_environment_pr");
+  });
+
+  test("an answer that got lost is asked for again without recording again", async () => {
+    for (const meanwhile of [null, OTHER_PR]) {
+      let lost = false;
+      const { here, there } = worker((machine) => {
+        machine.interfere = (command) => {
+          if (command !== "prepare_controller_merge" || lost) return;
+          lost = true;
+          if (meanwhile) Object.assign(machine.environment, { prUrl: meanwhile });
+          throw new Error("connection lost");
+        };
+      });
+      if (meanwhile) await expect(decide(here)).rejects.toThrow(meanwhile);
+      else await (await decide(here)).release?.();
+      expect(there.environment.prUrl).toBe(meanwhile ?? PR_URL);
+      expect(there.calls.filter((call) => call === "set_environment_pr")).toHaveLength(1);
+    }
+  });
+
   test("the same branch of another repository, and a similar name, do not count", async () => {
     const here = empty();
     const fork = new Machine();
@@ -340,6 +546,58 @@ describe("the environment is on a connected machine", () => {
     expect((await decide(here)).report?.join(" ")).toContain(NOTHING_FOUND);
     expect(fork.calls).toEqual([]);
     expect([fork.environment.prUrl, similar.environment.prUrl]).toEqual([null, null]);
+  });
+});
+
+describe("machines with another setting for who decides", () => {
+  /** One leaves the merge to GitHub's checks; the other's results decide. */
+  const mixed = (build: BuildPipeline, checksFirst: boolean, here = empty()) => {
+    const checks = new Machine();
+    checks.harness.requireChecks = true;
+    const results = new Machine();
+    results.harness.pipelines = [build];
+    const links: [string, Link][] = [
+      ["bk_checks", { machine: checks, name: "Strict box" }],
+      ["bk_results", { machine: results, name: "Build box" }],
+    ];
+    connect(here, Object.fromEntries(checksFirst ? links : links.reverse()));
+    return { here, results };
+  };
+
+  test("green checks never outvote results that object, in either order", async () => {
+    for (const checksFirst of [true, false])
+      for (const requireChecks of [false, true]) {
+        const { here, results } = mixed(failedBuild(), checksFirst);
+        here.harness.requireChecks = requireChecks;
+        for (let attempt = 0; attempt < 2; attempt += 1)
+          await expect(decide(here)).rejects.toThrow("did not end successfully");
+        await results.ownMerge().done;
+      }
+  });
+
+  test("an environment here whose checks decide does not hide a machine that objects", async () => {
+    const here = new Machine();
+    here.harness.requireChecks = true;
+    await expect(decide(mixed(failedBuild(), true, here).here)).rejects.toThrow(
+      "did not end successfully",
+    );
+    // The checks decide here, so nothing is recorded for the results.
+    expect(here.environment.prUrl).toBeNull();
+  });
+
+  test("with good results the checks decide, and the turn ends with the merge", async () => {
+    for (const checksFirst of [true, false]) {
+      const { here, results } = mixed(buildPipelineRecord(), checksFirst);
+      const decision = await decide(here);
+      expect(decision.requireChecks).toBe(true);
+      const own = results.ownMerge();
+      await Bun.sleep(0);
+      expect(own.state.ran).toBe(false);
+      await decision.release?.();
+      await own.done;
+      await expect(decide(here, { checksFail: true })).rejects.toThrow("failing or pending");
+      await results.ownMerge().done;
+    }
   });
 });
 
@@ -367,6 +625,17 @@ describe("a machine with the project cannot be asked", () => {
         /failing or pending.* Travel laptop could not be asked/,
       );
     }
+  });
+
+  test("the answer names it too where checks decide anyway", async () => {
+    const { here } = offline();
+    here.harness.requireChecks = true;
+    const decision = await decide(here);
+    expect(decision.requireChecks).toBe(true);
+    expect(decision.report?.join(" ")).toContain("Travel laptop could not be asked");
+    await expect(decide(here, { checksFail: true })).rejects.toThrow(
+      /failing or pending.* Travel laptop could not be asked/,
+    );
   });
 
   test("an environment it last had on the branch holds the merge", async () => {

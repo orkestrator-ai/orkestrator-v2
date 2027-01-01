@@ -7,7 +7,12 @@ import {
   type PrMonitorEvent,
 } from "@orkestrator/protocol/pr-monitor";
 import { isPrReadingConfirmedByMonitor } from "@orkestrator/protocol/pr-merge-readiness";
-import { PrMonitorService, type PrMonitorServiceOptions } from "./pr-monitor.js";
+import {
+  PrMonitorService,
+  type PrDetection,
+  type PrMonitorServiceOptions,
+  type PrMonitorTarget,
+} from "./pr-monitor.js";
 import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { BackendEmit } from "../backend-emit.js";
@@ -20,6 +25,7 @@ import {
   findKanbanTaskForEnvironment,
   prMonitorCooldownScope,
   projectHomePrTarget,
+  readCheckoutHead,
   runContainerGh,
 } from "../commands/pr-monitor.js";
 import { PR_BATCH_TIMEOUT_MS, PrMonitorBatchReader } from "../commands/pr-monitor-batch.js";
@@ -625,6 +631,25 @@ export class PrMonitorRuntime {
     this.context = context;
   }
 
+  /**
+   * Whether a merged or closed pull request the branch lists is from before the
+   * build that still awaits its own. Branch discovery lists every state, so a
+   * reused branch can answer with an older one, whose merge would close the
+   * ticket of a change nobody merged. As in the pipeline's own pull request step,
+   * only one with the checkout's commit is this build's; without that proof the
+   * search goes on.
+   */
+  private async isEarlierPullRequest(
+    target: PrMonitorTarget,
+    detection: PrDetection,
+  ): Promise<boolean> {
+    if (detection.state === "open" || detection.url === target.prUrl) return false;
+    const awaiting = await awaitingPullRequest(this.requireStorage());
+    if (!awaiting.has(target.environmentId)) return false;
+    const head = await readCheckoutHead(target);
+    return head === null || detection.headSha !== head;
+  }
+
   private requireStorage(): StorageService {
     if (!this.storage) throw new Error("PR monitor storage is not initialised");
     return this.storage;
@@ -649,8 +674,8 @@ export class PrMonitorRuntime {
       // Local `gh` runs share the host's credential, so one grid per GitHub host.
       terminalDiscoveryScheduleGroup: prMonitorCooldownScope,
       effects: {
-        detect: (target, options) =>
-          detectEnvironmentPullRequest(target, {
+        detect: async (target, options) => {
+          const detection = await detectEnvironmentPullRequest(target, {
             ...options,
             storage: this.storage,
             gitHubCli: this.options.gitHubCli,
@@ -658,7 +683,11 @@ export class PrMonitorRuntime {
             requiredChecks: this.requiredChecks,
             batch: this.prBatches,
             branchBatch: this.prBranchBatches,
-          }),
+          });
+          return detection && (await this.isEarlierPullRequest(target, detection))
+            ? null
+            : detection;
+        },
         canApplyDetection: async (environmentId) => {
           const storage = this.requireStorage();
           const environment = await storage.getEnvironment(environmentId);

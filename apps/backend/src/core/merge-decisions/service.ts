@@ -124,6 +124,8 @@ export interface MergeDecisionInput {
   headSha: string;
   /** The branch it merges into; the environment's own reading otherwise. */
   baseRef?: string;
+  /** The pull request's own branch; the one the environment is recorded on otherwise. */
+  headBranch?: string;
   /** Who asks, which a check needs before it writes to the pull request. */
   origin: MergeOrigin;
 }
@@ -186,6 +188,14 @@ export interface MergeDecisionDependencies {
   schedule?: (callback: () => void, delayMs: number) => unknown;
   cancel?: (timer: unknown) => void;
 }
+
+/**
+ * The environment as Git sees it: on the pull request's branch, which an agent
+ * may have switched its checkout to. The recorded branch stays what it is,
+ * because cleanup deletes that one.
+ */
+const onBranch = (environment: Environment, branch: string | undefined): Environment =>
+  branch && branch !== environment.branch ? { ...environment, branch } : environment;
 
 /** Another check took this one's place; its pass ends without a trace. */
 class MergeCheckReplaced extends Error {}
@@ -305,9 +315,13 @@ export class MergeDecisionService {
   async decide(input: MergeDecisionInput): Promise<MergeDecision> {
     if (await this.requiresChecks()) return { kind: "checks-required" };
     const { storage } = this.deps;
-    const environment = await storage.getEnvironment(input.environmentId);
-    if (!environment || environment.prUrl?.toLowerCase() !== input.prUrl.toLowerCase())
+    const stored = await storage.getEnvironment(input.environmentId);
+    if (!stored || stored.prUrl?.toLowerCase() !== input.prUrl.toLowerCase())
       return { kind: "refused", reason: "The environment has another pull request now." };
+    const newest = storage.mergeChecks.getMergeCheck(stored.id);
+    const headBranch =
+      input.headBranch ?? (newest?.prUrl === stored.prUrl ? newest?.headBranch : undefined);
+    const environment = onBranch(stored, headBranch);
     const evidence = await readPipelineEvidence(storage, environment);
     if (!evidence) return { kind: "ready", report: [NOT_TESTED_REPORT] };
     if (evidence.status !== "passed")
@@ -321,16 +335,23 @@ export class MergeDecisionService {
       input.baseRef ??
       environment.prBaseBranch ??
       defaultPrTargetBranch(await storage.getRepositoryConfig(environment.projectId));
+    /** Kept with the check only when the record names another one. */
+    const ownBranch = environment.branch === stored.branch ? undefined : environment.branch;
     let check = this.checkFor(environment, evidence);
     const begin = (reason: string, updateTarget = false): MergeDecision => {
-      this.begin(environment, evidence, check, { ...input, targetBranch, updateTarget });
+      this.begin(environment, evidence, check, {
+        ...input,
+        targetBranch,
+        updateTarget,
+        headBranch: ownBranch,
+      });
       return { kind: "testing", reason };
     };
     if (check?.status === "running") {
       const itsCommit = check.headSha === input.headSha || check.mergedFrom === input.headSha;
       if (check.hold && !itsCommit)
         return begin("The pull request has commits the pipeline did not test.");
-      this.adopt(check, input.origin);
+      this.adopt(check, input.origin, ownBranch);
       if (check.headSha === input.headSha && canBeSpared(check)) {
         const { state } = await this.checks.read(environment, input.headSha);
         if (state === "passed") {
@@ -463,9 +484,15 @@ export class MergeDecisionService {
   }
 
   /** The newest merge attempt is the one a running check works for. */
-  private adopt(check: MergeCheckRecord, origin: MergeOrigin): void {
-    if (isDeepStrictEqual(check.origin, origin)) return;
-    const adopted = { ...check, origin };
+  private adopt(
+    check: MergeCheckRecord,
+    origin: MergeOrigin,
+    headBranch: string | undefined,
+  ): void {
+    // One that began without the branch waits for a checkout that is right already.
+    const branch = headBranch ?? check.headBranch;
+    if (isDeepStrictEqual(check.origin, origin) && branch === check.headBranch) return;
+    const adopted = { ...check, origin, ...(branch ? { headBranch: branch } : {}) };
     // It joins while the target branch already came in, so this is its round too.
     if (
       !check.updateTarget &&
@@ -496,7 +523,13 @@ export class MergeDecisionService {
     environment: Environment,
     evidence: PipelineEvidence,
     previous: MergeCheckRecord | undefined,
-    input: { headSha: string; targetBranch: string; updateTarget: boolean; origin: MergeOrigin },
+    input: {
+      headSha: string;
+      headBranch: string | undefined;
+      targetBranch: string;
+      updateTarget: boolean;
+      origin: MergeOrigin;
+    },
   ): void {
     const known = previous?.tests ?? evidence.tests;
     const ticketChecks = previous?.tests ? previous.ticketChecks : evidence.ticketChecks;
@@ -523,6 +556,7 @@ export class MergeDecisionService {
       projectId: environment.projectId,
       prUrl: environment.prUrl!,
       targetBranch: input.targetBranch,
+      ...(input.headBranch ? { headBranch: input.headBranch } : {}),
       basis: evidence.basis,
       evidence: evidence.fingerprint,
       origin: input.origin,
@@ -613,11 +647,12 @@ export class MergeDecisionService {
     // Until the workspace is at the commit to test, no failure is about a test.
     let preparing = false;
     try {
-      const environment = await this.deps.storage.getEnvironment(record.environmentId);
-      if (!environment || environment.deletionRequestedAt) {
+      const stored = await this.deps.storage.getEnvironment(record.environmentId);
+      if (!stored || stored.deletionRequestedAt) {
         this.deps.storage.mergeChecks.deleteMergeCheck(record.environmentId, record.id);
         return null;
       }
+      const environment = onBranch(stored, record.headBranch);
       if (environment.prUrl !== record.prUrl || environment.prState !== "open")
         throw new MergeRequestEnded("The pull request is no longer open.");
       if (canBeSpared(record)) {
@@ -1002,7 +1037,12 @@ export class MergeDecisionService {
   private async takeBackMerge(record: MergeCheckRecord, merged: string): Promise<void> {
     try {
       const environment = await this.deps.storage.getEnvironment(record.environmentId);
-      if (environment) await this.deps.workspace.undoMerge(environment, merged, record.headSha);
+      if (environment)
+        await this.deps.workspace.undoMerge(
+          onBranch(environment, record.headBranch),
+          merged,
+          record.headSha,
+        );
     } catch (error) {
       log.warn("merge-check.pass-failed", {
         environmentId: record.environmentId,
@@ -1020,6 +1060,7 @@ export class MergeDecisionService {
     const stored = this.deps.storage.mergeChecks.getMergeCheck(record.environmentId);
     if (stored?.id !== record.id) return;
     record.origin = stored.origin;
+    if (stored.headBranch) record.headBranch = stored.headBranch;
     if (stored.targetRounds)
       record.targetRounds = mergeRounds(stored.targetRounds, record.targetRounds);
   }

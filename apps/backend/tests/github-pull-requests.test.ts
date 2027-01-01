@@ -9,6 +9,7 @@ import {
   mergeabilityFromApi,
   mergeChecks,
   readMergeTarget,
+  readPullRequestHeadBranch,
   rollUpChecks,
 } from "../src/core/git/github-pull-requests";
 import {
@@ -754,6 +755,19 @@ describe("pull request deletion probe", () => {
     );
     expect(await confirmGitHubPullRequestDeleted(TOKEN, REF, fake.options)).toBe(false);
   });
+});
+
+test("a pull request's branch is one of this repository only when it is from it", async () => {
+  const branchOf = (head: Record<string, unknown>) => {
+    const fake = createFakeGitHub();
+    fake.on("GET", "/repos/acme/repo/pulls/7", apiPull({ head: { sha: HEAD_SHA, ...head } }));
+    return readPullRequestHeadBranch(TOKEN, REF, fake.options);
+  };
+  const ref = "feature/widgets";
+  expect(await branchOf({ ref, repo: { full_name: "acme/repo" } })).toBe(ref);
+  // A fork's branch can have the name of an environment's, and a deleted fork has no name.
+  expect(await branchOf({ ref, repo: { full_name: "someone/repo" } })).toBeNull();
+  expect(await branchOf({ ref, repo: null })).toBeNull();
 });
 
 describe("what a merge would merge now", () => {

@@ -16,6 +16,7 @@ import type { CommandContext } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
 import { buildPipelineRecord } from "../merge-decisions/merge-test-support.js";
+import { commit, git } from "../merge-decisions/git-test-support.js";
 import { ManualTime } from "../recurring/test-support.js";
 import { StorageService } from "../storage/service.js";
 
@@ -32,6 +33,21 @@ const OPEN_PR = JSON.stringify([
     updatedAt: "2026-12-06T10:00:00Z",
   },
 ]);
+/** What GitHub lists for a pull request of the same branch that merged, at `headRefOid`. */
+const mergedPr = (headRefOid: string, url = PR_URL) =>
+  JSON.stringify([
+    {
+      url,
+      state: "MERGED",
+      mergeable: "UNKNOWN",
+      mergeStateStatus: "UNKNOWN",
+      isDraft: false,
+      headRefOid,
+      baseRefName: "main",
+      isCrossRepository: false,
+      updatedAt: "2026-11-06T10:00:00Z",
+    },
+  ]);
 const MINUTE = 60_000;
 
 /** The PR step stopped: nothing opened a pull request. */
@@ -202,6 +218,35 @@ describe("after the PR step of a build pipeline stopped", () => {
     await save({ phase: "creating-pr" });
     await runtime.prMonitor.buildPipelinesChanged(context);
     expect(runtime.prMonitor.service.trackedIds()).toEqual([]);
+  });
+
+  test("an earlier pull request of the same branch is not taken for this build's", async () => {
+    const worktree = path.join(root, "worktree");
+    git(worktree, "init", "-q", "-b", "feature");
+    commit(worktree, { "a.txt": "a\n" });
+    await save(STOPPED);
+    await gitHubAnswers(mergedPr("b".repeat(40), "https://github.com/acme/repo/pull/3"));
+    await runtime.prMonitor.sync(context);
+    await checksRun(2, 5 * MINUTE);
+    expect(await environment()).toMatchObject({ prUrl: null, prState: null });
+    expect(runtime.prMonitor.service.observationPolicy("env-1")).toBe("awaiting-pr");
+    // The search goes on, so the one this build is waiting for is still found.
+    await gitHubAnswers(OPEN_PR);
+    await checksRun(1, 2 * MINUTE);
+    await until(async () => (await environment())?.prUrl === PR_URL, "the pull request");
+    expect(await environment()).toMatchObject({ prState: "open" });
+  });
+
+  test("one that merged with the checkout's own commit is this build's", async () => {
+    const worktree = path.join(root, "worktree");
+    git(worktree, "init", "-q", "-b", "feature");
+    commit(worktree, { "a.txt": "a\n" });
+    await save(STOPPED);
+    await gitHubAnswers(mergedPr(git(worktree, "rev-parse", "HEAD")));
+    await runtime.prMonitor.sync(context);
+    await checksRun(1, 2 * MINUTE);
+    await until(async () => (await environment())?.prState === "merged", "the merge");
+    expect(await environment()).toMatchObject({ prUrl: PR_URL });
   });
 
   test("while the step runs it records its own pull request", async () => {

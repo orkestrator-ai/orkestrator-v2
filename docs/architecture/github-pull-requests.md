@@ -616,9 +616,12 @@ sign-in had expired (`environmentsAwaitingPullRequest`). Nothing else would
 notice a pull request that a person opens from its branch afterwards, so the
 monitor looks for one (`awaiting-pr`): after 1 min, the period doubling for each
 hour in which nothing happened, to at most 15 min. A check that fails is tried
-again after at most 5 min, and each one reads the sign-in anew, so a renewed
+again after at most 5 min, however long ago the build was, and each one reads the sign-in anew, so a renewed
 sign-in needs no restart. Clients hear of the search only once it finds
-something. It ends with the pull request, or when the pipeline runs again. A
+something. A reused branch can also list a pull request that merged or closed
+before this build. It is this build's only when its last commit is the one the
+checkout is on; otherwise it is ignored, because its merge would close the
+ticket, and the search goes on. It ends with the pull request, or when the pipeline runs again. A
 cancelled build and one that only pushes its branch are not searched for.
 
 While the pull request or conflict step runs, it records its own verified

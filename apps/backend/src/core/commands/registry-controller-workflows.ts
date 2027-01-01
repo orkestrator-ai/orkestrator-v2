@@ -205,13 +205,16 @@ export function registerControllerWorkflowCommands(
     const prUrl = asNonBlankString(args.prUrl, "prUrl");
     const service = context.mergeDecisions;
     const { lanes } = service;
-    const { request } = args;
+    const { request, headBranch } = args;
     const decide = () =>
       service.decide({
         environmentId: environment.id,
         prUrl,
         headSha,
         ...(typeof baseRef === "string" && baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
+        ...(typeof headBranch === "string" && headBranch.trim()
+          ? { headBranch: headBranch.trim() }
+          : {}),
         origin: {
           kind: "remote-coordinator",
           at: new Date().toISOString(),
@@ -224,8 +227,11 @@ export function registerControllerWorkflowCommands(
     if (await service.requiresChecks()) return decide();
     const link = parseGitHubPullRequestLink(prUrl);
     if (!link) throw new Error("Expected prUrl to be a pull request");
-    // This node's own merges of the repository wait until that one is through.
-    const turn = await lanes.lease(`${link.owner}/${link.repo}`, environment.id);
+    // This node's own merges of the repository wait until that one is through. Another
+    // environment asked about the same merge shares the turn the first one has.
+    const turn = await lanes.lease(`${link.owner}/${link.repo}`, environment.id, {
+      merge: `${link.number}@${headSha}`,
+    });
     if (turn === null)
       return {
         kind: "refused" as const,

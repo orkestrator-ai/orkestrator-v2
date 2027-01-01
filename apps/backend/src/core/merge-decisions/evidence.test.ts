@@ -55,6 +55,8 @@ test("a build whose pull request step alone failed keeps the results it had", ()
     stoppedIn("reviewing"),
     stoppedIn("resolving-conflicts"),
     stoppedIn("creating-pr", { cancelledAt: "2026-12-01T00:00:00.000Z" }),
+    // It only pushes the branch: when that failed, nothing was delivered.
+    stoppedIn("creating-pr", { delivery: { policy: "push-no-pr" } }),
   ])
     expect(other.status).toBe("failed");
   // While it waits there it can still go on, so it has not ended.

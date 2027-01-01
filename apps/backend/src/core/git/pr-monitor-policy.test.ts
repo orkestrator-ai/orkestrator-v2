@@ -92,6 +92,9 @@ describe("PR monitor policy", () => {
     // An expired sign-in fails each check; the one after it was renewed is minutes away.
     expect(awaiting({ consecutiveErrors: 1 })).toBe(60_000);
     expect(awaiting({ consecutiveErrors: 50 })).toBe(300_000);
+    // Also days after the build, when the search itself is a quarter of an hour apart.
+    expect(awaiting({ awaitingAgeMs: 100 * hour, consecutiveErrors: 1 })).toBe(60_000);
+    expect(awaiting({ awaitingAgeMs: 100 * hour, consecutiveErrors: 50 })).toBe(300_000);
     expect(detectionPriority("awaiting-pr", null, false)).toBe("discovery");
     expect(resolvePrMonitorPolicy({ awaitingPrIntervalMs: 1 }).awaitingPrIntervalMs).toBe(20_000);
   });

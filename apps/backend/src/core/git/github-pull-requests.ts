@@ -1418,6 +1418,8 @@ export async function readReadyMerge(
     method,
     expectedHeadSha,
     expectedBaseRef,
+    /** The pull request's own branch. Only one of this repository gets this far. */
+    headBranch: (isRecord(pull.head) && stringValue(pull.head.ref)) || null,
     viewerLogin: identity.viewer.login,
     /** Who opened the pull request, and when, as GitHub says. */
     author: prUser(pull.user)?.login ?? null,

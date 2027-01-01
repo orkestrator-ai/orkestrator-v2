@@ -289,6 +289,12 @@ export const prepareControllerMergeCommand = defineCommand({
      * target branch in at most once; without a name that is not limited.
      */
     request: arg,
+    /**
+     * The pull request's own branch, which the checkout can be on although the
+     * environment is recorded on another. Without it, and on a machine that
+     * ignores it, the recorded branch is the one tests run on.
+     */
+    headBranch: arg,
   }),
   result: Schema.Struct({
     kind: Schema.Literals(["checks-required", "ready", "testing", "refused"]),

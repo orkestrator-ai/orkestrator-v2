@@ -72,11 +72,13 @@ function fingerprint(
 /**
  * Its pull request step comes last, after the review and the tests passed. When
  * only that step stopped, somebody else opened the pull request and the results
- * stand.
+ * stand. A build that only pushes its branch opens none: there the same step is
+ * the delivery itself, which then failed.
  */
 const onlyPullRequestFailed = (pipeline: BuildPipeline): boolean =>
   pipeline.phase === "failed" &&
   pipeline.failureContext?.phase === "creating-pr" &&
+  pipeline.delivery?.policy !== "push-no-pr" &&
   !isCancelledBuildPipeline(pipeline);
 
 const WITHOUT_LIST = "This is the check before a merge, which no agent takes part in.";

@@ -330,8 +330,12 @@ export function backgroundDelay(input: DelayInput, config: PrMonitorPolicyConfig
         config.awaitingPrMaxIntervalMs,
       );
       const backedOff = getEffectivePrMonitorInterval("normal", input.consecutiveErrors);
+      // The age does not count after a failure, or a renewed sign-in would wait
+      // as long as a search that has been quiet for hours.
+      const base =
+        input.consecutiveErrors > 0 ? Math.max(config.awaitingPrIntervalMs, backedOff) : interval;
       return (
-        Math.max(interval, backedOff) +
+        base +
         errorJitter(backedOff, input.consecutiveErrors, sample, config) +
         restoreJitter(input, config)
       );

@@ -48,6 +48,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { expect, test, type Page } from "./browser-test";
 import {
   attachLeaf,
@@ -228,12 +229,16 @@ function pointPiAt(profile: string, baseUrl: string): void {
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 }
 
-/** Starts the leaf profile again with its flags, detached; `dev:stop` ends it. */
+/**
+ * Starts the leaf profile again with its flags, detached; `dev:stop` ends it.
+ * It outlives this runner, so it must not keep the runner's private TMPDIR:
+ * once that is removed the leaf's backend can start no command.
+ */
 async function restartLeaf(): Promise<number> {
   mkdirSync(EVIDENCE_DIR, { recursive: true });
   const log = openSync(path.join(EVIDENCE_DIR, "leaf-restart.log"), "a");
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...outlivingProcessEnv(),
     ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
   };
   delete env.DISPLAY;

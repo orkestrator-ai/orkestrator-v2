@@ -35,6 +35,11 @@ import { RepositoryEnvironmentList } from "./RepositoryEnvironmentList";
 import { appCommandStore } from "@/test/app-command-store";
 import { mockToastInfo, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 
+// `AppDialogHost` loads the settings dialog on first use. Load it here, so that
+// the Rebuild test waits for a render and not for a first module load, which on
+// a starved host outlasts Testing Library's one second (flaky case 11072).
+await import("@/components/environments/EnvironmentSettingsDialog");
+
 /** Outside a node scope provider, components act for the app's command node. */
 const commandNodeId = () => getWindowScope().commandScope().nodeId;
 

@@ -14,6 +14,7 @@ import {
 import { compatibilityPathUsage } from "../src/core/compatibility-path-usage";
 import {
   containerAuthorityKeyFile,
+  containerBridgeIsGone,
   containerBridgeLauncherInput,
   containerBridgeLaunch,
   containerCredentialFile,
@@ -618,6 +619,33 @@ describe("the listener on a bridge's port", () => {
         expect((await read()).argv.some((line) => line.includes("cat /tmp/"))).toBe(false);
       },
     );
+  });
+
+  test.each([
+    ["an empty port, whatever token is on file", TOKEN, "listener-scan-complete", true],
+    ["the recorded socket", TOKEN, listenerScan("7", "a1", "7:a1"), false],
+    ["a bridge from before records", TOKEN, listenerScan("7", "a1"), false],
+    ["a different socket", TOKEN, listenerScan("8", "b2", "7:a1"), true],
+    ["a scan that did not finish", TOKEN, "", false],
+    ["a listener with no token on file", "", listenerScan("7", "a1"), true],
+  ])("whether a silent bridge is gone: %s", async (_name, token, listener, gone) => {
+    await withDocker({ FAKE_ROOT_TOKEN: `${token}\n`, FAKE_LISTENER: listener }, async (read) => {
+      expect(await containerBridgeIsGone("container", "pi")).toBe(gone);
+      // Asking records nothing: the bridge has not answered yet.
+      expect((await read()).argv.some((line) => line.includes("record_tmp="))).toBe(false);
+    });
+  });
+
+  test("whether a silent bridge is gone: an older image's token file counts", async () => {
+    await withDocker({ FAKE_NODE_TOKEN: TOKEN, FAKE_LISTENER: "" }, async () => {
+      expect(await containerBridgeIsGone("container", "pi")).toBe(false);
+    });
+  });
+
+  test("whether a silent bridge is gone: a failed read is not an answer", async () => {
+    await withDocker({ FAKE_DOCKER_FAIL: "cat /run/orkestrator-bridge/" }, async () => {
+      await expect(containerBridgeIsGone("container", "pi")).rejects.toThrow();
+    });
   });
 
   test("OpenCode, which has no bridge of ours, is read as before", async () => {

@@ -1,0 +1,8 @@
+
+orkestrator-test tests.test_b.Tb.test_1
+orkestrator-test tests.test_b.Tb.test_2
+orkestrator-test tests.test_b.Tb.test_3
+orkestrator-test tests.test_b.Tb.test_4
+orkestrator-test tests.test_b.Tb.test_5
+orkestrator-test tests.test_b.Tb.test_6
+orkestrator-tests 6 0

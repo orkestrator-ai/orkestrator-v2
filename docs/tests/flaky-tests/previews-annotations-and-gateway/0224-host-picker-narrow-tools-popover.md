@@ -871,3 +871,32 @@ may belong in the app and not only in the test.
 **Not caused by the branch.** It changes only the scripts that start and clean up test
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
+
+## Same close again in a Test step, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `b20e5906cb`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS,
+three profiles side by side (919 s). This case failed at line 309:
+`locator.click: Timeout 15000ms exceeded`, waiting for **Repository settings** in the
+drawer. Its profile finished with 22 passed, 9 skipped and this one failed; the other
+two had no failure (57 and 18 passed). It was not rerun alone. The same command had
+passed on the branch's previous commit, `b6930b3880`, 28 minutes earlier (23 passed in
+this profile).
+
+**The trace shows the same order as the section above.** Times are milliseconds on the
+trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 28,029 to 28,115 | The test clicks the project in the drawer. The drawer closes. |
+| 28,111 | The app sends a command that takes 229 ms. The trace holds no request bodies, so that this is `ensure_project_home_environment` is inferred from its time and place. |
+| 28,271 | The test starts its click on **Open projects and environments**; the click is done at 28,486. |
+| 28,340 | The answer arrives, during that click. |
+| 28,529 | The page shows the drawer's **Open** button again, so the drawer is closed. The test waits for a button inside it until it times out. |
+
+**Not caused by the branch.** It changes how a refused Fix report is handled and shown.
+It touches neither `useProjectHomeActivation`, `MobileAppShellLayout` nor this browser
+test, and no Fix report was open on this page. No test was changed.

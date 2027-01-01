@@ -943,7 +943,15 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
 });
 
 test("preparation repairs its hand-over, not a validation plan, and what the repair drops stays", async () => {
-  await withTestedReview(repository(), async (r) => {
+  const repo = repository();
+  const packaged: string[] = [];
+  const intercept = repo.intercept.bind(repo);
+  repo.intercept = (command, args) => {
+    if (command === "generate_review_package")
+      packaged.push(...(args.preparation as { limitations: string[] }).limitations);
+    return intercept(command, args);
+  };
+  await withTestedReview(repo, async (r) => {
     const answers: string[] = [];
     const structured = r.provider.structured.bind(r.provider);
     r.provider.structured = async <T>(sessionId: string, requestId: string) => {
@@ -956,7 +964,7 @@ test("preparation repairs its hand-over, not a validation plan, and what the rep
       const value = { ...(answer.value as object), limitations: ["Not tested on Windows."] };
       return { ...answer, value } as StructuredOutputResult<T>;
     };
-    const reviewed = await r.until((value) => value.reviewPackage !== undefined);
+    await r.until((value) => value.reviewPackage !== undefined);
     expect(answers).toHaveLength(2);
     const repair = r.provider.sends.get(answers[1]!)!;
     expect(repair.options.schema).toBe(IMPLEMENTATION_HANDOVER_JSON_SCHEMA);
@@ -964,8 +972,7 @@ test("preparation repairs its hand-over, not a validation plan, and what the rep
     expect(repair.prompt).toContain('"testList"');
     expect(repair.prompt).toContain("Not tested on Windows.");
     expect(repair.prompt).not.toContain("validation discovery plan");
-    expect(reviewed.reviewPackage!.limitations).toContain(
-      `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`,
-    );
+    // The package's limitations are all that is stored of a preparation's report.
+    expect(packaged).toContain(`${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`);
   });
 });

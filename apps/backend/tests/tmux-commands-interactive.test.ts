@@ -10,6 +10,7 @@ import {
   deferred,
   harnessRuntime,
   invoke,
+  tmuxCommandsSince,
   waitFor,
   withFakeTmuxRuntime,
   warpedCommandClock,
@@ -379,7 +380,11 @@ exit 0
           effort: "",
         }),
       ).rejects.toThrow("effort level cannot be empty");
-      expect(await fs.readFile(log, "utf8")).toBe(beforeRejected);
+      // The poll loop can read the pane at any moment; take such a read here so
+      // that every run has one between the two looks at the log.
+      await harnessRuntime().tmux.sessions.get(environment.id, tabId)!.capturePane();
+      expect(await fs.readFile(log, "utf8")).not.toBe(beforeRejected);
+      expect(await tmuxCommandsSince(log, beforeRejected, session)).toEqual([]);
 
       const sessionRoot = path.join(runtimeRoot, "sessions", status.session_id);
       await fs.mkdir(path.join(sessionRoot, "pending"), { recursive: true });
@@ -966,7 +971,7 @@ exit 0
           context,
         ),
       ).rejects.toThrow("Expected fastMode to be a boolean");
-      expect(await fs.readFile(log, "utf8")).toBe(beforeMalformed);
+      expect(await tmuxCommandsSince(log, beforeMalformed, session)).toEqual([]);
 
       await fs.writeFile(path.join(alive, `${session}.mode`), "selection");
       await expect(

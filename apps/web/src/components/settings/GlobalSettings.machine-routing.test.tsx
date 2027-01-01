@@ -196,7 +196,7 @@ test("the default model's provider is named, led to and signed in on the selecte
 test("coming back to OpenCode offers no sign-in link until its row is listed again", async () => {
   selectOpenCodeModel("opencode-go/beam");
   const snapshot = { providers: [openCodeProvider("opencode-go", "OpenCode Go")] };
-  const reads: Array<PromiseWithResolvers<typeof snapshot>> = [];
+  const reads: Array<ReturnType<typeof Promise.withResolvers<typeof snapshot>>> = [];
   spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(() => {
     const read = Promise.withResolvers<typeof snapshot>();
     reads.push(read);

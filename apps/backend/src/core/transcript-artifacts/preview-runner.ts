@@ -70,6 +70,7 @@ import {
   verifyMermaidSvg,
 } from "./mermaid-svg.js";
 import { countPrintedPdfPages, looksLikePdf } from "./print-profile.js";
+import { describeProbe } from "./preview-probes.js";
 import {
   runDocker,
   superviseWorker,
@@ -1289,12 +1290,17 @@ export class TranscriptPreviewRunner implements PreviewRunner {
     const operationId = ticket.scope.operationId;
     switch (outcome.type) {
       case "timeout": {
+        const probe =
+          ticket.job.kind === "html-interactive" && outcome.probeIndex !== undefined
+            ? ticket.job.probes?.[outcome.probeIndex]
+            : undefined;
+        const during = probe ? ` during probe ${outcome.probeIndex} (${describeProbe(probe)})` : "";
         const message =
           outcome.phase === "mermaid-render"
             ? `Diagram parse/layout exceeded ${this.budgets.mermaidRenderMs} ms and the renderer was terminated`
             : outcome.phase === "readiness"
               ? `The document did not become ready within ${this.budgets.readinessMs} ms and the worker was terminated`
-              : `The preview worker exceeded ${this.budgets.workerWallMs} ms and was terminated`;
+              : `The preview worker exceeded ${this.budgets.workerWallMs} ms${during} and was terminated`;
         this.settle(
           ticket,
           failed(
@@ -1302,6 +1308,9 @@ export class TranscriptPreviewRunner implements PreviewRunner {
             artifactError("render_timeout", message, {
               operationId,
               resource: outcome.phase,
+              // As when the worker itself runs out of time during a step: the
+              // page was not found at fault, so an edit is not the next thing to do.
+              ...(probe ? { retryClass: "after-refresh" as const } : {}),
             }),
             build,
             {
@@ -1403,6 +1412,7 @@ export class TranscriptPreviewRunner implements PreviewRunner {
           artifactError(failure.code, failure.message, {
             operationId,
             ...(failure.resource ? { resource: failure.resource } : {}),
+            ...(failure.retryClass ? { retryClass: failure.retryClass } : {}),
           }),
           build,
           {

@@ -39,11 +39,17 @@ async function main(): Promise<void> {
   const pkg = JSON.parse(await readInput()) as WorkerJobPackage;
   if (pkg?.v !== PREVIEW_WORKER_PROTOCOL || !pkg.job || !pkg.limits) throw new Error("bad package");
   const pending: Promise<void>[] = [];
-  const result = await runWorkerJob(pkg, (event) => {
-    const written = write(event);
-    pending.push(written);
-    return written;
-  });
+  const result = await runWorkerJob(
+    pkg,
+    (event) => {
+      const written = write(event);
+      pending.push(written);
+      return written;
+    },
+    // The supervisor's limit began when it started this process, and on a busy
+    // machine loading it takes seconds.
+    Date.now() - process.uptime() * 1_000,
+  );
   await Promise.all(pending);
   await write({ t: "result", result });
 }

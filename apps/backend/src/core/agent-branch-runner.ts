@@ -158,7 +158,8 @@ export async function resolveUnattendedReviewerInteractions(
       interactionId: request.id,
       sessionId: providerSessionId,
       action,
-      resolvedAt: Date.now(),
+      // The bridge stamped the request, and its clock may run ahead of ours.
+      resolvedAt: Math.max(Date.now(), request.createdAt),
     });
     await assertFence();
   }

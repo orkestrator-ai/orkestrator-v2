@@ -1,4 +1,4 @@
-import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import { turnPreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import {
   COORDINATOR_TAB_EDIT_OPERATIONS,
   COORDINATOR_TERMINAL_TAB_TYPES,
@@ -119,6 +119,11 @@ export async function launchWorkerTerminal(
   // Tmux mode is experimental and off by default; this node's own setting decides.
   if (type === "claude-tmux" && !isTmuxModeEnabled((await context.storage.loadConfig()).global))
     throw new Error(TMUX_MODE_DISABLED_MESSAGE);
+  // A coordinator opened it, so nobody is there to approve a plan.
+  const preventPlanMode = turnPreventsPlanMode({
+    interactionMode: (await context.storage.getEnvironment(environmentId))?.interactionMode,
+    byPerson: false,
+  });
   let data: string | undefined;
   if (type === "plain") data = `${command}\n`;
   else if (type !== "claude-tmux") {
@@ -127,9 +132,7 @@ export async function launchWorkerTerminal(
       initialPrompt: await withShellLaunchNotes(context.storage, environmentId, prompt),
       model,
       reasoningEffort,
-      preventPlanMode: interactionModePreventsPlanMode(
-        (await context.storage.getEnvironment(environmentId))?.interactionMode,
-      ),
+      preventPlanMode,
     });
     if (!line) throw new Error(`${type} does not support terminal launch`);
     data = `${line}\n`;
@@ -145,6 +148,7 @@ export async function launchWorkerTerminal(
           ...(prompt ? { initialPrompt: prompt } : {}),
           ...(model ? { model } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(preventPlanMode ? { preventPlanMode } : {}),
         }
       : {}),
     // An agent opened this surface; it does not move the user off their tab.

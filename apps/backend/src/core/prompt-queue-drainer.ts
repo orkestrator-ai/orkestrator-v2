@@ -10,7 +10,13 @@ import type { Environment } from "./models.js";
 import { isGeneratedEnvironmentName } from "./environments/index.js";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
 import { recurringWorkMetrics } from "./recurring/index.js";
-import { claudeTmuxDraftKey, isTmuxSubmitHeldByDraft } from "./tmux/index.js";
+import { AGENT_MAIL_PLAN_MODE_REASON } from "@orkestrator/protocol/agent-mail";
+import { turnPreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import {
+  claudeTmuxDraftKey,
+  isTmuxSubmitHeldByDraft,
+  isTmuxSubmitHeldByPlanMode,
+} from "./tmux/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("tmux");
@@ -129,23 +135,33 @@ export class PromptQueueDrainer {
    * gate does not repeat them before the probe (#1667, BG-15).
    * Without it they run first, so an unchecked caller still stops at a held
    * queue or draft before spending a probe.
+   *
+   * Mail no person sent may not put Claude in plan mode, whoever opened the
+   * tab, except in an Interactive environment. In a tab a person set to Plan
+   * it is held (`plan-mode`) until they leave Plan.
    */
   async dispatchMailInject(input: {
     environmentId: string;
     tabId: string;
     text: string;
+    /** The user wrote all of it. */
+    queuedByPerson?: boolean;
     presence?: Awaited<ReturnType<PromptQueueDrainer["mailInjectPresence"]>>;
   }): Promise<
     | { outcome: "accepted" }
-    | { outcome: "held"; reason: "queue" | "draft" | "busy" | "environment-unready" }
+    | {
+        outcome: "held";
+        reason:
+          "queue" | "draft" | "busy" | "environment-unready" | typeof AGENT_MAIL_PLAN_MODE_REASON;
+      }
     | { outcome: "unknown" }
   > {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
     const draftKey = claudeTmuxDraftKey(input.environmentId, input.tabId);
     if (input.presence !== "idle") {
-      const held = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
-      if (held) return held;
+      const gate = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
+      if ("outcome" in gate) return gate;
     }
     const status = await this.invoke<TmuxStatusSnapshot | null>("claude_tmux_status", {
       environmentId: input.environmentId,
@@ -153,8 +169,12 @@ export class PromptQueueDrainer {
     });
     // Mail is not user work and must never resurrect a stopped session.
     if (!status?.running || status.busy === true) return { outcome: "held", reason: "busy" };
-    const held = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
-    if (held) return held;
+    const gate = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
+    if ("outcome" in gate) return gate;
+    const preventPlanMode = turnPreventsPlanMode({
+      interactionMode: gate.environment.interactionMode,
+      byPerson: input.queuedByPerson === true,
+    });
     const boundary = await this.storage.withEmptyPromptQueueForMail(
       queueKey,
       input.environmentId,
@@ -167,12 +187,15 @@ export class PromptQueueDrainer {
             environmentId: input.environmentId,
             tabId: input.tabId,
             text: input.text,
+            ...(preventPlanMode ? { preventPlanMode } : {}),
           });
           return { outcome: "accepted" } as const;
         } catch (error) {
           // Refused under the tmux locks before anything was typed: a draft
           // hold like any other, not an ambiguous send.
           if (isTmuxSubmitHeldByDraft(error)) return { outcome: "held", reason: "draft" } as const;
+          if (isTmuxSubmitHeldByPlanMode(error))
+            return { outcome: "held", reason: AGENT_MAIL_PLAN_MODE_REASON } as const;
           return { outcome: "unknown" } as const;
         }
       },
@@ -180,12 +203,15 @@ export class PromptQueueDrainer {
     return boundary.empty ? boundary.value : { outcome: "held", reason: "queue" };
   }
 
-  /** Why mail must wait for this tab's environment, queue or draft, or `null`. */
+  /** Why mail must wait for this tab's environment, queue or draft; else the environment it read. */
   private async mailInjectHold(
     environmentId: string,
     queueKey: string,
     draftKey: string,
-  ): Promise<{ outcome: "held"; reason: "queue" | "draft" | "environment-unready" } | null> {
+  ): Promise<
+    | { outcome: "held"; reason: "queue" | "draft" | "environment-unready" }
+    | { environment: Environment }
+  > {
     const [environment, queue] = await Promise.all([
       this.storage.getEnvironment(environmentId),
       this.storage.getPromptQueue(queueKey),
@@ -201,7 +227,7 @@ export class PromptQueueDrainer {
       return { outcome: "held", reason: "queue" };
     }
     if (this.storage.mailDraftFocus.holds(draftKey)) return { outcome: "held", reason: "draft" };
-    return null;
+    return { environment };
   }
 
   /**

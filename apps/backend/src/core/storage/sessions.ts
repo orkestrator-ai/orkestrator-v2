@@ -197,6 +197,8 @@ function preserveBackendTabMetadata(root: unknown, previousRoot: unknown): unkno
       const testCoverage = previousTabs.get(tab.id)?.reviewTestCoverage;
       if (tab.type === "agent-native" && testCoverage !== undefined)
         tab.reviewTestCoverage = testCoverage;
+      if (tab.type === "claude-tmux" && previousTabs.get(tab.id)?.preventPlanMode === true)
+        tab.preventPlanMode = true;
     }
   }
   return next;
@@ -1109,6 +1111,8 @@ export class SessionsRepository {
     initialAgentModel?: string;
     initialReasoningEffort?: string;
     initialFastMode?: boolean;
+    /** A Claude tmux tab no person opened: every start of it refuses plan mode. */
+    preventPlanMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
@@ -1180,6 +1184,7 @@ export class SessionsRepository {
           if (typeof input.initialFastMode === "boolean") {
             tab.initialFastMode = input.initialFastMode;
           }
+          if (input.preventPlanMode) tab.preventPlanMode = true;
           tab.claudeTmuxData = {
             environmentId: input.environmentId,
             isLocal: environment.environmentType === "local",

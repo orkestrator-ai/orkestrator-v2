@@ -31,6 +31,7 @@ import {
 import { asString, asNumber, workflowListRow } from "./helpers.js";
 import { isFrozenPromptQueueMessage } from "../storage/index.js";
 import { resetAgentMailBudget } from "./registry-mail.js";
+import { queuedFromClient } from "../native-agent/index.js";
 import { createAgentHandoff, parseCreateAgentHandoffInput } from "../agent-handoffs.js";
 
 export function registerPromptCommands(
@@ -90,7 +91,7 @@ export function registerPromptCommands(
       const queue = await storage.enqueuePromptQueueMessage(
         key,
         asString(environmentId, "environmentId"),
-        message,
+        queuedFromClient(message),
       );
       // A queued prompt is a person typing into this tab, just not yet sent.
       const separator = key.indexOf("\0");

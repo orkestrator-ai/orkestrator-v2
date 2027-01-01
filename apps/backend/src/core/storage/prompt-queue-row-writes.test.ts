@@ -61,6 +61,9 @@ async function addEnvironments(storage: StorageService): Promise<void> {
       networkAccessMode: "restricted",
       order: 0,
       environmentType: "local",
+      // These tests steer messages without saying who sent them; only here may
+      // an automated one join any turn.
+      interactionMode: "interactive",
     });
   }
 }

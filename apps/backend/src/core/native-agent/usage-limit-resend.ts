@@ -34,6 +34,7 @@ import {
 import type { NextTurnLimitReading, SessionLimitReading } from "../agent-accounts/index.js";
 import { usageLimitFailure, type TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import { isAgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
+import { continuedTurnFields } from "./plan-mode-guard.js";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import {
   isAgentTurnEndTransition,
@@ -458,7 +459,7 @@ export class NativeAgentUsageLimitResend {
           prompt: usageLimitResendPrompt(),
           requestId: usageLimitResendRequestId(requestId),
           ...(stoppedTurn.mode ? { mode: stoppedTurn.mode } : {}),
-          ...(stoppedTurn.preventPlanMode ? { preventPlanMode: true } : {}),
+          ...continuedTurnFields(stoppedTurn),
         },
         // Inside the session's mutation fence, so a prompt or Stop the user sent
         // meanwhile has already landed in what these read.

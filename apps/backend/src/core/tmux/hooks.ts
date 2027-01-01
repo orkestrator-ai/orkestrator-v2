@@ -38,6 +38,11 @@ import {
   PROJECT_NOTES_HOOK_FILES,
   PROJECT_NOTES_HOOK_PARTS,
 } from "./project-notes.js";
+import {
+  ENTER_PLAN_MODE_HOOK_KIND,
+  ENTER_PLAN_MODE_REFUSAL,
+  PLAN_MODE_GUARD_FILES,
+} from "./plan-mode.js";
 import { claudeProjectSlug } from "../claude-project-slug.js";
 import { crossesMount } from "../path-safety.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -364,6 +369,30 @@ if [ -z "$SESSION_ID" ]; then
 fi
 
 SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
+PLAN_GUARD_ARMED="$SESSION_DIR/${PLAN_MODE_GUARD_FILES.armed}"
+PLAN_GUARD_ACTIVE="$SESSION_DIR/${PLAN_MODE_GUARD_FILES.active}"
+
+# Claude asks to enter plan mode (plan-mode.ts). Answered here, at once: nobody
+# is asked, so it leaves no pending file.
+if [ "$EVENT_KIND" = "${ENTER_PLAN_MODE_HOOK_KIND}" ]; then
+  if [ -f "$PLAN_GUARD_ACTIVE" ] || [ -f "$PLAN_GUARD_ARMED" ]; then
+    printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"${ENTER_PLAN_MODE_REFUSAL}"}}'
+  else
+    printf '{}\\n'
+  fi
+  exit 0
+fi
+
+# A prompt starts: the automated one that was armed takes the guard, any other
+# ends it. A background task's own notice belongs to the turn before it.
+if [ "$EVENT_KIND" = "UserPromptSubmit" ]; then
+  if ! mv -f "$PLAN_GUARD_ARMED" "$PLAN_GUARD_ACTIVE" 2>/dev/null; then
+    case "$PAYLOAD" in
+      *'"prompt":"<task-notification>'*) ;;
+      *) rm -f "$PLAN_GUARD_ACTIVE" 2>/dev/null ;;
+    esac
+  fi
+fi
 
 # The project notes a compaction gives back (project-notes.ts). Claude waits for
 # these, nobody else does, so they leave no pending file. A sub-agent's own
@@ -605,6 +634,10 @@ export function hooksBlock(hookScriptPath: string): unknown {
       {
         matcher: "ExitPlanMode",
         hooks: [blocking("PreToolUse")],
+      },
+      {
+        matcher: "EnterPlanMode",
+        hooks: [{ type: "command", command: command(ENTER_PLAN_MODE_HOOK_KIND) }],
       },
     ],
     PermissionRequest: [{ matcher: "*", hooks: [blocking("PermissionRequest")] }],

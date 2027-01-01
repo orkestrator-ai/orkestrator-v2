@@ -51,6 +51,7 @@ function harness(
     requestId: string;
     mode?: string;
     preventPlanMode?: boolean;
+    queuedByPerson?: boolean;
     decision: unknown;
   }> = [];
   const handleLimitStop = mock(async (_input: { resends: number }) => state.verdict);
@@ -86,6 +87,7 @@ function harness(
           requestId: input.requestId,
           ...(input.mode ? { mode: input.mode } : {}),
           ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
+          ...(input.queuedByPerson ? { queuedByPerson: true } : {}),
           decision,
         });
       }),
@@ -129,6 +131,19 @@ describe("a native tab the weekly limit stopped", () => {
     h.resend.noteActivity(h.state.session, "idle", "working");
     await h.settle();
     expect(h.dispatches[0]).toMatchObject({ mode: "build", preventPlanMode: true });
+    expect(h.dispatches[0]).not.toHaveProperty("queuedByPerson");
+  });
+
+  test("a person's turn is still theirs on a replacement account", async () => {
+    const h = harness({
+      session: sessionWith({
+        lastDispatchedTurn: { requestId: "request-1", mode: "build", userInteraction: true },
+      }),
+    });
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(h.dispatches[0]).toMatchObject({ mode: "build", queuedByPerson: true });
+    expect(h.dispatches[0]).not.toHaveProperty("preventPlanMode");
   });
 
   test("tabs stopped together send one at a time, so the second finds the new bridge", async () => {

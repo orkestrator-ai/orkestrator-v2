@@ -289,7 +289,12 @@ export const claudeTmuxSubmitQueuedCommand = defineCommand({
   since: 1,
   access: "internal",
   read: false,
-  args: Schema.Struct({ ...tab, text: Schema.String }),
+  args: Schema.Struct({
+    ...tab,
+    text: Schema.String,
+    /** No person sent it: Claude may not enter plan mode on the turn it starts. */
+    preventPlanMode: Schema.optionalKey(Schema.Boolean),
+  }),
   result: Schema.Void,
   critical: [],
 });

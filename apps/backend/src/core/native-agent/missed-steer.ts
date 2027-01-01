@@ -46,12 +46,23 @@ export interface MissedSteerHost {
 export interface MissedSteer {
   session: Pick<
     PersistedNativeAgentSession,
-    "environmentId" | "agent" | "logicalSessionKey" | "origin" | "interactionPolicy"
+    | "environmentId"
+    | "agent"
+    | "logicalSessionKey"
+    | "origin"
+    | "interactionPolicy"
+    | "lastDispatchedTurn"
   >;
   key: string;
   text: string;
   /** What the steer met instead of its turn. */
   missed: "idle" | "mismatch";
+  /**
+   * A person typed it. Otherwise the public CLI, a schedule or agent mail sent
+   * it, and its new turn is guarded as any other automated turn is
+   * (`plan-mode-guard.ts`).
+   */
+  byPerson: boolean;
   /** The new turn's id; never the steer's own, which the bridge has seen. */
   requestId: string;
 }
@@ -89,8 +100,7 @@ export async function deliverMissedSteer(
       interactionPolicy: steer.session.interactionPolicy,
       prompt: steer.text,
       requestId: steer.requestId,
-      // Only a person steers this way; agent mail has its own path.
-      queuedByPerson: true,
+      ...steerSender(steer),
       // Steering text is literal, exactly as mail is: never a provider command.
       allowProviderCommands: false,
       // The provider can become busy even after the fenced idle check below.
@@ -128,6 +138,19 @@ export async function deliverMissedSteer(
   throw new MissedSteerRefusedError(outcome.error);
 }
 
+/**
+ * Who the new turn belongs to. An automated steer also keeps the guard of the
+ * turn it was written for, which a workflow may have set for itself in an
+ * environment whose turns are otherwise free to plan.
+ */
+function steerSender(
+  steer: MissedSteer,
+): Pick<DispatchNativeAgentPromptInput, "queuedByPerson" | "preventPlanMode"> {
+  if (steer.byPerson) return { queuedByPerson: true };
+  const turn = steer.session.lastDispatchedTurn;
+  return turn?.preventPlanMode && turn.mode !== "plan" ? { preventPlanMode: true } : {};
+}
+
 async function enqueueMissedSteer(
   host: MissedSteerHost,
   steer: MissedSteer,
@@ -144,7 +167,8 @@ async function enqueueMissedSteer(
       // as a goal continuation does.
       command: { kind: "literal" },
       preserveSessionMode: true,
-      fromPerson: true,
+      ...(steer.byPerson ? { fromPerson: true } : {}),
+      ...(steerSender(steer).preventPlanMode ? { preventPlanMode: true } : {}),
     },
   );
   try {

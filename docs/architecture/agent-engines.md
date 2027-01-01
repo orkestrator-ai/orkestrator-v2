@@ -1817,25 +1817,72 @@ No bridge reads the old per-bridge policy environment variables
 (`CURSOR_BRIDGE_SANDBOX`, `PI_BRIDGE_REQUIRE_APPROVAL` and the rest); the
 backend policy is the only source.
 
-### Plan mode and Task environments
+### Plan mode and unattended turns
 
-A Task environment's agent works alone, so no turn sent to it may end in a plan
-nobody is there to approve. `interactionModePreventsPlanMode`
-(`packages/protocol/src/environment-interaction.ts`) is the one place that ties
-the environment's kind to the guard, and the backend adds `preventPlanMode` to
-every Build turn it sends there: the first prompt, later prompts, queued and
-scheduled ones, resends and a coordinator's messages. A coordinator's `/plan` worker command is refused
-there. Build-pipeline and review
-turns that change files carry it whatever the environment. A turn a person
-sends in Plan never carries it, so switching a tab to Plan by hand works in
-either kind.
+No Build turn may end in a plan nobody is there to approve, so who sent the turn
+decides whether its agent may switch itself to plan mode. `turnPreventsPlanMode`
+(`packages/protocol/src/environment-interaction.ts`) is the one rule:
+
+| Environment | A turn a person sent | Any other turn |
+| --- | --- | --- |
+| Task | guarded | guarded |
+| Interactive | may plan | may plan |
+| No kind: a pipeline's, one made by the CLI without a kind, or an older one | may plan | guarded |
+
+"Any other turn" is one from a coordinator, a schedule, a workflow, another
+agent's mail, a goal's next step or the public CLI. `withPlanModeGuard`
+(`native-agent/plan-mode-guard.ts`) applies the rule once, where every native
+prompt is dispatched, and adds `preventPlanMode` to the turn. It counts a turn
+as a person's only when it is marked as one: `userInteraction` for the composer,
+and `fromPerson` in the queue, which becomes `queuedByPerson`. Messages the app
+queues, page notes, decisions on a card and mail the user wrote count too. A new
+path that sends a person's own words must set a mark, or its turn is guarded.
+
+- **Turns asked to plan are not guarded**: `mode: "plan"`, a person's turn in a
+  tab they set to Plan, and `/plan` outside a Task environment. A coordinator's
+  `/plan` worker command is refused in a Task.
+- **A saved Plan is the person's.** A guarded turn nobody sent that names no
+  mode, such as mail, runs in Build in a tab a person set to Plan
+  (`turnExecutionMode`, asked under the session's lease). The saved choice stays
+  for their own next prompt. A goal's steps keep the mode the goal was started in
+  ([goals.md](goals.md)).
+- **A follow-up nobody typed keeps the guard of the turn it continues.** The
+  guard is saved with the parked dispatch, the turn's record and a prompt held
+  for a sign-in. Resends after a usage limit or a sign-in, recovery of a turn
+  that stopped and Retry read it from there, as they read who sent the turn.
+  Retry of a guarded Build turn is a guarded Build turn even when the tab now
+  shows Plan. A turn the agent starts when its background work ends runs under
+  the guard of the turn before it.
+- **A steer follows the turn it joins**, so an automated message may not join one
+  that lacks its guard. A queued message that would be guarded on its own turn is
+  refused as a steer into an unguarded turn and waits for its own
+  (`reservePromptQueueSteer`). A steer the public CLI sends is marked
+  `automated`; if it misses its turn, the new or queued turn it becomes is
+  guarded. Mail steered into a person's running turn is the exception: it
+  follows that turn.
+- **A guarded prompt that names no mode is a Build turn.** The bridges put a tab
+  whose agent had switched itself to plan mode back in Build first.
+- **Build-pipeline, Resolve and review turns** that change files ask for the
+  guard themselves, in every kind of environment.
+- **Terminal and tmux tabs** take the rule when their CLI starts, so it depends
+  on who opened the tab. A tab a coordinator opened, and a startup launch with a
+  prompt, are guarded outside Interactive environments. A tmux tab saves that
+  (`preventPlanMode` on the tab), so a restart keeps it. When the saved layout
+  cannot be read, the tab starts guarded outside an Interactive environment.
+- **Mail into a tmux tab a person opened is guarded for its own turn**
+  (`tmux/plan-mode.ts`). The backend writes a file before it types the mail, and
+  the tab's hook script refuses `EnterPlanMode` from that prompt until the next
+  one a person sends. Mail is the only automated work such a tab takes. If the
+  person has the tab in Plan, the mail is held with the reason `plan-mode` until
+  they leave Plan. A Claude that was already running when Orkestrator was updated
+  to a version with this hook gets it at its next start.
 
 Only the agent's own switch is stopped, and each agent stops it in its own way:
 
 | Agent | How its own switch is stopped |
 | --- | --- |
 | Claude, native tab | the bridge refuses `EnterPlanMode` and tells the agent to carry on |
-| Claude, terminal and tmux tabs | the CLI starts with `--disallowedTools=EnterPlanMode`, for the life of the tab |
+| Claude, terminal and tmux tabs | the CLI starts with `--disallowedTools=EnterPlanMode`, for the life of the tab. In a tmux tab a person opened, a hook refuses the tool on the turn that automated mail starts |
 | Cursor | the conversation is resumed without the SDK's `switchMode` tool, because the SDK approves that request itself and reports nothing. The toolset is fixed when the SDK agent is attached, so a turn whose guard differs from the attached agent's detaches and resumes it first. A person's Plan is the send's `mode`, not this tool |
 | Grok | the bridge refuses the permission request for `enter_plan_mode` (or a `switch_mode` call while the session is not planning) before any approval branch, since `auto-approve` would grant it. If the turn ends on that refusal, it continues in Build with `PLAN_MODE_REFUSAL_CONTINUATION`. If Grok enters plan mode without asking, its `exit_plan_mode` request is approved at once, so no plan waits |
 | Codex | nothing to stop: only the client sets its collaboration mode |

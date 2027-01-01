@@ -253,7 +253,11 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
   attachments?: PromptAttachment[];
   schema?: JsonSchema;
   mode?: ProviderExecutionMode;
-  /** An automated implementation in an otherwise interactive tab. Per request only. */
+  /**
+   * The agent may not switch itself to plan mode on this Build turn. Callers
+   * that need it in every environment set it; `withPlanModeGuard` adds it to
+   * the rest by who sent the turn.
+   */
   preventPlanMode?: boolean;
   /** Queued and reviewed prompts can require the durable session mode. */
   requireSessionMode?: "plan" | "build";

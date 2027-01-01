@@ -117,6 +117,7 @@ export async function launchTerminalJob(
             initialAgentModel: asOptionalString(args.model),
             initialReasoningEffort: asOptionalString(args.reasoningEffort),
             ...(typeof args.fastMode === "boolean" ? { initialFastMode: args.fastMode } : {}),
+            ...(args.preventPlanMode === true ? { preventPlanMode: true } : {}),
           }
         : {}),
     });

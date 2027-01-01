@@ -22,7 +22,12 @@ export function controlledProvider(agent: BuildPipelineAgent) {
   let sendImpl: () => Promise<void> = async () => undefined;
   let counter = 0;
   const pending: AgentInteractionRequest[] = [];
-  const sends: Array<{ sessionId: string; prompt: string; requestId?: string }> = [];
+  const sends: Array<{
+    sessionId: string;
+    prompt: string;
+    requestId?: string;
+    preventPlanMode?: boolean;
+  }> = [];
   const resolutions: unknown[] = [];
   /** Resolutions that answered a pending request: the provider's real effects. */
   const applied: unknown[] = [];
@@ -30,10 +35,21 @@ export function controlledProvider(agent: BuildPipelineAgent) {
     agent,
     createSession: async () => `provider-session-${++counter}`,
     registerSession: () => undefined,
-    send: mock(async (sessionId: string, prompt: string, options: { requestId?: string }) => {
-      sends.push({ sessionId, prompt, requestId: options.requestId });
-      await sendImpl();
-    }),
+    send: mock(
+      async (
+        sessionId: string,
+        prompt: string,
+        options: { requestId?: string; preventPlanMode?: boolean },
+      ) => {
+        sends.push({
+          sessionId,
+          prompt,
+          requestId: options.requestId,
+          ...(options.preventPlanMode ? { preventPlanMode: true } : {}),
+        });
+        await sendImpl();
+      },
+    ),
     status: mock(() => status()),
     messages: async () => messages,
     structured: async () => null,

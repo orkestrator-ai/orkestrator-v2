@@ -487,3 +487,26 @@ Both passed when rerun alone the same morning (one worker, same host and
 namespace). `mise run flaky:recurrence -- 2340` called it environmental. The
 third failure in that run was a different, unrelated cause (a missing
 `apps/backend/dist` bundle, then [10267](../electron-and-desktop/10267-local-transport-renderer-segfault.md)).
+
+## 2027-01-01: the direct-load case's own sign-in load
+
+Observed on a Linux host (host network namespace) at `4ea4424a8`, base
+`63b5e2b42`, while other work on the host started and stopped containers.
+`mise run test:agent:browser:isolated` had one failure, "the gateway serves the
+renderer's modules to Chromium's own network stack"
+(`e2e/agent-testing/browser-gateway.spec.ts:583`): `waitForGatewayRenderer`
+timed out after 30 s with the page still on "Starting…".
+
+- The trace holds 55 requests. Two Vite dependency chunks
+  (`Exit-BP2ltgKi.js`, `Scope-BEYduu5N.js`) ended with
+  `net::ERR_NETWORK_CHANGED` at 01:20:11 UTC; every other response was 200, 303
+  (the sign-in redirect) or 101. The kernel log shows a container's veth leaving
+  a Docker bridge at 01:20:08 and another joining at 01:20:09.
+- The load that failed was the sign-in load inside `authenticatedInvoke`, which
+  runs before `runDirectLoads`. This case sets `modulesThroughChromium` for the
+  whole page, so that first load also goes through Chromium, but only the later
+  loads are repeated when a network change loses their modules. One change during
+  sign-in is therefore enough to fail it, not only heavy churn.
+- Not rerun alone and not fixed there: the branch changed no gateway, renderer
+  startup or browser test code. Signing in through the context's request client,
+  or repeating the sign-in load the same way, would close the gap.

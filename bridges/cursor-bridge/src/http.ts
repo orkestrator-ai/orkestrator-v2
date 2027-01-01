@@ -1294,7 +1294,14 @@ async function dispatchClaimedPrompt(
     // Every prompt replaces it, so an ordinary turn after an attempt's turn
     // gates nothing.
     state.workflowResultTurn = input.workflowResultTurn;
-    applyComposerPatch(state, parseComposerPatch(body));
+    const composerPatch = parseComposerPatch(body);
+    applyComposerPatch(
+      state,
+      // A guarded prompt that names no mode is a Build turn.
+      body.preventPlanMode === true && !composerPatch?.modeId
+        ? { ...composerPatch, modeId: "build" }
+        : composerPatch,
+    );
     // After the composer patch: a turn a person sends in Plan is not guarded.
     state.preventPlanMode =
       body.preventPlanMode === true && state.composer.selectedModeId !== "plan";

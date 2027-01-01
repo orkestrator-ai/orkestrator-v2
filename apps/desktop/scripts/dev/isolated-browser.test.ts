@@ -1117,8 +1117,13 @@ test("a launcher gets the time it needs to stop its profile", async () => {
   expect(await readFile(path.join(f.root, "launchers-stopped"), "utf8")).toBe("qa-slow-stop\n");
 });
 
-test("a checkout deleted during the tests still has every profile stopped and reset", async () => {
+test.each([
+  ["a checkout", false],
+  // A deletion under way, or one that failed, can leave `.git` without the tasks.
+  ["all of a checkout but .git", true],
+])("%s deleted during the tests still has every profile stopped and reset", async (_what, git) => {
   const f = await fixture("checkout-deleted");
+  if (git) await writeFile(path.join(f.root, ".git"), "gitdir: elsewhere\n");
   const cleaned: string[] = [];
   const cleanWithoutCheckout = async (profile: string) => cleaned.push(profile) > 0;
   await runIsolatedBrowser({ ...f, cleanWithoutCheckout });

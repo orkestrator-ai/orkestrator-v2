@@ -6,6 +6,7 @@ import {
   type WebAnnotationMetricsSnapshot,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { writeText } from "@/lib/native/clipboard";
 import { getBrowserPreviewCaptureApi } from "@/lib/native/browser-preview";
 import { describeWebAnnotationError, webAnnotationCommand } from "@/lib/web-annotations/client";
@@ -36,8 +37,8 @@ function meanMs(snapshot: WebAnnotationMetricsSnapshot, prefix: string): string 
     totalMs += value.totalMs;
   }
   if (count === 0) return "none yet";
-  const mean = totalMs / count;
-  return `${count} · mean ${mean >= 60_000 ? `${(mean / 60_000).toFixed(1)} min` : `${Math.round(mean / 1000)} s`}`;
+  const seconds = Math.round(totalMs / count / 1000);
+  return `${count} · mean ${seconds < 60 ? `${seconds} s` : formatElapsed(seconds)}`;
 }
 
 /** Headline lines for a snapshot; every number comes from a categorical series. */

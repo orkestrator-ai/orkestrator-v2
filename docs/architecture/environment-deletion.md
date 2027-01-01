@@ -224,7 +224,7 @@ Rows suppress the spinner when a failure is set. The bound machine view uses
 the same failure and tombstone helpers.
 
 A delete with no failure past two minutes says so under its name, with the
-stage it is on ("Still deleting after 4 min: removing the worktree", from
+stage it is on ("Still deleting after 4m 5s: removing the worktree", from
 `lifecycleOperationStartedAt` and `deletionStep`, relayed as `deletingSince` and
 `deletingStep`; `deletingSince` is `null` unless a delete is running). `environmentDeletionStep` answers only for a running delete
 and only for a stage this version knows: a failed delete shows its failure

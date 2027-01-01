@@ -3109,7 +3109,9 @@ GitHub's checks have to pass, and the tool waits up to 45 seconds after the last
 finished, because a job that depends on it may not be listed yet. One call takes at
 most 50 seconds for this; after that it says that nothing merged and to ask again
 ([the wait](merge-decisions.md#after-the-last-finished-check)). Off, the pipeline's own results decide and failed
-checks are only reported. When affected tests have to run first, the tool says so
+checks are only reported, while passed ones can
+[spare a run of the affected tests](merge-decisions.md#when-githubs-checks-spare-a-run). When
+affected tests have to run first, the tool says so, with how many are done,
 and starts them; the coordinator does not retry and is woken with `pr-ready` or
 `pr-tests-failed` when they end. Under On request the user's request stays until
 then, so they do not ask again.

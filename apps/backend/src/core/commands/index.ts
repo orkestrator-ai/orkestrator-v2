@@ -17,8 +17,8 @@
 //   - the handler modules that reach the container, environment, server and
 //     review layers: `agent-support.ts`, `containers.ts`,
 //     `environment.ts`, `environment-fork.ts`, `files.ts`,
-//     `local-server-lifecycle.ts`, `pr-monitor.ts`, `pr-monitor-batch.ts`,
-//     `projects.ts`, `review.ts` and `servers.ts`;
+//     `local-server-lifecycle.ts`, `merge-checks.ts`, `pr-monitor.ts`,
+//     `pr-monitor-batch.ts`, `projects.ts`, `review.ts` and `servers.ts`;
 //   - `project-move-journal.ts` and `home-status-sender.ts`, which the
 //     composition root starts and which reach the project and node domains.
 // The set was found from the runtime import graph (value imports only, as

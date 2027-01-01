@@ -286,8 +286,14 @@ export interface NodeEnvironmentSummary {
   prPipelineResult?: NodePrPipelineResult;
 }
 
-/** `PrPipelineResult` without the pull request's URL and texts, which summaries never carry. */
-export type NodePrPipelineResult = Omit<PrPipelineResult, "prUrl" | "reason">;
+/**
+ * `PrPipelineResult` without the pull request's URL and texts, which summaries
+ * never carry, and without its progress, which would be news every few seconds.
+ */
+export type NodePrPipelineResult = Omit<
+  PrPipelineResult,
+  "prUrl" | "reason" | "since" | "tests" | "retryAt"
+>;
 
 /** One node in the portal: registry view, availability and last-known summaries. */
 export interface NodeSummary {
@@ -669,7 +675,14 @@ function nodePipelineResult(raw: Record<string, unknown>): {
 } {
   const result = parsePrPipelineResult(raw.prPipelineResult);
   if (!result || result.prUrl !== raw.prUrl) return {};
-  const { prUrl: _prUrl, reason: _reason, ...rest } = result;
+  const {
+    prUrl: _prUrl,
+    reason: _reason,
+    since: _since,
+    tests: _tests,
+    retryAt: _retryAt,
+    ...rest
+  } = result;
   return { prPipelineResult: rest };
 }
 

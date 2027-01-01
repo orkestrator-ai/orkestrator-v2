@@ -43,8 +43,25 @@ export type MergeOrigin =
       projectId: string;
       coordinatorId: string;
       mode: "on-request" | "autonomous";
+      /**
+       * Which of the user's requests it is (`CoordinatorMergeRequest.requestedAt`),
+       * or `autonomous` for the one standing permission.
+       */
+      request?: string;
     }
-  | { kind: "remote-coordinator"; at: string };
+  | {
+      kind: "remote-coordinator";
+      at: string;
+      /** Names the request on that machine; absent from one with an older version. */
+      request?: string;
+    };
+
+/** The target branch came into the pull request with this commit, for this request. */
+export interface TargetRound {
+  /** `requestKey` in `target-rounds.ts`. */
+  request: string;
+  headSha: string;
+}
 
 /** Something outside the change keeps the check from going on; it tries again by itself. */
 export interface MergeCheckHold {
@@ -89,6 +106,17 @@ export interface MergeCheckRecord {
   createdMerge?: string;
   /** The target branch still has to be merged into the pull request. */
   updateTarget: boolean;
+  /** Every request that had the target branch brought in, also by earlier checks. */
+  targetRounds?: TargetRound[];
+  /**
+   * An earlier result left a failure nobody explained, so these tests settle it.
+   * GitHub's passed checks do not.
+   */
+  owesFailures?: true;
+  /** It ended because GitHub's checks passed for this commit, not by its own tests. */
+  spared?: true;
+  /** What it waits for before its tests start, while that is no hold yet. */
+  waitsFor?: string;
   /** Sealed packages of one check are numbered. */
   round: number;
   tests?: ChangeTestState;
@@ -98,6 +126,8 @@ export interface MergeCheckRecord {
   ticketChecks?: TicketChecks;
   /** Entries that were a test gap already, which the same result keeps them. */
   knownGaps: string[];
+  /** The runs this check started, which its progress counts. */
+  runIds?: string[];
   /** A run of this check gave some entry a result. */
   produced?: true;
   validationRun?: ReviewValidationRun;
@@ -120,6 +150,8 @@ export interface MergeCheckRecord {
 }
 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const optionalText = (value: unknown): boolean => value === undefined || text(value);
+const optionalMark = (value: unknown): boolean => value === undefined || value === true;
 const commit = (value: unknown): boolean => /^[a-f0-9]{40}$/.test(String(value));
 
 export function isMergeOrigin(value: unknown): value is MergeOrigin {
@@ -132,10 +164,11 @@ export function isMergeOrigin(value: unknown): value is MergeOrigin {
       return (
         text(origin.projectId) &&
         text(origin.coordinatorId) &&
-        (origin.mode === "on-request" || origin.mode === "autonomous")
+        (origin.mode === "on-request" || origin.mode === "autonomous") &&
+        optionalText(origin.request)
       );
     case "remote-coordinator":
-      return text(origin.at);
+      return text(origin.at) && optionalText(origin.request);
     default:
       return false;
   }
@@ -145,6 +178,12 @@ function isHold(value: unknown): value is MergeCheckHold {
   if (typeof value !== "object" || value === null) return false;
   const hold = value as Record<string, unknown>;
   return text(hold.reason) && text(hold.until) && Number.isSafeInteger(hold.count);
+}
+
+function areTargetRounds(value: unknown): boolean {
+  return (
+    Array.isArray(value) && value.every((round) => text(round?.request) && commit(round?.headSha))
+  );
 }
 
 function isTicketChecks(value: unknown): boolean {
@@ -187,6 +226,11 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.createdMerge === undefined || commit(record.createdMerge)) &&
     (record.hold === undefined || isHold(record.hold)) &&
     typeof record.updateTarget === "boolean" &&
+    (record.targetRounds === undefined || areTargetRounds(record.targetRounds)) &&
+    optionalMark(record.owesFailures) &&
+    optionalMark(record.spared) &&
+    optionalText(record.waitsFor) &&
+    (record.runIds === undefined || (Array.isArray(record.runIds) && record.runIds.every(text))) &&
     Number.isSafeInteger(record.round) &&
     Number.isSafeInteger(record.errors) &&
     (record.tests === undefined || isChangeTestState(record.tests)) &&

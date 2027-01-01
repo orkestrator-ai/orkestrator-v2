@@ -778,10 +778,13 @@ checks while checks are required, blocked, behind, draft, no merge
 permission), the Merge PR dialog also shows a note under Auto-merge & Cleanup
 before the user chooses, and choosing it shows a warning toast instead of the
 success toast. Waits that end on their own (checks running, GitHub still
-computing, Resolve fixing conflicts) stay in the tooltip.
+computing, Resolve fixing conflicts) stay in the tooltip, except the tests that run before a merge.
+Those have a line of their own under the action bar, in the phone's tools menu and in the ticket view's
+pull request bar, with their progress or the reason they are on hold
+([what a person sees](merge-decisions.md#what-a-person-sees)).
 
 A recorded auto-merge error (`autoMergeError`) shows in the desktop action bar
-as a red warning triangle before the toggle (`AutoMergeErrorButton.tsx`).
+as a red warning triangle before the toggle (`AutoMergeErrorStatus` in `AutoMergeErrorButton.tsx`).
 Clicking it opens the whole message, which stays under the triangle as the
 toolbar changes. Tab leaves the message for the toolbar, and a click into an
 iframe keeps its focus there. A hidden live region announces the error once. The phone layout shows the message as text on its own row, and the
@@ -793,7 +796,8 @@ checks or the pipeline's own results decide a merge, for auto-merge and
 coordinators alike ([merge decisions](merge-decisions.md)). On, every check has
 to pass, with a short wait after the last one finished. Off, an `unstable` PR and a failing or pending check rollup count as
 ready, and before the merge `PrAutoMergeController` asks the merge decision
-service, which may run affected tests first. Checks required by branch
+service, which may run affected tests first, unless every GitHub check of the commit
+[passed already](merge-decisions.md#when-githubs-checks-spare-a-run). Checks required by branch
 protection always block, because GitHub reports them as `blocked`, and a
 reviewer's outstanding change request refuses the merge. The
 setting is per machine and is read on every decision, so a change applies at

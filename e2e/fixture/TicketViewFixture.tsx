@@ -107,6 +107,19 @@ function installTicketBackend(keptTests: boolean, earlier: boolean) {
   } as unknown as Window["orkestrator"];
 }
 
+/** `?check`: the tests before the merge run, with "Require checks to pass" off. */
+function runningMergeCheck() {
+  if (!new URLSearchParams(window.location.search).has("check")) return undefined;
+  return {
+    status: "running",
+    prUrl: PR_URL,
+    source: "merge-check",
+    reason: "The affected tests are running.",
+    since: new Date(Date.now() - 12 * 60_000).toISOString(),
+    tests: { done: 3, total: 12 },
+  } as const;
+}
+
 /**
  * The ticket view. `?column=review` opens it from the Review column (on its
  * Notes); `?ready` makes the pull request ready to merge; `?nonotes` gives
@@ -169,6 +182,10 @@ export function TicketViewFixture() {
     appCommandStore(useConfigStore.def).setState(({ config }) => ({
       config: {
         ...config,
+        global: {
+          ...config.global,
+          ...(runningMergeCheck() ? { autoMergeRequireChecks: false } : {}),
+        },
         repositories: {
           ...config.repositories,
           ["project-1"]: { ...config.repositories["project-1"], prBaseBranch: "main" },
@@ -189,6 +206,7 @@ export function TicketViewFixture() {
           prBaseBranch,
           hasMergeConflicts: false,
           prMergeability: ready ? "clean" : "unstable",
+          prPipelineResult: runningMergeCheck(),
         } as never,
       ],
     });

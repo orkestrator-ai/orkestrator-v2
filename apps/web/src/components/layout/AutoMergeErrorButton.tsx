@@ -45,6 +45,36 @@ export function AutoMergeErrorAnnouncement({ message }: { message: string | null
   );
 }
 
+/** The open pull request's auto-merge error as the action bar shows it in either presentation. */
+export function AutoMergeErrorStatus({
+  environmentId,
+  message,
+  isGrid,
+}: {
+  environmentId: string;
+  message: string | null | undefined;
+  isGrid: boolean;
+}) {
+  // The grid has no tooltips and a phone has no hover, so the whole message
+  // shows on its own row.
+  if (isGrid)
+    return message ? (
+      <span
+        role="status"
+        className="order-last col-span-2 px-3 py-1 text-xs wrap-anywhere text-failure"
+      >
+        Auto-merge: {message}
+      </span>
+    ) : null;
+  return (
+    <>
+      <AutoMergeErrorAnnouncement message={message} />
+      {/* Keyed so an open message never carries over to another environment's error. */}
+      {message && <AutoMergeErrorButton key={environmentId} message={message} />}
+    </>
+  );
+}
+
 /**
  * The desktop toolbar's auto-merge error: a warning triangle whose click opens
  * the whole message. The message is a non-modal dialog, which brings Escape

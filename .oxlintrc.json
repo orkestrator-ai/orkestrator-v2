@@ -620,6 +620,7 @@
                   "!**/commands/files.js",
                   "!**/commands/home-status-sender.js",
                   "!**/commands/local-server-lifecycle.js",
+                  "!**/commands/merge-checks.js",
                   "!**/commands/pr-monitor-batch.js",
                   "!**/commands/pr-monitor.js",
                   "!**/commands/project-move-journal.js",

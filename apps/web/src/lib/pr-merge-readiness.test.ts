@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { PrMonitorEnvironmentState } from "@orkestrator/protocol/pr-monitor";
+import { MERGE_CHECK_RUNNING_REASON } from "@orkestrator/protocol/pr-merge-readiness";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
 import {
   describeAutoMergeHold,
+  describeMergeCheck,
   isLocalEnvironmentReadyToMerge,
   isNodeEnvironmentReadyToMerge,
   localEnvironmentPrMergeState,
@@ -390,9 +392,68 @@ describe("a pipeline's result with Require checks to pass off", () => {
     ).toBe(false);
   });
 
+  test("the hold names the tests that run before the merge, and what stops them", () => {
+    const check = { prUrl: PR, source: "merge-check", status: "running" } as const;
+    const since = new Date(2026, 11, 26, 10, 5);
+    const now = since.getTime() + 60_000;
+    const at = (time: Date) => time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const running = {
+      ...check,
+      reason: MERGE_CHECK_RUNNING_REASON,
+      since: since.toISOString(),
+      tests: { done: 3, total: 12 },
+    };
+    expect(describeMergeCheck(running, now)).toEqual({
+      held: false,
+      message: `Tests run before the merge: 3 of 12 done, since ${at(since)}.`,
+    });
+    const waits = "An agent is working in the environment.";
+    expect(describeMergeCheck({ ...running, reason: waits }, now)?.message).toBe(
+      `Tests before the merge wait, since ${at(since)}. ${waits}`,
+    );
+    const retry = new Date(2026, 11, 26, 10, 35);
+    const held = { ...running, held: true, reason: "No room.", retryAt: retry.toISOString() };
+    const onHold = `Tests before the merge are on hold. No room. Next try at ${at(retry)}.`;
+    for (const status of ["running", "failed"] as const)
+      expect(describeMergeCheck({ ...held, status }, now)).toEqual({ held: true, message: onHold });
+    // A machine with an older version sends neither times nor counts.
+    expect(describeMergeCheck(check)?.message).toBe("Tests run before the merge.");
+    expect(describeMergeCheck({ ...check, held: true, reason: "No room." })?.message).toBe(
+      "Tests before the merge are on hold. No room. Tried again by itself.",
+    );
+    for (const other of [
+      null,
+      { ...check, status: "passed" },
+      { ...check, status: "failed" },
+      { ...check, source: "build-pipeline" },
+    ] as const)
+      expect(describeMergeCheck(other)).toBeNull();
+
+    // What the switch waits for says the same.
+    const hold = describeAutoMergeHold("pipeline-running", null, running);
+    expect(hold?.transient).toBe(true);
+    expect(hold?.message).toContain("3 of 12 done");
+    expect(describeAutoMergeHold("pipeline-failed", null, { ...held, status: "failed" })).toEqual({
+      message: expect.stringContaining("on hold. No room. Next try"),
+      transient: false,
+    });
+    expect(
+      describeAutoMergeHold("pipeline-running", null, {
+        ...check,
+        source: "build-pipeline",
+        reason: "Its build is still working.",
+      })?.message,
+    ).toBe("Its build is still working.");
+  });
+
   test("the hold says what is awaited or what failed", () => {
     expect(describeAutoMergeHold("pipeline-running", null)).toMatchObject({ transient: true });
-    expect(describeAutoMergeHold("pipeline-failed", null, "A test fails each time.")).toEqual({
+    expect(
+      describeAutoMergeHold("pipeline-failed", null, {
+        ...tested("failed").prPipelineResult!,
+        reason: "A test fails each time.",
+      }),
+    ).toEqual({
       message: "A test fails each time. Push a fix, or merge with Merge PR.",
       transient: false,
     });

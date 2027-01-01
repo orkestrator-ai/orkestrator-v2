@@ -77,10 +77,11 @@ async function remoteChecksOff(
 function remoteDecide(
   context: CommandContext,
   caller: CoordinatorCaller,
-  target: { nodeId: string; environmentId: string; prUrl: string },
+  target: { nodeId: string; environmentId: string; prUrl: string; request?: string },
   sleep: (ms: number) => Promise<void>,
 ): Decide {
-  const { nodeId, environmentId, prUrl } = target;
+  const { nodeId, environmentId, prUrl, request } = target;
+  const named = request ? { request } : {};
   const unavailable = (error: unknown): void => {
     log.warn("pr.merge-decision-unavailable", { nodeId, error: formatLogError(error) });
   };
@@ -101,7 +102,7 @@ function remoteDecide(
       try {
         const { turn, ...decision } = await remote.call<MergeDecision & { turn?: string }>(
           "prepare_controller_merge",
-          { ...scope, prUrl, ...input },
+          { ...scope, prUrl, ...input, ...named },
         );
         if (!turn) return { decision };
         return {
@@ -130,10 +131,13 @@ async function decider(
   caller: CoordinatorCaller,
   prUrl: string,
   mode: "on-request" | "autonomous",
+  requestedAt: string | undefined,
   sleep: (ms: number) => Promise<void>,
 ): Promise<{ environmentId?: string; place?: MergeRequestPlace; decide: Decide } | null> {
   const service = context.mergeDecisions;
   if (!service) return null;
+  // Autonomous, one standing permission covers every attempt.
+  const request = mode === "autonomous" ? mode : requestedAt;
   const local = (await context.storage.loadEnvironments()).find(
     (environment) =>
       environment.projectId === caller.projectId &&
@@ -151,7 +155,13 @@ async function decider(
           environmentId: local.id,
           prUrl: local.prUrl!,
           ...input,
-          origin: { kind: "coordinator", projectId, coordinatorId, mode },
+          origin: {
+            kind: "coordinator",
+            projectId,
+            coordinatorId,
+            mode,
+            ...(request ? { request } : {}),
+          },
         }),
       }),
     };
@@ -173,6 +183,7 @@ async function decider(
           nodeId: follow.nodeId,
           environmentId: follow.resourceId,
           prUrl: follow.pullRequest!.prUrl!,
+          ...(request ? { request: `${caller.coordinatorId}:${request}` } : {}),
         },
         sleep,
       ),
@@ -242,6 +253,8 @@ export async function decideCoordinatorMerge(
     ) => void | Promise<void>;
     /** The user's request behind an On request merge. */
     request?: {
+      /** Tells it from the user's other requests (`CoordinatorMergeRequest.requestedAt`). */
+      requestedAt: string;
       /** It stays while Orkestrator tests first, unless it ended meanwhile. */
       keep(place: MergeRequestPlace): Promise<KeptMergeRequest>;
       end(): Promise<unknown>;
@@ -256,7 +269,14 @@ export async function decideCoordinatorMerge(
     requireChecks: true,
   });
   const sleep = input.sleep ?? Bun.sleep;
-  const owner = await decider(context, caller, input.url, input.mode, sleep);
+  const owner = await decider(
+    context,
+    caller,
+    input.url,
+    input.mode,
+    input.request?.requestedAt,
+    sleep,
+  );
   if (!owner) return strict();
   const ready = await readWithoutChecks(token, ref, options, sleep);
   await input.assertOwned?.(ready, ready.viewerLogin);

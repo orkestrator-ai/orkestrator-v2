@@ -16,14 +16,17 @@ import {
   evaluatePrMergeReadiness,
   isPrMonitorPolled,
   isPrReadingConfirmedByMonitor,
+  MERGE_CHECK_RUNNING_REASON,
   type PrMergeReadiness,
   type PrNotReadyReason,
+  type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
 import {
   prRequiredCheckFailures,
   type PrCheckSummary,
   type PrMonitorEnvironmentState,
 } from "@orkestrator/protocol/pr-monitor";
+import { clockText } from "@/components/review/queue-wait-text";
 import type { HydrationStatus } from "@/lib/bounded-hydration";
 import type { MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
@@ -116,6 +119,44 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
+/** The tests that run before a merge, as a person waiting for it reads them. */
+export interface MergeCheckNotice {
+  /** Its tests cannot run now; the message gives the reason and the next try. */
+  held: boolean;
+  message: string;
+}
+
+/**
+ * Says what the tests before this pull request's merge do or wait for, or null
+ * when none are under way. A machine with an older version sends no times or
+ * counts, and the message leaves those out.
+ */
+export function describeMergeCheck(
+  result: PrPipelineResult | null | undefined,
+  now = Date.now(),
+): MergeCheckNotice | null {
+  if (result?.source !== "merge-check") return null;
+  const clock = (time: string) => clockText(Date.parse(time), now);
+  if (result.held) {
+    const next = result.retryAt
+      ? `Next try at ${clock(result.retryAt)}.`
+      : "Tried again by itself.";
+    return {
+      held: true,
+      message: ["Tests before the merge are on hold.", result.reason, next]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+  if (result.status !== "running") return null;
+  const { reason, tests, since } = result;
+  const started = since ? `, since ${clock(since)}` : "";
+  if (reason && reason !== MERGE_CHECK_RUNNING_REASON)
+    return { held: false, message: `Tests before the merge wait${started}. ${reason}` };
+  const done = tests ? `: ${tests.done} of ${tests.total} done` : "";
+  return { held: false, message: `Tests run before the merge${done}${started}.` };
+}
+
 /**
  * What auto-merge would wait for, or null when it would merge (or there is no
  * open pull request to merge).
@@ -123,7 +164,7 @@ function plural(count: number, noun: string): string {
 export function describeAutoMergeHold(
   reason: PrNotReadyReason | null,
   checkSummary: PrCheckSummary | null,
-  pipelineReason?: string | null,
+  pipeline?: PrPipelineResult | null,
 ): AutoMergeHold | null {
   const failed = checkSummary ? prRequiredCheckFailures(checkSummary).failed : 0;
   const pending = checkSummary?.pending ?? 0;
@@ -175,12 +216,18 @@ export function describeAutoMergeHold(
       return { message: "The pull request is a draft.", transient: false };
     case "pipeline-running":
       return {
-        message: "Waiting for its pipeline, its Multi Review or the affected tests to finish.",
+        message:
+          describeMergeCheck(pipeline)?.message ??
+          pipeline?.reason ??
+          "Waiting for its pipeline, its Multi Review or the affected tests to finish.",
         transient: true,
       };
     case "pipeline-failed":
+      // On hold for long it reads as failed, but still tries again by itself.
+      if (pipeline?.held)
+        return { message: describeMergeCheck(pipeline)?.message ?? "", transient: false };
       return {
-        message: `${pipelineReason || "Its pipeline or Multi Review did not end successfully."} Push a fix, or merge with Merge PR.`,
+        message: `${pipeline?.reason || "Its pipeline or Multi Review did not end successfully."} Push a fix, or merge with Merge PR.`,
         transient: false,
       };
     case "no-merge-permission":

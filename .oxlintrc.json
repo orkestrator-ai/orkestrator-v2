@@ -711,7 +711,8 @@
         "**/*test-harness*",
         "**/*test-support*",
         "**/*test-helpers*",
-        "**/*test-fixtures*"
+        "**/*test-fixtures*",
+        "scripts/loopback-network.ts"
       ],
       "rules": {
         "no-restricted-imports": "off",

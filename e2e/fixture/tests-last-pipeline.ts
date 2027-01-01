@@ -226,6 +226,39 @@ export function gapTestPipeline(
   };
 }
 
+/**
+ * A finished build whose change still breaks a check after the last Fix, so its
+ * pull request opened and is not ready.
+ */
+export function notReadyPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const list = changeTests({ rules: "required", status: "finished" });
+  list.items.push({
+    id: "t4",
+    kind: "check",
+    target: "bun run lint",
+    addedBy: "build",
+    reason: "Lint",
+    status: "failed",
+    verdict: "related",
+    caused: true,
+    fixAsked: true,
+    unrepaired: true,
+    headRef: list.headRef!,
+    attempts: 3,
+    durationMs: 4_100,
+    detail:
+      "Exit code 1. Its error names `src/totals.ts`, which this change added. The error: src/totals.ts:12:7: error: 'rounded' is assigned a value but never used",
+  });
+  return {
+    ...testsLastPipeline(false, stage, at),
+    testRules: "required",
+    changeTests: list,
+  };
+}
+
 /** An older build, paused because a listed file skipped every test in it. */
 export function skippedTestPipeline(
   stage: Stage,

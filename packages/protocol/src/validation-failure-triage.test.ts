@@ -4,6 +4,7 @@ import {
   isValidationFailureTriage,
   normalizeValidationTestName,
   summarizeValidationFailureTriage,
+  VALIDATION_CHECK_CAUSE_TEXT_LENGTH,
   validationFailureId,
   validationFailureKey,
   type TriagedValidationFailure,
@@ -82,6 +83,23 @@ describe("validation failure triage", () => {
       (bad.commands[0]!.failures[0] as { changedPathHops: unknown }).changedPathHops = hops;
       expect(isValidationFailureTriage(bad)).toBe(false);
     }
+  });
+
+  test("the guard accepts why a check failed, within its bounds", () => {
+    const withCheck = (check: unknown) => ({
+      ...triage,
+      commands: triage.commands.map((command) => ({ ...command, check })),
+    });
+    const check = { cause: "change", tried: "It was repeated.", error: "a.ts:1: bad" };
+    expect(isValidationFailureTriage(withCheck(check))).toBe(true);
+    expect(isValidationFailureTriage(withCheck({ ...check, error: undefined }))).toBe(true);
+    for (const wrong of [
+      { ...check, cause: "machine" },
+      { ...check, tried: "" },
+      { ...check, error: "x".repeat(VALIDATION_CHECK_CAUSE_TEXT_LENGTH + 1) },
+      { ...check, more: true },
+    ])
+      expect(isValidationFailureTriage(withCheck(wrong))).toBe(false);
   });
 
   test("the summary counts verdicts and unattributed commands", () => {

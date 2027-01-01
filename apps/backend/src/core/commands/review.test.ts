@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { BackendRuntime } from "../backend-runtime.js";
-import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { REVIEW_PACKAGE_FORMAT, type ReviewPackage } from "@orkestrator/protocol/review-workflow";
+import {
+  REVIEW_PACKAGE_FORMAT,
+  type ReviewPackage,
+  type ReviewPackageReference,
+  type ReviewValidationRun,
+} from "@orkestrator/protocol/review-workflow";
+import type { CommandContext } from "./context.js";
 import {
   createPipelineEnvironmentGit,
   createEnvironmentCommandRunner,
@@ -18,6 +25,8 @@ import {
   writeContainerReviewPackage,
   writeEnvironmentReviewPackage,
 } from "./review.js";
+import { createCommandRegistry } from "./registry.js";
+import { VALIDATION_FAILURE_CLASSIFIER_SCRIPT } from "../validation-failure-classifier.js";
 import { StorageService } from "../storage/service.js";
 import { EnvironmentUnavailableError } from "../workspace-code-rewind.js";
 import { parsePrDetectionOutput } from "./review.js";
@@ -30,6 +39,7 @@ import { validationStallReason } from "../build-pipeline/validation-stall.js";
 import { CHANGED_TESTS_NOTE_NO_PLAN } from "@orkestrator/protocol/validation-report";
 
 const temporaryDirectories: string[] = [];
+const digestOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
 test("unusable PR diagnostics retain counts without prompt-derived branch names", () => {
   const logs = captureLogs();
@@ -980,6 +990,262 @@ test("the sealed package reports the changed tests on their own and labels each 
     runtime.shutdown();
   }
 });
+
+test("the sealed package says why a failed check of the plan failed", async () => {
+  const { worktree, storage } = await reviewEnvironment();
+  const runtime = new BackendRuntime({ emit: () => undefined });
+  await git(worktree, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await fs.writeFile(path.join(worktree, "added.ts"), "const unused = 1;\n");
+  await git(worktree, "add", "added.ts");
+  await git(worktree, "commit", "-m", "the change");
+  await writeValidationArtifacts(worktree, "added.ts:1:7: error: unused variable\n", "");
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: worktree })
+    .stdout.toString()
+    .trim();
+  const planned = (id: string, command: string) => ({
+    id,
+    command,
+    cwd: ".",
+    dependsOn: [],
+    resources: [],
+    weight: 1 as const,
+    timeoutMs: 60_000,
+    scope: "general" as const,
+  });
+  const failed = (command: string) => validationEntry({ command, status: "failed", exitCode: 1 });
+  const { stdoutPath, stderrPath, durationMs } = validationEntry();
+  try {
+    const reference = await generateReviewPackage(
+      "env-1",
+      "package-1",
+      1,
+      "main",
+      [failed("cd '.' && npm run lint"), failed("cd '.' && npm test")],
+      [],
+      [],
+      { storage, runtime, appRoot: "/missing-app", resourceRoot: "/missing-resources" } as never,
+      {
+        validationPlan: {
+          headRef: head,
+          commands: [planned("lint", "npm run lint"), planned("suite", "npm test")],
+          limitations: [],
+        },
+        failedChecks: [
+          {
+            key: "cd '.' && npm run lint",
+            command: "npm run lint",
+            cwd: ".",
+            stdoutPath,
+            stderrPath,
+            stdoutSha256: digestOf("added.ts:1:7: error: unused variable\n"),
+            stderrSha256: digestOf(""),
+            durationMs,
+          },
+        ],
+      },
+    );
+    const written = JSON.parse(
+      await fs.readFile(path.join(worktree, reference.filePath), "utf8"),
+    ) as ReviewPackage;
+    const [lint, suite] = written.failureTriage!.commands;
+    expect(lint).toMatchObject({
+      command: "cd '.' && npm run lint",
+      check: {
+        cause: "change",
+        tried: "Its error names `added.ts`, which this change added.",
+        error: "added.ts:1:7: error: unused variable",
+      },
+    });
+    // A suite is explained by the tests it names.
+    expect(suite!.check).toBeUndefined();
+  } finally {
+    runtime.shutdown();
+  }
+});
+
+/**
+ * A change whose lint check failed, as its run recorded it. The planned command and
+ * the one that ran in its place both note on `marker` that they ran.
+ */
+async function failedLint(executed?: string) {
+  const { worktree, storage } = await reviewEnvironment();
+  const runtime = new BackendRuntime({ emit: () => undefined });
+  const marker = path.join(path.dirname(worktree), "marker");
+  const says = "legacy.ts:1:7: error: unused variable\n";
+  await fs.writeFile(path.join(worktree, "added.ts"), "export {};\n");
+  await git(worktree, "add", "added.ts");
+  await git(worktree, "commit", "-m", "the change");
+  await writeValidationArtifacts(worktree, says, "");
+  const headRef = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: worktree })
+    .stdout.toString()
+    .trim();
+  const noting = (name: string) =>
+    `echo ${name} >> '${marker}'; echo 'legacy.ts:1:7: error: unused variable'; exit 1`;
+  const command = noting("planned");
+  const { stdoutPath, stderrPath, durationMs } = validationEntry();
+  const at = new Date(0).toISOString();
+  const run: ReviewValidationRun = {
+    id: "package-1",
+    status: "completed",
+    startedAt: at,
+    completedAt: at,
+    plan: {
+      headRef,
+      commands: [
+        {
+          id: "lint",
+          command,
+          cwd: ".",
+          dependsOn: [],
+          resources: [],
+          weight: 1,
+          timeoutMs: 60_000,
+        },
+      ],
+      limitations: [],
+    },
+    results: [
+      {
+        id: "lint",
+        command,
+        ...(executed ? { executedCommand: noting(executed) } : {}),
+        status: "failed",
+        exitCode: 1,
+        stdoutPath,
+        stderrPath,
+        stdoutBytes: says.length,
+        stderrBytes: 0,
+        stdoutSha256: digestOf(says),
+        stderrSha256: digestOf(""),
+        durationMs,
+        limitation: null,
+      },
+    ],
+  };
+  const context = {
+    storage,
+    runtime,
+    appRoot: "/missing-app",
+    resourceRoot: "/missing-resources",
+  } as unknown as CommandContext;
+  const previous = process.env.ORKESTRATOR_TEST_SCHEDULER_DIR;
+  process.env.ORKESTRATOR_TEST_SCHEDULER_DIR = path.join(path.dirname(worktree), "scheduler");
+  return {
+    run,
+    /** What ran again, in order. */
+    repeated: async () =>
+      existsSync(marker) ? (await fs.readFile(marker, "utf8")).trim().split("\n") : [],
+    async invoke(name: string, args: Record<string, unknown>) {
+      const reference = (await createCommandRegistry().get(name)!(
+        { environmentId: "env-1", round: 1, targetBranch: "main", ...args },
+        context,
+      )) as ReviewPackageReference;
+      return JSON.parse(
+        await fs.readFile(path.join(worktree, reference.filePath), "utf8"),
+      ) as ReviewPackage;
+    },
+    done() {
+      runtime.shutdown();
+      if (previous === undefined) delete process.env.ORKESTRATOR_TEST_SCHEDULER_DIR;
+      else process.env.ORKESTRATOR_TEST_SCHEDULER_DIR = previous;
+    },
+  };
+}
+
+test("a caller's own package metadata never runs a command, a recorded run's check does", async () => {
+  const lint = await failedLint();
+  try {
+    const { plan, results } = lint.run;
+    const [result] = results;
+    const claimed = await lint.invoke("generate_review_package", {
+      packageId: "package-1",
+      preparation: {
+        validation: [
+          validationEntry({
+            command: `cd '.' && ${result!.command}`,
+            status: "failed",
+            exitCode: 1,
+            stdoutSha256: result!.stdoutSha256,
+            stderrSha256: result!.stderrSha256,
+          }),
+        ],
+        uncommittedFiles: [],
+        limitations: [],
+      },
+      validationPlan: plan,
+      expectedHead: plan.headRef,
+      targetCi: false,
+      checkIds: ["lint"],
+      failedChecks: [{ key: "lint", command: result!.command, cwd: ".", durationMs: 1 }],
+    });
+    expect(claimed.failureTriage!.commands[0]!.check).toBeUndefined();
+    expect(await lint.repeated()).toEqual([]);
+
+    const sealed = await lint.invoke("seal_change_test_run", {
+      run: lint.run,
+      checkIds: ["lint"],
+      additionalLimitations: [],
+    });
+    expect(sealed.failureTriage!.commands[0]!.check).toMatchObject({ cause: "target" });
+    expect(await lint.repeated()).toEqual(["planned"]);
+  } finally {
+    lint.done();
+  }
+}, 30_000);
+
+test("a check that another command stood in for is repeated as that command", async () => {
+  const lint = await failedLint("stand-in");
+  try {
+    const seal = () =>
+      lint.invoke("seal_change_test_run", {
+        run: lint.run,
+        checkIds: ["lint"],
+        additionalLimitations: [],
+      });
+    const sealed = await seal();
+    expect(sealed.failureTriage!.commands[0]).toMatchObject({
+      command: `cd '.' && ${lint.run.plan.commands[0]!.command}`,
+      check: { cause: "target" },
+    });
+    expect(await lint.repeated()).toEqual(["stand-in"]);
+    // A record that only notes the swap does not say what to repeat.
+    const [result] = lint.run.results;
+    delete result!.executedCommand;
+    result!.limitation = "Ran something in its place: the change does not touch it";
+    expect((await seal()).failureTriage!.commands[0]!.check).toMatchObject({
+      cause: "unclear",
+      tried: expect.stringContaining("Another command ran in its place"),
+    });
+    expect(await lint.repeated()).toEqual(["stand-in"]);
+  } finally {
+    lint.done();
+  }
+}, 30_000);
+
+test("a failed check is explained in the package although the classifier cannot run", async () => {
+  const lint = await failedLint();
+  const original = shell.runCommand;
+  const spy = spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
+    if (args[1] === VALIDATION_FAILURE_CLASSIFIER_SCRIPT) throw new Error("unavailable");
+    return original(command, args, options);
+  });
+  try {
+    const sealed = await lint.invoke("seal_change_test_run", {
+      run: lint.run,
+      checkIds: ["lint"],
+      additionalLimitations: [],
+    });
+    expect(sealed.limitations).toContain(
+      "Failure triage was skipped: the classifier could not run",
+    );
+    expect(sealed.failureTriage!.commands).toMatchObject([
+      { failures: [], unattributed: true, check: { cause: "target" } },
+    ]);
+  } finally {
+    spy.mockRestore();
+    lint.done();
+  }
+}, 30_000);
 
 test("classifier execution failure seals a package with a limitation", async () => {
   const { worktree, storage } = await reviewEnvironment();

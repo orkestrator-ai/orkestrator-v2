@@ -747,6 +747,7 @@ async function execute(cmd, index, readyAt) {
   }
   for (const stream of streams) result[stream.name + "Path"] = path.relative(root, stream.file).split(path.sep).join("/");
   if (cmd.command !== result.command) result.executedCommand = cmd.command;
+  if (cmd.resources.join("\n") !== run.plan.commands[index].resources.join("\n")) result.resources = cmd.resources;
   result.status = "running";
   delete result.queueReason;
   delete result.queueWait;

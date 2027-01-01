@@ -150,6 +150,26 @@ test("checks without a pass are named in Notes and in the Test step, and ask for
   await shot(page, "gaps", testInfo.project.name);
 });
 
+test("a check the change still breaks says in Notes and in the Test step that it is not ready", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-not-ready&view=build");
+  await expect(node(page, "Notes")).toContainText("Not ready to merge");
+  const recorded = page.getByTestId("pipeline-recorded-tests");
+  const noted = recorded.getByRole("region", { name: "Not ready to merge" });
+  await expect(noted).toContainText("bun run lint");
+  await expect(noted).toContainText("'rounded' is assigned a value but never used");
+  await expect(page.getByText(/Nothing (was )?flagged/)).toHaveCount(0);
+  await noted.scrollIntoViewIfNeeded();
+  await shot(page, "not-ready-notes", testInfo.project.name);
+  await recorded.getByRole("button", { name: "Open the Test step" }).click();
+  const list = page.getByTestId("pipeline-test-list");
+  await expect(list.getByRole("region", { name: "Not ready to merge" })).toBeVisible();
+  const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  await shot(page, "not-ready", testInfo.project.name);
+});
+
 test("a finished build opens on Notes, whose results lead to the Test step", async ({
   page,
 }, testInfo) => {

@@ -1270,16 +1270,30 @@ matches and `opencode.json`, listed or not.
 | --- | --- |
 | Not tracked by the environment's commit | The project folder's copy |
 | Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
-| Tracked, changed in the project folder and not committed | The project folder's copy |
+| Tracked, changed or newly staged in the project folder and not committed | The project folder's copy |
+| Tracked, but neither in the project folder's commit nor staged there, and the copy there is a version Git once had | Git's version |
+| Tracked, but neither in the project folder's commit nor staged there, and the copy there is no version Git had | The project folder's copy, and the setup log says so |
 | Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
 | Tracked and not changed, but a Git filter stores it in another form | In a container, the project folder's copy, and the setup log says so; in a local worktree, Git's version |
 | Tracked, but the project folder does not have it | Git's version |
 | Listed, but neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
 
 - **Changed** means different from the project folder's own `HEAD`, staged or
-  not. A file that `HEAD` does not track is the user's own, so it counts as
-  changed. So does a change hidden by `git update-index --skip-worktree` or
-  `--assume-unchanged`. A file of which only the time changed is not changed.
+  not. So is a file the user staged that `HEAD` does not have, even when its
+  contents are an older version: adding it was their change. So is a change
+  hidden by `git update-index --skip-worktree` or `--assume-unchanged`. A file
+  of which only the time changed is not changed.
+- **A project folder from before the file was tracked** has a copy that its own
+  `HEAD` and index say nothing about, often an ignored one. The history of the
+  environment's commit decides instead: contents that some commit in it has for
+  the same path are an older (or the current) copy, whatever the executable bit,
+  and any others are the user's. All parents of a merge are followed. The walk
+  reads no file contents, so a partial clone fetches none. A shallow history
+  knows fewer versions; a copy it does not recognise is used, with the line in
+  the setup log. A copy whose Git object cannot be computed is not compared: it
+  is used, and the setup log says that Git could not answer. A user who put an
+  older version back in a folder whose `HEAD` tracks the file changed it, and
+  gets that version.
 - A file the project folder lacks and a command node staged is left to Git
   when the commit tracks it, and is otherwise the staged copy. A file the user
   deleted without committing is one the project folder does not have.
@@ -1289,9 +1303,10 @@ matches and `opencode.json`, listed or not.
   match, when a pattern such as `*.json` matches it and the branch lacks it.
 - **A Git filter**, such as git-crypt's, is configured in the project folder and
   not in the container, so the container's clone has the stored, encrypted form.
-  Creation asks `git check-attr filter` about each unchanged file. One that has a
-  filter and whose bytes differ from the commit's is recorded as `filtered`, and
-  its staged copy stays. It can be older than the environment's commit and shows
+  Creation asks `git check-attr filter` about each file that is unchanged or that
+  neither the folder's `HEAD` nor its index has. One that has a filter, unless
+  its bytes are those of the folder's commit, is recorded as `filtered`, and its
+  staged copy stays. It can be older than the environment's commit and shows
   as a change there. One that is still locked in the project folder has the
   commit's bytes and is left to Git. Line-ending conversion is no filter. A local
   worktree shares the project's Git configuration, so its checkout is readable.
@@ -1300,19 +1315,19 @@ matches and `opencode.json`, listed or not.
 - A local worktree is asked at creation. A container's commit is known only
   after its clone, so every one of these files the folder has is staged, and
   creation records what the project folder said about each one (`unchanged`,
-  `changed`, `unknown`, `filtered` or, for a listed file, `missing`) as URI-encoded
-  `name=state` pairs in the `orkestrator-project-files-state.0` label. A long list continues in `.1` and
+  `changed`, `untracked`, `unknown`, `filtered` or, for a listed file, `missing`) as
+  URI-encoded `name=state` pairs, with the copy's Git object after `untracked:`, in the `orkestrator-project-files-state.0` label. A long list continues in `.1` and
   so on, because Linux bounds one argument. After the clone and before
-  `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`
-  and deletes the staged copies of the files left to Git. This needs nothing
+  `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`,
+  and its history for the untracked ones, and deletes the staged copies of the files left to Git. This needs nothing
   from the image. A container without the labels has every file copied.
 - Creation reads the seed files before it asks Git about them, and reads them
   again afterwards. When one was saved in between, both steps are repeated, so
   the bytes staged are the ones Git's answer is about. A file still changing at
   the third attempt is recorded as `unknown`.
 - Setup goes on when one of those steps fails, and its terminal says what that
-  means: labels that cannot be read (every prepared copy is used), a commit that
-  cannot be read (the files are copied), or a staged copy that could not be
+  means: labels that cannot be read (every prepared copy is used), a commit or
+  history that cannot be read (the files are copied), or a staged copy that could not be
   removed (that file may be the project folder's). Only a file that was missing
   from the project folder and is not known to be in the commit fails it.
 - The setup terminal prints one `[orkestrator] Left <path> to Git` line per

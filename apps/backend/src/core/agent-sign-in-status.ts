@@ -32,10 +32,12 @@ import {
 import type {
   NativeAgentAuthState,
   NativeAgentAuthStatus,
+  NativeAgentHostSignIn,
   NativeAgentSignInRoute,
 } from "@orkestrator/protocol/native-agent";
 import { redactBridgeOutput } from "./bridge-output-redaction.js";
 import type { CursorSdkAuthStatus } from "./cursor-sdk-bridge.js";
+import { canPreventSystemBrowserLaunch, type LoginHost } from "./agent-accounts/index.js";
 
 type ProviderEntry = NonNullable<NativeAgentAuthStatus["providers"]>[number];
 
@@ -74,6 +76,7 @@ export interface AgentSignInStatusDependencies {
   antigravityStatus?: () => Promise<NativeAgentAuthStatus["state"]>;
   env?: NodeJS.ProcessEnv;
   home?: string;
+  loginHost?: LoginHost;
   readText?: (filePath: string) => Promise<string | undefined>;
 }
 
@@ -88,6 +91,45 @@ export function envPath(value: string | undefined, home: string): string | undef
   return trimmed === "~" || trimmed.startsWith("~/")
     ? path.join(home, trimmed.slice(1))
     : path.resolve(trimmed);
+}
+
+/** The home a login CLI started here would use. */
+export function signInHome(env: NodeJS.ProcessEnv): string {
+  return env.HOME?.trim() || os.homedir();
+}
+
+/**
+ * Why this machine's store is not one a sign-in here may change, or undefined.
+ *
+ * Settings writes Grok's and Pi's default stores, which is also what a new
+ * container is staged from (`portable-inputs.ts`). A machine whose
+ * `GROK_HOME` or `PI_CODING_AGENT_DIR` points elsewhere would show one login
+ * in Settings and hand containers another, so its sign-in stays in a terminal.
+ */
+export function relocatedStoreReason(
+  platform: AgentPlatform,
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string | undefined {
+  if (platform !== "grok" && platform !== "pi") return undefined;
+  const [name, standard] =
+    platform === "grok"
+      ? (["GROK_HOME", path.join(home, ".grok")] as const)
+      : (["PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent")] as const);
+  const override = envPath(env[name], home);
+  if (!override || override === path.resolve(standard)) return undefined;
+  const command =
+    platform === "grok" ? "run grok login --device-auth" : "run pi, then enter /login in Pi";
+  return `This machine sets ${name}, so containers would not get this login. Sign in from a terminal on the machine: ${command}.`;
+}
+
+/**
+ * Why a sign-in started here could open its page on this machine, or
+ * undefined. Only Grok asks macOS directly (`withoutSystemBrowserLaunch`).
+ */
+export function pageLaunchReason(platform: AgentPlatform, host?: LoginHost): string | undefined {
+  if (platform !== "grok" || canPreventSystemBrowserLaunch(host)) return undefined;
+  return "This Mac cannot stop Grok from opening its page there. Sign in from a terminal on the machine: run grok login --device-auth.";
 }
 
 /**
@@ -190,8 +232,13 @@ export async function readAgentSignInStatus(
   deps: AgentSignInStatusDependencies,
 ): Promise<NativeAgentAuthStatus> {
   const env = deps.env ?? process.env;
-  const home = deps.home ?? os.homedir();
+  const home = deps.home ?? signInHome(env);
   const readText = deps.readText ?? readBoundedText;
+  const relocated = relocatedStoreReason(platform, env, home);
+  const reason = relocated ?? pageLaunchReason(platform, deps.loginHost);
+  const hostSignIn: NativeAgentHostSignIn = reason
+    ? { available: false, reason }
+    : { available: true };
   switch (platform) {
     case "claude":
     case "codex":
@@ -231,20 +278,30 @@ export async function readAgentSignInStatus(
       return {
         state: signedIn ? "signed-in" : "signed-out",
         signIn: SETTINGS_SIGN_IN_ROUTES.grok,
-        signOut: stored,
+        hostSignIn,
+        // Signing out of a relocated store is refused like signing in to it.
+        signOut: stored && !relocated,
       };
     }
     case "antigravity": {
       const state = (await deps.antigravityStatus?.()) ?? "unknown";
-      return { state, signIn: SETTINGS_SIGN_IN_ROUTES.antigravity, signOut: state === "signed-in" };
+      return {
+        state,
+        signIn: SETTINGS_SIGN_IN_ROUTES.antigravity,
+        hostSignIn,
+        signOut: state === "signed-in",
+      };
     }
     case "pi": {
       // Host launches leave PI_AGENT_DIR unset, so Pi's own default applies.
       const agentDir = envPath(env.PI_CODING_AGENT_DIR, home) ?? path.join(home, ".pi", "agent");
-      return providerStoreStatus(
-        "pi",
-        providersFromCredentialStore(await readText(path.join(agentDir, "auth.json"))),
-      );
+      return {
+        ...providerStoreStatus(
+          "pi",
+          providersFromCredentialStore(await readText(path.join(agentDir, "auth.json"))),
+        ),
+        hostSignIn,
+      };
     }
     case "opencode": {
       // OpenCode's `auth.json`, kept in step with the host OpenCode 2 database

@@ -205,7 +205,8 @@ describe("GitHub CLI setup", () => {
     expect(gitHubCliLoginCommand(gitHubCliSelection, "/shim", {}).command).toBe("/toolchain/gh");
     expect(command.env.GH_TOKEN).toBeUndefined();
     expect(command.env.GITHUB_TOKEN).toBeUndefined();
-    expect(command.env.GH_BROWSER).toBe("/shim/open");
+    // A bare name: gh splits GH_BROWSER on spaces, and the shim's path has one on macOS.
+    expect(command.env.GH_BROWSER).toBe("orkestrator-no-browser");
     expect(command.env.PATH).toBe(["/shim", "/usr/bin"].join(path.delimiter));
   });
 
@@ -357,6 +358,30 @@ esac
     });
     expect(cancelGitHubCliLogin(contextFor(), progress.operationId)).toEqual({ state: "idle" });
     expect(fake.child().signalCode).toBe("SIGTERM");
+  });
+
+  test("cancelling stops a gh that has printed nothing yet", async () => {
+    const fake = fakeSpawn();
+    const outcome = startGitHubCliLogin(contextFor(), {
+      spawnImpl: fake.spawnImpl,
+      shimDirectory: path.join(root, "shim"),
+    }).catch((error: unknown) => error);
+    await waitForSpawn(fake.calls);
+
+    expect(cancelGitHubCliLogin(contextFor())).toEqual({ state: "idle" });
+    expect(fake.child().signalCode).toBe("SIGTERM");
+    expect(await outcome).toMatchObject({ message: "The sign-in was cancelled" });
+  });
+
+  test("cancelling before gh was started never starts it", async () => {
+    const fake = fakeSpawn();
+    const outcome = startGitHubCliLogin(contextFor(), {
+      spawnImpl: fake.spawnImpl,
+      shimDirectory: path.join(root, "shim"),
+    }).catch((error: unknown) => error);
+    cancelGitHubCliLogin(contextFor());
+    expect(await outcome).toMatchObject({ message: "The sign-in was cancelled" });
+    expect(fake.calls).toHaveLength(0);
   });
 
   test("refuses sign-in in an isolated agent-test profile", async () => {

@@ -61,7 +61,7 @@ import { composeDraftKey, discardComposeDraft } from "@/lib/compose-draft-persis
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useBuildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
-import { openInBrowser } from "@/lib/backend";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
 import type {
@@ -1086,7 +1086,7 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void openInBrowser(issueForHeader.url!)}
+                onClick={() => void openPageOrShowAddress(issueForHeader.url!)}
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 Open

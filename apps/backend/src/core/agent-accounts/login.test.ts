@@ -1,15 +1,22 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
 import {
   agentAccountLoginCommand,
   beginAgentAccountLogin,
+  canPreventSystemBrowserLaunch,
+  ensureBrowserShim,
+  envWithoutBrowser,
   loginFailureMessage,
   loginFailureReason,
   parseClaudeLoginOutput,
   parseCodexDeviceLoginOutput,
+  withoutSystemBrowserLaunch,
   type SpawnLike,
 } from "./login.js";
 
@@ -92,6 +99,7 @@ describe("agentAccountLoginCommand", () => {
     expect(command.args).toEqual(["auth", "login"]);
     expect(command.env.CLAUDE_CONFIG_DIR).toBe("/data/claude/one");
     expect(command.env.PATH).toBe("/data/.login-shim:/usr/bin");
+    expect(command.env.BROWSER).toBe("orkestrator-no-browser");
     expect(command.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(command.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
@@ -108,6 +116,104 @@ describe("agentAccountLoginCommand", () => {
     expect(command.env.CODEX_HOME).toBe("/data/codex/one");
     expect(command.env.OPENAI_API_KEY).toBeUndefined();
   });
+});
+
+describe("keeping a login CLI from opening a page on the host", () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "login shim "));
+  });
+  afterEach(() => rm(root, { recursive: true, force: true }));
+
+  test("BROWSER still resolves to the no-op when a CLI splits it on spaces", async () => {
+    // The data directory's path contains a space on macOS ("Application Support").
+    const shim = await ensureBrowserShim(path.join(root, "Application Support", ".login-shim"));
+    const env = envWithoutBrowser({ PATH: "/usr/bin:/bin" }, shim);
+    for (const name of ["BROWSER", "GH_BROWSER"] as const) {
+      const [command, ...rest] = env[name]!.split(/\s+/);
+      expect(rest).toEqual([]);
+      expect(Bun.which(command!, { PATH: env.PATH })).toBe(path.join(shim, command!));
+    }
+    // A CLI that ignores both and runs the system's opener finds the no-op first.
+    for (const opener of ["open", "xdg-open", "x-www-browser", "www-browser"])
+      expect(Bun.which(opener, { PATH: env.PATH })).toBe(path.join(shim, opener));
+    const run = Bun.spawnSync([env.BROWSER!, "https://example.com/device"], { env });
+    expect(run.exitCode).toBe(0);
+  });
+
+  test("denies macOS's own page opener to a CLI that calls it directly", () => {
+    const command = { executable: "/bin/grok", args: ["login", "--device-auth"] };
+    const wrapped = withoutSystemBrowserLaunch(command, {
+      platform: "darwin",
+      exists: () => true,
+    });
+    expect(wrapped.executable).toBe("/usr/bin/sandbox-exec");
+    expect(wrapped.args).toEqual([
+      "-p",
+      "(version 1)(allow default)(deny lsopen)",
+      "/bin/grok",
+      "login",
+      "--device-auth",
+    ]);
+    // Linux has no such call.
+    const linux = { platform: "linux" as const, exists: () => false };
+    expect(canPreventSystemBrowserLaunch(linux)).toBe(true);
+    expect(withoutSystemBrowserLaunch(command, linux)).toEqual(command);
+  });
+
+  test("a Mac without the wrapper is refused, never run bare", () => {
+    const host = { platform: "darwin" as const, exists: () => false };
+    expect(canPreventSystemBrowserLaunch(host)).toBe(false);
+    expect(() =>
+      withoutSystemBrowserLaunch({ executable: "/bin/grok", args: ["login"] }, host),
+    ).toThrow("cannot stop the sign-in from opening a page");
+  });
+
+  // The real wrapper with its real profile: a macOS that stopped accepting
+  // either would open pages, or break sign-in, with every fake still passing.
+  test.skipIf(process.platform !== "darwin")(
+    "macOS runs a wrapped command and refuses its request to open an app",
+    async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "orkestrator-no-open-"));
+      try {
+        // An app of this test's own that only leaves a file behind if it runs.
+        const app = path.join(root, "Probe.app");
+        const marker = path.join(root, "opened");
+        await mkdir(path.join(app, "Contents", "MacOS"), { recursive: true });
+        await writeFile(
+          path.join(app, "Contents", "Info.plist"),
+          `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>probe</string>
+<key>CFBundleIdentifier</key><string>test.orkestrator.no-open.${path.basename(root)}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/>
+</dict></plist>
+`,
+        );
+        await writeFile(
+          path.join(app, "Contents", "MacOS", "probe"),
+          `#!/bin/sh\ntouch '${marker}'\n`,
+          { mode: 0o755 },
+        );
+        const run = (executable: string, args: string[]) => {
+          const wrapped = withoutSystemBrowserLaunch({ executable, args });
+          return Bun.spawnSync([wrapped.executable, ...wrapped.args], { timeout: 10_000 });
+        };
+        const echoed = run("/bin/echo", ["signed in"]);
+        expect(echoed.exitCode).toBe(0);
+        expect(echoed.stdout.toString()).toBe("signed in\n");
+
+        const opened = run("/usr/bin/open", ["-g", "-n", app]);
+        expect(opened.exitCode).toBe(1);
+        // The refusal of the open itself, not a bad app or a bad profile.
+        expect(opened.stderr.toString()).toContain("_LSOpenURLsWithCompletionHandler");
+        expect(await Bun.file(marker).exists()).toBe(false);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 type FakeChild = ChildProcess & {
@@ -196,6 +302,29 @@ describe("beginAgentAccountLogin", () => {
         startupTimeoutMs: 10,
       }),
     ).rejects.toThrow("did not start in time");
+  });
+
+  test("a signal stops a CLI that has printed nothing yet", async () => {
+    const fake = fakeSpawn();
+    const controller = new AbortController();
+    const started = beginAgentAccountLogin("github", command, {
+      spawnImpl: fake.spawnImpl,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(started).rejects.toThrow("The sign-in was cancelled");
+    expect(fake.child().signalCode).toBe("SIGTERM");
+  });
+
+  test("a signal that fired before the start spawns nothing", async () => {
+    const fake = fakeSpawn();
+    await expect(
+      beginAgentAccountLogin("github", command, {
+        spawnImpl: fake.spawnImpl,
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toThrow("The sign-in was cancelled");
+    expect(fake.child()).toBeUndefined();
   });
 
   test("a cancelled sign-in never completes, even when the CLI exits 0", async () => {

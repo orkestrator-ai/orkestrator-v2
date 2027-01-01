@@ -241,13 +241,13 @@ describe("settings sign-in status, read without a session", () => {
   });
 
   test.each([
-    ["pi", path.join(HOME, ".pi", "agent", "auth.json"), {}],
-    ["pi", "/custom/pi/auth.json", { PI_CODING_AGENT_DIR: "/custom/pi" }],
-    ["opencode", path.join(HOME, ".local", "share", "opencode", "auth.json"), {}],
-    ["opencode", "/xdg/opencode/auth.json", { XDG_DATA_HOME: "/xdg" }],
+    ["pi", path.join(HOME, ".pi", "agent", "auth.json"), {}, true],
+    ["pi", "/custom/pi/auth.json", { PI_CODING_AGENT_DIR: "/custom/pi" }, false],
+    ["opencode", path.join(HOME, ".local", "share", "opencode", "auth.json"), {}, undefined],
+    ["opencode", "/xdg/opencode/auth.json", { XDG_DATA_HOME: "/xdg" }, undefined],
   ] as const)(
     "%s lists stored provider logins without their values (%s)",
-    async (platform, file, env) => {
+    async (platform, file, env, hostSignIn) => {
       const status = await readAgentSignInStatus(
         platform,
         deps({ env: { ...env }, files: { [file]: STORE } }),
@@ -261,8 +261,71 @@ describe("settings sign-in status, read without a session", () => {
           { id: "openai", label: "openai", state: "signed-in", method: "api-key" },
         ],
         signIn: SETTINGS_SIGN_IN_ROUTES[platform],
+        ...(hostSignIn === undefined
+          ? {}
+          : {
+              hostSignIn: hostSignIn
+                ? { available: true }
+                : { available: false, reason: expect.stringContaining("PI_CODING_AGENT_DIR") },
+            }),
         signOut: false,
       });
+    },
+  );
+
+  test.each([
+    ["grok", { GROK_HOME: "/elsewhere" }, "GROK_HOME", "grok login --device-auth"],
+    ["pi", { PI_CODING_AGENT_DIR: "~/pi" }, "PI_CODING_AGENT_DIR", "/login"],
+  ] as const)(
+    "%s in a store containers do not read says so, and offers no change",
+    async (platform, env, name, command) => {
+      const status = await readAgentSignInStatus(
+        platform,
+        deps({
+          env: { ...env },
+          files: { "/elsewhere/auth.json": GROK_LOGIN, [`${HOME}/pi/auth.json`]: STORE },
+        }),
+      );
+      expectAuthStatusShape(status);
+      expect(status).toMatchObject({
+        state: "signed-in",
+        hostSignIn: { available: false },
+        signOut: false,
+      });
+      expect(status.hostSignIn?.reason).toContain(name);
+      expect(status.hostSignIn?.reason).toContain(command);
+      // The reason is fixed text: where the store is stays on the machine.
+      expect(status.hostSignIn?.reason).not.toContain(HOME);
+      expect(status.hostSignIn?.reason).not.toContain("elsewhere");
+    },
+  );
+
+  test("the default stores named explicitly are not relocated", async () => {
+    const env = { GROK_HOME: "~/.grok", PI_CODING_AGENT_DIR: path.join(HOME, ".pi", "agent") };
+    for (const platform of ["grok", "pi"] as const)
+      expect((await readAgentSignInStatus(platform, deps({ env }))).hostSignIn).toEqual({
+        available: true,
+      });
+  });
+
+  test.each([
+    ["darwin", false, false],
+    ["darwin", true, true],
+    ["linux", false, true],
+  ] as const)(
+    "on %s with the page blocker present: %p, Grok's sign-in is available: %p",
+    async (platform, present, available) => {
+      const loginHost = { platform, exists: () => present };
+      const files = { [path.join(HOME, ".grok", "auth.json")]: GROK_LOGIN };
+      const grok = await readAgentSignInStatus("grok", deps({ loginHost, files }));
+      expect(grok.hostSignIn?.available).toBe(available);
+      if (!available) expect(grok.hostSignIn?.reason).toContain("grok login --device-auth");
+      // Signing out opens nothing, and only Grok asks macOS to open its page.
+      expect(grok.signOut).toBe(true);
+      for (const other of ["pi", "antigravity"] as const)
+        expect((await readAgentSignInStatus(other, deps({ loginHost }))).hostSignIn).toEqual({
+          available: true,
+        });
     },
   );
 

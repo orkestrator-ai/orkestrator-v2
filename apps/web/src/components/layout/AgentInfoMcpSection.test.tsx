@@ -71,6 +71,26 @@ function renderSection(
   );
 }
 
+test("says before a server sign-in that it may need a browser where the server connects from", () => {
+  const note = /may need a browser where it connects from/;
+  const previous = window.orkestratorGateway;
+  cleanups.push(() => {
+    window.orkestratorGateway = previous;
+  });
+  window.orkestratorGateway = undefined;
+  renderSection(servers);
+  expect(screen.queryByText(note) === null).toBe(true);
+  cleanup();
+
+  window.orkestratorGateway = { enabled: true, desktop: true };
+  renderSection(servers);
+  expect(screen.getByText(note)).toBeTruthy();
+  cleanup();
+  // Nothing to sign in to, nothing to warn about.
+  renderSection([servers[0]!]);
+  expect(screen.queryByText(note) === null).toBe(true);
+});
+
 describe("AgentInfoMcpSection links into saved configuration", () => {
   test("each runtime row links to its server by name, provider and environment", () => {
     const intents = captureIntents();

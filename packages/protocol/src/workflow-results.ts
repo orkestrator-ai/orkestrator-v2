@@ -348,8 +348,7 @@ function parseWorkflowResultTurnSlots(
       return null;
     if (keys.has(entry.resultKey)) return null;
     keys.add(entry.resultKey);
-    // Kind tools are shared (OpenCode's `submit_graph_output` serves every
-    // slot); a port's own tool belongs to one slot.
+    // A kind's tool may serve several slots; a port's own tool belongs to one.
     if (!WORKFLOW_RESULT_KIND_TOOLS.has(entry.tool)) {
       if (portTools.has(entry.tool)) return null;
       portTools.add(entry.tool);
@@ -550,10 +549,9 @@ export const WORKFLOW_RESULT_ARGUMENT_GUIDANCE =
 export const WORKFLOW_RESULT_INSTRUCTION_CLOSING =
   "Do not print the result as JSON in your final response. The backend decides when the workflow advances.";
 
-/** ` and capability "…"`, or nothing. */
-export function workflowResultCapabilityArgument(capability: string | undefined): string {
-  return capability ? ` and capability ${JSON.stringify(capability)}` : "";
-}
+/** Told to an agent whose connection already identifies its attempt. */
+const WORKFLOW_RESULT_KEYLESS_GUIDANCE =
+  " Your connection to these tools already belongs to this attempt, so there is no key to copy: leave `resultKey` out.";
 
 /**
  * One result slot's tools, as its instruction names them. A workflow kind
@@ -568,7 +566,11 @@ export interface WorkflowResultSlotInstructionInput {
   validateTool: string;
   statusTool: string;
   resultKey: string;
-  capability?: string;
+  /**
+   * The connection belongs to this attempt and its session alone (OpenCode),
+   * so the tools need no `resultKey` and the instruction names none.
+   */
+  keyless?: boolean;
   /** Optional progress-channel guidance, appended before the closing (starts with a space). */
   progress?: string;
 }
@@ -584,9 +586,10 @@ export interface WorkflowResultSlotInstructionInput {
  * as an optional, budget-free check.
  */
 export function workflowResultSlotInstruction(input: WorkflowResultSlotInstructionInput): string {
-  const capabilityArgument = workflowResultCapabilityArgument(input.capability);
+  const withKey = input.keyless ? "with" : `with resultKey ${JSON.stringify(input.resultKey)} and`;
+  const sameKey = input.keyless ? "" : " with the same resultKey";
   return wrapSystemInstructions(
-    `${WORKFLOW_RESULT_INSTRUCTION_PREAMBLE} Never call the submission tool with a probe, placeholder, partial draft, or transport test: the first accepted payload is final and cannot be replaced. When your work is complete, call the Orkestrator \`${input.submitTool}\` tool once with resultKey ${JSON.stringify(input.resultKey)}${capabilityArgument} and the complete ${input.noun} in \`result\`. That one call validates and submits: an invalid ${input.noun} is not accepted, and the refusal names each field at fault by its path from the result (\`$.field.nested\`). Correct only those fields and call \`${input.submitTool}\` again with the corrected complete ${input.noun}; each distinct rejected payload uses one of ${WORKFLOW_RESULT_MAX_REJECTIONS} correction attempts. You do not need to call \`${input.validateTool}\` first. It is optional: it checks a payload without accepting it or using a correction attempt, and when it accepts it returns a \`validatedDigest\` you may pass to \`${input.submitTool}\` with the same resultKey${capabilityArgument} instead of \`result\`, so the payload is not sent twice. ${WORKFLOW_RESULT_ARGUMENT_GUIDANCE} ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} Only retry an accepted submission with the exact same payload. If delivery is uncertain, call \`${input.statusTool}\` with the same resultKey${capabilityArgument} before resubmitting.${input.progress ?? ""} After the tool accepts the result, finish with a concise prose response. ${WORKFLOW_RESULT_INSTRUCTION_CLOSING}`,
+    `${WORKFLOW_RESULT_INSTRUCTION_PREAMBLE} Never call the submission tool with a probe, placeholder, partial draft, or transport test: the first accepted payload is final and cannot be replaced. When your work is complete, call the Orkestrator \`${input.submitTool}\` tool once ${withKey} the complete ${input.noun} in \`result\`.${input.keyless ? WORKFLOW_RESULT_KEYLESS_GUIDANCE : ""} That one call validates and submits: an invalid ${input.noun} is not accepted, and the refusal names each field at fault by its path from the result (\`$.field.nested\`). Correct only those fields and call \`${input.submitTool}\` again with the corrected complete ${input.noun}; each distinct rejected payload uses one of ${WORKFLOW_RESULT_MAX_REJECTIONS} correction attempts. You do not need to call \`${input.validateTool}\` first. It is optional: it checks a payload without accepting it or using a correction attempt, and when it accepts it returns a \`validatedDigest\` you may pass to \`${input.submitTool}\`${sameKey} instead of \`result\`, so the payload is not sent twice. ${WORKFLOW_RESULT_ARGUMENT_GUIDANCE} ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} Only retry an accepted submission with the exact same payload. If delivery is uncertain, call \`${input.statusTool}\`${sameKey} before resubmitting.${input.progress ?? ""} After the tool accepts the result, finish with a concise prose response. ${WORKFLOW_RESULT_INSTRUCTION_CLOSING}`,
   );
 }
 
@@ -594,17 +597,18 @@ export function workflowResultInstruction(
   kind: WorkflowResultKind,
   resultKey: string,
   options: {
-    capability?: string;
+    /** See {@link WorkflowResultSlotInstructionInput.keyless}. */
+    keyless?: boolean;
     /** The attempt also takes `report_finding` (a Multi Review reviewer). */
     provisionalFindings?: boolean;
     /** A slot with its own tools (a graph output port): `submit_<port>` and `validate_<port>`. */
     tools?: { submit: string; validate: string };
   } = {},
 ): string {
-  const capabilityArgument = workflowResultCapabilityArgument(options.capability);
+  const withKey = options.keyless ? "with" : "with the same resultKey and";
   const findings =
     options.provisionalFindings && kind === "review-report"
-      ? ` While you review, you are encouraged, but not required, to call \`${REPORT_FINDING_TOOL_NAME}\` with the same resultKey${capabilityArgument} and one finding in \`finding\` as soon as you are confident in it, using the fields of one entry of the report's \`issues\`. The user sees these findings as provisional progress while you work. Report each finding once, and carry on if a call is refused. They never replace your report: the report you submit must still list every finding, including the ones you already reported, and only that report counts.`
+      ? ` While you review, you are encouraged, but not required, to call \`${REPORT_FINDING_TOOL_NAME}\` ${withKey} one finding in \`finding\` as soon as you are confident in it, using the fields of one entry of the report's \`issues\`. The user sees these findings as provisional progress while you work. Report each finding once, and carry on if a call is refused. They never replace your report: the report you submit must still list every finding, including the ones you already reported, and only that report counts.`
       : "";
   return workflowResultSlotInstruction({
     noun: kind.replaceAll("-", " "),
@@ -612,7 +616,7 @@ export function workflowResultInstruction(
     validateTool: options.tools?.validate ?? WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
     statusTool: "get_workflow_result_status",
     resultKey,
-    ...(options.capability ? { capability: options.capability } : {}),
+    ...(options.keyless ? { keyless: true } : {}),
     progress: findings,
   });
 }

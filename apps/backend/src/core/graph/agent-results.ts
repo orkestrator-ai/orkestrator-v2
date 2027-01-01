@@ -274,12 +274,6 @@ export class GraphAgentResults {
     return pending.includes("preparing") ? "preparing" : undefined;
   }
 
-  /** The submission tool of the missing required port named in the diagnostic. */
-  missingTool(requestId: string): string {
-    const port = this.missingPort(requestId);
-    return port ? `submit_${port}` : "the result tools";
-  }
-
   refusals(requestId: string) {
     const port = this.missingPort(requestId);
     return workflowResultRefusals(
@@ -288,7 +282,8 @@ export class GraphAgentResults {
     );
   }
 
-  private missingPort(requestId: string): string | undefined {
+  /** The missing required port a diagnostic names. */
+  missingPort(requestId: string): string | undefined {
     const keys = this.keys(requestId);
     // A replacement request starts with every port open again. Prefer a port
     // whose earlier refusals still explain the failure, even on a silent turn.

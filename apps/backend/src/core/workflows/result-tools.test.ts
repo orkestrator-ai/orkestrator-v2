@@ -6,7 +6,10 @@ import { verificationCriterionResults } from "@orkestrator/protocol/build-pipeli
 import { parseFeaturePlannerState } from "@orkestrator/protocol/feature-planning";
 import { safeParseStructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
-import { WORKFLOW_RESULT_KINDS } from "@orkestrator/protocol/workflow-results";
+import {
+  WORKFLOW_RESULT_KINDS,
+  WORKFLOW_RESULT_MAX_REJECTIONS,
+} from "@orkestrator/protocol/workflow-results";
 import {
   validateWorkflowJsonSchema,
   validateWorkflowResult,
@@ -426,84 +429,7 @@ describe("workflow result context fencing", () => {
   });
 });
 
-describe("workflow result broker tools", () => {
-  test("broker validation schema rejects bad capabilities and the handler authorizes and forwards JSON", async () => {
-    type Registration = {
-      meta: { inputSchema: { safeParse(value: unknown): { success: boolean } } };
-      handler: (args: Record<string, unknown>) => Promise<unknown>;
-    };
-    const registrations = new Map<string, Registration>();
-    const server = {
-      registerTool(name: string, meta: Registration["meta"], handler: Registration["handler"]) {
-        registrations.set(name, { meta, handler });
-      },
-    };
-    const resultKey = crypto.randomUUID();
-    const capability = "c".repeat(32);
-    const authorizationCalls: unknown[][] = [];
-    const validationCalls: unknown[][] = [];
-    let failValidation = false;
-    const workflowResults = {
-      async authenticateCapability(token: string) {
-        authorizationCalls.push([token]);
-        return token === capability ? { ...scope, workflowResultKey: resultKey } : null;
-      },
-      async validate(...args: unknown[]) {
-        validationCalls.push(args);
-        if (failValidation) throw new Error("disk unavailable");
-        return { ok: true, valid: true };
-      },
-      async binding() {
-        return { kind: "review-report", provider: "opencode" };
-      },
-      async submit() {
-        return { ok: true, lifecycle: "accepted" };
-      },
-      async status() {
-        return null;
-      },
-    };
-    const { registerWorkflowResultBrokerTools } = await import("./result-tools.js");
-    const scope = { environmentId: "env-1", projectId: "project-1" };
-    registerWorkflowResultBrokerTools(server as never, workflowResults as never, scope);
-    const registration = registrations.get("validate_workflow_result");
-    if (!registration) throw new Error("missing validation tool");
-
-    expect(parses(registration.meta.inputSchema, { resultKey, result: {} })).toBe(false);
-    expect(
-      parses(registration.meta.inputSchema, { resultKey, capability: "short", result: {} }),
-    ).toBe(false);
-    expect(
-      parses(registration.meta.inputSchema, { resultKey, capability, result: undefined }),
-    ).toBe(false);
-    const result = { nested: [true, null, 1, "value"] };
-    expect(parses(registration.meta.inputSchema, { resultKey, capability, result })).toBe(true);
-
-    expect(
-      await registration.handler({
-        resultKey: crypto.randomUUID(),
-        capability,
-        result,
-      }),
-    ).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "invalid_result", nextAction: "correct" } },
-    });
-    expect(validationCalls).toHaveLength(0);
-
-    expect(await registration.handler({ resultKey, capability, result })).toMatchObject({
-      structuredContent: { ok: true, valid: true },
-    });
-    expect(authorizationCalls.at(-1)).toEqual([capability]);
-    expect(validationCalls).toEqual([[scope, resultKey, result]]);
-
-    failValidation = true;
-    expect(await registration.handler({ resultKey, capability, result })).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "storage_unavailable" } },
-    });
-  });
-
+describe("result tools on one attempt's connection", () => {
   test("attempt-scoped tools turn a different result key into correctable feedback before service access", async () => {
     const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
     const server = {
@@ -593,7 +519,7 @@ describe("workflow result broker tools", () => {
     expect(findingCalls).toBe(0);
   });
 
-  test("status reports capability rejection, unavailability, and storage failure", async () => {
+  test("status reports unavailability and storage failure", async () => {
     const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
     const server = {
       registerTool(
@@ -604,290 +530,78 @@ describe("workflow result broker tools", () => {
         handlers.set(name, handler);
       },
     };
+    let fail = false;
     const workflowResults = {
-      async authenticateCapability(capability: string) {
-        if (capability === "denied") return null;
-        if (capability === "storage") throw new Error("disk full");
-        return { environmentId: "env-1", projectId: "project-1", workflowResultKey: "known-key" };
-      },
       async status() {
+        if (fail) throw new Error("disk full");
         return null;
       },
-      async binding() {
-        return { kind: "review-report", provider: "opencode" };
-      },
-      async submit() {
-        return { ok: true, lifecycle: "accepted" };
-      },
-      async validate() {
-        return { ok: true, valid: true };
-      },
     };
-    const { registerWorkflowResultBrokerTools } = await import("./result-tools.js");
-    registerWorkflowResultBrokerTools(server as never, workflowResults as never, {
+    const { registerWorkflowResultTools } = await import("./result-tools.js");
+    registerWorkflowResultTools(server as never, workflowResults as never, {
       environmentId: "env-1",
       projectId: "project-1",
+      workflowResultKey: "known-key",
+      kind: "review-report",
     });
     const status = handlers.get("get_workflow_result_status");
     if (!status) throw new Error("missing status tool");
-    expect(await status({ resultKey: "known-key", capability: "denied" })).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "capability_denied" } },
-    });
-    expect(await status({ resultKey: "known-key", capability: "ok" })).toMatchObject({
+    expect(await status({ resultKey: "known-key" })).toMatchObject({
       isError: true,
       structuredContent: { ok: false, error: { code: "result_status_unavailable" } },
     });
-    expect(await status({ resultKey: "known-key", capability: "storage" })).toMatchObject({
+    fail = true;
+    expect(await status({ resultKey: "known-key" })).toMatchObject({
       isError: true,
       structuredContent: { ok: false, error: { code: "storage_unavailable" } },
     });
   });
 
-  test("a valid capability presented to the wrong submit tool is denied", async () => {
-    const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
-    const server = {
-      registerTool(
-        name: string,
-        _meta: unknown,
-        handler: (args: Record<string, unknown>) => Promise<unknown>,
-      ) {
-        handlers.set(name, handler);
-      },
-    };
-    const workflowResults = {
-      async authenticateCapability() {
-        return { environmentId: "env-1", projectId: "project-1", workflowResultKey: "known-key" };
-      },
-      async binding() {
-        return { kind: "review-report", provider: "opencode" };
-      },
-      async submit() {
-        return { ok: true, lifecycle: "accepted" };
-      },
-      async validate() {
-        return { ok: true, valid: true };
-      },
-      async status() {
-        return null;
-      },
-    };
-    const { registerWorkflowResultBrokerTools } = await import("./result-tools.js");
-    registerWorkflowResultBrokerTools(server as never, workflowResults as never, {
-      environmentId: "env-1",
-      projectId: "project-1",
-    });
-    const submitFix = handlers.get("submit_address_findings_result");
-    if (!submitFix) throw new Error("missing submit_address_findings_result");
-    expect(
-      await submitFix({
-        resultKey: "known-key",
-        capability: "ok",
-        result: { complete: true },
-      }),
-    ).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "capability_denied" } },
-    });
-  });
-});
-
-describe("broker result key correction with signed capabilities", () => {
-  type Handler = (args: Record<string, unknown>) => Promise<{
-    isError?: boolean;
-    structuredContent?: Record<string, unknown>;
-  }>;
-  const scope = { environmentId: "env-1", projectId: "project-1" };
-  const toolNames = [
-    "submit_review_report",
-    "report_finding",
-    "validate_workflow_result",
-    "get_workflow_result_status",
-  ];
-  const finding = {
-    severity: "P2",
-    confidence: 85,
-    category: "correctness",
-    title: "A finding",
-    file: "src/review.ts",
-    line: 12,
-    symbol: "review",
-    description: "The clock resets when the step restarts.",
-    evidence: "restartStep clears stepRuntimes",
-    suggestion: "Keep the previous runtime.",
-    verification: "Restart a step and read its runtime.",
-  };
-  let dataDir: string;
-  let service: WorkflowResultService;
-  let handlers: Map<string, Handler>;
-  let resultKey: string;
-  let otherKey: string;
-  let capability: string;
-  let findingCalls: unknown[][];
-
-  beforeEach(async () => {
-    dataDir = await mkdtemp(join(tmpdir(), "ork-broker-key-correction-"));
-    service = new WorkflowResultService(dataDir);
-    await service.initializeCapabilityIdentity();
-    resultKey = crypto.randomUUID();
-    otherKey = crypto.randomUUID();
-    for (const key of [resultKey, otherKey]) {
+  test("a wrong key for a finding stops that tool, not the review or its report", async () => {
+    type Handler = (args: Record<string, unknown>) => Promise<unknown>;
+    const dataDir = await mkdtemp(join(tmpdir(), "ork-finding-key-limit-"));
+    const service = new WorkflowResultService(dataDir);
+    try {
+      const scope = { environmentId: "env-1", projectId: "project-1" };
+      const workflowResultKey = crypto.randomUUID();
       await service.prepare({
         ...scope,
-        resultKey: key,
+        resultKey: workflowResultKey,
         kind: "review-report",
-        provider: "opencode",
+        provider: "claude",
       });
-    }
-    capability = service.capabilityToken(scope, resultKey);
-    handlers = new Map();
-    findingCalls = [];
-    const { registerWorkflowResultBrokerTools } = await import("./result-tools.js");
-    registerWorkflowResultBrokerTools(
-      {
-        registerTool(name: string, _meta: unknown, handler: Handler) {
-          handlers.set(name, handler);
-        },
-      } as never,
-      service,
-      scope,
-      {
-        accepts() {
-          return true;
-        },
-        async report(...args) {
-          findingCalls.push(args);
-          return { ok: true, findingId: "f-1", duplicate: false, provisionalCount: 1, limit: 10 };
-        },
-      },
-    );
-  });
-
-  afterEach(async () => {
-    service.closeStorage();
-    await rm(dataDir, { recursive: true, force: true });
-  });
-
-  test.each(toolNames)(
-    "%s corrects another attempt's key without accessing that attempt",
-    async (name) => {
-      const handler = handlers.get(name)!;
-      const before = await service.status(scope, resultKey);
-      const otherBefore = await service.status(scope, otherKey);
-      const response = await handler({ resultKey: otherKey, capability, result: report, finding });
-      expect(response).toMatchObject({
-        isError: true,
-        structuredContent: {
-          ok: false,
-          error: {
-            code: name === "report_finding" ? "invalid_finding" : "invalid_result",
-            nextAction: "correct",
-            message: expect.stringContaining(resultKey),
+      const handlers = new Map<string, Handler>();
+      const { registerWorkflowResultTools } = await import("./result-tools.js");
+      registerWorkflowResultTools(
+        {
+          registerTool(name: string, _meta: unknown, handler: Handler) {
+            handlers.set(name, handler);
           },
-        },
+        } as never,
+        service,
+        { ...scope, workflowResultKey, kind: "review-report" },
+        { accepts: () => true, report: async () => ({ ok: true }) } as never,
+      );
+      const wrong = { resultKey: crypto.randomUUID(), finding: {}, result: report };
+      const actions: string[] = [];
+      for (let call = 0; call <= WORKFLOW_RESULT_MAX_REJECTIONS; call += 1) {
+        const answer = (await handlers.get("report_finding")!(wrong)) as {
+          structuredContent: { error: { nextAction: string } };
+        };
+        actions.push(answer.structuredContent.error.nextAction);
+      }
+      expect(actions).toEqual([
+        ...Array.from({ length: WORKFLOW_RESULT_MAX_REJECTIONS }, () => "correct"),
+        "continue",
+      ]);
+      // The report's own corrections are counted apart.
+      expect(await handlers.get("submit_review_report")!(wrong)).toMatchObject({
+        structuredContent: { error: { nextAction: "correct" } },
       });
-      expect(JSON.stringify(response)).not.toContain(otherKey);
-      expect(JSON.stringify(response)).not.toContain(capability);
-      expect(await service.status(scope, resultKey)).toEqual(before);
-      expect(await service.status(scope, otherKey)).toEqual(otherBefore);
-      expect(findingCalls).toHaveLength(0);
-
-      // Correcting the key makes the original call usable without a new capability.
-      const corrected = await handler({ resultKey, capability, result: report, finding });
-      expect(corrected.isError).toBeUndefined();
-      if (name === "report_finding") {
-        expect(findingCalls).toEqual([[scope, resultKey, finding]]);
-      }
-      expect(await service.status(scope, otherKey)).toEqual(otherBefore);
-    },
-  );
-
-  test.each([
-    "tampered signature",
-    "tampered embedded key",
-    "unknown attempt",
-    "foreign environment",
-    "foreign project",
-    "provider mismatch",
-  ])("%s stays denied for both matching and mismatched keys", async (failure) => {
-    let deniedKey = resultKey;
-    let deniedCapability = capability;
-    if (failure === "tampered signature") {
-      deniedCapability = capability.slice(0, -1) + (capability.endsWith("A") ? "B" : "A");
-    } else if (failure === "tampered embedded key") {
-      deniedCapability = otherKey + capability.slice(resultKey.length);
-    } else {
-      deniedKey = crypto.randomUUID();
-      const deniedScope = {
-        environmentId: failure === "foreign environment" ? "other-env" : scope.environmentId,
-        projectId: failure === "foreign project" ? "other-project" : scope.projectId,
-      };
-      if (failure !== "unknown attempt") {
-        await service.prepare({
-          ...deniedScope,
-          resultKey: deniedKey,
-          kind: "review-report",
-          provider: failure === "provider mismatch" ? "codex" : "opencode",
-        });
-      }
-      deniedCapability = service.capabilityToken(deniedScope, deniedKey);
+    } finally {
+      service.closeStorage();
+      await rm(dataDir, { recursive: true, force: true });
     }
-    for (const name of toolNames) {
-      for (const submittedKey of [deniedKey, otherKey]) {
-        const response = await handlers.get(name)!({
-          resultKey: submittedKey,
-          capability: deniedCapability,
-          result: report,
-          finding,
-        });
-        expect(response).toMatchObject({
-          isError: true,
-          structuredContent: {
-            ok: false,
-            error: { code: "capability_denied", nextAction: "stop" },
-          },
-        });
-        const encoded = JSON.stringify(response);
-        for (const secret of [resultKey, otherKey, deniedKey, deniedCapability]) {
-          expect(encoded).not.toContain(secret);
-        }
-      }
-    }
-    expect(findingCalls).toHaveLength(0);
-    expect(await service.projection(resultKey)).toBe("preparing");
-    expect(await service.projection(otherKey)).toBe("preparing");
-  });
-
-  test("wrong result kinds stay denied before disclosing a correction", async () => {
-    const addressFindingsKey = crypto.randomUUID();
-    await service.prepare({
-      ...scope,
-      resultKey: addressFindingsKey,
-      kind: "address-findings-result",
-      provider: "opencode",
-    });
-    const fixCapability = service.capabilityToken(scope, addressFindingsKey);
-    for (const name of ["submit_review_report", "report_finding"]) {
-      for (const submittedKey of [addressFindingsKey, otherKey]) {
-        const response = await handlers.get(name)!({
-          resultKey: submittedKey,
-          capability: fixCapability,
-          result: report,
-          finding,
-        });
-        expect(response).toMatchObject({
-          isError: true,
-          structuredContent: {
-            ok: false,
-            error: { code: "capability_denied", nextAction: "stop" },
-          },
-        });
-        expect(JSON.stringify(response)).not.toContain(addressFindingsKey);
-        expect(JSON.stringify(response)).not.toContain(otherKey);
-      }
-    }
-    expect(findingCalls).toHaveLength(0);
-    expect(await service.projection(addressFindingsKey)).toBe("preparing");
   });
 });
 
@@ -976,65 +690,19 @@ describe("committing a submission by validated digest", () => {
       expect(parses(submit.meta.inputSchema, { resultKey, validatedDigest })).toBe(false);
     }
   });
-
-  test("the broker surface accepts the same alternatives after authorizing the capability", async () => {
-    const registrations = new Map<string, Registration>();
-    const server = {
-      registerTool(name: string, meta: Registration["meta"], handler: Handler) {
-        registrations.set(name, { meta, handler });
-      },
-    };
-    const resultKey = crypto.randomUUID();
-    const capability = "c".repeat(32);
-    const calls: string[] = [];
-    const workflowResults = {
-      async authenticateCapability() {
-        return { environmentId: "env-1", projectId: "project-1", workflowResultKey: resultKey };
-      },
-      async binding() {
-        return { kind: "review-report", provider: "opencode" };
-      },
-      async submit() {
-        calls.push("submit");
-        return { ok: true, lifecycle: "accepted" };
-      },
-      async submitValidated() {
-        calls.push("submitValidated");
-        return { ok: true, lifecycle: "accepted" };
-      },
-    };
-    const { registerWorkflowResultBrokerTools } = await import("./result-tools.js");
-    registerWorkflowResultBrokerTools(server as never, workflowResults as never, {
-      environmentId: "env-1",
-      projectId: "project-1",
-    });
-    const submit = registrations.get("submit_review_report");
-    if (!submit) throw new Error("missing broker submission tool");
-    expect(
-      parses(submit.meta.inputSchema, { resultKey, capability, validatedDigest: digest }),
-    ).toBe(true);
-    await submit.handler({ resultKey, capability, validatedDigest: digest });
-    await submit.handler({ resultKey, capability, result: report });
-    expect(calls).toEqual(["submitValidated", "submit"]);
-    expect(await submit.handler({ resultKey, capability })).toMatchObject({
-      isError: true,
-      structuredContent: { error: { code: "invalid_result" } },
-    });
-  });
 });
 
 describe("result tools load up front and name the field at fault", () => {
   const alwaysLoad = { "anthropic/alwaysLoad": true };
 
-  test("every attempt and broker result tool lists anthropic/alwaysLoad", async () => {
+  test("every result tool lists anthropic/alwaysLoad", async () => {
     const metas = new Map<string, unknown>();
     const server = {
       registerTool(name: string, config: { _meta?: unknown }) {
         metas.set(name, config._meta);
       },
     };
-    const { registerWorkflowResultTools, registerWorkflowResultBrokerTools } =
-      await import("./result-tools.js");
+    const { registerWorkflowResultTools } = await import("./result-tools.js");
     const scope = { environmentId: "env-1", projectId: "project-1" };
     const findings = { accepts: () => true, report: async () => ({ ok: true }) };
     registerWorkflowResultTools(
@@ -1057,10 +725,6 @@ describe("result tools load up front and name the field at fault", () => {
     });
     expect(metas.has("submit_consolidated_review")).toBe(true);
     for (const meta of metas.values()) expect(meta).toEqual(alwaysLoad);
-    metas.clear();
-    registerWorkflowResultBrokerTools(server as never, {} as never, scope, findings as never);
-    expect(metas.size).toBe(WORKFLOW_RESULT_KINDS.length + 3);
-    for (const meta of metas.values()) expect(meta).toEqual(alwaysLoad);
   });
 
   test("a validation tool says what it leaves behind, and is read-only when that is nothing", async () => {
@@ -1069,8 +733,7 @@ describe("result tools load up front and name the field at fault", () => {
     const server = {
       registerTool: (name: string, config: ToolConfig) => void tools.set(name, config),
     } as never;
-    const { registerWorkflowResultTools, registerWorkflowResultBrokerTools } =
-      await import("./result-tools.js");
+    const { registerWorkflowResultTools } = await import("./result-tools.js");
     const scope = { environmentId: "env-1", projectId: "project-1" };
     const validation = () => tools.get("validate_workflow_result")!;
     for (const [kind, remembers] of [
@@ -1090,11 +753,6 @@ describe("result tools load up front and name the field at fault", () => {
       expect(validation().description!.includes("or changing workflow state")).toBe(!remembers);
       expect(validation().description).toContain("consuming a correction attempt");
     }
-    // The broker's tool serves every kind.
-    tools.clear();
-    registerWorkflowResultBrokerTools(server, {} as never, scope);
-    expect(validation().annotations?.readOnlyHint).toBe(false);
-    expect(validation().description).toContain("is remembered");
   });
 
   test("a refused consolidated report names each field at fault before reaching the service", async () => {

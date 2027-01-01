@@ -77,7 +77,7 @@ describe("the caller's /subork turn", () => {
 });
 
 describe("a target's turn", () => {
-  const prompt = `${renderSuborkPrompt(targetPrompt(TAG))}\n\n${workflowResultInstruction("subork-answer", KEY, { capability: "cap-1" })}`;
+  const prompt = `${renderSuborkPrompt(targetPrompt(TAG))}\n\n${workflowResultInstruction("subork-answer", KEY)}`;
 
   test("submits its platform and the tag under the result key", () => {
     const turn = scriptedTurn("opencode", {
@@ -89,11 +89,23 @@ describe("a target's turn", () => {
       name: "orkestrator_submit_subork_answer",
       input: {
         resultKey: KEY,
-        capability: "cap-1",
         result: { answer: suborkAnswer("opencode", TAG) },
       },
     });
     expect(turn.facts).toMatchObject({ role: "target", tag: TAG, turnStart: true });
+  });
+
+  test("submits without a key when the instruction gives none, as OpenCode's does", () => {
+    const keyless = `${renderSuborkPrompt(targetPrompt(TAG))}\n\n${workflowResultInstruction("subork-answer", KEY, { keyless: true })}`;
+    const turn = scriptedTurn("opencode", {
+      messages: [{ role: "user", content: keyless }],
+      tools: tools("orkestrator_wr_0123456789ab_submit_subork_answer"),
+    });
+    expect(turn.step).toEqual({
+      kind: "tool",
+      name: "orkestrator_wr_0123456789ab_submit_subork_answer",
+      input: { result: { answer: suborkAnswer("opencode", TAG) } },
+    });
   });
 
   test("submits under the newest result key on a reminder turn", () => {
@@ -104,14 +116,14 @@ describe("a target's turn", () => {
         { role: "assistant", content: "…" },
         {
           role: "user",
-          content: workflowResultInstruction("subork-answer", newer, { capability: "cap-2" }),
+          content: workflowResultInstruction("subork-answer", newer),
         },
       ],
       tools: tools("submit_subork_answer"),
     });
     expect(turn.step).toMatchObject({
       kind: "tool",
-      input: { resultKey: newer, capability: "cap-2" },
+      input: { resultKey: newer },
     });
   });
 

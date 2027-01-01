@@ -201,7 +201,6 @@ describe("the server instructions", () => {
 });
 
 describe("a workflow-result connection", () => {
-  // Codex gets a server of its own per result; OpenCode shares one broker.
   test.each(["codex", "opencode"] as const)(
     "tells a %s session nothing about the machine",
     async (provider) => {
@@ -222,13 +221,18 @@ describe("a workflow-result connection", () => {
           projectId: "project-1",
           provider,
         });
-        const connection = restricted.workflowResultConnection(
+        const issued = restricted.workflowResultConnection(
           "env-local",
           "project-1",
           "host",
           resultKey,
           provider,
         );
+        // An OpenCode registration is signed for the one session it belongs to.
+        const connection = {
+          url: issued.url,
+          token: issued.sessionToken?.("ses_test") ?? issued.token,
+        };
         const { instructions } = await rpcOn(connection, "initialize", INITIALIZE_PARAMS);
         expect(instructions).toBeTruthy();
         expect(instructions).not.toContain("Mill");

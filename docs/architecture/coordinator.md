@@ -1202,7 +1202,10 @@ A notice about a new event starts one too. A sweep of older state does not: it
 waits for the next main, so finished work from long-closed conversations cannot
 wake a fresh coordinator after a restart. See
 [Who hears a notice](#who-hears-a-notice). With no main open, the toolbar action
-reads **Start Coordinator**.
+reads **Start Coordinator**. Orkestrator's home is the exception: it takes no
+mail but updates addressed to the conversation that asked for the work, so after
+a close the user opens its next main with Start Coordinator. Its close button,
+close dialog and empty pane say that instead.
 
 Reading a coordinator (`CoordinatorService.get`, so `get_project_coordinator`,
 the panel's view and every coordinator `read_messages`) repairs nothing and
@@ -4337,10 +4340,8 @@ every round. There is no pane tab for any of them; the mailbox is the worker.
 - **Identity.** A worker sends, replies, acks and checks its inbox as its own
   mailbox, on every agent and every turn (`build-pipeline/pipeline-worker-identity.ts`):
   - A tool-mode stage turn's workflow-result capability carries the mail
-    tools of the worker the backend's record says owns that attempt. On
-    OpenCode the persistent workflow-result broker authenticates each mail
-    call with the current resultKey and signed capability, then resolves the
-    worker the same way.
+    tools of the worker the backend's record says owns that attempt, on
+    OpenCode as on every other agent.
   - A turn without one (build, address, fix, verify, PR, conflict resolution,
     reviewers and consolidation alike) gets its worker's identity from
     `BuildPipelineContext.workerMailTurn`. A bridge agent's turn connects
@@ -6205,7 +6206,7 @@ guarantee, not by one end-to-end scenario replayed per platform:
   `build-pipeline/pipeline-worker-mail.test.ts`; the coordinator tools for them, here and on a
   leaf: `control-mcp/pipeline-workers.test.ts`; worker derivation and carrier
   framing: `packages/protocol/src/pipeline-worker-mail.test.ts`; each worker's
-  own mail identity (result server, OpenCode broker, and the environment-wide
+  own mail identity (result server, OpenCode's included, and the environment-wide
   connection with `mailCapability`: send, reply, ack, forged, foreign and
   ended-worker refusals, restart): `agent-tools-pipeline-worker-mail.test.ts`;
   stage turns carrying it (`build-pipeline/worker-mail.test.ts`), each

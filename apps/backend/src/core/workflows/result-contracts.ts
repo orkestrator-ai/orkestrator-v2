@@ -52,7 +52,6 @@ import {
 } from "../review/index.js";
 import { REVIEW_VALIDATION_PLAN_SCHEMA } from "../review/validation-prompts.js";
 import {
-  CONSOLIDATED_REVIEW_ANY_SLOT_JSON_SCHEMA,
   CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA,
   completeConsolidatedReview,
   inspectScopeListText,
@@ -555,7 +554,6 @@ const BUILT_IN_KINDS: readonly WorkflowResultKindDefinition[] = [
       consolidationScope(slot)
         ? CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA
         : STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
-    anySlotSchema: () => CONSOLIDATED_REVIEW_ANY_SLOT_JSON_SCHEMA,
     complete: (value, slot) => {
       const scope = consolidationScope(slot);
       return scope ? completeConsolidatedReview(value, scope) : value;
@@ -582,7 +580,6 @@ const BUILT_IN_KINDS: readonly WorkflowResultKindDefinition[] = [
         ? MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA
         : REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
     {
-      anySlotSchema: () => MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
       validator: (value, slot) =>
         parses(
           slot.context?.type === "multi-review-address-findings"

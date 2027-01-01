@@ -6,15 +6,13 @@ import type {
 } from "@orkestrator/protocol/workflow-results";
 import {
   REPORT_FINDING_TOOL_NAME,
-  WORKFLOW_RESULT_KINDS,
   WORKFLOW_RESULT_TOOL_META,
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-  workflowResultToolName,
 } from "@orkestrator/protocol/workflow-results";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
 import { Schema } from "effect";
 import {
+  describe,
   jsonSchemaField,
   jsonSchemaFieldCheck,
   str,
@@ -31,12 +29,15 @@ import { graphOutputContext } from "./result-graph-output.js";
 import { acceptsOnlyDeclaredFields, decodeJsonTextResult } from "./result-json-text.js";
 import {
   fixReportRules,
-  workflowResultAnySlotSchema,
   workflowResultKindDefinition,
   workflowResultProviderSchema,
   type WorkflowResultSlotView,
 } from "./result-registry.js";
-import type { WorkflowResultCallerScope, WorkflowResultService } from "./result-service.js";
+import type {
+  WorkflowResultCallerScope,
+  WorkflowResultService,
+  WrongKeyTool,
+} from "./result-service.js";
 import type { ProvisionalFindingSink, ReportFindingResult } from "../review/index.js";
 
 export interface WorkflowResultToolScope extends WorkflowResultCallerScope {
@@ -48,6 +49,50 @@ export interface WorkflowResultToolScope extends WorkflowResultCallerScope {
    * consolidations carry the backend-filled lists in their context.
    */
   slot?: WorkflowResultSlotView;
+}
+
+export interface WorkflowResultToolOptions {
+  /**
+   * The connection is registered for one agent session and refuses calls from
+   * any other (OpenCode, `result-session.ts`), so a call names its slot by the
+   * connection alone and `resultKey` may be left out.
+   */
+  sessionBound?: boolean;
+}
+
+/** Bound on a result key a session-bound connection reads, so a wrong one is answered, not rejected. */
+const MAX_OPTIONAL_KEY_CHARS = 4_096;
+
+const requiredResultKey = { resultKey: str({ uuid: true }) };
+const optionalResultKey = {
+  resultKey: Schema.optionalKey(
+    describe(
+      str({ max: MAX_OPTIONAL_KEY_CHARS }),
+      "Leave this out: the connection already belongs to this attempt.",
+    ),
+  ),
+};
+
+/** Typed as present so both connections share one handler; `namedKey` reads it. */
+function resultKeyField(options: WorkflowResultToolOptions | undefined) {
+  return (
+    options?.sessionBound ? optionalResultKey : requiredResultKey
+  ) as typeof requiredResultKey;
+}
+
+/**
+ * The slot a call means: the one whose key (or, for a graph output, whose
+ * port) it named, or the only one its connection serves.
+ */
+function namedSlot(
+  named: string | undefined,
+  scopes: readonly WorkflowResultToolScope[],
+): WorkflowResultToolScope | undefined {
+  if (named === undefined) return scopes.length === 1 ? scopes[0] : undefined;
+  return scopes.find(
+    (scope) =>
+      scope.workflowResultKey === named || graphOutputContext(scope.slot ?? {})?.port === named,
+  );
 }
 
 function resultResponse(result: WorkflowResultSubmission | WorkflowResultValidation) {
@@ -70,24 +115,14 @@ function storageFailure(): WorkflowResultSubmission {
   };
 }
 
-function capabilityDenied(): WorkflowResultSubmission {
-  return {
-    ok: false,
-    error: {
-      code: "capability_denied",
-      nextAction: "stop",
-      message: "This tool connection cannot access that workflow result key.",
-    },
-  };
-}
-
 /**
  * An attempt-scoped connection's bearer is bound to exactly one result key, so
  * a different key in the arguments is a transcription slip, not a reach for
  * another attempt. Naming the bound key discloses nothing the bearer cannot
  * already use, and lets the model correct the call instead of stopping.
  */
-function resultKeyMismatch(expected: string): WorkflowResultSubmission {
+function resultKeyMismatch(expected: string, keyless = false): WorkflowResultSubmission {
+  if (keyless) return keylessMismatch(KEYLESS_CORRECTION);
   return {
     ok: false,
     error: {
@@ -105,8 +140,99 @@ function resultKeyMismatch(expected: string): WorkflowResultSubmission {
   };
 }
 
+const KEYLESS_CORRECTION =
+  "That resultKey is not this attempt's. Repeat the same call without `resultKey`: this connection already belongs to your attempt. Nothing else needs to change.";
+
+/** A session-bound connection needs no key, so its corrections repeat none. */
+function keylessMismatch(message: string): WorkflowResultSubmission {
+  return {
+    ok: false,
+    error: {
+      code: "invalid_result",
+      nextAction: "correct",
+      message,
+      issues: [
+        {
+          path: "$.resultKey",
+          code: "result_key_mismatch",
+          message: "Not a resultKey of this connection.",
+        },
+      ],
+    },
+  };
+}
+
+/** What an agent that keeps sending a wrong key is told, and what the user reads. */
+const WRONG_KEY_REASON = "the call named a resultKey that does not belong to this attempt";
+const WRONG_KEY_STOP_REASON =
+  "the agent kept sending a resultKey that does not belong to this attempt and was told to stop";
+
+/**
+ * Counts a wrong key and answers it: a correction that names the right key, or
+ * a stop once the agent has used up its corrections. The reason kept for the
+ * user never holds a key.
+ *
+ * `scopes` are the slots the called tool serves. A wrong key names none of
+ * them, so it counts against, and is recorded for, each: whichever of them
+ * ends up missing can say why. The agent is stopped once no slot has a
+ * correction left, so a right call for any of them starts the count again.
+ */
+function answerWrongKey<T>(
+  workflowResults: WorkflowResultService,
+  scopes: readonly WorkflowResultToolScope[],
+  tool: WrongKeyTool,
+  correction: () => T,
+  stop: () => T,
+): T {
+  const corrections = scopes.map(
+    (scope) =>
+      typeof workflowResults.mayCorrectResultKey !== "function" ||
+      workflowResults.mayCorrectResultKey(scope.workflowResultKey, tool),
+  );
+  const again = corrections.includes(true);
+  if (tool === "result") {
+    for (const scope of scopes) {
+      recordRefusal(
+        workflowResults,
+        scope,
+        scope.workflowResultKey,
+        again ? WRONG_KEY_REASON : WRONG_KEY_STOP_REASON,
+      );
+    }
+  }
+  return again ? correction() : stop();
+}
+
+function acceptKey(
+  workflowResults: WorkflowResultService,
+  scope: WorkflowResultToolScope,
+  tool: WrongKeyTool,
+): void {
+  if (typeof workflowResults.acceptResultKey !== "function") return;
+  workflowResults.acceptResultKey(scope.workflowResultKey, tool);
+}
+
+function resultKeyStop(): WorkflowResultSubmission {
+  return {
+    ok: false,
+    error: {
+      code: "correction_budget_exhausted",
+      nextAction: "stop",
+      message:
+        "Stop: the resultKey was wrong too many times in a row. Nothing was stored. Say in your final response that the result could not be submitted because of a wrong resultKey.",
+    },
+  };
+}
+
 /** The same correction for a connection that serves several slots (one activation). */
-function resultKeysMismatch(expected: readonly string[]): WorkflowResultSubmission {
+function resultKeysMismatch(
+  expected: readonly string[],
+  keyless = false,
+): WorkflowResultSubmission {
+  if (keyless)
+    return keylessMismatch(
+      "Pass the name of the output you mean as `resultKey`, exactly as your instructions give it, and repeat the call; nothing else needs to change.",
+    );
   const listed = expected.map((key) => `"${key}"`).join(", ");
   return {
     ok: false,
@@ -150,25 +276,27 @@ function recordRefusal(
  * runs) against the slot it names. Only a key this connection serves is
  * counted, so a stray key cannot grow another slot's counters.
  */
-function countInputRefusal(
-  workflowResults: WorkflowResultService,
-  scope: WorkflowResultCallerScope,
-  servedKeys: readonly string[],
-) {
+function countInputRefusal(workflowResults: WorkflowResultService, scope: WorkflowResultToolScope) {
   return (
     value: unknown,
     issues: ReadonlyArray<{ message: string; path?: ReadonlyArray<PropertyKey> }>,
   ) => {
     if (typeof value !== "object" || value === null) return;
-    const resultKey = (value as { resultKey?: unknown }).resultKey;
-    if (typeof resultKey !== "string" || !servedKeys.includes(resultKey)) return;
+    const named = (value as { resultKey?: unknown }).resultKey;
+    if (named !== undefined && typeof named !== "string") return;
+    if (!namedSlot(named, [scope])) return;
     const reason = issues
       .map((issue) => {
         const path = (issue.path ?? []).map(String).join(".");
         return path ? `${path}: ${issue.message}` : issue.message;
       })
       .join("; ");
-    recordRefusal(workflowResults, scope, resultKey, reason || "The arguments were refused.");
+    recordRefusal(
+      workflowResults,
+      scope,
+      scope.workflowResultKey,
+      reason || "The arguments were refused.",
+    );
   };
 }
 
@@ -254,12 +382,8 @@ function decodeResultArgument(
   };
 }
 
-function submissionDescription(
-  label: string,
-  authorized: boolean,
-  validationTool: string = WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-): string {
-  return `Submit the complete and final ${label} for ${authorized ? "the authorized" : "this"} workflow attempt. One call validates and submits: an invalid ${label} is not accepted, and the refusal names each field at fault by its path, so correct those fields and call again. Calling ${validationTool} first is optional. Never use this tool for a probe, placeholder, partial draft, or transport test. Pass exactly one of \`result\` (the complete payload) or \`validatedDigest\` (the digest ${validationTool} returned, which commits that exact validated payload without re-sending it). The first accepted payload is final and cannot be replaced. Only retry an accepted submission with the exact same payload.`;
+function submissionDescription(label: string, validationTool: string): string {
+  return `Submit the complete and final ${label} for this workflow attempt. One call validates and submits: an invalid ${label} is not accepted, and the refusal names each field at fault by its path, so correct those fields and call again. Calling ${validationTool} first is optional. Never use this tool for a probe, placeholder, partial draft, or transport test. Pass exactly one of \`result\` (the complete payload) or \`validatedDigest\` (the digest ${validationTool} returned, which commits that exact validated payload without re-sending it). The first accepted payload is final and cannot be replaced. Only retry an accepted submission with the exact same payload.`;
 }
 
 /**
@@ -327,24 +451,28 @@ function findingResponse(result: ReportFindingResult) {
   };
 }
 
-function findingDenied(): ReportFindingResult {
+/** A provisional finding is optional, so its wrong key never ends the review. */
+function findingKeyStop(): ReportFindingResult {
   return {
     ok: false,
     error: {
-      code: "capability_denied",
-      nextAction: "stop",
-      message: "This tool connection cannot report findings for that result key.",
+      code: "invalid_finding",
+      nextAction: "continue",
+      message:
+        "The resultKey was wrong too many times in a row. Stop calling report_finding and keep reviewing; the finding still belongs in your report.",
     },
   };
 }
 
-function findingResultKeyMismatch(expected: string): ReportFindingResult {
+function findingResultKeyMismatch(expected: string, keyless = false): ReportFindingResult {
   return {
     ok: false,
     error: {
       code: "invalid_finding",
       nextAction: "correct",
-      message: `This tool connection serves resultKey "${expected}". Repeat the call with that exact resultKey; nothing else needs to change.`,
+      message: keyless
+        ? KEYLESS_CORRECTION
+        : `This tool connection serves resultKey "${expected}". Repeat the call with that exact resultKey; nothing else needs to change.`,
     },
   };
 }
@@ -377,13 +505,9 @@ const FIX_REPORT_VALIDATION_NOTE =
 
 /**
  * What a validation tool says it does. `fixReport`: whether its results are Fix
- * reports, or `unknown` for a tool that serves every kind.
+ * reports.
  */
-function validationDescription(
-  subject: string,
-  submitTool: string,
-  fixReport: boolean | "unknown",
-): string {
+function validationDescription(subject: string, submitTool: string, fixReport: boolean): string {
   const effect = fixReport
     ? "without accepting it or consuming a correction attempt"
     : "without accepting it, consuming a correction attempt, or changing workflow state";
@@ -408,8 +532,9 @@ export function registerWorkflowResultTools(
   workflowResults: WorkflowResultService,
   scope: WorkflowResultToolScope,
   findings?: ProvisionalFindingSink | null,
+  options?: WorkflowResultToolOptions,
 ): void {
-  registerWorkflowResultSlotTools(server, workflowResults, [scope], findings);
+  registerWorkflowResultSlotTools(server, workflowResults, [scope], findings, options);
 }
 
 /**
@@ -424,6 +549,7 @@ export function registerWorkflowResultSlotTools(
   workflowResults: WorkflowResultService,
   scopes: readonly WorkflowResultToolScope[],
   findings?: ProvisionalFindingSink | null,
+  options?: WorkflowResultToolOptions,
 ): void {
   if (scopes.length === 0) throw new Error("A result capability serves at least one slot");
   const names = new Set<string>();
@@ -451,10 +577,20 @@ export function registerWorkflowResultSlotTools(
     // A string is decoded by the handler, which reports where JSON text breaks.
     const resultSchema = jsonSchemaField(publishedSchema, acceptanceSchema, { jsonText: true });
     const acceptResult = resultAcceptance(acceptanceSchema, scope.kind);
-    const onRefused = countInputRefusal(workflowResults, scope, [scope.workflowResultKey]);
+    const onRefused = countInputRefusal(workflowResults, scope);
     const graphPort = graphOutputContext(view);
     const port = portDescription(scope);
     const fixReport = fixReportRules(scope.kind, view) !== null;
+    const wrongKey = () =>
+      resultResponse(
+        answerWrongKey(
+          workflowResults,
+          [scope],
+          "result",
+          () => resultKeyMismatch(scope.workflowResultKey, options?.sessionBound),
+          resultKeyStop,
+        ),
+      );
     server.registerTool(
       tools.validate,
       {
@@ -464,7 +600,7 @@ export function registerWorkflowResultSlotTools(
           : validationDescription("workflow result", "the submission tool", fixReport),
         inputSchema: toolInput(
           strictObject({
-            resultKey: str({ uuid: true }),
+            ...resultKeyField(options),
             result: resultSchema,
           }),
           { onRefused },
@@ -478,10 +614,10 @@ export function registerWorkflowResultSlotTools(
           openWorldHint: false,
         },
       },
-      async ({ resultKey, result }) => {
-        if (resultKey !== scope.workflowResultKey) {
-          return resultResponse(resultKeyMismatch(scope.workflowResultKey));
-        }
+      async ({ resultKey: named, result }) => {
+        const resultKey = scope.workflowResultKey;
+        if (!namedSlot(named, [scope])) return wrongKey();
+        acceptKey(workflowResults, scope, "result");
         const decoded = decodeResultArgument(result, acceptResult);
         if (!decoded.ok) {
           recordRefusal(workflowResults, scope, resultKey, decoded.reason);
@@ -498,10 +634,10 @@ export function registerWorkflowResultSlotTools(
       tools.submit,
       {
         title: graphPort ? `Submit ${graphPort.port}` : "Submit workflow result",
-        description: `${submissionDescription(definition.label(view), false, tools.validate)}${port}`,
+        description: `${submissionDescription(definition.label(view), tools.validate)}${port}`,
         inputSchema: toolInput(
           strictObject({
-            resultKey: str({ uuid: true }),
+            ...resultKeyField(options),
             result: Schema.optionalKey(resultSchema),
             validatedDigest: Schema.optionalKey(validatedDigestSchema),
           }),
@@ -515,10 +651,10 @@ export function registerWorkflowResultSlotTools(
           openWorldHint: false,
         },
       },
-      async ({ resultKey, result, validatedDigest }) => {
-        if (resultKey !== scope.workflowResultKey) {
-          return resultResponse(resultKeyMismatch(scope.workflowResultKey));
-        }
+      async ({ resultKey: named, result, validatedDigest }) => {
+        const resultKey = scope.workflowResultKey;
+        if (!namedSlot(named, [scope])) return wrongKey();
+        acceptKey(workflowResults, scope, "result");
         const decoded = decodeResultArgument(result, acceptResult);
         if (!decoded.ok) {
           recordRefusal(workflowResults, scope, resultKey, decoded.reason);
@@ -548,7 +684,7 @@ export function registerWorkflowResultSlotTools(
       title: "Get workflow result status",
       description:
         "Check whether this workflow result was accepted before retrying. For an open result it also reports which validation and submission calls actually reached the backend.",
-      inputSchema: toolInput(strictObject({ resultKey: str({ uuid: true }) })),
+      inputSchema: toolInput(strictObject(resultKeyField(options))),
       _meta: { ...WORKFLOW_RESULT_TOOL_META },
       annotations: {
         readOnlyHint: true,
@@ -557,15 +693,26 @@ export function registerWorkflowResultSlotTools(
         openWorldHint: false,
       },
     },
-    async ({ resultKey }) => {
-      if (!keys.includes(resultKey)) {
+    async ({ resultKey: named }) => {
+      const slot = namedSlot(named, scopes);
+      if (!slot) {
         return resultResponse(
-          keys.length === 1 ? resultKeyMismatch(keys[0]!) : resultKeysMismatch(keys),
+          answerWrongKey(
+            workflowResults,
+            scopes,
+            "result",
+            () =>
+              keys.length === 1
+                ? resultKeyMismatch(keys[0]!, options?.sessionBound)
+                : resultKeysMismatch(keys, options?.sessionBound),
+            resultKeyStop,
+          ),
         );
       }
+      acceptKey(workflowResults, slot, "result");
       let status;
       try {
-        status = await workflowResults.status(caller, resultKey);
+        status = await workflowResults.status(caller, slot.workflowResultKey);
       } catch {
         return resultResponse(storageFailure());
       }
@@ -592,7 +739,7 @@ export function registerWorkflowResultSlotTools(
     only.kind === "review-report" &&
     findings.accepts(only, only.workflowResultKey)
   ) {
-    registerReportFindingTool(server, only, findings);
+    registerReportFindingTool(server, workflowResults, only, findings, options);
   }
 }
 
@@ -603,8 +750,10 @@ export function registerWorkflowResultSlotTools(
  */
 function registerReportFindingTool(
   server: McpServer,
+  workflowResults: WorkflowResultService,
   scope: WorkflowResultToolScope,
   findings: ProvisionalFindingSink,
+  options?: WorkflowResultToolOptions,
 ): void {
   server.registerTool(
     REPORT_FINDING_TOOL_NAME,
@@ -613,288 +762,32 @@ function registerReportFindingTool(
       description: REPORT_FINDING_DESCRIPTION,
       inputSchema: toolInput(
         strictObject({
-          resultKey: str({ uuid: true }),
+          ...resultKeyField(options),
           finding: jsonSchemaField(provisionalFindingJsonSchema()),
         }),
       ),
       _meta: { ...WORKFLOW_RESULT_TOOL_META },
       annotations: REPORT_FINDING_ANNOTATIONS,
     },
-    async ({ resultKey, finding }) => {
-      if (resultKey !== scope.workflowResultKey) {
-        return findingResponse(findingResultKeyMismatch(scope.workflowResultKey));
+    async ({ resultKey: named, finding }) => {
+      const resultKey = scope.workflowResultKey;
+      if (!namedSlot(named, [scope])) {
+        return findingResponse(
+          answerWrongKey(
+            workflowResults,
+            [scope],
+            "finding",
+            () => findingResultKeyMismatch(resultKey, options?.sessionBound),
+            findingKeyStop,
+          ),
+        );
       }
+      acceptKey(workflowResults, scope, "finding");
       try {
         return findingResponse(await findings.report(scope, resultKey, finding));
       } catch {
         return findingResponse(findingStorageFailure());
       }
-    },
-  );
-}
-
-/**
- * Resolve the capability's own attempt before comparing caller-supplied keys.
- * Only disclose its key after authenticating scope, provider and result kind.
- */
-async function brokerAttempt(
-  workflowResults: WorkflowResultService,
-  scope: WorkflowResultCallerScope,
-  capability: string,
-  kind?: WorkflowResultKind,
-  resultKey?: string,
-): Promise<{ key: string; kind: WorkflowResultKind } | null> {
-  const authorized = await workflowResults.authenticateCapability(capability);
-  let key: string | undefined;
-  if (authorized) {
-    if (
-      authorized.environmentId !== scope.environmentId ||
-      authorized.projectId !== scope.projectId
-    ) {
-      return null;
-    }
-    key = authorized.workflowResultKey;
-  } else if (resultKey !== undefined) {
-    // A graph activation on the broker presents one capability for every
-    // output slot (item 204): it authorizes the slot the call names.
-    const activation =
-      typeof workflowResults.authenticateActivationCapability === "function"
-        ? await workflowResults.authenticateActivationCapability(capability)
-        : null;
-    if (
-      !activation ||
-      activation.environmentId !== scope.environmentId ||
-      activation.projectId !== scope.projectId ||
-      !activation.workflowResultKeys.includes(resultKey)
-    ) {
-      return null;
-    }
-    key = resultKey;
-  } else {
-    return null;
-  }
-  const binding = await workflowResults.binding(scope, key);
-  if (binding?.provider !== "opencode" || (kind !== undefined && binding.kind !== kind)) {
-    return null;
-  }
-  return { key, kind: binding.kind };
-}
-
-/** Any object: the broker's validation tool serves every kind, and the service checks the slot. */
-const BROKER_VALIDATION_RESULT_SCHEMA = { type: "object" } as const;
-const checkBrokerValidationResult = jsonSchemaFieldCheck(BROKER_VALIDATION_RESULT_SCHEMA);
-
-/**
- * Registers the stable OpenCode broker surface.
- *
- * The bearer credential identifies only the environment/project. Every call
- * must additionally present the signed, one-attempt capability embedded in the
- * trusted workflow prompt, so directory-scoped MCP registration cannot widen
- * access to another attempt.
- */
-export function registerWorkflowResultBrokerTools(
-  server: McpServer,
-  workflowResults: WorkflowResultService,
-  scope: WorkflowResultCallerScope,
-  findings?: ProvisionalFindingSink | null,
-): void {
-  if (findings) {
-    server.registerTool(
-      REPORT_FINDING_TOOL_NAME,
-      {
-        title: "Report a finding",
-        description: REPORT_FINDING_DESCRIPTION,
-        inputSchema: toolInput(
-          strictObject({
-            resultKey: str({ uuid: true }),
-            capability: str({ min: 32, max: 2_048 }),
-            finding: jsonSchemaField(provisionalFindingJsonSchema()),
-          }),
-        ),
-        _meta: { ...WORKFLOW_RESULT_TOOL_META },
-        annotations: REPORT_FINDING_ANNOTATIONS,
-      },
-      async ({ resultKey, capability, finding }) => {
-        try {
-          const attempt = await brokerAttempt(workflowResults, scope, capability, "review-report");
-          if (!attempt) return findingResponse(findingDenied());
-          if (resultKey !== attempt.key) {
-            return findingResponse(findingResultKeyMismatch(attempt.key));
-          }
-          return findingResponse(await findings.report(scope, resultKey, finding));
-        } catch {
-          return findingResponse(findingStorageFailure());
-        }
-      },
-    );
-  }
-
-  const acceptances = new Map<WorkflowResultKind, ResultAcceptance>();
-  for (const kind of WORKFLOW_RESULT_KINDS) {
-    const anySlotSchema = workflowResultAnySlotSchema(kind);
-    const acceptResult = resultAcceptance(anySlotSchema, kind);
-    acceptances.set(kind, acceptResult);
-    server.registerTool(
-      workflowResultToolName(kind),
-      {
-        title: `Submit ${kind.replaceAll("-", " ")}`,
-        description: submissionDescription(kind.replaceAll("-", " "), true),
-        inputSchema: toolInput(
-          strictObject({
-            resultKey: str({ uuid: true }),
-            capability: str({ min: 32, max: 2_048 }),
-            // One tool serves every slot of the kind, so it takes any shape a
-            // slot's own tool would; the service checks the slot's contract.
-            result: Schema.optionalKey(
-              jsonSchemaField(anySlotSchema, anySlotSchema, { jsonText: true }),
-            ),
-            validatedDigest: Schema.optionalKey(validatedDigestSchema),
-          }),
-        ),
-        _meta: { ...WORKFLOW_RESULT_TOOL_META },
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-        },
-      },
-      async ({ resultKey, capability, result, validatedDigest }) => {
-        try {
-          const attempt = await brokerAttempt(workflowResults, scope, capability, kind, resultKey);
-          if (!attempt) return resultResponse(capabilityDenied());
-          if (resultKey !== attempt.key) return resultResponse(resultKeyMismatch(attempt.key));
-          const decoded = decodeResultArgument(result, acceptResult);
-          if (!decoded.ok) {
-            recordRefusal(workflowResults, scope, resultKey, decoded.reason);
-            return resultResponse(decoded.refusal);
-          }
-          return resultResponse(
-            await commitSubmission(
-              workflowResults,
-              scope,
-              resultKey,
-              decoded.result,
-              validatedDigest,
-            ),
-          );
-        } catch {
-          return resultResponse(storageFailure());
-        }
-      },
-    );
-  }
-
-  server.registerTool(
-    WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-    {
-      title: "Validate workflow result",
-      description: validationDescription(
-        "authorized workflow result",
-        "a submission tool",
-        "unknown",
-      ),
-      inputSchema: toolInput(
-        strictObject({
-          resultKey: str({ uuid: true }),
-          capability: str({ min: 32, max: 2_048 }),
-          // Every result kind is an object; the service validates the contract.
-          // z.json() would publish a recursive $ref that some providers reject.
-          // JSON text is decoded by the handler, which says where it breaks.
-          result: jsonSchemaField(
-            BROKER_VALIDATION_RESULT_SCHEMA,
-            BROKER_VALIDATION_RESULT_SCHEMA,
-            {
-              jsonText: true,
-            },
-          ),
-        }),
-      ),
-      _meta: { ...WORKFLOW_RESULT_TOOL_META },
-      annotations: {
-        // The result may be a Fix report, and a refused one is remembered.
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ resultKey, capability, result }) => {
-      try {
-        const attempt = await brokerAttempt(
-          workflowResults,
-          scope,
-          capability,
-          undefined,
-          resultKey,
-        );
-        if (!attempt) return resultResponse(capabilityDenied());
-        if (resultKey !== attempt.key) return resultResponse(resultKeyMismatch(attempt.key));
-        // Keep the generic object check for valid JSON text. A repair needs
-        // the same kind-specific check as submit, after authenticating the slot.
-        const decoded = decodeResultArgument(result, {
-          check: checkBrokerValidationResult,
-          checkRepair: acceptances.get(attempt.kind)?.checkRepair,
-        });
-        if (!decoded.ok) {
-          recordRefusal(workflowResults, scope, resultKey, decoded.reason);
-          return resultResponse(decoded.refusal);
-        }
-        return resultResponse(await workflowResults.validate(scope, resultKey, decoded.result));
-      } catch {
-        return resultResponse(storageFailure());
-      }
-    },
-  );
-
-  server.registerTool(
-    "get_workflow_result_status",
-    {
-      title: "Get workflow result status",
-      description: "Check whether the authorized workflow result was accepted before retrying.",
-      inputSchema: toolInput(
-        strictObject({
-          resultKey: str({ uuid: true }),
-          capability: str({ min: 32, max: 2_048 }),
-        }),
-      ),
-      _meta: { ...WORKFLOW_RESULT_TOOL_META },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ resultKey, capability }) => {
-      try {
-        const attempt = await brokerAttempt(
-          workflowResults,
-          scope,
-          capability,
-          undefined,
-          resultKey,
-        );
-        if (!attempt) return resultResponse(capabilityDenied());
-        if (resultKey !== attempt.key) return resultResponse(resultKeyMismatch(attempt.key));
-        const status = await workflowResults.status(scope, resultKey);
-        if (status) {
-          return {
-            content: [{ type: "text" as const, text: JSON.stringify(status) }],
-            structuredContent: status as unknown as Record<string, unknown>,
-          };
-        }
-      } catch {
-        return resultResponse(storageFailure());
-      }
-      return resultResponse({
-        ok: false,
-        error: {
-          code: "result_status_unavailable",
-          nextAction: "stop",
-          message: "The workflow result status is unavailable.",
-        },
-      });
     },
   );
 }

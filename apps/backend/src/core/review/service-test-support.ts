@@ -892,10 +892,8 @@ export async function withService(
       ? {
           resolveAgentToolConnection: (_environmentId, _projectId, _target, _resultKey, agent) => ({
             url: "http://127.0.0.1:1234/mcp",
-            token: agent === "opencode" ? "broker-token" : "test-token",
-            ...(agent === "opencode"
-              ? { workflowResultCapability: "signed-attempt-capability" }
-              : {}),
+            token: agent === "opencode" ? "attempt-token" : "test-token",
+            ...(agent === "opencode" ? { sessionBound: true as const } : {}),
           }),
         }
       : {}),

@@ -101,11 +101,19 @@ describe("change-tracking architecture boundaries", () => {
       // These previews render two snapshots but never supply change statistics.
       // File sync counts and authorizes writes using backend-verified fingerprints.
       if (
-        /<DiffEditor\b/.test(source) &&
+        /<TextComparisonEditor\b/.test(source) &&
         rel(path) !== "apps/web/src/components/terminal/FileConflictDiff.tsx" &&
         rel(path) !== "apps/web/src/components/files-panel/file-sync/FileSyncDiffPreview.tsx"
       ) {
         offenders.push(`${rel(path)}: client-side two-buffer diffing`);
+      }
+      // One owner of the diff editor and its texts: @monaco-editor/react's
+      // DiffEditor frees the texts before the view that shows them.
+      if (
+        /<DiffEditor\b|\bcreateDiffEditor\s*\(/.test(source) &&
+        rel(path) !== "apps/web/src/components/terminal/open-text-comparison.ts"
+      ) {
+        offenders.push(`${rel(path)}: a diff editor not opened by openTextComparison`);
       }
       for (const sdk of PROVIDER_SDKS) {
         if (source.includes(`from "${sdk}`)) offenders.push(`${rel(path)}: provider SDK ${sdk}`);

@@ -544,7 +544,7 @@ the real bytes in Chromium, the copied PNG included.
 
 `orkestrator-design` is a separate MCP server at `/design-mcp` on the
 agent-tools listener with its own inventory, environment/tab credentials and
-ownership checks; workflow-result and broker credentials cannot use it.
+ownership checks; workflow-result credentials cannot use it.
 
 Tools: `capabilities`, `list_canvases`, `create_canvas`, `get_canvas`,
 `get_canvas_summary` (no HTML), `get_canvas_state`, `get_frame`,

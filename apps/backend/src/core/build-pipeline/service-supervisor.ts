@@ -2293,7 +2293,7 @@ export class BuildPipelineSupervisor {
         sessionId,
         resultTransport === "tool-v1" && resultKind
           ? `${prompt}\n\n${workflowResultInstruction(resultKind, requestId, {
-              capability: agentMcp?.workflowResultCapability,
+              keyless: agentMcp?.sessionBound,
             })}`
           : prompt,
         {

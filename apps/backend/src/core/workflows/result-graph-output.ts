@@ -66,6 +66,7 @@ import {
   type WorkflowResultSlotView,
   workflowResultKindDefinition,
 } from "./result-registry.js";
+import { usesSessionBoundResults } from "./result-session.js";
 import {
   disputedCheckSubmissionIssues,
   isReviewConsolidationProvenance,
@@ -171,7 +172,9 @@ function prepareGraphOutputSlot(
   const problem = graphOutputContextProblem(context);
   if (problem) throw new Error(`Invalid graph output context: ${problem}`);
   const port = context as WorkflowGraphOutputContext;
-  const toolName = graphOutputToolNames(port.port).submit;
+  const toolName = graphOutputToolNames(port.port, {
+    short: usesSessionBoundResults(input.provider),
+  }).submit;
   if (input.toolName !== undefined && input.toolName !== toolName)
     throw new Error("A graph output slot's tool must be submit_<port> for its own port");
 
@@ -373,7 +376,8 @@ export function graphOutputSlotInput(
     ...base,
     kind: GRAPH_OUTPUT_RESULT_KIND,
     schema: clone(schema),
-    toolName: graphOutputToolNames(port.name).submit,
+    toolName: graphOutputToolNames(port.name, { short: usesSessionBoundResults(base.provider) })
+      .submit,
     context,
   };
 }

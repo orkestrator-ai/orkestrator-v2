@@ -2,19 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { openCode2TurnConnections, openCode2WorkerMailbox } from "./turn-connections.js";
 
 const TAB = { url: "http://127.0.0.1:9/mcp", token: "tab-token" };
-const BROKER = { url: "http://127.0.0.1:9/mcp", token: "broker", workflowResultCapability: "cap" };
+const RESULT = { url: "http://127.0.0.1:9/mcp", token: "attempt", sessionBound: true as const };
 const MAIL = { environmentId: "env", tabId: "pipeline-worker:s1", capability: "wm.signed" };
 const WORKER = { url: "http://host.docker.internal:9/mcp", token: "worker-token", design: true };
 
 describe("openCode2TurnConnections", () => {
-  test("a result turn's grant becomes the broker connection's artifact server", async () => {
+  test("a result turn's grant becomes the result connection's artifact server", async () => {
     const options = await openCode2TurnConnections(
-      { requestId: "r", agentMcp: { ...BROKER, design: true }, artifactGrant: "grant-1" },
+      { requestId: "r", agentMcp: { ...RESULT, design: true }, artifactGrant: "grant-1" },
       undefined,
     );
     expect(options).toEqual({
       requestId: "r",
-      agentMcp: { ...BROKER, artifacts: { token: "grant-1" } },
+      agentMcp: { ...RESULT, artifacts: { token: "grant-1" } },
     });
   });
 
@@ -22,7 +22,7 @@ describe("openCode2TurnConnections", () => {
     const options = await openCode2TurnConnections(
       {
         requestId: "r",
-        agentMcp: { ...BROKER, artifacts: { token: "own" } },
+        agentMcp: { ...RESULT, artifacts: { token: "own" } },
         artifactGrant: "other",
       },
       undefined,
@@ -75,14 +75,14 @@ describe("openCode2TurnConnections", () => {
   test("a turn's own connection wins over worker mail", async () => {
     let asked = false;
     const options = await openCode2TurnConnections(
-      { requestId: "r", agentMcp: BROKER, workerMail: MAIL },
+      { requestId: "r", agentMcp: RESULT, workerMail: MAIL },
       async () => {
         asked = true;
         return WORKER;
       },
     );
     expect(asked).toBe(false);
-    expect(options).toEqual({ requestId: "r", agentMcp: BROKER });
+    expect(options).toEqual({ requestId: "r", agentMcp: RESULT });
   });
 });
 

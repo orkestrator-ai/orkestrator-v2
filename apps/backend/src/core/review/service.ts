@@ -5469,7 +5469,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           session.providerSessionId,
           request.resultTransport === "tool-v1"
             ? `${prompt}\n\n${workflowResultInstruction(resultKind, request.requestId, {
-                capability: agentMcp?.workflowResultCapability,
+                keyless: agentMcp?.sessionBound,
               })}`
             : prompt,
           {

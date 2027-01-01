@@ -105,14 +105,20 @@ describe("workflow result contracts", () => {
     expect(instruction).not.toContain("http");
   });
 
-  test("a broker instruction carries its attempt capability inside the system frame", () => {
-    const capability = "signed-attempt-capability";
-    const instruction = workflowResultInstruction("address-findings-result", crypto.randomUUID(), {
-      capability,
+  test("a connection bound to its attempt is told no key at all", () => {
+    const resultKey = crypto.randomUUID();
+    const instruction = workflowResultInstruction("review-report", resultKey, {
+      keyless: true,
+      provisionalFindings: true,
     });
-    expect(instruction).toContain(`capability ${JSON.stringify(capability)}`);
-    expect(instruction.startsWith(SYSTEM_INSTRUCTIONS_FRAME_OPEN)).toBe(true);
-    expect(instruction.endsWith(SYSTEM_INSTRUCTIONS_FRAME_CLOSE)).toBe(true);
+    expect(instruction).toContain(
+      "`submit_review_report` tool once with the complete review report in `result`",
+    );
+    expect(instruction).toContain("there is no key to copy: leave `resultKey` out");
+    expect(instruction).toContain("`report_finding` with one finding in `finding`");
+    expect(instruction).not.toContain(resultKey);
+    expect(instruction).not.toContain("the same resultKey");
+    expect(instruction).not.toContain("capability");
   });
 
   test("submission state guard accepts only the four projected states", () => {

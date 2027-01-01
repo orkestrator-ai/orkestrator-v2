@@ -292,7 +292,7 @@ export class AgentBranchPolicyUnavailableError extends Error {
   }
 }
 
-/** Broker or permission setup failed before the prompt request was written. */
+/** Connection or permission setup failed before the prompt request was written. */
 export class AgentBranchDispatchSetupError extends Error {
   constructor(cause: unknown) {
     super(

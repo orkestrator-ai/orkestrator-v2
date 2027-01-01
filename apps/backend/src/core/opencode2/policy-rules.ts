@@ -24,13 +24,10 @@ import {
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
 import {
-  GRAPH_ACTIVATION_EXTRA_TOOLS,
-  WORKFLOW_RESULT_KINDS,
   WORKFLOW_RESULT_MCP_SERVER_NAME,
-  REPORT_FINDING_TOOL_NAME,
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   parseWorkflowResultTurn,
   workflowResultToolName,
+  workflowResultTurnToolNames,
 } from "@orkestrator/protocol/workflow-results";
 import {
   COORDINATOR_CONTROL_TOOL_NAMES,
@@ -149,84 +146,46 @@ const OPENCODE_READ_ONLY_TURN_TOOLS: Readonly<Record<string, boolean>> = Object.
   websearch: false,
 });
 
-export function openCodeWorkflowResultToolId(toolName: string): string {
-  return `${WORKFLOW_RESULT_MCP_SERVER_NAME}_${toolName}`;
-}
-
-const OPENCODE_WORKFLOW_RESULT_SUBMISSION_TOOLS = new Set(
-  WORKFLOW_RESULT_KINDS.map(workflowResultToolName),
-);
-
-export function isOpenCodeWorkflowResultToolName(toolName: string): boolean {
-  return OPENCODE_WORKFLOW_RESULT_SUBMISSION_TOOLS.has(toolName);
-}
-
-/**
- * The broker tools a turn that submits `selectedTool` may call. A reviewer's
- * turn also gets `report_finding`; the broker still answers only a live Multi
- * Review reviewer's own signed capability. A graph activation also gets the
- * extra tools its credential lists (`workflowResultExtraTools`).
- */
-function openCodeWorkflowResultTurnToolNames(
-  selectedTool: string,
-  extraTools: readonly string[] = [],
-): string[] {
-  return [
-    selectedTool,
-    WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-    "get_workflow_result_status",
-    ...AGENT_MAIL_TOOL_NAMES,
-    ...(selectedTool === workflowResultToolName("review-report") ? [REPORT_FINDING_TOOL_NAME] : []),
-    ...GRAPH_ACTIVATION_EXTRA_TOOLS.filter((tool) => extraTools.includes(tool)),
-  ];
-}
-
-/**
- * Hide the persistent broker by default and expose only this turn's tools.
- * The graph activation extra tools are hidden like the rest unless the turn
- * lists them.
- */
-export function openCodeWorkflowResultTurnTools(
-  selectedTool?: string,
-  extraTools?: readonly string[],
-): Record<string, boolean> {
-  const tools = Object.fromEntries(
-    [
-      ...WORKFLOW_RESULT_KINDS.map((kind) =>
-        openCodeWorkflowResultToolId(workflowResultToolName(kind)),
-      ),
-      openCodeWorkflowResultToolId(WORKFLOW_RESULT_VALIDATION_TOOL_NAME),
-      openCodeWorkflowResultToolId("get_workflow_result_status"),
-      openCodeWorkflowResultToolId(REPORT_FINDING_TOOL_NAME),
-      ...GRAPH_ACTIVATION_EXTRA_TOOLS.map(openCodeWorkflowResultToolId),
-      ...AGENT_MAIL_TOOL_NAMES.map(openCodeWorkflowResultToolId),
-    ].map((tool) => [tool, false]),
-  );
-  if (selectedTool) {
-    for (const tool of openCodeWorkflowResultTurnToolNames(selectedTool, extraTools)) {
-      tools[openCodeWorkflowResultToolId(tool)] = true;
-    }
-    // OpenCode's Orkestrator connection is environment-wide, so this is what
-    // keeps a read-only workflow turn from starting suborks. A reviewer
-    // session (a subork's) gets no tool map: its permission rules deny it.
-    tools[OPENCODE_SUBORK_TOOL_ID] = false;
-  }
-  return tools;
-}
-
 /** `ask_agents` as OpenCode names it on the environment-wide Orkestrator connection. */
 const OPENCODE_SUBORK_TOOL_ID = `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${SUBORK_TOOL_NAME}`;
 
+/** What a turn says about its workflow-result attempt. */
+export type OpenCodeWorkflowResultTurn = Pick<
+  ProviderPrepareDispatchOptions & ProviderSendOptions,
+  "workflowResultTool" | "workflowResultKey" | "workflowResultSlots" | "workflowResultExtraTools"
+>;
+
+function parseTurn(options: OpenCodeWorkflowResultTurn) {
+  // Prepare has no key of its own: the first slot names it. The key decides
+  // nothing here; the connection's credential does.
+  const key =
+    options.workflowResultKey ?? options.workflowResultSlots?.[0]?.resultKey ?? "opencode-prepare";
+  return parseWorkflowResultTurn(
+    options.workflowResultTool,
+    key,
+    options.workflowResultSlots,
+    options.workflowResultExtraTools,
+  );
+}
+
+/**
+ * The result tools a turn may call on `server`, its session's own result
+ * server: each slot's submission and validation tool, status, a reviewer's
+ * `report_finding`, a graph activation's extra tools, and mail. Everything
+ * else on that server stays denied by the session's isolation rules
+ * (`permissions.ts`), which also cover every other session's server.
+ */
 export function openCodeWorkflowResultPermissionRules(
-  selectedTool: string,
-  extraTools?: readonly string[],
-) {
+  server: string,
+  options: OpenCodeWorkflowResultTurn,
+): OpenCodePolicyRule[] {
+  const parsed = parseTurn(options);
+  if (!parsed.ok || !parsed.turn) return [];
   return [
-    ...openCodeWorkflowResultDenyPermissionRules(),
-    // A subork elsewhere gets a result-only credential. Here the environment-wide
-    // server's tools (tickets, artifacts, mail as the environment) are denied
-    // instead; the allows below re-open this turn's own result-server tools.
-    ...(selectedTool === workflowResultToolName(SUBORK_RESULT_KIND)
+    // A subork elsewhere gets a result-only credential. Here the tab server's
+    // tools (tickets, artifacts, mail as the environment) are denied instead;
+    // the allows below re-open this turn's own result tools.
+    ...(options.workflowResultTool === workflowResultToolName(SUBORK_RESULT_KIND)
       ? [
           {
             permission: `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_*`,
@@ -235,54 +194,34 @@ export function openCodeWorkflowResultPermissionRules(
           },
         ]
       : []),
-    ...openCodeWorkflowResultTurnToolNames(selectedTool, extraTools).map((tool) => ({
-      permission: openCodeWorkflowResultToolId(tool),
+    ...[...workflowResultTurnToolNames(parsed.turn), ...AGENT_MAIL_TOOL_NAMES].map((tool) => ({
+      permission: `${server}_${tool}`,
       pattern: "*",
       action: "allow" as const,
     })),
-    // Depth 1. A subork runs in a reviewer session, which takes no per-turn
-    // tool map, so this rule is what removes `ask_agents` from its tool list on
-    // the environment-wide connection (a live OpenCode run showed it offered
-    // without it). Only sessions Orkestrator runs itself take workflow turns,
-    // and those cannot start suborks anyway, so the rule is not lifted at settle.
+    // Depth 1. A subork runs in a reviewer session, so this rule is what
+    // removes `ask_agents` from its tool list (a live OpenCode run showed it
+    // offered without it). Only sessions Orkestrator runs itself take workflow
+    // turns, and those cannot start suborks anyway.
     { permission: OPENCODE_SUBORK_TOOL_ID, pattern: "*", action: "deny" as const },
   ];
 }
 
 /**
  * Why this turn's workflow-result fields cannot run on OpenCode, or null.
- *
- * The broker's tool list is fixed per environment, so a graph activation
- * submits every output through `submit_graph_output` with each slot's key:
- * a port's own `submit_<port>` does not exist there. Slots and extra tools
- * follow `parseWorkflowResultTurn`; the key, when the caller has one, must be
- * the first slot's. A turn without either is checked exactly as before.
+ * Slots and extra tools follow `parseWorkflowResultTurn`; the key, when the
+ * caller has one, must be the first slot's.
  */
 export function openCodeWorkflowResultTurnProblem(
-  options: ProviderPrepareDispatchOptions & Pick<ProviderSendOptions, "workflowResultKey">,
+  options: OpenCodeWorkflowResultTurn,
 ): string | null {
   const { workflowResultTool: tool, workflowResultSlots: slots } = options;
-  const extraTools = options.workflowResultExtraTools;
   if (tool === undefined) {
-    return slots !== undefined || extraTools !== undefined
+    return slots !== undefined || options.workflowResultExtraTools !== undefined
       ? "workflowResultSlots and workflowResultExtraTools require workflowResultTool"
       : null;
   }
-  if (!isOpenCodeWorkflowResultToolName(tool)) {
-    return "workflowResultTool must name a workflow result tool OpenCode's broker lists";
-  }
-  // A turn without slots or extra tools is checked exactly as before.
-  if (slots === undefined && extraTools === undefined) return null;
-  const graphOutput = workflowResultToolName("graph-output");
-  if (
-    slots !== undefined &&
-    (tool !== graphOutput ||
-      !Array.isArray(slots) ||
-      slots.some((slot) => (slot as { tool?: unknown } | null)?.tool !== graphOutput))
-  ) {
-    return `OpenCode result slots must all use ${graphOutput}`;
-  }
-  const first: unknown = slots?.[0]?.resultKey;
+  const first: unknown = Array.isArray(slots) ? slots[0]?.resultKey : undefined;
   if (
     first !== undefined &&
     options.workflowResultKey !== undefined &&
@@ -290,18 +229,8 @@ export function openCodeWorkflowResultTurnProblem(
   ) {
     return "workflowResultSlots must start with workflowResultKey";
   }
-  // Prepare has no key of its own: the first slot names it.
-  const key = options.workflowResultKey ?? first ?? "opencode-prepare";
-  const parsed = parseWorkflowResultTurn(tool, key, slots, extraTools);
+  const parsed = parseTurn(options);
   return parsed.ok ? null : parsed.error;
-}
-
-export function openCodeWorkflowResultDenyPermissionRules() {
-  return Object.keys(openCodeWorkflowResultTurnTools()).map((permission) => ({
-    permission,
-    pattern: "*",
-    action: "deny" as const,
-  }));
 }
 
 export function effectiveOpenCodePolicy(

@@ -507,7 +507,10 @@ platform and provider imports.
 Two display-only comparisons use two-buffer Monaco editors. The editor's save-conflict
 view renders a disk snapshot beside the live draft. File sync renders two bounded
 snapshots that the backend verified against the selected comparison. Neither editor
-supplies change statistics or projections.
+supplies change statistics or projections. Both are opened and closed by
+`apps/web/src/components/terminal/open-text-comparison.ts`, which disposes the view
+before the texts it shows; the same boundary test refuses a diff editor opened
+anywhere else.
 
 ### Surfaces
 

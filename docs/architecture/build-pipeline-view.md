@@ -727,8 +727,7 @@ turn may pass them; any other stage, or a Build whose turn has ended, is
 refused and nothing in that call is written. The report is kept on the Build
 session (`PipelineSession.buildOutcome`); a later call replaces it. The caller
 must authenticate as that worker's mailbox or the active dispatch's workflow
-credential. Shared connections supply the signed workflow or worker-mail
-`capability` from their turn instructions. Ordinary tabs and stale workflow
+credential. Ordinary tabs and stale workflow
 credentials cannot report outcomes. Stop details alongside `continueReview: true`
 are refused.
 

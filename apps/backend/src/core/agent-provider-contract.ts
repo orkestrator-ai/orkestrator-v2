@@ -677,7 +677,7 @@ export interface ProviderSendOptions {
    * Every output slot of a graph activation turn (1 to 16, distinct keys).
    * `workflowResultTool` / `workflowResultKey` are its first entry, so a
    * bridge that predates slots still sees one. A slot's tool is a port's own
-   * `submit_<port>`, or on OpenCode the shared `submit_graph_output`.
+   * `submit_<port>`.
    */
   workflowResultSlots?: WorkflowResultTurnSlot[];
   /**
@@ -725,8 +725,14 @@ export interface ProviderSendOptions {
     token: string;
     /** Alternate authentication for a read-only turn, with credential tools and Linear file writes disabled. */
     readOnlyToken?: string;
-    /** Signed one-attempt argument for providers using a persistent MCP broker. */
-    workflowResultCapability?: string;
+    /**
+     * `token` is one workflow-result attempt's, for one session alone: the
+     * OpenCode provider registers `sessionToken` of the turn's session instead,
+     * and the prompt carries no key.
+     */
+    sessionBound?: true;
+    /** The attempt's credential signed for the session that owns it. */
+    sessionToken?: (sessionId: string) => string;
     /**
      * A backend workflow turn's artifact-only connection: the bridge adds an
      * `orkestrator-artifacts` MCP server at this connection's origin

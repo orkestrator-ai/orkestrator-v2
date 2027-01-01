@@ -86,6 +86,7 @@ import {
   withGitHubToken,
 } from "./commands/index.js";
 import { HomeStatusSender } from "./commands/home-status-sender.js";
+import { requestingTurnRuns } from "./commands/registry-coordinator-machine-restart.js";
 import { createSelfImprovementService } from "./commands/registry-self-improvement.js";
 import { resolveUserCommandLaunch } from "./commands/registry-user-commands.js";
 import { resolveManagedBinary } from "./commands/agent-support.js";
@@ -1260,6 +1261,7 @@ export class OrkestratorBackend {
       portal: this.nodePortal,
       invoke: (command, args = {}) => this.invoke(command, args),
       emit,
+      requestingTurnRuns: (request) => requestingTurnRuns(context, request),
     });
     context.nodeCoordination = this.nodeCoordination;
     context.homeStatus = new HomeStatusSender(context);

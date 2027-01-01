@@ -105,12 +105,40 @@ export function newRestartJob(
   };
 }
 
-/** Newest first. The oldest finished ones go; a request that old is not sent again. */
+/** A request whose job is no longer kept. Sent again, it is refused. */
+export interface PastRestart {
+  requestId: string;
+  requestedAt: string;
+}
+
+const MAX_PAST_RESTARTS = 1_000;
+const PAST_RESTART_MS = 30 * 24 * 60 * 60_000;
+
+export const PAST_RESTART_REFUSAL =
+  "This restart was already asked for before, and its outcome is no longer kept. Nothing was restarted again.";
+
+/**
+ * Adds a job, newest first. The jobs beyond the bound leave their request
+ * behind, which is forgotten only past a bound of its own and after 30 days:
+ * null when there is no room for one more until then.
+ */
 export function keepRestartJob(
-  jobs: readonly HostRestartJob[],
+  kept: { jobs: readonly HostRestartJob[]; past: readonly PastRestart[] },
   job: HostRestartJob,
-): HostRestartJob[] {
-  return [job, ...jobs].slice(0, MAX_HOST_RESTART_JOBS);
+  nowMs: number,
+): { jobs: HostRestartJob[]; past: PastRestart[] } | null {
+  const jobs = [job, ...kept.jobs];
+  const past = [
+    ...jobs
+      .splice(MAX_HOST_RESTART_JOBS)
+      .map(({ requestId, requestedAt }) => ({ requestId, requestedAt })),
+    ...kept.past,
+  ];
+  const forgotten = past.splice(MAX_PAST_RESTARTS);
+  const recent = forgotten.some(
+    ({ requestedAt }) => nowMs - Date.parse(requestedAt) < PAST_RESTART_MS,
+  );
+  return recent ? null : { jobs, past };
 }
 
 export function cancelRestartJob(
@@ -146,20 +174,35 @@ export function reportedRestartJob(
   };
 }
 
+/**
+ * What to know about a restart beside that it happened: another reason for
+ * it, or another version, such as an app that installed an update as it quit.
+ */
+function settlementNote(job: HostRestartJob, version: string): string | null {
+  const notes = [
+    job.state === "restarting"
+      ? null
+      : "Orkestrator restarted for another reason before this restart began.",
+    version === job.fromVersion
+      ? null
+      : `The version changed from ${job.fromVersion} to ${version}.`,
+  ].filter((note) => note !== null);
+  return notes.length > 0 ? notes.join(" ") : null;
+}
+
 /** A request an earlier process left: this process running is its outcome. */
 export function settledRestartJob(
   job: HostRestartJob,
   now: { at: string; startedAt: string; version: string },
 ): HostRestartJob {
+  const note = settlementNote(job, now.version);
   return {
     ...job,
     state: "succeeded",
     startedAt: now.startedAt,
     version: now.version,
     error: null,
-    ...(job.state === "restarting"
-      ? {}
-      : { note: "Orkestrator restarted for another reason before this restart began." }),
+    ...(note ? { note } : {}),
     updatedAt: now.at,
     completedAt: now.at,
   };
@@ -202,4 +245,14 @@ function normalizeRestartJob(value: unknown): HostRestartJob | null {
 export function normalizeRestartJobs(value: unknown): HostRestartJob[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, MAX_HOST_RESTART_JOBS).flatMap((entry) => normalizeRestartJob(entry) ?? []);
+}
+
+export function normalizePastRestarts(value: unknown): PastRestart[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, MAX_PAST_RESTARTS).flatMap((entry: unknown) => {
+    const { requestId, requestedAt } = (entry ?? {}) as Record<string, unknown>;
+    return isHostMaintenanceId(requestId) && typeof requestedAt === "string"
+      ? [{ requestId, requestedAt }]
+      : [];
+  });
 }

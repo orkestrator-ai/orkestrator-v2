@@ -177,6 +177,37 @@ describe("a restart that is not an update", () => {
     expect(states(harness.reports).slice(0, 2)).toEqual(["waiting-for-idle", "restarting"]);
   });
 
+  test("a failure the backend could not take is reported once it answers again", async () => {
+    let offline = false;
+    let lost = 0;
+    const harness = createHarness({
+      initial: withRestart(),
+      // The app is told to restart, stays, and cannot reach its backend.
+      restartApp: async () => {
+        offline = true;
+      },
+      realClock: true,
+    });
+    const report = harness.channel.report.getMockImplementation()!;
+    harness.channel.report.mockImplementation(async (input) => {
+      if (!offline) return report(input);
+      if (input.type === "restart" && input.state === "failed") lost += 1;
+      throw new Error("offline");
+    });
+    await harness.executor.start();
+    // Every attempt of the report itself is used up.
+    await until(() => lost === 3);
+    expect(states(harness.reports)).toEqual(["restarting"]);
+    await Bun.sleep(10);
+    offline = false;
+    await until(() => states(harness.reports).includes("failed"));
+    expect(harness.reports.filter((entry) => entry.type === "restart").at(-1)).toMatchObject({
+      jobId: "restart-1",
+      error: expect.stringContaining("still running"),
+    });
+    expect((await harness.channel.snapshot()).restart?.job?.state).toBe("failed");
+  });
+
   test("a cancelled one does not restart the app", async () => {
     const restartApp = mock(async (_input: { jobId: string }) => undefined);
     const harness = createHarness({ initial: withRestart(), restartApp, realClock: true });

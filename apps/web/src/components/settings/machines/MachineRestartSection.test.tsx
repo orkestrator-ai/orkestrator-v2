@@ -128,6 +128,98 @@ test("a busy machine says what is interrupted and offers both ways; a lost answe
   expect(screen.getByRole("status").textContent).toContain("Restarting.");
 });
 
+test("the other choice after a lost answer takes back the restart that waits", async () => {
+  let lost = true;
+  const busy = { ...idle, workingAgents: 1 };
+  const { state, asked } = host(
+    snapshot({ restart: restartStatus() }),
+    busy,
+    (command, { requestId, drain }) => {
+      const sent = { requestId: String(requestId), drain: drain as HostRestartJob["drain"] };
+      if (command === "cancel_host_restart") return { state: "cancelled" };
+      if (!lost) return { ...sent, id: "second" };
+      lost = false;
+      // It arrived; only the answer did not.
+      state.current = {
+        ...state.current,
+        revision: 2,
+        restart: restartStatus({
+          job: restartJob({ ...sent, id: "first", state: "waiting-for-idle" }),
+        }),
+      };
+      throw new Error("The connection was lost.");
+    },
+  );
+  const dialog = await open();
+  await press(await dialog.findByRole("button", { name: "Restart when idle" }));
+  await dialog.findByRole("alert");
+  await press(dialog.getByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+  expect(asked.map(([command, args]) => [command, args.drain ?? args.jobId])).toEqual([
+    ["request_host_restart", "when-idle"],
+    ["cancel_host_restart", "first"],
+    ["request_host_restart", "now"],
+  ]);
+  expect(asked[2]![1].requestId).not.toBe(asked[0]![1].requestId as string);
+});
+
+test("the other choice asks for nothing more when the lost one has already restarted it", async () => {
+  const { state, asked } = host(
+    snapshot({ restart: restartStatus() }),
+    { ...idle, workingAgents: 1 },
+    (_command, { requestId }) => {
+      const back = "2026-10-16T12:01:00.000Z";
+      state.current = {
+        ...state.current,
+        revision: 2,
+        restart: restartStatus({
+          startedAt: back,
+          job: restartJob({
+            requestId: String(requestId),
+            state: "succeeded",
+            startedAt: back,
+            version: "2.21.1",
+          }),
+        }),
+      };
+      throw new Error("The connection was lost.");
+    },
+  );
+  const dialog = await open();
+  await press(await dialog.findByRole("button", { name: "Restart when idle" }));
+  await dialog.findByRole("alert");
+  await press(dialog.getByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+  expect(asked).toHaveLength(1);
+  expect(screen.getByRole("status").textContent).toContain("It is back");
+});
+
+test("the dialog opened anew is a new request, whatever became of a lost one", async () => {
+  let lost = true;
+  const { asked } = host(snapshot({ restart: restartStatus() }), idle, () => {
+    if (!lost) return {};
+    lost = false;
+    throw new Error("The connection was lost.");
+  });
+  const dialog = await open();
+  await press(await dialog.findByRole("button", { name: "Restart" }));
+  await dialog.findByRole("alert");
+  await press(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+  await press(screen.getByRole("button", { name: "Restart Orkestrator on Leaf" }));
+  const again = within(await screen.findByRole("alertdialog"));
+  await press(await again.findByRole("button", { name: "Restart" }));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  expect(asked[1]![1].requestId).not.toBe(asked[0]![1].requestId as string);
+});
+
+test("a machine that runs only host servers says that they restart", async () => {
+  host(snapshot({ restart: restartStatus() }), { ...idle, hostServers: 1 });
+  const dialog = await open();
+  await dialog.findByText("1 host server (it restarts too)");
+  expect(dialog.queryByRole("button", { name: "Restart now" }) === null).toBe(true);
+});
+
 test("an idle machine has one button, which still never interrupts work that began since", async () => {
   const { asked } = host(snapshot({ restart: restartStatus() }));
   const dialog = await open();

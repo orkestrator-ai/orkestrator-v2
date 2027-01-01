@@ -72,7 +72,8 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  * the pull request it opened, and one a backend restart interrupted, or whose
  * merge still waits, is run again (`resumeInterrupted`); its executor is
  * idempotent per request. So is a `restart-machines` request, which may
- * restart this very backend. An approved deletion a restart interrupted is never sent again: its executor
+ * restart this very backend, and whose outcome is saved and then mailed like
+ * a deletion's. An approved deletion a restart interrupted is never sent again: its executor
  * only asks what became of the writes that were in flight, and `load` settles
  * one that had none from the saved progress. Either way the outcome is saved
  * and then mailed once: the record says that its mail is owed
@@ -86,7 +87,7 @@ export const AGENTS_MD_NOT_MERGED = "pr-not-merged";
 const MAX_REQUESTS = 200;
 const MAX_PROTECTED_REQUESTS = 2_000;
 const SWITCH_WINDOW_MS = 60 * 60_000;
-/** How long the mail about a deletion is tried again, such as to a mailbox that is gone. */
+/** How long a mail that is owed is tried again, such as to a mailbox that is gone. */
 const MAIL_RETRY_MS = 24 * 60 * 60_000;
 
 /** How long an approval's caller that can follow the request waits for a deletion itself. */
@@ -191,7 +192,7 @@ export interface NodeActionRequest {
   /** `update-agents-md`: the pull request whose merge the user approved. */
   pullRequest?: ApprovedPullRequest;
   result?: { code: string; message: string; url?: string; deletions?: DeletionResult[] };
-  /** A deletion that has ended, and whose mail the requester does not have yet: since when. */
+  /** It has ended (`owesMail`), and the requester does not have its mail yet: since when. */
   mailPendingSince?: string;
   /**
    * Listed pending requests only, never stored: why this node cannot carry
@@ -270,6 +271,12 @@ export function isDeletionInFlight(row: DeletionResult): boolean {
 /** Whether a request removes environments; both kinds wait for the user. */
 export function isDeletionKind(kind: NodeActionKind): boolean {
   return kind === "delete-environment" || kind === "delete-environments";
+}
+
+/** Whether its end is saved together with the mail it owes, which is then tried until it arrives. */
+function owesMail(kind: NodeActionKind): boolean {
+  // A restart may end the very process that would send it.
+  return isDeletionKind(kind) || kind === "restart-machines";
 }
 
 /** The parts of a batch the coordinator chose. Names and warnings are the owner's. */
@@ -584,7 +591,8 @@ export class NodeActionRequests {
     requestedBy: NodeActionRequest["requestedBy"];
     machineRestarts: MachineRestarts;
   }): Promise<NodeActionRequest> {
-    if (input.machineRestarts.now) throw new Error("Interrupting work needs the user's approval.");
+    if (input.machineRestarts.machines.some((machine) => machine.now))
+      throw new Error("Interrupting work needs the user's approval.");
     await this.ensureLoaded();
     const existing = this.requests.find((request) => request.requestId === input.requestId);
     if (existing) return structuredClone(existing);
@@ -597,11 +605,14 @@ export class NodeActionRequests {
       resolvedAt: at,
       state: "approved",
     };
+    // Taken before anyone can see it: a resume pass during the save must not run it as well.
+    this.running.add(request.requestId);
     this.requests = this.retain([...this.requests, request]);
     try {
       await this.persist();
     } catch (error) {
       this.requests = this.requests.filter((entry) => entry !== request);
+      this.running.delete(request.requestId);
       throw error;
     }
     return this.execute(request, {});
@@ -883,15 +894,16 @@ export class NodeActionRequests {
    * Run again every approved request of a resumable kind that a backend
    * restart interrupted or that waits. Its executor finds what the earlier run
    * left. An interrupted deletion waits for its end beside the others, which
-   * can take an hour and holds up nothing. Mail about a deletion that could not
-   * be delivered is tried again.
+   * can take an hour and holds up nothing. Mail that is owed and could not be
+   * delivered is tried again.
    */
   async resumeInterrupted(): Promise<void> {
     await this.ensureLoaded();
     for (const request of this.requests) {
-      if (!isDeletionKind(request.kind) || this.running.has(request.requestId)) continue;
-      if (request.state === "approved") this.detached(this.execute(request, {}, true));
-      else if (request.mailPendingSince) this.detached(this.mailEnd(request));
+      if (this.running.has(request.requestId)) continue;
+      if (request.mailPendingSince) this.detached(this.mailEnd(request));
+      else if (request.state === "approved" && isDeletionKind(request.kind))
+        this.detached(this.execute(request, {}, true));
     }
     for (const request of this.requests) {
       if (
@@ -982,15 +994,15 @@ export class NodeActionRequests {
         }
       }
       // Saved together with its end, so no save and no crash can lose the mail.
-      if (isDeletionKind(request.kind)) this.oweMail(request);
+      if (owesMail(request.kind)) this.oweMail(request);
       await this.persist();
-      if (isDeletionKind(request.kind)) await this.mailEnd(request);
+      if (owesMail(request.kind)) await this.mailEnd(request);
     } finally {
       this.running.delete(request.requestId);
     }
     this.retryAt.delete(request.requestId);
     // An unattended run answers the call that started it; mail would repeat it.
-    if (!request.authorizedBy && !isDeletionKind(request.kind)) await this.notify(request);
+    if (!request.authorizedBy && !owesMail(request.kind)) await this.notify(request);
     return structuredClone(request);
   }
 
@@ -999,7 +1011,7 @@ export class NodeActionRequests {
   }
 
   /**
-   * Mail how a deletion ended, which is saved by now. When the mail fails, it
+   * Mail how a request ended, which is saved by now. When the mail fails, it
    * stays owed and `resumeInterrupted` tries again; its requestId makes a
    * repeat of one that arrived a no-op.
    */

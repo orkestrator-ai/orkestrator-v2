@@ -17,7 +17,7 @@ export const HOST_RESTART_IDLE_POLL_MS = 15_000;
 export const HOST_RESTART_STUCK_MS = 3 * 60_000;
 /** How long a machine gets to come back before the user is told that it did not. */
 export const HOST_RESTART_RETURN_MS = 10 * 60_000;
-/** Requests remembered, so that one sent again never restarts twice. */
+/** Requests whose job is kept to answer one sent again. An older one is refused. */
 export const MAX_HOST_RESTART_JOBS = 50;
 
 export const HOST_RESTART_JOB_STATES = [
@@ -122,11 +122,13 @@ export async function runHostRestart(input: {
     if (job.drain === "when-idle") {
       const deadline = job.idleDeadline ? Date.parse(job.idleDeadline) : now();
       await report("waiting-for-idle");
+      // Looking takes time as well, so idle counts only if it is known before the deadline.
+      const idleInTime = async () => (await input.isIdle()) && now() < deadline;
       while (!signal.aborted) {
-        if (await input.isIdle()) {
+        if (await idleInTime()) {
           await input.sleep(delayMs, signal);
           // Work may have started in the meantime.
-          if (signal.aborted || (await input.isIdle())) break;
+          if (signal.aborted || (await idleInTime())) break;
         }
         if (now() >= deadline) {
           await report(

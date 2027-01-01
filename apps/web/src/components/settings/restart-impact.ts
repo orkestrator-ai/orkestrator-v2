@@ -1,6 +1,9 @@
 import type { HostRestartImpact } from "@orkestrator/protocol/host-maintenance";
 
-/** "2 agents working · 1 build pipeline · 3 host terminals", or that nothing is running. */
+/**
+ * "2 agents working · 1 build pipeline · 3 host terminals · 2 host servers
+ * (they restart too)", or that nothing is running.
+ */
 export function describeRestartImpact(impact: HostRestartImpact): string {
   const parts: string[] = [];
   const plural = (count: number, one: string, many = `${one}s`) =>
@@ -19,6 +22,12 @@ export function describeRestartImpact(impact: HostRestartImpact): string {
       `${plural(containerTerminals, "container terminal")} (${
         containerTerminals === 1 ? "its shell keeps" : "their shells keep"
       } running)`,
+    );
+  if (impact.hostServers)
+    parts.push(
+      `${plural(impact.hostServers, "host server")} (${
+        impact.hostServers === 1 ? "it restarts" : "they restart"
+      } too)`,
     );
   return parts.length > 0 ? parts.join(" · ") : "Nothing is running on the host right now.";
 }

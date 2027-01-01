@@ -794,13 +794,15 @@ does to each kind of host). A restart is the user's wish, so:
 - **`now: true` with work running asks the user** in the dialog that deletions
   use ([`MachineRestartApprovalDialog.tsx`](../../apps/web/src/components/federation/MachineRestartApprovalDialog.tsx)).
   It names what is interrupted on each machine. Work that could not be read
-  counts as running. Without running work `now` changes nothing.
+  counts as running. Without running work `now` changes nothing. The
+  confirmation covers the machines where work ran when the user was asked: any
+  other one in the same request still waits for idle.
 
 | The coordinator is told | When |
 | --- | --- |
 | `notRestarted`, with the reason | At once: not connected, an older version, started by hand, an update or restart already in progress |
 | `waitingForWork` | At once: which machines wait |
-| One message with each machine's outcome | When the last machine has one |
+| One message with each machine's outcome, and the ones that were not asked | When the last machine has one |
 
 **The run** ([`nodes/machine-restarts.ts`](../../apps/backend/src/core/nodes/machine-restarts.ts))
 is a `restart-machines` node action request, so it is stored. Machines restart
@@ -810,13 +812,26 @@ key of its own that its backend remembers: a lost answer or a repeated
 `requestId` never restarts it twice. A machine counts as restarted only once it
 answers with another start time; the message gives that time and its version. One
 that does not come back within 10 minutes is reported with how to restart it by
-hand, and the machines after it are left running.
+hand, and the machines after it are left running, also when this backend stops
+in between. The same holds for one that still answers from the old process 10
+minutes after it said that it restarts, or that does not confirm the request for
+so long.
+
+A confirmed `now` replaces a restart that already waited on that machine, and
+only that one. If it ran before the user confirmed, the machine counts as
+restarted. A different restart that waits there by then is left alone, and the
+machine is reported as not restarted.
+
+The outcome is saved together with the note that its message is owed
+(`mailPendingSince`). A message that could not be delivered is tried again for a
+day, so one restart of this backend does not lose it.
 
 **Its own machine.** The request goes on in the next process, and the message
 then starts a turn in the same conversation. The turn that asked does not count
 as running work, and the restart waits for it to end. The tool gives the way to
 restart by hand beforehand, because nobody could tell the user if this machine
-stayed away. A leaf's coordinator can restart only its own machine.
+stayed away. A confirmed `now` waits for that one turn too, since the dialog does
+not name it. A leaf's coordinator can restart only its own machine.
 
 With agent messaging off no message comes, and the tool says so: repeat the call
 with the same `requestId` to read the outcome.

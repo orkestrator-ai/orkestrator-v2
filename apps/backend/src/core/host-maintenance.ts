@@ -36,11 +36,14 @@ import {
   cancelRestartJob,
   keepRestartJob,
   newRestartJob,
+  normalizePastRestarts,
   normalizeRestartJobs,
+  PAST_RESTART_REFUSAL,
   reportedRestartJob,
   restartStatus,
   settledRestartJob,
   type HostRestartFacts,
+  type PastRestart,
 } from "./host-restart-jobs.js";
 import type { BackendEmit } from "./backend-emit.js";
 import type { StorageDatabase } from "./storage/index.js";
@@ -90,6 +93,8 @@ interface HostMaintenanceDocument {
   retained: Record<string, HostTask | HostUpdateJob>;
   /** Restart requests, newest first; kept so that one sent again never restarts twice. */
   restarts: HostRestartJob[];
+  /** Older ones, without their jobs, newest first: one sent again is refused. */
+  pastRestarts: PastRestart[];
 }
 
 /** Which reported states may follow which; anything else is ignored. */
@@ -199,6 +204,7 @@ function normalizeDocument(value: unknown): HostMaintenanceDocument {
     updateChannel: null,
     retained: {},
     restarts: [],
+    pastRestarts: [],
   };
   if (!isRecord(value) || value.version !== 1) return empty;
   if (isRecord(value.retained) && Object.keys(value.retained).length > MAX_RETAINED_OUTCOMES) {
@@ -267,6 +273,7 @@ function normalizeDocument(value: unknown): HostMaintenanceDocument {
         )
       : {},
     restarts: normalizeRestartJobs(value.restarts),
+    pastRestarts: normalizePastRestarts(value.pastRestarts),
   };
 }
 
@@ -816,7 +823,7 @@ export class HostMaintenanceService {
   /**
    * Records a request to restart Orkestrator without updating it. One restart
    * or update runs at a time. The same `requestId` again answers with the job
-   * it made, also after the restart.
+   * it made, also after the restart, and is refused once that job has gone.
    */
   requestRestart(input: {
     requestId: string;
@@ -837,6 +844,10 @@ export class HostMaintenanceService {
     this.update((document) => {
       answer = document.restarts.find((job) => job.requestId === input.requestId) ?? null;
       if (answer) return false;
+      if (document.pastRestarts.some((past) => past.requestId === input.requestId)) {
+        refusal = new HostMaintenanceError("not-found", PAST_RESTART_REFUSAL);
+        return false;
+      }
       const status = this.snapshotOf(document).restart;
       if (!status?.available) {
         refusal = new HostMaintenanceError(
@@ -856,8 +867,21 @@ export class HostMaintenanceService {
         );
         return false;
       }
+      const kept = keepRestartJob(
+        { jobs: document.restarts, past: document.pastRestarts },
+        requested.job,
+        this.now(),
+      );
+      if (!kept) {
+        refusal = new HostMaintenanceError(
+          "busy",
+          "Too many restarts were asked for in the last 30 days",
+        );
+        return false;
+      }
       answer = requested.job;
-      document.restarts = keepRestartJob(document.restarts, requested.job);
+      document.restarts = kept.jobs;
+      document.pastRestarts = kept.past;
       return true;
     });
     if (refusal) throw refusal;

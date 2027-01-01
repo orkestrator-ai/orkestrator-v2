@@ -17,6 +17,7 @@ import {
   isHostMaintenanceSnapshot,
   type HostRestartImpact,
 } from "@orkestrator/protocol/host-maintenance";
+import { isActiveHostRestart } from "@orkestrator/protocol/host-restart";
 import {
   describeMachineRestarts,
   machineRestartRefusal,
@@ -134,6 +135,8 @@ type Reading =
       machine: Machine;
       impact: HostRestartImpact | null;
       busy: boolean;
+      /** A restart that waits there for the work the user may choose to interrupt. */
+      waitingJobId: string | null;
       byHand: string | null;
       startedAt: string;
     };
@@ -164,10 +167,16 @@ async function read(
     measured && machine.self
       ? { ...measured, workingAgents: Math.max(0, measured.workingAgents - 1) }
       : measured;
+  const busy = impact === null || !isHostIdle(impact);
+  // Only interrupting work replaces a restart that waits for it.
+  const waits = machineRestartRefusal(snapshot, now && busy);
+  if (waits) return { machine, refusal: waits };
+  const waiting = snapshot.restart!.job;
   return {
     machine,
     impact,
-    busy: impact === null || !isHostIdle(impact),
+    busy,
+    waitingJobId: waiting && isActiveHostRestart(waiting) ? waiting.id : null,
     byHand: snapshot.restart?.byHand ?? null,
     startedAt: snapshot.restart!.startedAt,
   };
@@ -194,6 +203,7 @@ async function answer(
   const readBack = `Repeat this call with requestId "${key}" to read the outcome; that never restarts anything again.`;
   const open = request.state === "pending" || request.state === "approved";
   const mail = open && (await messagingOn(context));
+  const refused = request.machineRestarts?.refused;
   return {
     requestId: key,
     state: request.state,
@@ -205,6 +215,7 @@ async function answer(
             : `Agent messaging is off, so no message will come. ${readBack}`
         }`
       : (request.result?.message ?? `This request is ${request.state}.`),
+    ...(refused?.length ? { notRestarted: refused } : {}),
     ...extra,
   };
 }
@@ -229,17 +240,17 @@ async function restartMachines(context: CommandContext, scope: unknown, value: u
     "refusal" in reading ? [{ name: reading.machine.name, reason: reading.refusal }] : [],
   );
   const ready = readings.flatMap((reading) => ("refusal" in reading ? [] : [reading]));
-  const notRestarted = refused.length > 0 ? { notRestarted: refused } : {};
   if (ready.length === 0) {
     return {
       requestId: input.requestId,
       state: "refused",
       machines: [],
       note: "Nothing was restarted, and no request was made. Tell the user why.",
-      ...notRestarted,
+      notRestarted: refused,
     };
   }
-  // Interrupting work is the user's decision; work that began since is waited for.
+  // Interrupting work is the user's decision, made for each machine where work
+  // runs now. Elsewhere, work that begins since is waited for.
   const now = input.now && ready.some((reading) => reading.busy);
   const recorded = {
     requestId,
@@ -250,12 +261,16 @@ async function restartMachines(context: CommandContext, scope: unknown, value: u
       projectId: caller.projectId,
     },
     machineRestarts: {
-      now,
-      machines: ready.map(({ machine, impact }): MachineRestartProgress => ({
-        nodeId: machine.nodeId,
-        state: "waiting",
-        impact,
-      })),
+      machines: ready.map(
+        ({ machine, impact, busy, waitingJobId, startedAt }): MachineRestartProgress => ({
+          nodeId: machine.nodeId,
+          state: "waiting",
+          impact,
+          ...(input.now && busy ? { now: true } : {}),
+          ...(waitingJobId ? { replaces: { jobId: waitingJobId, fromStartedAt: startedAt } } : {}),
+        }),
+      ),
+      ...(refused.length > 0 ? { refused } : {}),
     },
   };
   const request = now
@@ -263,7 +278,6 @@ async function restartMachines(context: CommandContext, scope: unknown, value: u
     : await coordination.actions.startApproved(recorded);
   const own = ready.find(({ machine }) => machine.self);
   return answer(context, request, input.requestId, {
-    ...notRestarted,
     runningSince: Object.fromEntries(ready.map((entry) => [entry.machine.name, entry.startedAt])),
     waitingForWork: now
       ? []
@@ -274,6 +288,27 @@ async function restartMachines(context: CommandContext, scope: unknown, value: u
         }
       : {}),
   });
+}
+
+/**
+ * Whether the turn that asked for this request still runs. The user was not
+ * told that a restart would interrupt it, so this machine waits for its end.
+ * A turn the same conversation began later does not count.
+ */
+export async function requestingTurnRuns(
+  context: CommandContext,
+  request: Pick<NodeActionRequest, "requestedBy" | "createdAt">,
+): Promise<boolean> {
+  const { projectId, coordinatorEnvironmentId } = request.requestedBy;
+  const workspace = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
+  const conversation = workspace?.conversations.find(
+    ({ id }) => coordinatorRuntimeId(workspace.id, id) === coordinatorEnvironmentId,
+  );
+  if (!workspace || !conversation || !userTurnActive(context, workspace, conversation)) {
+    return false;
+  }
+  const startedAt = Date.parse(conversation.lastTurnStartedAt ?? "");
+  return !(startedAt > Date.parse(request.createdAt));
 }
 
 export function registerCoordinatorMachineRestart(register: CommandRegistrar): void {

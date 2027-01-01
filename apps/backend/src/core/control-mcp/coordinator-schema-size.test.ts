@@ -184,3 +184,18 @@ test("retired tools are not offered, and a call to one names its replacement", a
     expect(called.text).toContain(`use ${replacement} instead`);
   }
 });
+
+test("neither the instructions nor a tool's text sends a coordinator to a retired tool", async () => {
+  const credential = harness.coordinatorCredential(coordinatorRoleCapabilities("main"));
+  const initialized = await rpc(credential.url, credential.token, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1.0.0" },
+  });
+  const { instructions } = initialized.body.result as unknown as { instructions: string };
+  expect(instructions).toContain("open_multi_review");
+  const listed = await rpc(credential.url, credential.token, "tools/list", {});
+  const texts = `${instructions}\n${JSON.stringify(listed.body.result?.tools)}`;
+  for (const retired of RETIRED_COORDINATOR_TOOLS.keys())
+    expect(texts).not.toMatch(new RegExp(`\\b${retired}\\b`));
+});

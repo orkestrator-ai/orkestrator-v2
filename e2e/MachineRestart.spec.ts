@@ -16,7 +16,7 @@ test("a busy machine says what a restart interrupts, can wait, and can be cancel
   await section.getByRole("button", { name: "Restart Orkestrator on Desk" }).click();
   const confirm = page.getByRole("alertdialog");
   await expect(confirm.getByTestId("machine-restart-impact")).toContainText(
-    "2 agents working · 1 build pipeline · 3 host terminals",
+    "2 agents working · 1 build pipeline · 3 host terminals · 2 host servers (they restart too)",
   );
   const box = (await confirm.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);

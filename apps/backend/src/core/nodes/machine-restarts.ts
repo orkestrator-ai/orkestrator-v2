@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import {
+  HOST_UPDATE_IDLE_WAIT,
   isActiveHostUpdateJob,
   isHostMaintenanceSnapshot,
   type HostMaintenanceSnapshot,
@@ -37,15 +38,26 @@ export interface MachineRestartProgress {
   nodeId: string;
   /**
    * `asking`: the request is being sent, and may have arrived. `asked`: the
-   * machine has it. `not-back`: it stopped answering and did not return.
+   * machine has it. `not-back`: whether it restarts is not known, or it did
+   * not return.
    */
   state: "waiting" | "asking" | "asked" | "restarted" | "failed" | "not-back" | "not-attempted";
   /** What a restart would have interrupted when it was asked for; null when unreadable. */
   impact?: HostRestartImpact | null;
+  /** The user confirmed that the work in `impact` is interrupted. Otherwise it waits for idle. */
+  now?: true;
+  /** With `now`: the restart that waited there when the user was asked, and the process it is of. */
+  replaces?: { jobId: string; fromStartedAt: string };
+  /** The restart to replace had already begun, so its outcome is this machine's. */
+  follows?: true;
   fromStartedAt?: string;
   byHand?: string;
   /** How far the machine said it is. */
   phase?: HostRestartJobState;
+  /** Since when it says so. */
+  phaseSince?: string;
+  /** Since when it answers, but does not confirm what it is asked. */
+  unconfirmedSince?: string;
   /** Since when it has not answered, without a break. */
   silentSince?: string;
   /** What came back. */
@@ -55,10 +67,10 @@ export interface MachineRestartProgress {
 }
 
 export interface MachineRestarts {
-  /** The user confirmed that running work is interrupted. Otherwise each waits for idle. */
-  now: boolean;
   /** In the order of the request's targets. */
   machines: MachineRestartProgress[];
+  /** Named by the user too, but not asked, and why. */
+  refused?: Array<{ name: string; reason: string }>;
 }
 
 export type MachineInvoke = (
@@ -82,10 +94,13 @@ const FINAL: ReadonlySet<MachineRestartProgress["state"]> = new Set([
 const byHandSentence = (byHand: string | null | undefined) =>
   byHand ? ` To restart it by hand: ${byHand}` : "";
 
-/** Why a machine cannot be asked to restart now, in words for the user; null when it can. */
+/**
+ * Why a machine cannot be asked to restart now, in words for the user; null
+ * when it can. `replaces`: a restart that still waits there may be replaced.
+ */
 export function machineRestartRefusal(
   snapshot: HostMaintenanceSnapshot,
-  now: boolean,
+  replaces: boolean,
 ): string | null {
   const { restart, job } = snapshot;
   if (!restart) {
@@ -97,8 +112,7 @@ export function machineRestartRefusal(
   if (isActiveHostUpdateJob(job)) {
     return "An update is in progress there, which restarts it anyway.";
   }
-  // Interrupting work replaces a restart that still waits for it.
-  if (isActiveHostRestart(restart.job) && !(now && isCancellableHostRestart(restart.job))) {
+  if (isActiveHostRestart(restart.job) && !(replaces && isCancellableHostRestart(restart.job))) {
     return restart.job?.state === "restarting"
       ? "It is already restarting."
       : "A restart is already waiting there for its work to end.";
@@ -134,9 +148,10 @@ function unanswered(error: unknown): boolean {
 
 interface Step {
   requestId: string;
-  now: boolean;
   invoke: MachineInvoke;
   at: number;
+  /** Work that the user was not told a restart would interrupt still runs there. */
+  held(nodeId: string): Promise<boolean>;
 }
 
 const iso = (at: number) => new Date(at).toISOString();
@@ -164,15 +179,75 @@ function silent(entry: MachineRestartProgress, at: number): MachineRestartProgre
   };
 }
 
-function afterAnswer(
+const RETURN_MINUTES = HOST_RESTART_RETURN_MS / 60_000;
+
+function restarted(
   entry: MachineRestartProgress,
-  job: HostRestartJob | null,
+  startedAt: string | null,
+  version: string | null,
 ): MachineRestartProgress {
-  if (job?.state === "failed") {
+  return {
+    ...entry,
+    state: "restarted",
+    ...(startedAt ? { startedAt } : {}),
+    ...(version ? { version } : {}),
+  };
+}
+
+/** The entry after a machine that can be read did not confirm what it was asked. */
+function unconfirmed(entry: MachineRestartProgress, at: number): MachineRestartProgress {
+  const since = entry.unconfirmedSince ?? iso(at);
+  if (at - Date.parse(since) < HOST_RESTART_RETURN_MS) return { ...entry, unconfirmedSince: since };
+  if (entry.state === "waiting") {
+    return fail(
+      entry,
+      `It did not confirm in ${RETURN_MINUTES} minutes that the restart waiting there was cancelled, so it was not asked for another.`,
+    );
+  }
+  return {
+    ...entry,
+    state: "not-back",
+    message: `It answers, but has not confirmed in ${RETURN_MINUTES} minutes that it was asked to restart.${byHandSentence(entry.byHand)}`,
+  };
+}
+
+/** How long a machine may say the same about its restart. Only waiting for idle takes long. */
+function phaseLimit(job: HostRestartJob): number {
+  const begins = job.state === "restarting" || job.drain === "now";
+  return HOST_RESTART_RETURN_MS + (begins ? 0 : HOST_UPDATE_IDLE_WAIT.maxSeconds * 1000);
+}
+
+function afterAnswer(
+  previous: MachineRestartProgress,
+  job: HostRestartJob | null,
+  at: number,
+): MachineRestartProgress {
+  if (!job) return unconfirmed(previous, at);
+  const { unconfirmedSince: _unconfirmedSince, ...entry } = previous;
+  if (job.state === "failed") {
     return fail(entry, `${job.error ?? "The restart failed."}${byHandSentence(entry.byHand)}`);
   }
-  if (job?.state === "cancelled") return fail(entry, "The restart was cancelled.");
-  return { ...entry, state: "asked", ...(job ? { phase: job.state } : {}) };
+  if (job.state === "cancelled") return fail(entry, "The restart was cancelled.");
+  // The same request again, after it was carried out.
+  if (job.state === "succeeded") return restarted(entry, job.startedAt, job.version);
+  const phaseSince = (entry.phase === job.state && entry.phaseSince) || iso(at);
+  const asked: MachineRestartProgress = {
+    ...entry,
+    state: "asked",
+    phase: job.state,
+    phaseSince,
+    fromStartedAt: job.fromStartedAt,
+  };
+  if (at - Date.parse(phaseSince) < phaseLimit(job)) return asked;
+  return {
+    ...asked,
+    state: "not-back",
+    message: `${
+      job.state === "restarting"
+        ? `It said that it restarts, but ${RETURN_MINUTES} minutes later the same Orkestrator still runs.`
+        : "It took the request to restart, but did not begin in the time given."
+    }${byHandSentence(entry.byHand)}`,
+  };
 }
 
 async function ask(entry: MachineRestartProgress, step: Step): Promise<MachineRestartProgress> {
@@ -181,12 +256,12 @@ async function ask(entry: MachineRestartProgress, step: Step): Promise<MachineRe
     const answer = await step.invoke(
       entry.nodeId,
       "request_host_restart",
-      { requestId: key, drain: step.now ? "now" : "when-idle" },
+      { requestId: key, drain: entry.now ? "now" : "when-idle" },
       key,
     );
-    return afterAnswer(entry, jobOf(answer));
+    return afterAnswer(entry, jobOf(answer), step.at);
   } catch (error) {
-    if (unanswered(error)) return silent(entry, step.at);
+    if (unanswered(error)) return unconfirmed(entry, step.at);
     return fail(
       entry,
       incompatibility(error, "request_host_restart")
@@ -196,11 +271,14 @@ async function ask(entry: MachineRestartProgress, step: Step): Promise<MachineRe
   }
 }
 
+type Save = (entry: MachineRestartProgress) => Promise<void>;
+
 /** One look at a machine, and what follows from it. Saves before it asks. */
 async function advance(
   previous: MachineRestartProgress,
   step: Step,
-  save: (entry: MachineRestartProgress) => Promise<void>,
+  save: Save,
+  cancelRefusal?: string,
 ): Promise<MachineRestartProgress> {
   let snapshot: unknown;
   try {
@@ -212,39 +290,78 @@ async function advance(
   }
   if (!isHostMaintenanceSnapshot(snapshot)) return silent(previous, step.at);
   const { silentSince: _silentSince, ...entry } = previous;
+  if (entry.state === "waiting") return begin(entry, snapshot, step, save, cancelRefusal);
   const { restart } = snapshot;
-  if (entry.state === "waiting") {
-    const refusal = machineRestartRefusal(snapshot, step.now);
-    if (refusal || !restart) return fail(entry, refusal ?? "It cannot be asked to restart.");
-    const asking: MachineRestartProgress = {
-      ...entry,
-      state: "asking",
-      fromStartedAt: restart.startedAt,
-      ...(restart.byHand ? { byHand: restart.byHand } : {}),
-    };
-    if (isActiveHostRestart(restart.job)) {
-      // The next look finds it cancelled, or begun meanwhile.
-      await step
-        .invoke(entry.nodeId, "cancel_host_restart", { jobId: restart.job!.id })
-        .catch(() => undefined);
-      return entry;
-    }
-    await save(asking);
-    return ask(asking, step);
+  const job = restart?.job;
+  const own =
+    job &&
+    (job.requestId === keyOf(step.requestId, entry.nodeId) ||
+      (entry.follows && job.id === entry.replaces?.jobId))
+      ? job
+      : null;
+  // A request that only reached a later process still has its restart to come.
+  const toCome = own && isActiveHostRestart(own) && own.fromStartedAt === restart?.startedAt;
+  if (restart && restart.startedAt !== entry.fromStartedAt && !toCome) {
+    return restarted(entry, restart.startedAt, snapshot.version);
   }
-  if (restart && restart.startedAt !== entry.fromStartedAt) {
-    return {
-      ...entry,
-      state: "restarted",
-      startedAt: restart.startedAt,
-      version: snapshot.version,
-    };
-  }
-  if (restart?.job?.requestId === keyOf(step.requestId, entry.nodeId)) {
-    return afterAnswer(entry, restart.job);
-  }
+  if (own) return afterAnswer(entry, own, step.at);
   // The request did not arrive, or a later one took its place; its own answer says which.
   return ask(entry, step);
+}
+
+/**
+ * Asks a machine whose turn it is, once. The user confirmed replacing one
+ * restart, the one that waited there when they were asked: when it has run
+ * since, the machine was restarted, and any other one is left alone.
+ */
+async function begin(
+  entry: MachineRestartProgress,
+  snapshot: HostMaintenanceSnapshot,
+  step: Step,
+  save: Save,
+  cancelRefusal?: string,
+): Promise<MachineRestartProgress> {
+  const { restart } = snapshot;
+  const { replaces } = entry;
+  const active = restart?.job && isActiveHostRestart(restart.job) ? restart.job : null;
+  const byHand = restart?.byHand ? { byHand: restart.byHand } : {};
+  if (restart && replaces && restart.startedAt !== replaces.fromStartedAt) {
+    return restarted(entry, restart.startedAt, snapshot.version);
+  }
+  const replacing = active !== null && active.id === replaces?.jobId;
+  if (replacing && active.state === "restarting") {
+    return afterAnswer({ ...entry, ...byHand, follows: true }, active, step.at);
+  }
+  const refusal = machineRestartRefusal(snapshot, replacing);
+  if (refusal || !restart) return fail(entry, refusal ?? "It cannot be asked to restart.");
+  if (entry.now && (await step.held(entry.nodeId))) return entry;
+  if (active) {
+    // Still there after the machine refused to cancel it.
+    if (cancelRefusal) return fail(entry, cancelRefusal);
+    try {
+      await step.invoke(
+        entry.nodeId,
+        "cancel_host_restart",
+        { jobId: active.id },
+        `${keyOf(step.requestId, entry.nodeId)}:cancel`,
+      );
+    } catch (error) {
+      if (unanswered(error)) return unconfirmed(entry, step.at);
+      // It may have ended or begun meanwhile, which another look tells.
+      return advance(entry, step, save, text(error));
+    }
+  }
+  const { unconfirmedSince: _unconfirmedSince, ...known } = entry;
+  // The next look finds it cancelled.
+  if (active) return known;
+  const asking: MachineRestartProgress = {
+    ...known,
+    ...byHand,
+    state: "asking",
+    fromStartedAt: restart.startedAt,
+  };
+  await save(asking);
+  return ask(asking, step);
 }
 
 function describe(entry: MachineRestartProgress, name: string): string {
@@ -252,7 +369,7 @@ function describe(entry: MachineRestartProgress, name: string): string {
     case "restarted":
       return `${name}: restarted, running since ${entry.startedAt} on version ${entry.version}.`;
     case "not-attempted":
-      return `${name}: not restarted, because an earlier machine did not come back.`;
+      return `${name}: not restarted, because an earlier machine did not come back or did not confirm its restart.`;
     case "failed":
       return `${name}: not restarted. ${entry.message ?? ""}`.trim();
     case "not-back":
@@ -266,7 +383,7 @@ function describe(entry: MachineRestartProgress, name: string): string {
   }
 }
 
-/** A line per machine, in request order. */
+/** A line per machine that is restarted, in request order. */
 export function describeMachineRestarts(
   request: Pick<NodeActionRequest, "targets" | "machineRestarts">,
 ): string[] {
@@ -283,7 +400,12 @@ export function describeMachineRestarts(
 export async function runMachineRestarts(
   request: NodeActionRequest,
   hooks: Pick<NodeActionExecutorHooks, "machineRestarts">,
-  deps: { invoke: MachineInvoke; now(): number },
+  deps: {
+    invoke: MachineInvoke;
+    now(): number;
+    /** Whether a machine whose work may be interrupted has to wait even so. */
+    held?(nodeId: string): Promise<boolean>;
+  },
 ): Promise<NodeActionExecutorOutcome> {
   const plan = request.machineRestarts;
   if (!plan || plan.machines.length !== request.targets.length) {
@@ -295,24 +417,43 @@ export async function runMachineRestarts(
     machines[index] = entry;
     await hooks.machineRestarts({ ...plan, machines });
   };
+  /** Nothing goes on past a machine that is not known to be back: saved together with it. */
+  const stopAt = async (index: number, entry: MachineRestartProgress) => {
+    const stopped = machines.map((machine, other): MachineRestartProgress => {
+      if (other === index) return entry;
+      return other < index || FINAL.has(machine.state)
+        ? machine
+        : { ...machine, state: "not-attempted" };
+    });
+    if (isDeepStrictEqual(machines, stopped)) return;
+    machines.splice(0, machines.length, ...stopped);
+    await hooks.machineRestarts({ ...plan, machines });
+  };
   const summary = () =>
-    describeMachineRestarts({ ...request, machineRestarts: { ...plan, machines } }).join("\n");
+    [
+      ...describeMachineRestarts({ ...request, machineRestarts: { ...plan, machines } }),
+      ...(plan.refused ?? []).map(({ name, reason }) => `${name}: not restarted. ${reason}`),
+    ].join("\n");
   for (let index = 0; index < machines.length; index += 1) {
     const entry = machines[index]!;
-    if (FINAL.has(entry.state)) continue;
-    const next = await advance(
-      entry,
-      { requestId: request.requestId, now: plan.now, invoke: deps.invoke, at: deps.now() },
-      (saved) => save(index, saved),
-    );
-    await save(index, next);
+    const next = FINAL.has(entry.state)
+      ? entry
+      : await advance(
+          entry,
+          {
+            requestId: request.requestId,
+            invoke: deps.invoke,
+            at: deps.now(),
+            held: async (nodeId) => (await deps.held?.(nodeId)) ?? false,
+          },
+          (saved) => save(index, saved),
+        );
     if (next.state === "not-back") {
       // Something is wrong with it, or with what they share: leave the others running.
-      for (let rest = index + 1; rest < machines.length; rest += 1) {
-        await save(rest, { ...machines[rest]!, state: "not-attempted" });
-      }
+      await stopAt(index, next);
       break;
     }
+    await save(index, next);
     if (FINAL.has(next.state)) continue;
     return {
       code: "restarting",
@@ -320,11 +461,11 @@ export async function runMachineRestarts(
       retryAfterMs: next.phase === "waiting-for-idle" ? IDLE_POLL_MS : POLL_MS,
     };
   }
-  const restarted = machines.filter((entry) => entry.state === "restarted").length;
+  const done = machines.filter((entry) => entry.state === "restarted").length;
   return {
-    code: restarted === machines.length ? "restarted" : "not-all-restarted",
+    code: done === machines.length && !plan.refused?.length ? "restarted" : "not-all-restarted",
     message: summary(),
-    failed: restarted !== machines.length,
+    failed: done !== machines.length,
   };
 }
 

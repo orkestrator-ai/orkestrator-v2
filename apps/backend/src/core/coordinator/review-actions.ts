@@ -305,7 +305,7 @@ export async function runMultiReviewSurface(
       true,
       { status: "unavailable" },
       surface === "address-findings"
-        ? `The Address Findings session tab could not be opened: ${conciseError(error)} Wait for any pending handoff, ensure the environment is ready and has a free tab, then retry open_multi_review_address_findings. No turn was dispatched.`
+        ? `The Address Findings session tab could not be opened: ${conciseError(error)} Wait for any pending handoff, ensure the environment is ready and has a free tab, then open its Address Findings again. No turn was dispatched.`
         : `The review tab could not be opened: ${conciseError(error)} Ensure the environment is ready and has a free tab, then retry open_multi_review. No workflow was started or cancelled.`,
     );
   }

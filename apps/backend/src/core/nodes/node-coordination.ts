@@ -413,8 +413,11 @@ export class NodeCoordination {
       args,
       ...(requestKey ? { requestKey } : {}),
     });
-    if (routed.outcome !== "ok") throw new NodeOutcomeUnknownError("It did not answer.");
-    return routed.result;
+    if (routed.outcome === "ok") return routed.result;
+    // The stored request asks again and tells the user from here on, so the
+    // machine's own notice of a lost answer goes.
+    await this.options.portal.outcomes.dismiss(routed.outcomeId);
+    throw new NodeOutcomeUnknownError("It did not answer.");
   };
 
   private resumeActions(): void {
@@ -462,6 +465,8 @@ export class NodeCoordination {
       /** This backend's own commands (local deletions, coordinator lookup). */
       invoke: Invoke;
       emit: BackendEmit;
+      /** Whether the coordinator's turn that made the request still runs. */
+      requestingTurnRuns?(request: NodeActionRequest): Promise<boolean>;
       /** Tests shorten the waiting for a deletion whose answer was lost. */
       deletionFollow?: Partial<DeletionFollowTiming>;
     },
@@ -766,6 +771,10 @@ export class NodeCoordination {
           const outcome = await runMachineRestarts(request, hooks, {
             invoke: this.machineInvoke,
             now: Date.now,
+            // Only this machine runs the turn that asked.
+            held: async (nodeId) =>
+              nodeId === (await this.options.nodes.selfIdentity()) &&
+              (await this.options.requestingTurnRuns?.(request)) === true,
           });
           if (outcome.retryAfterMs !== undefined) this.restartTimer.after(outcome.retryAfterMs);
           return outcome;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { HostRestartImpact } from "@orkestrator/protocol/host-maintenance";
@@ -10,8 +10,11 @@ import { ControlMcpServer } from "../control-mcp/server.js";
 import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "../control-mcp/tools.js";
 import { HostMaintenanceService } from "../host-maintenance.js";
 import { NodeCoordination } from "../nodes/node-coordination.js";
+import type { NodeActionRequest } from "../nodes/index.js";
 import { NodeUnavailableError } from "../nodes/node-link.js";
+import { NodeOutcomeLedger } from "../nodes/node-routing.js";
 import type { CommandContext, CommandHandler } from "./context.js";
+import { requestingTurnRuns } from "./registry-coordinator-machine-restart.js";
 import { createCommandRegistry } from "./registry.js";
 
 // A coordinator restarting Orkestrator on this machine and on others: the real
@@ -36,12 +39,17 @@ let turn: "working" | "idle";
 let leafMode: boolean;
 /** Each request a machine received, in order. */
 let asked: string[];
+/** What the portal records about a write whose end it does not know. */
+let outcomes: NodeOutcomeLedger;
+let unknownOutcomes: number;
 
 interface Machine {
   host: HostMaintenanceService;
   connected: boolean;
   /** Runs the command, then loses its answer, once. */
   loseNextAnswer?: string;
+  /** The link waits in vain for this command's answer, whether or not the machine runs it. */
+  unanswered?: { command: string; arrives: boolean };
   knowsRestart: boolean;
   impact: HostRestartImpact | null;
 }
@@ -76,6 +84,8 @@ function startHost(id: string, runsAs: "service" | "manual" = "service", version
 /** The machine's process stopped and another one took its place. */
 function comeBack(id: string, version?: string) {
   const machine = machines.get(id)!;
+  // Starting takes a moment, so it never has the start time of the one before.
+  setSystemTime(Date.now() + 1_000);
   machine.host.close();
   machine.host = startHost(id, "service", version);
   machine.connected = true;
@@ -132,12 +142,29 @@ function startCoordination() {
     } as never,
     portal: {
       readModel: { onNodeEvent: () => () => undefined },
-      invokeOnNode: async ({ nodeId, command, args }: Record<string, never>) => ({
-        outcome: "ok",
-        result: await runOn(nodeId!, command!, args!),
-      }),
+      outcomes,
+      invokeOnNode: async (call: {
+        nodeId: string;
+        command: string;
+        args: Record<string, unknown>;
+        requestKey?: string;
+      }) => {
+        const { nodeId, command, args, requestKey = crypto.randomUUID() } = call;
+        const unanswered = machines.get(nodeId)!.unanswered;
+        if (unanswered?.command !== command)
+          return { outcome: "ok", result: await runOn(nodeId, command, args) };
+        if (unanswered.arrives) await runOn(nodeId, command, args);
+        unknownOutcomes += 1;
+        const { outcomeId } = await outcomes.record({
+          nodeId: nodeId as never,
+          command,
+          requestKey,
+        });
+        return { outcome: "unknown", requestKey, outcomeId };
+      },
     } as never,
     invoke: async (command, args) => (await runOn(SELF, command, args ?? {})) as never,
+    requestingTurnRuns: (request) => requestingTurnRuns(context, request),
   });
   context.nodeCoordination = coordination;
 }
@@ -148,6 +175,8 @@ beforeEach(async () => {
   main = await world.main();
   machines = new Map();
   asked = [];
+  outcomes = new NodeOutcomeLedger();
+  unknownOutcomes = 0;
   turn = "working";
   leafMode = false;
   for (const id of [SELF, BUILD, LAB])
@@ -207,6 +236,12 @@ async function turnFrom(origin: "user" | "mail") {
         : conversation,
     ),
   }));
+}
+
+/** The user confirms the one request that waits for it. */
+async function approve(): Promise<NodeActionRequest> {
+  const [pending] = await coordination.actions.list({ pendingOnly: true });
+  return coordination.actions.resolve(pending!.requestId, "approve");
 }
 
 interface Answer {
@@ -289,8 +324,7 @@ test("interrupting running work asks the user first, naming it", async () => {
     kind: "restart-machines",
     targets: [{ nodeId: BUILD, nodeName: "Build node" }],
     machineRestarts: {
-      now: true,
-      machines: [{ impact: { workingAgents: 2, activePipelines: 1 } }],
+      machines: [{ now: true, impact: { workingAgents: 2, activePipelines: 1 } }],
     },
   });
   await coordination.actions.resolve(pending!.requestId, "approve");
@@ -398,6 +432,128 @@ test("a machine that does not come back is reported with the way by hand, and th
   expect(asked).toEqual([BUILD]);
 });
 
+test("confirming one busy machine interrupts nothing that begins on an idle one", async () => {
+  machines.get(BUILD)!.impact = idle({ workingAgents: 1 });
+  await restart([BUILD, LAB], { now: true });
+  await approve();
+  expect(jobOn(BUILD)).toMatchObject({ drain: "now" });
+  beginRestart(BUILD);
+  machines.get(LAB)!.impact = idle({ workingAgents: 1 });
+  comeBack(BUILD);
+  await later();
+  expect(asked).toEqual([BUILD, LAB]);
+  expect(jobOn(LAB)).toMatchObject({ drain: "when-idle" });
+});
+
+test("interrupting work on its own machine still waits for the turn that asked", async () => {
+  machines.get(SELF)!.impact = idle({ workingAgents: 2 });
+  await restart([SELF], { now: true });
+  expect((await approve()).state).toBe("approved");
+  await later();
+  expect(asked).toEqual([]);
+  // A turn that began since was never part of what the dialog left out.
+  await turnFrom("user");
+  await later();
+  expect(asked).toEqual([SELF]);
+  expect(jobOn(SELF)).toMatchObject({ drain: "now" });
+});
+
+test("a machine that says it restarts but keeps running ends the batch", async () => {
+  await restart([BUILD, LAB]);
+  beginRestart(BUILD);
+  await later();
+  await later(HOST_RESTART_RETURN_MS - 1_000);
+  expect(await mails()).toEqual([]);
+  await later();
+  const [mail] = await mails();
+  expect(mail).toContain("the same Orkestrator still runs");
+  expect(mail).toContain("restart Build node by hand");
+  expect(mail).toContain("Lab node: not restarted");
+  expect(asked).toEqual([BUILD]);
+});
+
+test("waiting for work is not taken for a machine that is stuck", async () => {
+  await restart([BUILD]);
+  machines.get(BUILD)!.host.report({
+    type: "restart",
+    jobId: jobOn(BUILD)!.id,
+    state: "waiting-for-idle",
+  });
+  for (let hour = 0; hour < 23; hour += 1) await later(60 * 60_000);
+  expect(await mails()).toEqual([]);
+  expect((await coordination.actions.list())[0]!.state).toBe("approved");
+});
+
+test("a machine that never confirms the request ends the batch", async () => {
+  machines.get(BUILD)!.unanswered = { command: "request_host_restart", arrives: false };
+  await restart([BUILD, LAB]);
+  await later();
+  await later(HOST_RESTART_RETURN_MS - 10_000);
+  expect(await mails()).toEqual([]);
+  await later(10_000);
+  const [mail] = await mails();
+  expect(mail).toContain("has not confirmed in 10 minutes that it was asked to restart");
+  expect(mail).toContain("restart Build node by hand");
+  expect(asked).toEqual([]);
+  expect(outcomes.list()).toEqual([]);
+});
+
+test("a request whose end was unknown leaves no notice once the run follows it", async () => {
+  machines.get(BUILD)!.unanswered = { command: "request_host_restart", arrives: true };
+  await restart([BUILD]);
+  expect(unknownOutcomes).toBe(1);
+  expect(outcomes.list()).toEqual([]);
+  beginRestart(BUILD);
+  await later();
+  comeBack(BUILD);
+  await later();
+  expect(asked).toEqual([BUILD]);
+  expect((await mails())[0]).toContain("Build node: restarted");
+});
+
+test("a run that goes on after a machine did not come back restarts no other", async () => {
+  await restart([BUILD, LAB]);
+  coordination.dispose();
+  // The process ended between saving that and saving what follows from it.
+  const stored = (await world.storage.nodes.loadNodeActionRequests()) as NodeActionRequest[];
+  Object.assign(stored[0]!.machineRestarts!.machines[0]!, {
+    state: "not-back",
+    message: "It has not come back.",
+  });
+  expect(stored[0]!.machineRestarts!.machines[1]!.state).toBe("waiting");
+  await world.storage.nodes.saveNodeActionRequests(stored);
+  startCoordination();
+  await later();
+  expect(asked).toEqual([BUILD]);
+  const [mail] = await mails();
+  expect(mail).toContain("Build node: It has not come back.");
+  expect(mail).toContain("Lab node: not restarted, because an earlier machine did not come back");
+});
+
+test("an outcome whose message could not be sent is sent by the next process, once", async () => {
+  const send = spyOn(world.storage, "sendAgentMail").mockImplementationOnce(async () => {
+    throw new Error("The mailbox is busy.");
+  });
+  await restart([BUILD]);
+  beginRestart(BUILD);
+  comeBack(BUILD);
+  await later();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await mails()).toEqual([]);
+  coordination.dispose();
+  startCoordination();
+  for (let tries = 0; tries < 200 && (await mails()).length === 0; tries += 1) {
+    await later();
+    await Bun.sleep(1);
+  }
+  await later();
+  const sent = await mails();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Build node: restarted");
+  expect(asked).toEqual([BUILD]);
+  send.mockRestore();
+});
+
 test("a machine that gives up waiting does not hold up the next one", async () => {
   await restart([BUILD, LAB]);
   const { host } = machines.get(BUILD)!;
@@ -425,6 +581,70 @@ test("machines that cannot be asked say why, and the others still restart", asyn
     notRestarted: [{ name: "Build node" }],
   });
   expect(asked).toEqual([SELF]);
+});
+
+test("a machine left out of a batch is named in the repeated answer and in the message", async () => {
+  machines.get(BUILD)!.knowsRestart = false;
+  await restart([BUILD, LAB]);
+  beginRestart(LAB);
+  comeBack(LAB);
+  await later();
+  const reason = expect.stringContaining("cannot be asked to restart");
+  const { answer } = await restart([BUILD, LAB]);
+  expect(answer).toMatchObject({
+    state: "executed",
+    notRestarted: [{ name: "Build node", reason }],
+  });
+  expect(answer.note).toContain("Lab node: restarted");
+  const [mail] = await mails();
+  expect(mail).toContain("Lab node: restarted");
+  expect(mail).toContain("Build node: not restarted. It runs Orkestrator 2.50.0");
+  expect(asked).toEqual([LAB]);
+});
+
+/** A restart that waits for work, and a request to interrupt that work instead. */
+async function replacement() {
+  machines.get(BUILD)!.impact = idle({ workingAgents: 1 });
+  await restart([BUILD]);
+  const waiting = jobOn(BUILD)!;
+  await restart([BUILD], { requestId: "ask-now", now: true });
+  asked = [];
+  return waiting;
+}
+
+test("a restart that ran before its replacement was confirmed is enough", async () => {
+  const waiting = await replacement();
+  beginRestart(BUILD);
+  comeBack(BUILD);
+  expect(await approve()).toMatchObject({ state: "executed" });
+  expect(asked).toEqual([]);
+  expect(jobOn(BUILD)).toMatchObject({ id: waiting.id, state: "succeeded" });
+});
+
+test("a restart that began before its replacement was confirmed is followed", async () => {
+  const waiting = await replacement();
+  beginRestart(BUILD);
+  expect(await approve()).toMatchObject({ state: "approved" });
+  comeBack(BUILD);
+  await later();
+  expect((await coordination.actions.list()).map(({ state }) => state)).toEqual([
+    "executed",
+    "executed",
+  ]);
+  expect(asked).toEqual([]);
+  expect(jobOn(BUILD)!.id).toBe(waiting.id);
+});
+
+test("a confirmed replacement leaves a different restart alone", async () => {
+  const waiting = await replacement();
+  const { host } = machines.get(BUILD)!;
+  host.cancelRestart(waiting.id);
+  const other = host.requestRestart({ requestId: "from-settings" });
+  const request = await approve();
+  expect(request.state).toBe("failed");
+  expect(request.result!.message).toContain("already waiting there");
+  expect(asked).toEqual([]);
+  expect(jobOn(BUILD)).toMatchObject({ id: other.id, state: "requested" });
 });
 
 test("interrupting replaces a restart that still waits for the work", async () => {

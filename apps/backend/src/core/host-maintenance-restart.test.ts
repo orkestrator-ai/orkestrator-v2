@@ -3,8 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostUpdaterKind } from "@orkestrator/protocol/host-maintenance";
+import { hostRestartJobFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { HostMaintenanceService } from "./host-maintenance.js";
-import type { HostRestartFacts } from "./host-restart-jobs.js";
+import { keepRestartJob, type HostRestartFacts } from "./host-restart-jobs.js";
 
 let dataDir: string;
 let clock: number;
@@ -77,7 +78,8 @@ describe("restarting without an update", () => {
       startedAt: settled.startedAt,
       version: "2.50.1",
     });
-    expect(settled.job?.note).toBeUndefined();
+    // An app installs an update it has downloaded as it quits.
+    expect(settled.job?.note).toBe("The version changed from 2.50.0 to 2.50.1.");
     // An update job is a separate record.
     expect(after.snapshot().job).toBeNull();
   });
@@ -92,10 +94,49 @@ describe("restarting without an update", () => {
       id: job.id,
       state: "succeeded",
     });
+    expect(restartOf(after).job?.note).toBeUndefined();
     // Also once a later one has run.
     after.requestRestart({ requestId: "r-2" });
     expect(after.requestRestart({ requestId: "r-1" }).id).toBe(job.id);
     expect(restartOf(after).job?.requestId).toBe("r-2");
+  });
+
+  test("a request whose job is no longer kept is refused, not carried out again", () => {
+    const before = start();
+    const first = before.requestRestart({ requestId: "r-1", drain: "now" });
+    before.report({ type: "restart", jobId: first.id, state: "restarting" });
+    const service = start();
+    for (let later = 0; later < 50; later += 1)
+      service.cancelRestart(service.requestRestart({ requestId: `later-${later}` }).id);
+    const newest = restartOf(service).job;
+    for (const process of [service, start()]) {
+      expect(() => process.requestRestart({ requestId: "r-1" })).toThrow(
+        "Nothing was restarted again",
+      );
+      expect(restartOf(process).job).toEqual(newest);
+    }
+  });
+
+  test("a request is forgotten only after 30 days, and until then there may be no room", () => {
+    const at = Date.parse("2026-10-16T12:00:00.000Z");
+    const day = 24 * 60 * 60_000;
+    const kept = (oldest: number) => ({
+      jobs: Array.from({ length: 50 }, (_, index) =>
+        hostRestartJobFixture({ requestId: `job-${index}` }),
+      ),
+      past: Array.from({ length: 1_000 }, (_, index) => ({
+        requestId: `past-${index}`,
+        requestedAt: new Date(index === 999 ? oldest : at).toISOString(),
+      })),
+    });
+    const job = hostRestartJobFixture({ requestId: "new" });
+    expect(keepRestartJob(kept(at - 29 * day), job, at)).toBeNull();
+    const next = keepRestartJob(kept(at - 31 * day), job, at)!;
+    expect(next.jobs).toHaveLength(50);
+    expect(next.jobs[0]!.requestId).toBe("new");
+    expect(next.past).toHaveLength(1_000);
+    expect(next.past[0]!.requestId).toBe("job-49");
+    expect(next.past.at(-1)!.requestId).toBe("past-998");
   });
 
   test("a restart for another reason counts, and says so", () => {

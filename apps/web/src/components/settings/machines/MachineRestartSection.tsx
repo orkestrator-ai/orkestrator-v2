@@ -128,8 +128,9 @@ export function MachineRestartSection({
   const [impact, setImpact] = useState<HostRestartImpact | null | "reading">("reading");
   const [sending, setSending] = useState<HostUpdateDrain | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  // Kept until the machine answered, so that trying again cannot restart it twice.
-  const requestId = useRef<string | null>(null);
+  // Kept until the machine answered or the dialog opens anew, so that trying
+  // again cannot restart it twice.
+  const unanswered = useRef<{ requestId: string; drain: HostUpdateDrain } | null>(null);
 
   const restart = snapshot?.restart;
   const job = restart?.job ?? null;
@@ -144,6 +145,7 @@ export function MachineRestartSection({
   const openConfirmation = async () => {
     setImpact("reading");
     setFailure(null);
+    unanswered.current = null;
     setConfirming(true);
     try {
       setImpact((await client?.getHostRestartImpact()) ?? null);
@@ -156,10 +158,28 @@ export function MachineRestartSection({
     if (!client) return;
     setSending(drain);
     setFailure(null);
-    requestId.current ??= crypto.randomUUID();
     try {
-      const answer = await client.requestHostRestart({ requestId: requestId.current, drain });
-      requestId.current = null;
+      const lost = unanswered.current;
+      if (lost && lost.drain !== drain) {
+        // The other choice may have arrived. It is taken back while it still waits.
+        const current = await client.getHostMaintenance(false);
+        accept(current);
+        const arrived = current.restart?.job;
+        if (arrived?.requestId === lost.requestId) {
+          if (isCancellableHostRestart(arrived)) {
+            accept((await client.cancelHostRestart(arrived.id)).snapshot);
+          } else if (arrived.state === "restarting" || arrived.state === "succeeded") {
+            unanswered.current = null;
+            setConfirming(false);
+            return;
+          }
+        }
+        unanswered.current = null;
+      }
+      unanswered.current ??= { requestId: crypto.randomUUID(), drain };
+      const { requestId } = unanswered.current;
+      const answer = await client.requestHostRestart({ requestId, drain });
+      unanswered.current = null;
       accept(answer.snapshot);
       setConfirming(false);
     } catch (reason) {

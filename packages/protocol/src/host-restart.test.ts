@@ -16,6 +16,8 @@ async function run(
   options: {
     /** What each look finds, in order; the last repeats. */
     idle?: boolean[];
+    /** How long each look takes. */
+    lookMs?: number;
     /** Cancel once this much time has passed. */
     cancelAfterMs?: number;
     recorded?: "restarting" | "cancelled" | null;
@@ -31,6 +33,7 @@ async function run(
     job: hostRestartJobFixture(job),
     signal: controller.signal,
     isIdle: async () => {
+      at += options.lookMs ?? 0;
       const idle = options.idle ?? [true];
       return idle[Math.min(looks++, idle.length - 1)]!;
     },
@@ -84,6 +87,16 @@ describe("runHostRestart", () => {
       state: "failed",
       error: expect.stringContaining("nothing was restarted"),
     });
+  });
+
+  test.each([
+    ["at the deadline", 60, { idle: [false, false, false, false, true] }],
+    ["by a look that ends after the deadline", 60, { lookMs: 61_000 }],
+    ["before it, when the delay ends after it", 3, {}],
+  ])("idle found %s restarts nothing", async (_when, seconds, options) => {
+    const { restartedAt, states } = await run(whenIdle(seconds), options);
+    expect(restartedAt).toEqual([]);
+    expect(states).toEqual(["waiting-for-idle", "failed"]);
   });
 
   test("a restart cancelled in the delay, or on record, does not happen", async () => {

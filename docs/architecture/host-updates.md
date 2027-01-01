@@ -28,7 +28,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
   ([`host-maintenance.ts`](../../apps/backend/src/core/host-maintenance.ts))
   keeps one durable document in the `host-maintenance` store. It holds:
   - the current or last update job
-  - the last 50 restart requests
+  - the last 50 restart requests, and the keys of older ones
   - a pending check request and the last check
   - the latest dependency task of each kind
   - the pins the next release brings
@@ -316,6 +316,11 @@ one controls, also from a phone. The dialog names the running work and offers:
   machine that is not idle within 24 hours is not restarted;
 - **Restart now**, which interrupts the work.
 
+The running work includes the bridges and servers the backend runs on the host,
+which restart with it. They do not count as work to wait for. When an answer is
+lost, pressing the same button again repeats the same request. Pressing the
+other one first takes back a restart that still waits.
+
 The section then says when the machine is back, since when it runs and on which
 version. After 10 minutes without an answer it says that the machine did not
 come back, and how to restart it by hand.
@@ -334,13 +339,19 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
   and the newest request. It is apart from the update job, so a client that
   knows only updates never shows a restart as one.
 - **Never twice.** The same `requestId` answers with the request it made, also
-  after the restart. The last 50 are remembered.
+  after the restart. The last 50 are kept with their outcome. Of older ones only
+  the `requestId` is kept, and one sent again is refused. The last 1,000 of those
+  are kept, and every one of the last 30 days: when there are more, a new
+  restart is refused until the oldest has passed that age.
 - **One at a time.** A restart is refused with `busy` while an update or another
   restart is active, and an update while a restart is.
-- **The sequence.** With `when-idle` the job waits until `isHostIdle`. Five
+- **The sequence.** With `when-idle` the job waits until `isHostIdle`, and fails
+  when that is not seen before its deadline. Five
   seconds later, in which it can still be cancelled, it is recorded as
   `restarting` and the process ends. A process still there after three minutes
-  marks the job `failed`.
+  marks the job `failed`. The desktop app keeps a failure that its backend did
+  not take and reports it once the backend answers again, because an active job
+  refuses every later restart and update.
 - **The outcome is checked.** The next backend settles the job when it is
   ready, as `succeeded` with its own start time and version. Callers compare
   the start time with the one before.
@@ -349,7 +360,7 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
 
 | Host | What happens | By hand |
 | --- | --- | --- |
-| Desktop app | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version change. | Quit the app and open it again |
+| Desktop app | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
 | Service (`orkestrator service install`) | The backend marks the restart as planned (`restart-requested`) and shuts down; its launcher starts the same release. It counts as no failed start, so nothing is rolled back. | `systemctl --user restart` or `launchctl kickstart -k`, with the unit's name |
 | Portable worker | The same, inside its container. The container and the `ork-worker` command stay as they are. | `ork-worker stop`, then `ork-worker` |
 | Started by hand or in development | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |

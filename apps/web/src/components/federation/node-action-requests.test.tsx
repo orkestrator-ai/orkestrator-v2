@@ -684,10 +684,9 @@ describe("the user confirms a restart that interrupts work", () => {
       { nodeId: "bk_self", nodeName: "Desk" },
     ],
     machineRestarts: {
-      now: true,
       machines: [
-        { nodeId: "bk_leaf", state: "waiting", impact },
-        { nodeId: "bk_self", state: "waiting", impact: null },
+        { nodeId: "bk_leaf", state: "waiting", now: true, impact },
+        { nodeId: "bk_self", state: "waiting", now: true, impact: null },
       ],
     },
     state: "pending",
@@ -719,7 +718,7 @@ describe("the user confirms a restart that interrupts work", () => {
           [...item.querySelectorAll("p")].map((line) => line.textContent),
         ),
       ).toEqual([
-        ["Build box", "2 agents working · 1 build pipeline"],
+        ["Build box", "2 agents working · 1 build pipeline · 1 host server (it restarts too)"],
         ["Desk", "What runs there could not be read. Work may be running."],
       ]);
       expect(resolved).toEqual([]);

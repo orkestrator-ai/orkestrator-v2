@@ -120,7 +120,8 @@ export function createHostUpdateExecutor(options: {
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshing: Promise<void> | null = null;
   let recoveryDelay = options.reportRetryMs ?? 1_000;
-  const pendingFailures = new Map<string, string>();
+  /** Failures the backend has not taken yet, by job. Lost, they would leave the job active. */
+  const pendingFailures = new Map<string, HostUpdaterReport>();
   const running = new Map<string, AbortController>();
 
   function send(report: HostUpdaterReport): Promise<HostMaintenanceSnapshot | null> {
@@ -128,6 +129,19 @@ export function createHostUpdateExecutor(options: {
       log.warn("remote.report-failed", { error: formatLogError(error, { stack: false }) });
       return null;
     });
+  }
+
+  /** Reports that a job failed, now or when the backend answers again. */
+  async function sendFailure(
+    jobId: string,
+    report: HostUpdaterReport,
+    signal: AbortSignal,
+  ): Promise<HostMaintenanceSnapshot | null> {
+    pendingFailures.set(jobId, report);
+    const result = await sendCritical(report, signal);
+    if (result) pendingFailures.delete(jobId);
+    else scheduleRecovery();
+    return result;
   }
 
   async function sendCritical(
@@ -196,15 +210,8 @@ export function createHostUpdateExecutor(options: {
   }
 
   async function runJob(job: HostUpdateJob, signal: AbortSignal): Promise<void> {
-    const fail = async (error: string) => {
-      pendingFailures.set(job.id, error);
-      const result = await sendCritical(
-        { type: "job", jobId: job.id, state: "failed", error },
-        signal,
-      );
-      if (result) pendingFailures.delete(job.id);
-      else scheduleRecovery();
-    };
+    const fail = (error: string) =>
+      sendFailure(job.id, { type: "job", jobId: job.id, state: "failed", error }, signal);
     try {
       await send({ type: "job", jobId: job.id, state: "downloading", progressPercent: 0 });
       let lastProgressAt = 0;
@@ -296,7 +303,11 @@ export function createHostUpdateExecutor(options: {
         return impact !== undefined && isHostIdle(impact);
       },
       report: async (report) => {
-        const recorded = (await sendCritical(report, signal))?.restart?.job;
+        const answer =
+          report.state === "failed"
+            ? await sendFailure(job.id, report, signal)
+            : await sendCritical(report, signal);
+        const recorded = answer?.restart?.job;
         return recorded?.id === job.id ? recorded.state : null;
       },
       restart: async () => {
@@ -365,9 +376,8 @@ export function createHostUpdateExecutor(options: {
           return;
         }
         ready = true;
-        for (const [jobId, error] of pendingFailures) {
-          if (await send({ type: "job", jobId, state: "failed", error }))
-            pendingFailures.delete(jobId);
+        for (const [jobId, report] of pendingFailures) {
+          if (await send(report)) pendingFailures.delete(jobId);
         }
         if (pendingFailures.size) scheduleRecovery();
         else recoveryDelay = options.reportRetryMs ?? 1_000;

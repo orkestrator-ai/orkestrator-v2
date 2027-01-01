@@ -371,7 +371,7 @@ function restartImpact(nodeId: string) {
     waitingAgents: 0,
     activePipelines: restartBusy ? 1 : 0,
     containerTerminals: 0,
-    hostServers: 0,
+    hostServers: restartBusy ? 2 : 0,
     measuredAt: new Date().toISOString(),
   };
 }

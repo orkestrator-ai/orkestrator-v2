@@ -31,6 +31,11 @@ export interface AgentModelOption {
   /** False when the provider was last reported as not connected. */
   connected?: boolean;
   /**
+   * True for an entry added from a favourite or a saved choice that the
+   * catalogue itself does not list, so nothing is known about its availability.
+   */
+  unlisted?: boolean;
+  /**
    * The concrete model this catalog id resolves to on the bridge.
    *
    * Configuration stores a model in this resolved space (`claude-sonnet-5`)

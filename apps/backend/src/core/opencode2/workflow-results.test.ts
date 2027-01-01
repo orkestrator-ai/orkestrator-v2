@@ -229,7 +229,7 @@ describe("read-only turns", () => {
     const shellAllows = (id: string) =>
       rulesOf(server, id).some(
         (rule) =>
-          rule.action === "shell" && rule.resource === "git status" && rule.effect === "allow",
+          rule.action === "shell" && rule.resource === "git status *" && rule.effect === "allow",
       );
     expect(shellAllows(reviewer)).toBe(true);
     expect(shellAllows(plain)).toBe(false);

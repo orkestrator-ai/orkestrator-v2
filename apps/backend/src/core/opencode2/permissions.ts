@@ -57,7 +57,7 @@ export const OPENCODE2_SESSION_MCP_PREFIXES = [
 ] as const;
 export type OpenCode2SessionMcpPrefix = (typeof OPENCODE2_SESSION_MCP_PREFIXES)[number];
 /** Most rules a session is given; a ruleset past it is refused rather than truncated. */
-export const MAX_OPENCODE2_SESSION_RULES = 512;
+export const MAX_OPENCODE2_SESSION_RULES = 640;
 
 type LegacyRule = { permission: string; pattern: string; action: "allow" | "deny" | "ask" };
 

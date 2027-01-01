@@ -16,6 +16,7 @@ import {
   checkReviewShell,
   type ReviewShellPolicy,
 } from "./review-shell-plugin.js";
+import { OPENCODE_REVIEWER_SHELL_RUNS } from "../reviewer-shell-instructions.js";
 
 const refusal = (command: string) => {
   const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
@@ -77,7 +78,12 @@ describe("checkReviewShell", () => {
     expect(refusal("echo x; git push")).toBe("git push");
     expect(refusal("export A=1; git diff")).toBe("export");
     expect(refusal("A=1; git diff")).toBe("a variable assignment");
-    expect(refusal("git show HEAD 2>/dev/null")).toContain("redirection");
+    expect(refusal("git show HEAD 2>err")).toBe("the redirection `2>err`");
+    expect(refusal("git show HEAD &> err | cat")).toBe("the redirection `&> err`");
+    expect(refusal("cat < a.txt")).toBe("the redirection `< a.txt`");
+    expect(refusal("cat a.txt >&2")).toBe("the redirection `>&2`");
+    expect(refusal("sort -ro x a.txt")).toBe("sort with -ro");
+    expect(refusal("uniq a.txt b.txt")).toContain("uniq with more than one");
     expect(refusal("sed 5q a.txt")).toContain("sed");
     expect(refusal("git diff --output=x")).toBe("git with --output");
     expect(refusal("rg foo *.ts")).toContain("quote it");
@@ -85,6 +91,86 @@ describe("checkReviewShell", () => {
     expect(refusal("rg -z foo a.gz")).toBe("rg with -z");
     expect(refusal("git log --{a},b}")).toContain("brace expansion");
     expect(refusal("echo 'a$'")).toContain("echo with a $");
+  });
+
+  test("gives a form that works", () => {
+    const instead = (command: string) => {
+      const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
+      return "refused" in verdict ? verdict.instead : null;
+    };
+    for (const [command, form] of [
+      ["cat a > b", "`2>/dev/null`"],
+      ["cat $F", "Write its value out"],
+      ["for f in a b; do cat $f; done", "one command for each file"],
+      ["cat {a,b}.ts", "`a.ts b.ts`"],
+      ["sed -n '/a/,/b/p' a.ts", "`sed -n '10,20p;40,50p' file`"],
+      ["sed -n 1p 'a b.ts'", "plain file names"],
+      ["sort -o a a", "`sort file`"],
+      ["uniq a b", "`sort file | uniq -c`"],
+      ["jq env a.json", "`jq '.name' file.json`"],
+      ["find . -exec rm {} ;", "`find . -name '*.ts'`"],
+      ["git diff --output=x", "without it"],
+      ["git push", "These Git commands run: status, diff"],
+      ["command rm x", "`command -v <program>`"],
+      ["cat a &", "without the `&`"],
+    ] as const) {
+      expect({ command, instead: instead(command) }).toEqual({
+        command,
+        instead: expect.stringContaining(form),
+      });
+    }
+  });
+
+  test("the instructions name every program that runs", () => {
+    for (const program of [...REVIEW_SHELL_POLICY.programs, "uniq", "command -v", "sed"]) {
+      expect(OPENCODE_REVIEWER_SHELL_RUNS).toContain(`\`${program}`);
+    }
+  });
+
+  test("redirections and sed scripts are written the way the rules know them", () => {
+    for (const [command, runs] of [
+      ["cat a 2> /dev/null", "cat a 2>/dev/null"],
+      ["cat a 2>>/dev/null|wc -l", "cat a 2>/dev/null|wc -l"],
+      ["cat a 1>/dev/null; pwd", "cat a >/dev/null; pwd"],
+      ["cat a 2>& 1 | head", "cat a 2>&1 | head"],
+      ["cat 2>/dev/null a b # why\npwd", "cat a b 2>/dev/null # why\npwd"],
+      // Only a bare digit names a stream.
+      ["cat a2>/dev/null", "cat a2 >/dev/null"],
+      ["cat '2'>/dev/null", "cat '2' >/dev/null"],
+      ["sed -n 1,3p a.txt", "sed -n '1,3p' a.txt"],
+      ['sed -n "3p" a.txt 2>/dev/null', "sed -n '3p' a.txt 2>/dev/null"],
+    ] as const) {
+      expect({ command, runs: hardened(command) }).toEqual({ command, runs });
+    }
+    expect(hardened("git diff 2>/dev/null")).toEndWith(
+      "; git diff --no-ext-diff --no-textconv --submodule=short 2>/dev/null",
+    );
+  });
+
+  test("any other redirection is refused", () => {
+    for (const command of [
+      "cat a >/dev/nullx",
+      "cat a >/dev/null'x'",
+      "cat a >/dev/null/../x",
+      // Not a space to a shell.
+      "cat a >/dev/null\u00a0x",
+      "cat a 2>&1x",
+      "cat a 2>&2",
+      "cat a >&1",
+      "cat a 3>/dev/null",
+      "cat a >|x",
+      "cat a 2>/dev/null 2>/dev/null",
+      "cat a >/dev/null 2>&1",
+      ">/dev/null cat a",
+      "cd docs 2>/dev/null",
+      "echo a | uniq 2>/dev/null",
+      "cat a |& wc",
+    ]) {
+      expect({ command, refusal: refusal(command) }).toEqual({
+        command,
+        refusal: expect.any(String),
+      });
+    }
   });
 
   test("what the rules refuse inside quotes is refused here with a reason", () => {

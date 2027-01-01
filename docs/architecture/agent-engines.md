@@ -1777,6 +1777,39 @@ programs and every approval declined, and reports why on
 `/session/:id/status`; see
 "Codex read-only turns in a container" there.
 
+### Reading commands in read-only shells
+
+A reviewer's or coordinator's shell runs a command only when it is known that
+it cannot write a file, start another program or reach the network, in any form
+its arguments allow. When in doubt it is refused. A refusal names the part it
+objects to and a form that works, and a refused `cd` or `git -C` on Claude names
+the current folder, so the next attempt is not a guess.
+
+| Form | Claude | OpenCode reviewer | Why it only reads, and what stays refused |
+| --- | --- | --- | --- |
+| `cmp`, `cut`, `fold`, `nl`, `paste`, `shasum`, `true`, `uname`, `uptime` | runs | runs | No option writes a file or starts a program. |
+| `df` | runs | runs | Not `--sync`, which flushes every file system. |
+| `sort` | runs | runs | Not `-o`, `-T` or `--compress-program` (nor `--files0-from` on OpenCode). A large input spills to the system's temporary folder, never to a path the command names. |
+| `uniq` | runs | one option and one file at most | A second file is written to. |
+| `jq` | runs | runs | Not `env`, `$ENV`, `import`, `include`, `-f` or `-L`: they print the environment, which can hold a login, or load a program nobody checked. The field `.env` is fine. |
+| `command -v <name>` | runs | runs | Prints where a program is. Without `-v` it runs one. |
+| `git check-ignore`, `git check-attr`, `git for-each-ref`, `git --version` | runs | runs | Not a `signature` field of `for-each-ref`, which runs gpg. |
+| `sed -n '/a/,/b/p'` | runs | refused | Claude's policy reads the script. OpenCode's rules are text patterns and cannot tell a pattern from a `w` or `e` command, so only line numbers run there. |
+| `awk`, `yq` | field printing and line selection; field selectors | refused | Both are languages that write files and run programs, so only those forms are recognised. |
+| `2>/dev/null`, `>/dev/null`, `2>&1` | runs | runs, one in each command | They name no file. Any other target is refused. |
+| Unquoted file patterns (`*.ts`) | runs | runs | On Claude the hook replaces the pattern with the names it matches before the policy judges them, so a file named `-o` is judged as the option it would be, and a pattern lists only folders inside the checkout. OpenCode refuses one that could become an option. |
+| Brace lists (`{a,b}`), a literal `$`, `echo ===` | runs | the last two | Claude's hook writes the words out. OpenCode's rules match raw text, so a brace list is refused there. |
+
+Codex is different. In a container its fixed rules run a short list of programs,
+and one unquoted pattern or redirection declines the whole command; see "Codex
+read-only turns in a container" in [`coordinator.md`](coordinator.md). Codex
+words the refusal its model reads, so Orkestrator can only tell the reviewer
+beforehand, and name the refused part in the transcript.
+
+Every reviewer's prompt lists the exact paths of the review package, its
+prepared diff and the diff's parts (`reviewPackageFileList`,
+`ReviewPackageReference.diffPaths`), so none has to search for them.
+
 ### An OpenCode reviewer's shell
 
 A reviewer's read-only turn on OpenCode (a pipeline or Multi Review reviewer,
@@ -1787,16 +1820,18 @@ shell. Two layers decide, and a command needs both:
   `opencode2/policy-rules.ts`) are the gate. OpenCode 2.6.6 splits a command at
   `|`, `;`, `&`, `&&`, `||` and newlines, matches each part's raw text by itself
   (last match wins), and refuses the whole command when one part is denied. So
-  every part must be on the list: Git's reading subcommands, `cat`, `head`,
-  `tail`, `grep`, `rg`, `ls`, `find`, `wc`, `stat`, `pwd`, `echo`, and
-  `sed -n` printing lines by number.
+  every part must be on the list: Git's reading subcommands, the programs of
+  `OPENCODE_REVIEW_PROGRAMS` (`cat`, `head`, `tail`, `grep`, `rg`, `ls`, `find`,
+  `wc`, `stat`, `pwd`, `echo` and those in the table above), `uniq`,
+  `command -v`, and `sed -n` printing lines by number.
 - **The reviewer shell guard** (`opencode2/review-shell-plugin.ts`), a plugin of
   every ordinary OpenCode server, reads the whole command first. It refuses
   what rules cannot see: OpenCode drops declarations and assignments before
   matching (`export GIT_EXTERNAL_DIFF=prog; git diff` ran `prog`), and a pattern
   does not see through quotes or brace expansion in an option
-  (`--out"put"=file`). Its refusal says why, where a denied rule says only
-  "Permission denied: shell". It acts only while a session's rules carry
+  (`--out"put"=file`). Its refusal names the part and a form that works, where a
+  denied rule says only "Permission denied: shell". It writes an allowed
+  redirection and a `sed` script in the one spelling the rules know. It acts only while a session's rules carry
   `OPENCODE_REVIEW_SHELL_MARKER`, so builders and other sessions are untouched.
   When it cannot read a session's rules, twice in a row, it refuses that command
   in any session.
@@ -1816,18 +1851,20 @@ The rules alone are not a boundary, so a turn gets them only when the server
 lists the guard as active (`OpenCode2TurnGrants.begin`). Otherwise the turn is
 refused before anything is sent, and can be tried again.
 
-Refused on purpose: redirection (`2>/dev/null` too), variables, substitutions
-and loops, because each can turn a reading command into a writing one. `<`, `>`
+Refused on purpose: redirection to anything but `/dev/null` or stdout,
+variables, substitutions and loops, because each can turn a reading command
+into a writing one. `<`, `>`
 and backticks are refused inside quotes as well, because the rules match raw
 text; the refusal says to write `.` in a search pattern instead. `sed`
 can write files and run programs, and a pattern cannot tell its script from a
 file name, so the rules open only `sed -n 10,20p` without a file and
-`sed -n '10,20p;40,50p' file` with the script in quotes.
+`sed -n '10,20p;40,50p' file` with the script in quotes (the guard adds them).
 
 `withOpenCodeReviewerShell` (`core/reviewer-shell-instructions.ts`) tells these
-sessions, and no other provider's, which commands run, and to try the plain
-command once before they take Git as refused. Under a policy that denies the
-shell it adds nothing.
+sessions which commands run, and to try the plain command once before they
+take Git as refused. Under a policy that denies the shell it adds nothing.
+`withCodexReviewerShell` does the same for a Codex reviewer in a container: read
+the prepared diff first, because `git diff` is declined there.
 
 ### Approval modes
 

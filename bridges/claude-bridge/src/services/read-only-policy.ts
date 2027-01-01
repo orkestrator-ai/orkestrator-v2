@@ -29,7 +29,17 @@ import {
   shellCommandRefused,
   type ReadBoundary,
 } from "./read-only-path-boundary.js";
-import { parseReadOnlyShell, serializeShellList } from "./read-only-shell-syntax.js";
+import {
+  expandFilePattern,
+  newPatternBudget,
+  type PatternBudget,
+  type ShellRefusal,
+} from "./read-only-file-patterns.js";
+import {
+  parseReadOnlyShell,
+  serializeShellList,
+  type ShellListItem,
+} from "./read-only-shell-syntax.js";
 
 /**
  * Translation of the coordinator's read-only policy into this SDK's terms.
@@ -119,10 +129,12 @@ const READ_ONLY_COMMANDS = Object.freeze(
     "basename",
     "cat",
     "cksum",
+    "cmp",
     "column",
     "comm",
     "cut",
     "date",
+    "df",
     "diff",
     "dirname",
     "du",
@@ -130,6 +142,7 @@ const READ_ONLY_COMMANDS = Object.freeze(
     "file",
     "find",
     "fd",
+    "fold",
     "grep",
     "head",
     "hostname",
@@ -138,6 +151,7 @@ const READ_ONLY_COMMANDS = Object.freeze(
     "md5sum",
     "nl",
     "od",
+    "paste",
     "printf",
     "pwd",
     "readlink",
@@ -145,12 +159,15 @@ const READ_ONLY_COMMANDS = Object.freeze(
     "rg",
     "sha1sum",
     "sha256sum",
+    "shasum",
     "sort",
     "stat",
     "tail",
     "tr",
     "true",
+    "uname",
     "uniq",
+    "uptime",
     "wc",
     "which",
     "whoami",
@@ -170,6 +187,8 @@ const READ_ONLY_COMMANDS = Object.freeze(
  */
 const MUTATING_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["date", new Set(["-s", "--set"])],
+  // Flushes every filesystem's pending writes.
+  ["df", new Set(["--sync"])],
   ["fd", new Set(["-x", "-X", "--exec", "--exec-batch"])],
   // `-C` compiles a magic file into `<name>.mgc` beside it.
   ["file", new Set(["-C", "--compile"])],
@@ -188,6 +207,9 @@ const MUTATING_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     ]),
   ],
   ["hostname", new Set(["-F", "--file", "-b", "--boot"])],
+  // A program read from a file or a module can print the environment unseen
+  // (`jqReadsEnvironment`).
+  ["jq", new Set(["-f", "--from-file", "-L", "--library-path", "--run-tests"])],
   ["rg", new Set(["--hostname-bin", "--pre"])],
   // `-T` puts temporary files where the model says; `--compress-program` runs one.
   ["sort", new Set(["-o", "--output", "-T", "--temporary-directory", "--compress-program"])],
@@ -207,7 +229,8 @@ const POSITIONAL_LIMITS: ReadonlyMap<
   { max: number; valueOptions: ReadonlySet<string>; stopAtFirstOperand?: boolean }
 > = new Map([
   ["hostname", { max: 0, valueOptions: new Set<string>() }],
-  ["uniq", { max: 1, valueOptions: new Set(["-f", "-s", "-w"]) }],
+  // BSD's stops at its input too: `uniq in -c` writes a file named `-c`.
+  ["uniq", { max: 1, valueOptions: new Set(["-f", "-s", "-w"]), stopAtFirstOperand: true }],
   [
     "xxd",
     {
@@ -312,7 +335,7 @@ const HARDENED_GIT_ARGUMENTS: ReadonlyMap<string, readonly string[]> = new Map<
  *   and `--submodule=diff` diffs inside the submodule, outside the flags.
  * - A remerge diff (`--remerge-diff`, `--diff-merges=remerge`/`r`) re-runs the
  *   merge, which runs the `merge.<driver>.driver` program the checkout's
- *   attributes name. `remergeDiffSelected` catches the `--diff-merges` forms;
+ *   attributes name. `remergeDiffArgument` catches the `--diff-merges` forms;
  *   `log.diffMerges` (what `-m` and `--diff-merges=on` use) is pinned by the
  *   turn's environment.
  */
@@ -335,12 +358,12 @@ const HARDENED_LOG_SUBCOMMANDS: ReadonlySet<string> = new Set(["log", "show", "w
 const REMERGE_DIFF_MERGES_VALUES: ReadonlySet<string> = new Set(["r", "remerge"]);
 
 /**
- * Whether `args` select a remerge diff through `--diff-merges`, given as
+ * The argument that selects a remerge diff through `--diff-merges`, given as
  * `--diff-merges=r` or `--diff-merges r`. Git matches this option exactly, but
  * an abbreviation is refused too, as `hasFlag` does for every long option.
  */
-function remergeDiffSelected(args: readonly string[]): boolean {
-  return args.some((arg, index) => {
+function remergeDiffArgument(args: readonly string[]): string | undefined {
+  return args.find((arg, index) => {
     const equals = arg.indexOf("=");
     const name = equals >= 0 ? arg.slice(0, equals) : arg;
     if (name.length <= 2 || !"--diff-merges".startsWith(name)) return false;
@@ -361,8 +384,12 @@ const READ_ONLY_GIT_SUBCOMMANDS = Object.freeze(
   new Set([
     "blame",
     "cat-file",
+    "check-attr",
+    "check-ignore",
     "describe",
     "diff",
+    // Its `signature` fields run gpg (`refSignatureField`).
+    "for-each-ref",
     "grep",
     "log",
     "ls-files",
@@ -441,13 +468,14 @@ const GIT_CONFIG_WRITE_SUBCOMMANDS = Object.freeze(
 /** `git remote` operations that only report. Everything else rewrites remotes. */
 const GIT_REMOTE_READ_SUBCOMMANDS = Object.freeze(new Set(["get-url"]));
 
-function hasFlag(args: readonly string[], flags: ReadonlySet<string>): boolean {
+/** The first argument that is, abbreviates or clusters one of `flags`. */
+function findFlag(args: readonly string[], flags: ReadonlySet<string>): string | undefined {
   // A one-letter flag can be clustered (`-no out` is `-n -o out`) or carry its
   // value (`-oout`), so any short-option token holding the letter counts. That
   // can refuse a reading cluster whose value happens to contain the letter;
   // it cannot admit a writing one.
   const letters = [...flags].flatMap((flag) => (/^-[A-Za-z0-9]$/.test(flag) ? [flag[1]!] : []));
-  return args.some(
+  return args.find(
     (arg) =>
       // `--output=x` is the same flag as `--output x`, so match the prefix too.
       flags.has(arg) ||
@@ -462,6 +490,10 @@ function hasFlag(args: readonly string[], flags: ReadonlySet<string>): boolean {
         )) ||
       (/^-[^-]/.test(arg) && letters.some((letter) => arg.slice(1).includes(letter))),
   );
+}
+
+function hasFlag(args: readonly string[], flags: ReadonlySet<string>): boolean {
+  return findFlag(args, flags) !== undefined;
 }
 
 /**
@@ -531,9 +563,10 @@ const NETWORK_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set(["fetch", "ls-remot
  * thing that runs. Redirection and command substitution both defeat that:
  * `cat x > y` writes, and `echo $(rm -rf .)` runs something the check never
  * saw. `read-only-shell-syntax.ts` admits only the part of the shell whose
- * words are known before it runs (quoted words, `;`, newlines, `&&`, `||` and
- * plain pipes) and refuses the rest; every command of a list or pipeline is
- * then judged here as a command of its own. Whatever the model wrote, what
+ * words are known before it runs (quoted words, brace lists, `;`, newlines,
+ * `&&`, `||`, plain pipes and output sent to `/dev/null`) and refuses the rest;
+ * file patterns are replaced by the names they match; every command of a list
+ * or pipeline is then judged here as a command of its own. Whatever the model wrote, what
  * runs is the serialization of the words judged (`isReadOnlyShellCommand`).
  */
 
@@ -747,25 +780,26 @@ export function readOnlyRefusalRole(
  */
 const REFUSALS = {
   coordinator: (offer: string) => ({
-    composition:
-      "Coordinator shells cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout. " +
-      offer,
+    composition: ({ construct, instead }: ShellRefusal) =>
+      `Coordinator shells only read, so they do not run ${construct}. ${instead} ${COMPOSITION_RULE} ${offer}`,
     byPath: (program: string) =>
-      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. Use the program name. ${offer}`,
+      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. ${byNameForm(program)} ${offer}`,
     gitSandbox: `Coordinator Git commands require the command sandbox because Git configuration can run helpers. Use reading tools when possible. ${offer}`,
     gitRepository: `Coordinator Git commands must use the session's checkout repository. ${offer}`,
-    unavailable: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` is not available here. ${offer}`,
-    gitArgument: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program. ${offer}`,
+    unavailable: (described: string, form: string) =>
+      `Coordinator is read-only, so \`${described}\` is not available here. ${form} ${offer}`,
+    gitArgument: (described: string, argument: string, form: string) =>
+      `Coordinator is read-only, so \`${described}\` cannot be used with \`${argument}\`, an argument that writes a file or runs another program. ${form} ${offer}`,
     gitGlobalOption: (option: string) =>
-      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${offer}`,
-    directory: (described: string) =>
-      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout. ${offer}`,
-    argument: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program. ${offer}`,
+      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${GIT_GLOBAL_FORM} ${offer}`,
+    directory: (described: string, current: string) =>
+      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout.${current} ${offer}`,
+    argument: (program: string, argument: string, form: string) =>
+      `Coordinator is read-only, so \`${program}\` cannot be used with \`${argument}\`, an argument that writes or runs another program. ${form} ${offer}`,
+    form: (program: string, argument: string, form: string) =>
+      `Coordinator is read-only, so \`${program}\` cannot be used with \`${argument}\` here. ${form} ${offer}`,
     program: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` is not available here. ${offer}`,
+      `Coordinator is read-only, so \`${program}\` is not available here. ${programsThatRun()} ${offer}`,
     network: (described: string) =>
       `Coordinator commands have no network access, so \`${described}\` is not available here. ${offer}`,
     tool: (tool: string) => `Coordinator is read-only, so ${tool} is not available. ${offer}`,
@@ -777,27 +811,29 @@ const REFUSALS = {
       "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation. A search or listing rooted at a directory that contains it (such as the home directory) is refused too: give Grep or Glob a path to a specific subdirectory instead. This conversation's own tool results, memory and attachments stay readable.",
   }),
   "read-only": {
-    composition:
-      "Shell commands in this session cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout.",
+    composition: ({ construct, instead }: ShellRefusal) =>
+      `This session's shell only reads, so it does not run ${construct}. ${instead} ${COMPOSITION_RULE}`,
     byPath: (program: string) =>
-      `This session runs reading programs by name only, so \`${program}\` is not available here. Use the program name.`,
+      `This session runs reading programs by name only, so \`${program}\` is not available here. ${byNameForm(program)}`,
     gitSandbox:
       "Git commands in this session require the command sandbox because Git configuration can run helpers. Use reading tools instead.",
     gitRepository: "Git commands in this session must use the session's checkout repository.",
-    unavailable: (described: string) =>
-      `This session is read-only, so \`${described}\` is not available here.`,
-    gitArgument: (described: string) =>
-      `This session is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program.`,
+    unavailable: (described: string, form: string) =>
+      `This session is read-only, so \`${described}\` is not available here. ${form}`,
+    gitArgument: (described: string, argument: string, form: string) =>
+      `This session is read-only, so \`${described}\` cannot be used with \`${argument}\`, an argument that writes a file or runs another program. ${form}`,
     gitGlobalOption: (option: string) =>
-      `Git commands in this session run against this checkout only, so the Git option \`${option}\` is not available before the subcommand.`,
-    directory: (described: string) =>
-      `Commands in this session run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout.`,
-    argument: (program: string) =>
-      `This session is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program.`,
+      `Git commands in this session run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${GIT_GLOBAL_FORM}`,
+    directory: (described: string, current: string) =>
+      `Commands in this session run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout.${current}`,
+    argument: (program: string, argument: string, form: string) =>
+      `This session is read-only, so \`${program}\` cannot be used with \`${argument}\`, an argument that writes or runs another program. ${form}`,
+    form: (program: string, argument: string, form: string) =>
+      `This session is read-only, so \`${program}\` cannot be used with \`${argument}\` here. ${form}`,
     program: (program: string) =>
-      `This session is read-only, so \`${program}\` is not available here. It may read the checkout but not change it.`,
+      `This session is read-only, so \`${program}\` is not available here. It may read the checkout but not change it. ${programsThatRun()}`,
     network: (described: string) =>
-      `Commands in this session have no network access, so \`${described}\` is not available here.`,
+      `Commands in this session have no network access, so \`${described}\` is not available here. Work from the files and Git history in the checkout.`,
     tool: (tool: string) => `This session is read-only, so ${tool} is not available.`,
     waiting: (tool: string) =>
       `This session's turns do not wait, so ${tool} is not available. End your turn instead.`,
@@ -808,6 +844,66 @@ const REFUSALS = {
       "This session cannot read Orkestrator's data directory, which holds credentials with wider authority than this session. Its own tool results, memory and attachments stay readable.",
   },
 } as const satisfies Record<ReadOnlyRefusalRole, unknown>;
+
+/** What any composition refusal ends with: the whole was refused, and what composes. */
+const COMPOSITION_RULE =
+  "Nothing of the command ran. Quoted arguments, `;`, `&&`, `||`, plain pipes, file patterns inside the checkout, `2>/dev/null` and `2>&1` are allowed, as is `cd` within this checkout.";
+
+const GIT_GLOBAL_FORM =
+  "Start with the subcommand, as in `git log -3`; only `-C <folder in the checkout>` and `--no-pager` may come first.";
+
+/** The programs a refusal of another one names. */
+function programsThatRun(): string {
+  const programs = [...READ_ONLY_COMMANDS, "awk", "command -v", "git", "sed", "yq"].sort();
+  return `These programs run: ${programs.join(", ")}.`;
+}
+
+function byNameForm(program: string): string {
+  const name = program.slice(program.lastIndexOf("/") + 1);
+  return READ_ONLY_COMMANDS.has(name)
+    ? `Write \`${name}\` instead.`
+    : `Use the program name. ${programsThatRun()}`;
+}
+
+/** A form of each program that works, for a refusal of one that does not. */
+const PROGRAM_FORMS: ReadonlyMap<string, string> = new Map([
+  ["awk", "These work: `awk '{print $1, $2}' file` and `awk 'NR==5' file`, with `-F,` if needed."],
+  ["command", "This works: `command -v <program>`, which prints where a program is."],
+  ["date", "`date +%F` prints a date."],
+  ["df", "`df -h` works."],
+  ["fd", "`fd -e ts` prints the files it finds; give them to another command yourself."],
+  ["file", "`file <path>` works."],
+  [
+    "find",
+    "`find . -name '*.ts'` prints the files it finds; give them to another command yourself.",
+  ],
+  ["hostname", "`hostname` works without arguments."],
+  [
+    "jq",
+    "Write the program in the command, as in `jq '.name' file.json`, without `env`, `$ENV`, `import` or `include`: this session does not print its environment.",
+  ],
+  ["rg", "`rg <pattern> <path>` works without it."],
+  ["sed", "These work: `sed -n '10,20p' file` and `sed -n '/first/,/last/p' file`."],
+  ["sort", "`sort file` prints the sorted lines; leave the option out."],
+  ["uniq", "Give `uniq` one input file at most, after its options: it writes to a second one."],
+  ["xxd", "Give `xxd` one input file at most, after its options: it writes to a second one."],
+  ["yq", "This works: `yq .name file.yaml`."],
+]);
+
+/** The same for a Git subcommand that lists in one form and writes in another. */
+const GIT_FORMS: ReadonlyMap<string, string> = new Map([
+  ["branch", "These work: `git branch --list` and `git branch --show-current`."],
+  ["config", "This works: `git config --get <name>`."],
+  ["remote", "These work: `git remote -v` and `git remote get-url <name>`."],
+  ["tag", "This works: `git tag --list`."],
+]);
+
+function gitSubcommandForm(subcommand: string | undefined): string {
+  return (
+    GIT_FORMS.get(subcommand ?? "") ??
+    `These Git commands run: ${[...READ_ONLY_GIT_SUBCOMMANDS].join(", ")}, and the listing forms of branch, config, remote and tag.`
+  );
+}
 
 function refusalsFor(role: ReadOnlyRefusalRole) {
   return role === "coordinator"
@@ -876,17 +972,19 @@ export function isReadOnlyShellCommand(
   const refusals = refusalsFor(options.role ?? "coordinator");
   const trimmed = command.trim();
   if (!trimmed) return { allowed: true, stages: [] };
-  const items = parseReadOnlyShell(trimmed);
-  if (!items) return { allowed: false, reason: refusals.composition };
+  const parsed = parseReadOnlyShell(trimmed);
+  if (parsed.refused) return { allowed: false, reason: refusals.composition(parsed.refused) };
+  const { items } = parsed;
+  const patternBudget = newPatternBudget();
   const root = options.workspaceRoot ?? options.cwd;
   let success = options.cwd ? [options.cwd] : [];
   let failure: string[] = [];
   const stages: ReadOnlyStage[] = [];
   const runs: typeof items = [];
-  for (const item of items) {
+  for (const written of items) {
     // && and || are left-associative. A skipped item retains the previous
     // status and directory, which can matter for the next operator.
-    const { operator } = item;
+    const { operator } = written;
     const directories =
       operator === "&&"
         ? success
@@ -894,6 +992,9 @@ export function isReadOnlyShellCommand(
           ? failure
           : [...new Set([...success, ...failure])];
     const context: StageContext = { directories, root };
+    // From here on the names a pattern matched are ordinary words.
+    const item = withPatternsExpanded(written, context, patternBudget);
+    if ("construct" in item) return { allowed: false, reason: refusals.composition(item) };
     const [first, ...rest] = item.pipeline;
     let successfulDirectories = directories;
     if (first?.[0] === "cd") {
@@ -901,10 +1002,17 @@ export function isReadOnlyShellCommand(
       // takes one directory operand (no `-`, `-P`, or bare `cd` to `$HOME`).
       const target = first[1];
       if (rest.length > 0 || first.length !== 2 || !target || target.startsWith("-")) {
-        return { allowed: false, reason: refusals.directory(first.join(" ")) };
+        return {
+          allowed: false,
+          reason: refusals.directory(first.join(" "), currentFolder(context)),
+        };
       }
       const moved = stageDirectories(target, context);
-      if (!moved) return { allowed: false, reason: refusals.directory(first.join(" ")) };
+      if (!moved)
+        return {
+          allowed: false,
+          reason: refusals.directory(first.join(" "), currentFolder(context)),
+        };
       successfulDirectories = moved;
       // Use the checked absolute destination when possible. For multiple
       // destinations ./ bypasses CDPATH and -P uses the same physical lookup.
@@ -944,6 +1052,45 @@ export function isReadOnlyShellCommand(
   };
 }
 
+/** Where a refused `cd` or `git -C` was, for the refusal to name. */
+function currentFolder({ directories }: StageContext): string {
+  if (directories.length === 0) return "";
+  const named = directories.map((directory) => `\`${directory}\``).join(" or ");
+  return ` The current folder is ${named}.`;
+}
+
+/**
+ * `item` with each unquoted file pattern replaced by the names it matches
+ * (`read-only-file-patterns.ts`), or why one cannot be.
+ */
+function withPatternsExpanded(
+  { patterns, ...item }: ShellListItem,
+  context: StageContext,
+  budget: PatternBudget,
+): ShellListItem | ShellRefusal {
+  if (!patterns) return item;
+  const pipeline = item.pipeline.map((words) => [...words]);
+  // Last first, so the earlier places still hold.
+  for (let index = patterns.length - 1; index >= 0; index -= 1) {
+    const pattern = patterns[index]!;
+    const text = pipeline[pattern.stage]![pattern.word]!;
+    const construct = `the unquoted file pattern \`${text}\``;
+    if (pattern.word === 0) {
+      return { construct: `${construct} as a program`, instead: "Write the program's name." };
+    }
+    if (!context.root || context.directories.length !== 1) {
+      return {
+        construct: `${construct} after a \`cd\` that may have failed`,
+        instead: "Join them with `&&`, as in `cd <folder> && ls *.ts`, or name the files.",
+      };
+    }
+    const names = expandFilePattern(pattern, context.directories[0]!, context.root, budget);
+    if (!Array.isArray(names)) return names;
+    pipeline[pattern.stage]!.splice(pattern.word, 1, ...names);
+  }
+  return { ...item, pipeline };
+}
+
 /** One command of a list or pipeline, as the words its program receives. */
 function isReadOnlyCommandStage(
   tokens: readonly string[],
@@ -959,6 +1106,10 @@ function isReadOnlyCommandStage(
   }
   const program = first;
   if (NETWORK_COMMANDS.has(program)) return { allowed: false, reason: refusals.network(program) };
+  // Prints a version and reads no repository.
+  if (program === "git" && tokens.length === 2 && /^(?:--)?version$/.test(tokens[1]!)) {
+    return { allowed: true };
+  }
   if (program === "git") {
     // Even inspection can invoke repository/ambient helpers (diff.external,
     // textconv, fsmonitor, pagers). Admit Git behind an OS sandbox, or
@@ -979,7 +1130,11 @@ function isReadOnlyCommandStage(
           ...context,
           directories: gitDirectories ?? context.directories,
         });
-        if (!moved) return { allowed: false, reason: refusals.directory(`git -C ${target}`) };
+        if (!moved)
+          return {
+            allowed: false,
+            reason: refusals.directory(`git -C ${target}`, currentFolder(context)),
+          };
         gitDirectories = moved;
         globalOptions.push(option, moved.length === 1 ? moved[0]! : target);
         subcommandIndex += 2;
@@ -1015,20 +1170,24 @@ function isReadOnlyCommandStage(
         (CONDITIONAL_GIT_SUBCOMMANDS.get(subcommand)?.(args) ?? false));
     const described = ["git", subcommand].filter(Boolean).join(" ");
     if (!permitted) {
-      return { allowed: false, reason: refusals.unavailable(described) };
+      return {
+        allowed: false,
+        reason: refusals.unavailable(described, gitSubcommandForm(subcommand)),
+      };
     }
-    if (
-      hasFlag(tokens.slice(1), GIT_MUTATING_ARGUMENTS) ||
-      hasFlag(args, GIT_SUBCOMMAND_MUTATING_ARGUMENTS.get(subcommand) ?? new Set())
-    ) {
-      return { allowed: false, reason: refusals.gitArgument(described) };
-    }
-    if (
-      !sandboxed &&
-      (hasFlag(args, HARDENED_GIT_REFUSED_ARGUMENTS.get(subcommand) ?? new Set()) ||
-        (HARDENED_LOG_SUBCOMMANDS.has(subcommand) && remergeDiffSelected(args)))
-    ) {
-      return { allowed: false, reason: refusals.gitArgument(described) };
+    const refused =
+      findFlag(tokens.slice(1), GIT_MUTATING_ARGUMENTS) ??
+      findFlag(args, GIT_SUBCOMMAND_MUTATING_ARGUMENTS.get(subcommand) ?? new Set()) ??
+      (subcommand === "for-each-ref" ? args.find(refSignatureField) : undefined) ??
+      (sandboxed
+        ? undefined
+        : (findFlag(args, HARDENED_GIT_REFUSED_ARGUMENTS.get(subcommand) ?? new Set()) ??
+          (HARDENED_LOG_SUBCOMMANDS.has(subcommand) ? remergeDiffArgument(args) : undefined)));
+    if (refused !== undefined) {
+      return {
+        allowed: false,
+        reason: refusals.gitArgument(described, refused, `Run \`${described}\` without it.`),
+      };
     }
     const hardening = sandboxed ? undefined : HARDENED_GIT_ARGUMENTS.get(subcommand);
     // Straight after the subcommand, so a `--` among the arguments cannot turn
@@ -1041,29 +1200,62 @@ function isReadOnlyCommandStage(
       ...(gitDirectories ? { directories: gitDirectories } : {}),
     };
   }
-  if (program === "awk" || program === "yq") {
-    const args = tokens.slice(1);
-    const reads = program === "awk" ? awkPrintsFields(args) : yqSelectsField(args);
-    return reads ? { allowed: true } : { allowed: false, reason: refusals.argument(program) };
-  }
-  if (program === "sed") {
-    return sedPrintsLines(tokens.slice(1))
+  const args = tokens.slice(1);
+  const form = PROGRAM_FORMS.get(program) ?? `Run \`${program}\` without it.`;
+  const onlyForm = ONLY_FORMS.get(program);
+  if (onlyForm) {
+    return onlyForm(args)
       ? { allowed: true }
-      : { allowed: false, reason: refusals.argument(program) };
+      : { allowed: false, reason: refusals.form(program, args.join(" "), form) };
   }
   if (READ_ONLY_COMMANDS.has(program)) {
-    const args = tokens.slice(1);
-    const mutating = MUTATING_ARGUMENTS.get(program);
+    const writes = findFlag(args, MUTATING_ARGUMENTS.get(program) ?? new Set());
+    if (writes !== undefined) {
+      // A jq program file does not write; it can print what is not to be read.
+      const reason = program === "jq" ? refusals.form : refusals.argument;
+      return { allowed: false, reason: reason(program, writes, form) };
+    }
+    const environment = program === "jq" ? args.find(jqReadsEnvironment) : undefined;
+    if (environment !== undefined) {
+      return { allowed: false, reason: refusals.form(program, environment, form) };
+    }
     const limit = POSITIONAL_LIMITS.get(program);
-    if (
-      (mutating && hasFlag(args, mutating)) ||
-      (limit && positionalCount(args, limit.valueOptions, limit.stopAtFirstOperand) > limit.max)
-    ) {
-      return { allowed: false, reason: refusals.argument(program) };
+    if (limit && positionalCount(args, limit.valueOptions, limit.stopAtFirstOperand) > limit.max) {
+      return { allowed: false, reason: refusals.argument(program, args.at(-1)!, form) };
     }
     return { allowed: true };
   }
   return { allowed: false, reason: refusals.program(program) };
+}
+
+/**
+ * Whether a jq argument may print the environment, which can hold a login:
+ * `env` and `$ENV` do, and `import` and `include` load a program this does not
+ * see. A field of that name (`.env`) is only a field.
+ */
+function jqReadsEnvironment(arg: string): boolean {
+  return /(?<![\w.])(?:env|import|include)(?!\w)|\bENV\b/.test(arg);
+}
+
+/** A `for-each-ref` field that asks gpg about a signature, in a format or a sort key. */
+function refSignatureField(arg: string): boolean {
+  return arg.includes("signature");
+}
+
+/** Programs admitted only in the forms the named check recognises. */
+const ONLY_FORMS: ReadonlyMap<string, (args: readonly string[]) => boolean> = new Map([
+  ["awk", awkPrintsFields],
+  ["command", commandNamesPrograms],
+  ["sed", sedPrintsLines],
+  ["yq", yqSelectsField],
+]);
+
+/** `command -v name…` prints where a program is; without `-v` it runs one. */
+function commandNamesPrograms(args: readonly string[]): boolean {
+  const [option, ...names] = args;
+  return (
+    option === "-v" && names.length > 0 && names.every((name) => /^[\w.+][\w.+-]*$/.test(name))
+  );
 }
 
 /** Options that change how `sed` reads or prints, never what it writes or runs. */
@@ -1077,18 +1269,30 @@ const SED_READING_OPTIONS: ReadonlySet<string> = new Set([
   "--unbuffered",
 ]);
 
-/** Line ranges to print (`10,20p`, `1,$p`, `5p;40,60p`), or a line to stop at (`50q`). */
-const SED_PRINT_SCRIPT =
-  /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$))?p)*;?|\d+q)$/;
+/**
+ * A regular expression between slashes whose end every sed finds in the same
+ * place. A bracket expression is where they differ (BSD's may hold a `/` or
+ * start with `]`), so one is admitted only without either, a `[` or a `\\`.
+ */
+const SED_REGEX = String.raw`/(?:[^/\\\n[]|\\[^\n]|\[\^?[^\]/\\\n[^][^\]/\\\n[]*\])+/`;
+const SED_ADDRESS = String.raw`(?:\d+|\$|${SED_REGEX})`;
+const SED_PRINT = String.raw`${SED_ADDRESS}(?:,(?:\+\d+|${SED_ADDRESS}))?p`;
+
+/**
+ * Lines to print, by number or by pattern (`10,20p`, `1,$p`, `5p;40,60p`,
+ * `/first/,/last/p`), or a line to stop at (`50q`).
+ */
+const SED_PRINT_SCRIPT = new RegExp(`^(?:${SED_PRINT}(?:; *${SED_PRINT})*;?|\\d+q)$`);
 
 /**
  * Whether `sed` is only printing lines of its input.
  *
  * sed's own script language writes files (`w`, `s///w`), runs commands (`e`,
  * `s///e`) and edits in place (`-i`), so a script is admitted only when it is
- * nothing but line-number ranges to print: `sed -n 120,180p file` is how a
- * reviewer reads part of a blob from `git show`. The script is the first
- * operand; the rest name the files read.
+ * nothing but lines to print, named by number or by a pattern that starts and
+ * ends where every sed agrees: `sed -n 120,180p file` is how a reviewer reads
+ * part of a blob from `git show`. The script is the first operand; the rest
+ * name the files read.
  */
 function sedPrintsLines(args: readonly string[]): boolean {
   let script: string | undefined;

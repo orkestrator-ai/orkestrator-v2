@@ -65,6 +65,7 @@ import {
   MAX_REVIEW_DIFF_ARTIFACT_BYTES,
   WorkspaceFileHashError,
   type WorkspaceFileHashFailure,
+  reviewPackageDiffPathsChanged,
 } from "../review/index.js";
 import { runCommand } from "../shell.js";
 import {
@@ -577,6 +578,13 @@ export class GraphArtifactStore {
           ok: false,
           code: "size-mismatch",
           message: "Review package diff part count changed",
+        };
+      }
+      if (reviewPackageDiffPathsChanged(reference, pkg)) {
+        return {
+          ok: false,
+          code: "hash-mismatch",
+          message: "Review package diff paths changed",
         };
       }
       for (const evidence of [

@@ -324,6 +324,9 @@ describe("an OpenCode reviewer's shell on the pinned binary", () => {
           ["git diff HEAD~1 HEAD -- a.txt | head -n 9", "+a1"],
           ["git show HEAD:a.txt | sed -n 2p; git log -p -1 | head -n 3", "a2"],
           ["git blame a.txt | head -n 1", "a1"],
+          // Written in the spelling the rules know.
+          ["git log -p -1 2> /dev/null | grep -c '^+a'", "500"],
+          ["cat 2>>/dev/null none.txt; sed -n 2,3p a.txt", "a2\na3\n"],
         ] as const) {
           expect(await run(guarded!, command)).toEqual({
             command,

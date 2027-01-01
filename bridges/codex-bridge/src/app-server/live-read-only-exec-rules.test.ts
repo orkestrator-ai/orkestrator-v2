@@ -31,7 +31,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { codexAppServerConfigOverrides, codexReadOnlyTurnPolicy } from "../codex-config.js";
-import { ensureCodexReadOnlyExecRules } from "../codex-read-only-exec-rules.js";
+import {
+  codexReadOnlyDeclineDetail,
+  ensureCodexReadOnlyExecRules,
+} from "../codex-read-only-exec-rules.js";
 import {
   CODEX_READ_ONLY_APPROVAL_REFUSAL,
   CODEX_READ_ONLY_SANDBOX_OFF_IN_CONTAINER,
@@ -255,5 +258,15 @@ describeLive("live read-only exec-policy rules", () => {
     const result = await runReadOnlyTurn(`sed -n 1p ${SENTINEL_FILE}`, { rules: true });
     expect(result.refused.length).toBeGreaterThan(0);
     expect(result.readReachedModel).toBe(false);
+  }, 180_000);
+
+  // What the instructions say about file patterns, and the command text the
+  // transcript's detail is read from.
+  test("with the rules an unquoted file pattern declines the whole command", async () => {
+    const pattern = `${SENTINEL_FILE.slice(0, -1)}*`;
+    const result = await runReadOnlyTurn(`cat ${SENTINEL_FILE}; cat ${pattern}`, { rules: true });
+    expect(result.readReachedModel).toBe(false);
+    const { command } = result.refused[0]!.params as { command: string };
+    expect(codexReadOnlyDeclineDetail(command)).toContain(`\`${pattern}\``);
   }, 180_000);
 });

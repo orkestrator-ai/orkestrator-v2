@@ -22,8 +22,14 @@
  * `sed` (`w`, `-i`), `find` (`-exec`, `-delete`), `awk` (`system`), `sort`
  * (`-o`), `xargs` and `env`, and Git's `diff`, `show` and `log`
  * (`--output=<file>`). A reviewer reads a diff from its review package with
- * `cat` instead. A command with a redirection or a subshell is not split into
- * plain commands by Codex, so it matches no rule and is declined.
+ * `cat` instead. A command with a redirection, a subshell, a variable or an
+ * unquoted file pattern is not split into plain commands by Codex, so it
+ * matches no rule and is declined as a whole.
+ *
+ * Codex words the refusal its model reads, so a declined command cannot be
+ * answered with the part that was refused. The model is told up front instead
+ * ({@link codexReadOnlyExecRulesInstructions}), and the transcript names the
+ * part ({@link codexReadOnlyDeclineDetail}).
  *
  * This is not an exec-policy amendment (`AGENTS.md` forbids offering one):
  * the bridge owns this file, rewrites it whenever its content differs, and
@@ -102,9 +108,55 @@ export function codexReadOnlyExecRulesInstructions(): string {
     "This read-only turn runs without a command sandbox, so only these commands run;",
     "every other command is declined:",
     `${CODEX_READ_ONLY_ALLOWED_PROGRAMS.join(", ")}, and ${git}.`,
-    "They may be chained with pipes, && or ; but not with redirection or subshells.",
-    "Read diffs and other files with cat, head, tail or grep, not with rg, sed, find or git diff/show/log.",
+    "They may be chained with pipes, && or ;. One part that is not allowed declines the whole command:",
+    "an unquoted file pattern (*.ts), a redirection (also 2>/dev/null), a variable, a subshell or any other program.",
+    "Name files exactly, and find their names with git ls-files or ls.",
+    "Read a prepared diff file first when you were given one, with cat, head, tail or grep;",
+    "git diff, git show, git log, rg, sed and find are declined.",
+    "For a range of lines use head -n 120 <file> | tail -n 40.",
   ].join(" ");
+}
+
+/** The script of `bash -lc '…'`, the form Codex reports a command in, or the command itself. */
+function shellScript(command: string): string {
+  const wrapped = /^\S*sh -l?c (?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")$/.exec(command.trim());
+  return wrapped ? (wrapped[1] ?? wrapped[2]!.replace(/\\([$`"\\])/g, "$1")) : command.trim();
+}
+
+/**
+ * Which part of a declined command the rules do not cover, and a form that
+ * runs. For the transcript only: the decision is Codex's, and this reading of
+ * the text never changes it. Undefined when nothing stands out.
+ */
+export function codexReadOnlyDeclineDetail(command: string): string | undefined {
+  const script = shellScript(command);
+  // Outside quotes only: inside them these characters are text.
+  const bare = script.replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]/g, (quoted) =>
+    "_".repeat(quoted.length),
+  );
+  const part = (pattern: RegExp) => pattern.exec(bare)?.[0].trim().slice(0, 80);
+  const redirection = part(/\d?(?:>>?&?|&>|<)\s*[^\s;|&]*/);
+  if (redirection) return `It does not run the redirection \`${redirection}\`; leave it out.`;
+  if (/\$|`/.test(script.replace(/'[^']*'/g, ""))) {
+    return "It does not run a variable or substitution (`$`); write the value out.";
+  }
+  if (/[(){}]/.test(bare)) {
+    return "It does not run a group, subshell or brace list; write the commands and names out.";
+  }
+  const pattern = part(/[^\s;|&]*[*?[][^\s;|&]*/);
+  if (pattern) {
+    return `It does not run the unquoted file pattern \`${pattern}\`; name each file, found with \`git ls-files\` or \`ls\`.`;
+  }
+  for (const stage of bare.split(/[;|&\n]+/)) {
+    const [program, subcommand] = stage.trim().split(/\s+/);
+    if (!program || CODEX_READ_ONLY_ALLOWED_PROGRAMS.includes(program)) continue;
+    if (program !== "git") {
+      return `It does not run \`${program.slice(0, 80)}\`; these programs run: ${CODEX_READ_ONLY_ALLOWED_PROGRAMS.join(", ")}.`;
+    }
+    if (subcommand && CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS.includes(subcommand)) continue;
+    return `It does not run \`git ${(subcommand ?? "").slice(0, 80)}\`; read a prepared diff file with \`cat\`. These Git commands run: ${CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS.join(", ")}.`;
+  }
+  return undefined;
 }
 
 /**

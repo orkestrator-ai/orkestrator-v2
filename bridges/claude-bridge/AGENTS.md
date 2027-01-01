@@ -397,29 +397,27 @@ plugins `coordinator-skills.ts` builds, never by turning on a settings source
 
 ## Coordinator shell allowlist
 
-`src/services/read-only-policy.ts` holds the read-only boundary for shell,
-because no tool-name rule can separate `git log` from `git commit` — which is
-why `capabilityPolicy`'s `shell.mutate` maps to no tool names at all. Three
-invariants keep it honest:
+`src/services/read-only-policy.ts` holds the read-only boundary for shell: no
+tool-name rule can separate `git log` from `git commit`, so `capabilityPolicy`'s
+`shell.mutate` maps to no tool names. Its invariants:
 
 - **The command checked must be the command that runs.**
   `read-only-shell-syntax.ts` admits only shell whose words are known before
-  it runs: quoted words, `\` escapes, `;`, newlines, `&&`, `||`, plain pipes,
-  and a command that is only `NAME=value` (a plain value, run whatever came
-  before it), whose `$NAME`/`${NAME}` it substitutes. It refuses redirection,
-  substitution, globs, grouping, background `&`, comments and any other `$`.
-  `isReadOnlyShellCommand` judges each command of the list on its own (`git
-  diff a..b --stat; git show b:x | grep -n "y z"`), and what runs is
-  `serializeShellList` of the words judged (the hook's `updatedInput`
-  whenever it differs from the text the model wrote), so a reading the shell
-  would not share cannot reach it. `read-only-shell-syntax.integration.test.ts` checks the parser against
-  real bash. `cd` (alone in a list) and `git -C` may name only an existing
+  it runs: quoted words, `\` escapes, `{a,b}`, a `$` that expands nothing,
+  `;`, newlines, `&&`, `||`, plain pipes, output to `/dev/null` or the other
+  stream, and a command that is only `NAME=value` (a plain value), whose
+  `$NAME` it substitutes. The hook expands file patterns itself
+  (`read-only-file-patterns.ts`), inside the checkout only: a file named `-o`
+  turns `sort *` into a write.
+  `isReadOnlyShellCommand` judges each command of the list on its own,
+  and what runs is `serializeShellList` of the words judged (the hook's
+  `updatedInput` when it differs from the model's text), so a reading the shell
+  would not share cannot reach it (tested with bash). `cd` (alone in a list) and `git -C` may name only an existing
   directory physically inside the checkout (`directoriesWithin`). The session's
   `cwd` is the root, wherever an earlier call left the shell. `cd` bypasses
   `CDPATH`, and multiple `git -C` options are checked in order. The list
   operators determine where each command may run, and `shellCommandRefused`
-  checks arguments from all of those directories. `sed` is admitted
-  only for line-number ranges to print (`sed -n 120,180p`). A pipe
+  checks arguments from all of those directories. A pipe
   also makes a stage's stdin the model's to write, so a path need never
   appear as a token: a program that takes file names from its input
   (`du`/`sort`/`wc --files0-from`, `find -files0-from`, `file -f`) is refused
@@ -431,12 +429,14 @@ invariants keep it honest:
   writing flag, name it in `MUTATING_ARGUMENTS` (`find -delete`, `sort -o`).
   A one-letter flag there also matches
   inside a cluster or with its value attached (`-no out`, `-oout`). A tool that
-  writes a positional (`uniq in out`) belongs in `POSITIONAL_LIMITS`. AWK is
-  limited to field printing and numeric line selection with an optional
-  literal field separator. yq is limited to field selectors and file operands.
+  writes a positional (`uniq in out`) belongs in `POSITIONAL_LIMITS`, and one
+  safe only in a few forms (`awk`, `sed`, `yq`, `command -v`) in `ONLY_FORMS`.
   Git subcommands whose effect depends on their arguments belong in
   `CONDITIONAL_GIT_SUBCOMMANDS`, not the flat read-only set: `branch`, `tag`,
   `remote` and `config` all read in one form and write in another.
+- **A refusal names what it objects to and a form that works** (`PROGRAM_FORMS`,
+  `GIT_FORMS`, `ShellRefusal`). Why each form is safe:
+  [Reading commands](../../docs/architecture/agent-engines.md#reading-commands-in-read-only-shells).
 - **Assume no sandbox behind it.** The SDK sandbox lets a command write its
   working directory, which for a coordinator is the user's checkout, so
   `claudeReadOnlySandbox` denies writes there (`filesystem.denyWrite`). Where

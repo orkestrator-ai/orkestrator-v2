@@ -19,6 +19,7 @@ import {
   normalizeGeneratedReviewPackage,
   reviewDiffArgs,
   reviewPackageFileContents,
+  reviewPackageDiffPathsChanged,
   reviewPackageReference,
   sealReviewDiff,
   verifyReviewDiffArtifact,
@@ -1010,6 +1011,9 @@ export async function verifyEnvironmentReviewPackage(
       reference.diffChunkCount !== pkg.diffChunks?.length
     ) {
       return { valid: false, reason: "Review package diff part count changed" };
+    }
+    if (reviewPackageDiffPathsChanged(reference, pkg)) {
+      return { valid: false, reason: "Review package diff paths changed" };
     }
     // The diff and each of its parts are evidence every reviewer reads.
     for (const artifact of [

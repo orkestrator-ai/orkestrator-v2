@@ -1,6 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createHostTestScheduler } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
+  isValidationFailureTriage,
   summarizeValidationFailureTriage,
   validationFailureId,
   validationFailureKey,
@@ -8,6 +13,7 @@ import {
 } from "@orkestrator/protocol/validation-failure-triage";
 import {
   applySharedBaseEvidence,
+  CHECK_QUEUE_TIMEOUT_MS,
   classifierPayload,
   MAX_TRIAGE_PAYLOAD_BASE64_BYTES,
   withMergeBaseAdmission,
@@ -391,6 +397,199 @@ describe("merge-base rerun", () => {
       "malformed",
     );
   });
+
+  test.each([
+    ["passes", 0, "change", "It passes on the commit this change started from"],
+    ["fails the same way", 1, "target", "fails there with the same errors"],
+  ] as const)(
+    "a failed check that %s on the merge base says so",
+    async (_, exitCode, cause, why) => {
+      const error = "src/old.ts:1:1: error: unused variable";
+      const command = "make lint";
+      const outcome = await triageValidationFailures({
+        environment: {
+          id: "env",
+          projectId: "project",
+          environmentType: "container",
+          containerId: "c",
+        } as never,
+        runner: async () => BASE,
+        readCheckOutput: async () => [error],
+        context: {
+          storage: { getProject: async () => null, listAllBuildPipelines: async () => [] },
+        } as never,
+        headRef: HEAD,
+        baseRef: TARGET,
+        changedFiles: ["src/app.ts"],
+        commands: [{ command, cwd: ".", status: "failed", stdoutPath: "out", stderrPath: null }],
+        checks: {
+          failed: [
+            {
+              key: command,
+              command,
+              cwd: ".",
+              stdoutPath: "out",
+              stderrPath: null,
+              durationMs: 10,
+            },
+          ],
+          addedFiles: [],
+        },
+        execute: async () =>
+          JSON.stringify({
+            version: 1,
+            mergeBase: BASE,
+            commands: [{ command, failures: [], omittedFailures: 0, unattributed: true }],
+            limitations: [],
+          }),
+        mergeBaseExec: async (script) => ({
+          exitCode: script.includes("eval") ? exitCode : 0,
+          output: script.includes("worktree add") ? BASE : script.includes("eval") ? error : "",
+          timedOut: false,
+        }),
+      });
+      expect(outcome.limitation).toBeUndefined();
+      expect(outcome.triage!.commands[0]!.check).toMatchObject({
+        cause,
+        tried: expect.stringContaining(why),
+        error,
+      });
+    },
+  );
+
+  const lint = "make lint";
+  /** One failed check of a container, whose output names no changed file. */
+  const failedCheck = (resources: string[] = []) => ({
+    environment: {
+      id: "env",
+      projectId: "project",
+      environmentType: "container",
+      containerId: "c",
+    } as never,
+    context: {
+      storage: { getProject: async () => null, listAllBuildPipelines: async () => [] },
+    } as never,
+    headRef: HEAD,
+    baseRef: TARGET,
+    changedFiles: ["src/app.ts"],
+    commands: [
+      {
+        command: lint,
+        cwd: ".",
+        status: "failed" as const,
+        stdoutPath: "out",
+        stderrPath: null,
+      },
+    ],
+    readCheckOutput: async () => ["src/app.ts:1:1: error: bad"],
+    checks: {
+      failed: [
+        {
+          key: lint,
+          command: lint,
+          cwd: ".",
+          stdoutPath: "out",
+          stderrPath: null,
+          durationMs: 10,
+          resources,
+        },
+      ],
+      addedFiles: ["src/app.ts"],
+    },
+  });
+
+  test.each([
+    ["cannot run", () => Promise.reject(new Error("no bun")), "could not run"],
+    ["answers something else", async () => "{}", "invalid result"],
+  ] as const)("a check is explained although the classifier %s", async (_, execute, why) => {
+    const outcome = await triageValidationFailures({
+      ...failedCheck(),
+      runner: async () => BASE,
+      execute,
+      mergeBaseExec: false,
+    });
+    expect(outcome.limitation).toContain(why);
+    expect(isValidationFailureTriage(outcome.triage)).toBe(true);
+    expect(outcome.triage!.commands).toMatchObject([
+      { command: lint, failures: [], unattributed: true, check: { cause: "change" } },
+    ]);
+  });
+
+  test("a repeat waits for room and for the labels of its check longer than for a test", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "check-admission-"));
+    const label = "host:emulator";
+    /** Repeats the check while another workspace holds its label for `heldMs`. */
+    const repeatWhileHeld = async (heldMs: number) => {
+      let now = 0;
+      const startedAt: number[] = [];
+      const queue = () =>
+        createHostTestScheduler({
+          directory: path.join(directory, String(heldMs)),
+          workers: 4,
+          memoryMiB: 4_096,
+          hardware: { cores: 8, memoryMiB: 16_384 },
+          // How busy this machine is decides nothing here.
+          readLoad: () => undefined,
+        });
+      const other = queue();
+      const owner = "a".repeat(64);
+      const ticket = other.enqueue({
+        owner,
+        workers: 1,
+        memoryMiB: 64,
+        resources: other.resources(owner, [label]),
+      });
+      expect(other.poll(ticket).state).toBe("running");
+      try {
+        const outcome = await triageValidationFailures({
+          ...failedCheck([label]),
+          checks: { ...failedCheck([label]).checks, addedFiles: [] },
+          execute: async () => "{}",
+          runner: async (program, args) => {
+            if (program === "git") return args[0] === "merge-base" ? BASE : "src/app.ts\0";
+            startedAt.push(now);
+            const script = args.join(" ");
+            return JSON.stringify({
+              exitCode: 0,
+              output: script.includes("worktree add") ? BASE : "",
+              stderr: "",
+              timedOut: false,
+              truncated: false,
+              quiescent: true,
+            });
+          },
+          admission: {
+            scheduler: queue,
+            clock: {
+              now: () => now,
+              sleep: async () => {
+                now += 5_000;
+                if (now >= heldMs) other.release(ticket);
+              },
+            },
+          },
+        });
+        return { startedAt, check: outcome.triage!.commands[0]!.check! };
+      } finally {
+        other.release(ticket);
+        other.close();
+      }
+    };
+    try {
+      // Longer than the rerun of a failing test file waits.
+      const waited = await repeatWhileHeld(60_000);
+      expect(Math.min(...waited.startedAt)).toBeGreaterThanOrEqual(60_000);
+      expect(waited.check).toMatchObject({
+        cause: "change",
+        tried: "It passes on the commit this change started from, and fails with the change.",
+      });
+      const never = await repeatWhileHeld(CHECK_QUEUE_TIMEOUT_MS * 2);
+      expect(never.startedAt).toEqual([]);
+      expect(never.check.tried).toContain("timed out waiting for host validation capacity");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   test("mergeBaseExec false skips the rerun", async () => {
     const outcome = await triageValidationFailures({

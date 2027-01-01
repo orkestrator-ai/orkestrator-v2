@@ -26,7 +26,6 @@ export interface ArtifactCallerScope {
   projectId: string;
   tabId?: string;
   workflowResultKey?: string;
-  workflowResultBroker?: boolean;
 }
 
 export interface ResolvedArtifactCaller {
@@ -62,7 +61,7 @@ export function resolveArtifactCaller(
     currentTurn?: (environmentId: string, conversationKey: string) => string | null | undefined;
   },
 ): ResolvedArtifactCaller {
-  if (scope.workflowResultKey || scope.workflowResultBroker) {
+  if (scope.workflowResultKey) {
     throw denied("Workflow result credentials cannot use artifact tools");
   }
   const tabConversation = scope.tabId

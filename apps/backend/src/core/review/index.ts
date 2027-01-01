@@ -93,7 +93,7 @@ export {
   reviewPackageDiffPathsChanged,
   reviewPackageReference,
 } from "./package.js";
-export { INSTALLED_PACKAGES_FILE } from "./package-install.js";
+export { INSTALLED_PACKAGES_FILE, isLockFile, isPackageManifest } from "./package-install.js";
 export {
   DEFAULT_STALL_ABANDON_MS,
   DEFAULT_STALL_WARNING_MS,
@@ -126,6 +126,7 @@ export {
   type AddressFindingsPackageVerifier,
   type AddressFindingsValidationCheck,
 } from "./address-findings-validation.js";
+export { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
 export {
   WorkspaceFileHashError,
   hashEnvironmentWorkspaceFile,

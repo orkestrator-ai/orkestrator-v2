@@ -17,9 +17,9 @@ import {
 } from "./result-json-text.js";
 import { CONSOLIDATED_REVIEW_ANY_SLOT_JSON_SCHEMA } from "../review/consolidation-scope.js";
 import { validateWorkflowResult } from "./result-contracts.js";
-import { workflowResultAnySlotSchema, workflowResultProviderSchema } from "./result-registry.js";
+import { workflowResultProviderSchema } from "./result-registry.js";
 import { WorkflowResultService } from "./result-service.js";
-import { registerWorkflowResultBrokerTools, registerWorkflowResultTools } from "./result-tools.js";
+import { registerWorkflowResultTools } from "./result-tools.js";
 
 /** The tool's published shape, whose `blockedReason` is null when the review was not blocked. */
 const report = {
@@ -230,10 +230,6 @@ describe("acceptsOnlyDeclaredFields", () => {
     for (const kind of builtIn) {
       expect({
         kind,
-        closed: acceptsOnlyDeclaredFields(workflowResultAnySlotSchema(kind)),
-      }).toEqual({ kind, closed: true });
-      expect({
-        kind,
         closed: acceptsOnlyDeclaredFields(workflowResultProviderSchema(kind, {})),
       }).toEqual({ kind, closed: true });
     }
@@ -299,12 +295,6 @@ describe("result tools take a result sent as JSON text", () => {
     service.closeStorage();
     await rm(dataDir, { recursive: true, force: true });
   });
-
-  const brokerTools = () => {
-    const server = new McpServer({ name: "broker-json-text-test", version: "1.0.0" });
-    registerWorkflowResultBrokerTools(server, service, scope);
-    return server;
-  };
 
   const factory = () => {
     const server = new McpServer({ name: "json-text-test", version: "1.0.0" });
@@ -533,11 +523,10 @@ describe("result tools take a result sent as JSON text", () => {
     },
   );
 
-  test.each(["scoped", "broker direct", "broker digest"] as const)(
-    "%s repairs the merged-scope report and stores the backend scope lists",
+  test.each(["direct", "validated digest"] as const)(
+    "repairs the merged-scope report by %s and stores the backend scope lists",
     async (mode) => {
       const key = crypto.randomUUID();
-      const provider = mode === "scoped" ? "claude" : "opencode";
       const mergedScope = {
         filesReviewed: ["src/a.ts", "src/b.ts"],
         filesSkipped: [{ file: "bun.lock", reason: "Generated." }],
@@ -545,12 +534,11 @@ describe("result tools take a result sent as JSON text", () => {
         commandsRun: [{ command: "bun test", result: "passed" as const, summary: "12 passed." }],
         commandsNotRun: [{ command: "mise run test:browser", reason: "No display." }],
       };
-      await service.initializeCapabilityIdentity();
       await service.prepare({
         ...scope,
         resultKey: key,
         kind: "consolidated-review",
-        provider,
+        provider: "claude",
         context: {
           type: "consolidated-review",
           scope: mergedScope,
@@ -575,20 +563,21 @@ describe("result tools take a result sent as JSON text", () => {
 
       const valid = JSON.stringify(CONSOLIDATED_REVIEW_SUBMISSION_EXAMPLE);
       const result = insertAt(valid, valid.indexOf(',"verdict":'), "}");
-      const auth =
-        provider === "opencode" ? { capability: service.capabilityToken(scope, key) } : {};
-      const input = { resultKey: key, ...auth, result };
-      const tools = mode === "scoped" ? scopedTools : brokerTools;
+      const input = { resultKey: key, result };
       let submission: Record<string, unknown> = input;
-      if (mode !== "scoped") {
-        const checked = await callToolInProcess(tools, "validate_workflow_result", input);
+      if (mode === "validated digest") {
+        const checked = await callToolInProcess(scopedTools, "validate_workflow_result", input);
         expect(checked.isError).toBe(false);
         const validatedDigest = checked.structuredContent?.validatedDigest;
         expect(validatedDigest).toMatch(/^[a-f0-9]{64}$/);
         expect((await service.status(scope, key))?.lifecycle).toBe("open");
-        if (mode === "broker digest") submission = { resultKey: key, ...auth, validatedDigest };
+        submission = { resultKey: key, validatedDigest };
       }
-      const accepted = await callToolInProcess(tools, "submit_consolidated_review", submission);
+      const accepted = await callToolInProcess(
+        scopedTools,
+        "submit_consolidated_review",
+        submission,
+      );
       expect(accepted.isError).toBe(false);
       expect(await service.structured(key)).toMatchObject({
         ok: true,
@@ -661,71 +650,5 @@ describe("result tools take a result sent as JSON text", () => {
     }
     expect(await service.structured(key)).toBeNull();
     expect((await service.status(scope, key))?.lifecycle).toBe("open");
-  });
-
-  test("the authenticated broker's per-kind submit tool accepts JSON text", async () => {
-    const key = crypto.randomUUID();
-    await service.initializeCapabilityIdentity();
-    await service.prepare({
-      ...scope,
-      resultKey: key,
-      kind: "review-report",
-      provider: "opencode",
-    });
-    const capability = service.capabilityToken(scope, key);
-    const accepted = await callToolInProcess(brokerTools, "submit_review_report", {
-      resultKey: key,
-      capability,
-      result: JSON.stringify(report),
-    });
-    expect(accepted.isError).toBe(false);
-    expect(await service.structured(key)).toMatchObject({ ok: true, value: report });
-  });
-});
-
-describe("the broker's validation tool takes JSON text", () => {
-  test("decoded text reaches validation and broken text is refused before it", async () => {
-    const resultKey = crypto.randomUUID();
-    const capability = "c".repeat(32);
-    const scope = { environmentId: "env-1", projectId: "project-1" };
-    const validated: unknown[] = [];
-    const refused: string[] = [];
-    const workflowResults = {
-      async authenticateCapability(token: string) {
-        return token === capability ? { ...scope, workflowResultKey: resultKey } : null;
-      },
-      async binding() {
-        return { kind: "review-report", provider: "opencode" };
-      },
-      async validate(_scope: unknown, _key: string, result: unknown) {
-        validated.push(result);
-        return { ok: true, valid: true };
-      },
-      recordRefusedCall(_scope: unknown, _key: string, reason: string) {
-        refused.push(reason);
-      },
-    };
-    const factory = () => {
-      const server = new McpServer({ name: "json-text-broker-test", version: "1.0.0" });
-      registerWorkflowResultBrokerTools(server, workflowResults as never, scope);
-      return server;
-    };
-    const ok = await callToolInProcess(factory, "validate_workflow_result", {
-      resultKey,
-      capability,
-      result: JSON.stringify({ a: 1 }),
-    });
-    expect(ok.isError).toBe(false);
-    expect(validated).toEqual([{ a: 1 }]);
-    const broken = await callToolInProcess(factory, "validate_workflow_result", {
-      resultKey,
-      capability,
-      result: '{"a":1}}',
-    });
-    expect(broken.isError).toBe(true);
-    expect(broken.text).toContain("at character 7");
-    expect(broken.text).toContain("Remove the extra `}` at character 7.");
-    expect(validated).toHaveLength(1);
-    expect(refused).toHaveLength(1);
   });
 });

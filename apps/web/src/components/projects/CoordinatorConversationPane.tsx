@@ -192,7 +192,10 @@ export function CoordinatorConversationPane({
       <div className="grid h-full place-items-center text-center">
         <div>
           <p className="text-sm text-muted-foreground">
-            No Coordinator is open. Mail for the Coordinator will start one with the default agent.
+            No Coordinator is open.{" "}
+            {home
+              ? "Start one and choose its agent to carry on."
+              : "Mail for the Coordinator will start one with the default agent."}
           </p>
           <Button
             className="mt-3"

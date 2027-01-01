@@ -84,7 +84,7 @@ import {
 } from "./run-executors.js";
 import type { Environment } from "../models.js";
 import { MultiReviewProgressTracker } from "../review/index.js";
-import type { ArtifactTurnDispatch, WorkflowResultService } from "../workflows/index.js";
+import type { ArtifactTurnDispatch } from "../workflows/index.js";
 import type { WorkspaceSnapshotProbe } from "../workspace-read-only-guard.js";
 import {
   GraphAgentBranchHost,
@@ -112,8 +112,7 @@ export interface GraphAgentExecutorDependencies {
   questions: GraphAgentQuestions;
   progress: GraphAgentProgressInbox;
   /** Without it agents return results through structured output only. */
-  workflowResults?: GraphAgentResultService &
-    Pick<WorkflowResultService, "capabilityToken" | "activationCapabilityToken">;
+  workflowResults?: GraphAgentResultService;
   /** Mints the per-activation credential. */
   agentTools?: {
     workflowResultConnection(
@@ -128,6 +127,7 @@ export interface GraphAgentExecutorDependencies {
       projectId: string,
       target: "host" | "container",
       resultKeys: readonly string[],
+      provider?: GraphModelBinding["platform"],
     ): AgentToolConnection;
   };
   assertAgentToolsReachable?(environmentId: string, stage: string): Promise<void>;

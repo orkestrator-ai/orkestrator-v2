@@ -7,6 +7,7 @@ import { listEnvironmentTests } from "../test-selection/list-tests.js";
 import { scanEnvironmentTests } from "../test-selection/scan-service.js";
 import { projectionWithoutMessages, readOmitMessages } from "../native-agent/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
+import { sealChangeTestRun } from "./seal-change-tests.js";
 import type { RendererWorkflowRecord } from "./terminal.js";
 import {
   addressMultiReviewCommand,
@@ -43,6 +44,7 @@ import {
   runReviewValidationCommandNowCommand,
   scanChangeTestsCommand,
   listChangeTestsCommand,
+  sealChangeTestRunCommand,
   unstickMultiReviewReviewerCommand,
 } from "@orkestrator/protocol/contract/domains/multi-review";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
@@ -147,6 +149,7 @@ export function registerReviewWorkflowCommands(
   register(listChangeTestsCommand, ({ environmentId, commands }, context) =>
     listEnvironmentTests(environmentId, commands, context),
   );
+  register(sealChangeTestRunCommand, (args, context) => sealChangeTestRun(args, context));
   register(getReviewValidationOutputCommand, ({ environmentId, runId, resultId, known }, context) =>
     readReviewValidationOutput(
       asNonBlankString(environmentId, "environmentId"),

@@ -359,6 +359,13 @@ export interface ChangeTestItem {
   verdict?: ValidationFailureVerdict;
   /** What went wrong, or what the status leaves out. */
   detail?: string;
+  /** What was tried to find the cause of a failure that stayed unclear, in whole sentences. */
+  causeTried?: string;
+  /**
+   * A failed check the change caused, which the last Fix there was to ask left
+   * failing. The build goes on with it, but its pull request is not ready.
+   */
+  unrepaired?: true;
   /** The suite entry whose run includes this file, so it is not run on its own. */
   coveredBy?: string;
   /**
@@ -759,6 +766,8 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
       VALIDATION_FAILURE_VERDICTS.includes(entry as ValidationFailureVerdict),
     ) &&
     optional(value.detail, (entry) => text(entry, limits.note)) &&
+    optional(value.causeTried, (entry) => filled(entry, limits.note)) &&
+    optional(value.unrepaired, (entry) => entry === true) &&
     optional(value.coveredBy, (entry) => filled(entry, 64)) &&
     optional(
       value.otherForms,
@@ -1071,8 +1080,19 @@ export function changeTestFailuresForFix(state: ChangeTestState): ChangeTestItem
   if (!requiresChangeTests(state)) return [];
   return blockingChangeTestFailures(state).filter(
     (item) =>
-      needsChangeTestPass(item) || (item.fixAsked !== true && item.machineProblem === undefined),
+      !isUnrepairedCheck(item) &&
+      (needsChangeTestPass(item) || (item.fixAsked !== true && item.machineProblem === undefined)),
   );
+}
+
+/** Whether the build goes on although this check still fails because of the change. */
+export function isUnrepairedCheck(item: ChangeTestItem): boolean {
+  return item.unrepaired === true && item.kind === "check" && item.status === "failed";
+}
+
+/** The checks a build goes on with although the change makes them fail. */
+export function unrepairedChecks(state: ChangeTestState | undefined): ChangeTestItem[] {
+  return state?.items.filter(isUnrepairedCheck) ?? [];
 }
 
 /** Since when the runner of the run in progress has not answered, or undefined while it does. */
@@ -1092,6 +1112,11 @@ export function changeTestHoldWords(
 /** Everything without a pass that is neither a gap nor the target branch's own failure. */
 export function openChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)];
+}
+
+/** What of it still holds the build. A check no Fix is left for holds only the merge. */
+export function holdingChangeTests(state: ChangeTestState): ChangeTestItem[] {
+  return openChangeTests(state).filter((item) => !isUnrepairedCheck(item));
 }
 
 /** Records that a Fix is asked for these entries, and which of their tests it is shown. */

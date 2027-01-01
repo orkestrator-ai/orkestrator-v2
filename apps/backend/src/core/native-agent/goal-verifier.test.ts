@@ -15,6 +15,8 @@ import { AgentToolsServer } from "../agent-tools.js";
 import type { BuildPipelineProvider } from "../build-pipeline/provider.js";
 import {
   FakeAgentProvider,
+  ageHeldResults,
+  commitsWhenSteered,
   toolContent,
   type FakeAgentScript,
   type FakeAgentTurn,
@@ -55,11 +57,9 @@ function submit(
   tools: Parameters<FakeAgentScript>[1],
   result: unknown,
 ): Promise<Record<string, unknown>> {
-  const capability = turn.options.agentMcp?.workflowResultCapability;
   return tools
     .call("submit_verification_result", {
       resultKey: turn.options.workflowResultKey,
-      ...(capability ? { capability } : {}),
       result,
     })
     .then(toolContent);
@@ -702,6 +702,27 @@ describe("restarts", () => {
     expect(w.provider.turns()).toHaveLength(0);
   });
 });
+
+test.each(["codex", "opencode"] as const)(
+  "%s commits a validated verdict from the steer alone",
+  async (agent) => {
+    const w = await world(commitsWhenSteered({ submit: "submit_verification_result" }, PASS), {
+      agent,
+    });
+    w.provider.steerable = true;
+    ageHeldResults(w.workflowResults);
+    await w.set(`x --verifier ${agent}`);
+    await w.turnEnd(DONE);
+    // The loop runs in the background; this only waits for it.
+    const steer = await w.provider.advanceUntilSteered(() => Bun.sleep(5), 400);
+    await w.service.settled();
+    const resultKey = w.provider.turns()[0]!.options.workflowResultKey!;
+    expect(steer.includes(resultKey)).toBe(agent === "codex");
+    expect(steer.includes("resultKey")).toBe(agent === "codex");
+    expect(w.goal()).toMatchObject({ status: "complete", statusReason: "verdict-passed" });
+    expect(w.provider.turns()).toHaveLength(1);
+  },
+);
 
 describe("the session itself", () => {
   // Antigravity is not goal-qualified (`GOAL_QUALIFIED_PLATFORMS`).

@@ -98,6 +98,7 @@ if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
         // All that is unexplained is that the triage lists only so many failures.
         if (report.unattributed && entry.unattributed !== true) report.verdictsOmitted = true;
         if (entry.outsideTests === true) report.outsideTests = true;
+        if (entry.check) report.check = entry.check;
       }
     }
   } catch {}

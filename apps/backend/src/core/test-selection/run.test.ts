@@ -88,8 +88,11 @@ function change(rules: ChangeTestRules = "required") {
   const invoke = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
     const run = args.run as ReviewValidationRun;
     if (command === "scan_change_tests") return scanOf({}, [FAST]);
-    if (command === "generate_review_package")
-      return { ...testGeneratedReviewPackage(args), headRef: args.expectedHead };
+    if (command === "seal_change_test_run")
+      return {
+        ...testGeneratedReviewPackage({ ...args, packageId: run.id }),
+        headRef: run.plan.headRef,
+      };
     if (command === "get_review_validation_tests") {
       if (host.reader === "fails") throw new Error("The results are gone");
       const failed = host.results[FAST]?.status === "failed";

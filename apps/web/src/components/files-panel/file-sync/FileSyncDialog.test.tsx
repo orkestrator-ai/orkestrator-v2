@@ -14,8 +14,8 @@ import type { FileNode } from "@/lib/backend";
 import { FileTreeList } from "../FileTreeList";
 import { FileSyncAcrossMachinesProvider } from "./FileSyncContext";
 
-// Monaco does not run in happy-dom; the preview's own wiring is a thin
-// wrapper. Snapshot the real module and restore it for later files.
+// The preview has its own test with real Monaco
+// (`TextComparisonEditor.test.tsx`). Snapshot the real module and restore it for later files.
 import * as realPreview from "./FileSyncDiffPreview";
 const realPreviewSnapshot = { ...realPreview };
 mock.module("./FileSyncDiffPreview", () => ({

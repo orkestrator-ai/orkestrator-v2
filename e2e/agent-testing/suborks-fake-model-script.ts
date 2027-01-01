@@ -14,7 +14,7 @@
  *   `requestId` derived from it, then ends the turn in prose.
  * - **Target, a subork's turn.** Its prompt opens with the subork
  *   instructions and its result instruction names `submit_subork_answer` and
- *   a result key. When the turn is offered `ask_agents` (a Pi subork is, as
+ *   a result key (none on OpenCode). When the turn is offered `ask_agents` (a Pi subork is, as
  *   its credential's refusal), the fake first tries to start a subork of its
  *   own, and reports whether it was refused (depth is 1) and by whom. It then
  *   submits `SUBORK-ANSWER <platform> <tag>` once and replies in prose. A
@@ -55,7 +55,8 @@ const CARRIER_OPENING = "<orkestrator-subork-request>";
 export const QA_TAG = /\bQATAG[0-9A-F]{8}\b/;
 const TARGETS = /\[targets:([a-z,]{1,80})\]/;
 const RESULT_KEY = /resultKey "?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"?/g;
-const CAPABILITY = /capability "([^"\s]{1,512})"/g;
+/** What an OpenCode instruction says instead: the connection is the attempt's. */
+const KEYLESS = "there is no key to copy";
 const ANSWER = /SUBORK-ANSWER ([a-z]+) (QATAG[0-9A-F]{8})/g;
 /** What the subork credential's `ask_agents` refusal says (`agent-tools-suborks.ts`). */
 const CREDENTIAL_REFUSAL = /can.t start suborks/i;
@@ -221,20 +222,18 @@ export function scriptedTurn(platform: string, request: ScriptedRequest): Script
         facts,
       };
     }
-    if (!resultKey || !name || toolResults > askSteps || !tag) {
+    if (!(resultKey || history.includes(KEYLESS)) || !name || toolResults > askSteps || !tag) {
       return {
         step: { kind: "text", text: tag ? suborkAnswer(platform, tag) : FAKE_REPLY },
         facts,
       };
     }
-    const capability = lastMatch(CAPABILITY, history);
     return {
       step: {
         kind: "tool",
         name,
         input: {
-          resultKey,
-          ...(capability ? { capability } : {}),
+          ...(resultKey ? { resultKey } : {}),
           result: { answer: suborkAnswer(platform, tag) },
         },
       },

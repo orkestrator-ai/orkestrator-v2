@@ -21,8 +21,12 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { changeTestHoldWords } from "@orkestrator/protocol/change-tests";
-import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
+import { changeTestHoldWords, unrepairedChecks } from "@orkestrator/protocol/change-tests";
+import {
+  NOT_READY_TO_MERGE,
+  testGapCount,
+  TESTS_NEED_A_LOOK,
+} from "@orkestrator/protocol/test-gaps";
 import {
   buildTestResults,
   countText,
@@ -206,6 +210,7 @@ function nodeDetail(
         ? pullRequest.url.replace(/^https?:\/\/(www\.)?github\.com\//, "")
         : "No pull request yet";
     case "notes": {
+      if (unrepairedChecks(pipeline.changeTests).length > 0) return NOT_READY_TO_MERGE;
       const followUps = pipelineFollowUps(pipeline).length;
       if (followUps > 0) return `${plural(followUps, "item")} to look at`;
       return testGapCount(pipeline.changeTests) > 0 ? TESTS_NEED_A_LOOK : "Nothing flagged";

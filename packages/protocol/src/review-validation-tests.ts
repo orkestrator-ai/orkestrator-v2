@@ -14,7 +14,9 @@
  * has no list.
  */
 import {
+  isValidationCheckCause,
   VALIDATION_FAILURE_VERDICTS,
+  type ValidationCheckCause,
   type ValidationFailureVerdict,
 } from "./validation-failure-triage.js";
 
@@ -188,6 +190,8 @@ export interface ReviewValidationTestReport {
   verdictsOmitted?: true;
   /** The output names an error outside any test, which the listed tests need not show. */
   outsideTests?: true;
+  /** Why this format, lint, type or guard check failed, from the same triage. */
+  check?: ValidationCheckCause;
   /** One entry for each name in `lookFor`. */
   lookedFor?: ReviewValidationLookedFor[];
   /** What the whole command stopped for. Only for a reader that asked (`lookFor`). */
@@ -296,6 +300,7 @@ export function isReviewValidationTestReport(value: unknown): value is ReviewVal
     (value.unattributed === undefined || typeof value.unattributed === "boolean") &&
     (value.verdictsOmitted === undefined || value.verdictsOmitted === true) &&
     (value.outsideTests === undefined || value.outsideTests === true) &&
+    (value.check === undefined || isValidationCheckCause(value.check)) &&
     listOf(
       value.lookedFor,
       REVIEW_VALIDATION_LOOK_FOR_MAX,

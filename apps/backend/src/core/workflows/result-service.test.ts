@@ -7,6 +7,7 @@ import {
   WORKFLOW_RESULT_MAX_ENTRIES,
   WORKFLOW_RESULT_MAX_PENDING_CALLS_PER_KEY,
 } from "@orkestrator/protocol/workflow-results";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import { graphBuiltInType } from "@orkestrator/protocol/graphs/types";
 import { disputedCheckDigests } from "../review/disputed-checks.js";
 import { graphOutputSlotInput } from "./result-graph-output.js";
@@ -1182,6 +1183,31 @@ describe("WorkflowResultService", () => {
       await service.submit(scope, resultKey, { ...emptyReport, reviewScope: legacy }),
     ).toMatchObject({ ok: false });
     expect(await service.submit(scope, resultKey, emptyReport)).toMatchObject({ ok: true });
+  });
+
+  test("an open OpenCode slot stored under its port's full tool name takes the short one", async () => {
+    const port = `p${"a".repeat(40)}`;
+    const names = { full: `submit_${port}`, short: graphOutputToolNames(port, { short: true }) };
+    const slot = (resultKey: string, name = port) =>
+      graphOutputSlotInput(
+        { ...scope, resultKey, provider: "opencode" },
+        { name },
+        graphBuiltInType("markdown@1")!,
+      );
+    const key = crypto.randomUUID();
+    await service.prepare(slot(key));
+    // As a backend from before the short names left them.
+    const stored = readStoredValue<StoredValue>(dataDir, STORE)!;
+    expect(stored.entries[key]!.toolName).toBe(names.short.submit);
+    stored.entries[key]!.toolName = names.full;
+    seedStore(dataDir, STORE, stored);
+
+    // Another port is another attempt, as before.
+    await expect(service.prepare(slot(key, "other"))).rejects.toThrow("another attempt");
+    await service.prepare(slot(key));
+    expect(readStoredValue<StoredValue>(dataDir, STORE)!.entries[key]!.toolName).toBe(
+      names.short.submit,
+    );
   });
 
   test("terminal slots discard bulky validation context and stay below the byte ceiling", async () => {

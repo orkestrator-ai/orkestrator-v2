@@ -74,6 +74,7 @@ function changeTestResults(
     tests: {
       ...tests,
       failed: results.failed,
+      ...(results.stillFailing ? { stillFailing: results.stillFailing } : {}),
       alreadyBroken: results.alreadyBroken,
       notCausedByChange: results.notCausedByChange,
       ...(state.status === "finished" ? { didNotFinish: results.didNotFinish } : {}),

@@ -320,6 +320,8 @@ export class FakeRepository {
     switch (command) {
       case "scan_change_tests":
         return this.scan(args);
+      case "list_change_tests":
+        return { lists: (args.commands as unknown[]).map(() => null) };
       case "generate_review_package":
         if (args.expectedHead && args.expectedHead !== this.head) {
           throw new Error("Repository HEAD changed after validation; prepare it again");

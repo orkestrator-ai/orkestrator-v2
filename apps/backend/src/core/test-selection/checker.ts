@@ -129,6 +129,7 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
     gap: _gap,
     machineProblem: _machine,
     failedFiles: _files,
+    continued: _continued,
     ...rest
   } = item;
   return { ...rest, status: "pending", rerunReason: clip(rerunReason, CHANGE_TEST_LIMITS.reason) };

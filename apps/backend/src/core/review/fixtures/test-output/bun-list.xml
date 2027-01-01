@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="6" assertions="0" failures="0" skipped="6" time="0.0023635">
+  <testsuite name="b.test.ts" file="b.test.ts" tests="6" assertions="0" failures="0" skipped="6" time="0.000470416" hostname="" timestamp="2027-01-01T00:33:43.377Z">
+    <testcase name="b 1" classname="" time="0" file="b.test.ts" line="2" assertions="0">
+      <skipped />
+    </testcase>
+    <testcase name="b 2" classname="" time="0" file="b.test.ts" line="3" assertions="0">
+      <skipped />
+    </testcase>
+    <testcase name="b 3" classname="" time="0" file="b.test.ts" line="4" assertions="0">
+      <skipped />
+    </testcase>
+    <testcase name="b 4" classname="" time="0" file="b.test.ts" line="5" assertions="0">
+      <skipped />
+    </testcase>
+    <testcase name="b 5" classname="" time="0" file="b.test.ts" line="6" assertions="0">
+      <skipped />
+    </testcase>
+    <testcase name="b 6" classname="" time="0" file="b.test.ts" line="7" assertions="0">
+      <skipped />
+    </testcase>
+  </testsuite>
+</testsuites>

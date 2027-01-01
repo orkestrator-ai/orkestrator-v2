@@ -47,7 +47,9 @@ import {
   AGENT_TEST_OWNER_ENV,
   onStopSignals,
   parseProfileOwner,
+  spawnUntilRecorded,
   startProfileGuardian,
+  startRecorded,
   watchProfileOwnership,
 } from "./profile-ownership.js";
 import { describeToolDownload, toolDownloadPublisher } from "./tool-download.js";
@@ -56,6 +58,7 @@ import {
   formatPruneOutcome,
   pruneProfiles,
   removeProfile,
+  type RemoveProfileOptions,
 } from "./profile-cleanup.js";
 import { formatAgentTestLogin, mintAgentTestLoginUrl, type AgentTestLogin } from "./login.js";
 import { prepareProfileBridgeBuilds, type TurboRunner } from "./bridge-builds.js";
@@ -1179,6 +1182,7 @@ export async function startDevelopment(
   );
   // `mise run dev` is a person's own run, so nothing ends it for them.
   const supervised = flavor === "agent-test";
+  const spawnChild = dependencies.spawn ?? (supervised ? spawnUntilRecorded : spawn);
   const dismissGuardian = supervised
     ? (dependencies.startGuardian ?? startProfileGuardian)(statusPath, {
         pid: process.pid,
@@ -1214,7 +1218,7 @@ export async function startDevelopment(
       console.log("Building the production renderer (vite build)...");
       buildingRenderer = true;
       // The build and preview run in sequence and share the tracked Vite slot.
-      const build = (vite = (dependencies.spawn ?? spawn)("bun", ["run", "build"], {
+      const build = (vite = spawnChild("bun", ["run", "build"], {
         cwd: webRoot,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -1233,6 +1237,7 @@ export async function startDevelopment(
       const buildTail = outputTail(build);
       if (build.pid) {
         await writeStatus(recordedProcess(status, "vite", build.pid));
+        startRecorded(build);
       }
       const built = await buildFinished;
       if (shuttingDown) return;
@@ -1249,7 +1254,7 @@ export async function startDevelopment(
     for (let attempt = 1; ; attempt += 1) {
       if (shuttingDown) return;
       const rendererInstance = crypto.randomUUID();
-      vite = (dependencies.spawn ?? spawn)("bun", rendererServerCommand(args), {
+      vite = spawnChild("bun", rendererServerCommand(args), {
         cwd: webRoot,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -1263,6 +1268,7 @@ export async function startDevelopment(
       viteTail = outputTail(vite);
       if (!vite.pid) throw new Error("Vite failed to start");
       await writeStatus(recordedProcess(status, "vite", vite.pid));
+      startRecorded(vite);
       const early = await waitForUrlWhileRunning(
         rendererUrl,
         viteExited,
@@ -1308,7 +1314,7 @@ export async function startDevelopment(
       ],
       { flavor, platform, env: launchEnv },
     );
-    electron = (dependencies.spawn ?? spawn)(electronSpawn.command, electronSpawn.args, {
+    electron = spawnChild(electronSpawn.command, electronSpawn.args, {
       cwd: repositoryRoot,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1389,6 +1395,7 @@ export async function startDevelopment(
     // handled until we await the original promise below.
     void readiness.catch(() => undefined);
     await writeStatus(recordedProcess(status, "electron", electron.pid));
+    startRecorded(electron);
 
     const ready = await readiness;
     assertElectronReadiness(ready, { flavor, fixture: args.fixture });
@@ -1537,7 +1544,10 @@ export async function stopProfile(args: DevArguments): Promise<number> {
   return 1;
 }
 
-export async function resetProfile(args: DevArguments): Promise<number> {
+export async function resetProfile(
+  args: DevArguments,
+  options: Pick<RemoveProfileOptions, "run"> = {},
+): Promise<number> {
   const profile = await resolveStoredProfile(args, "agent-test");
   const status = await readStatus(statusManifestPath(profile));
   if (status && Object.values(liveness(status)).some(Boolean)) {
@@ -1548,6 +1558,7 @@ export async function resetProfile(args: DevArguments): Promise<number> {
   const removal = await removeProfile(profile, {
     keepToolchains: args.keepToolchains,
     force: true,
+    ...options,
   });
   const kept = removal.branchesKept.length
     ? ` Kept unmerged branch(es): ${removal.branchesKept.join(", ")}.`

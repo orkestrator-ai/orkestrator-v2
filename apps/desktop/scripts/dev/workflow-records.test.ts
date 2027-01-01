@@ -247,6 +247,7 @@ describe("--seed-workflow-records", () => {
       await startDevelopment(args, "agent-test", {
         roots,
         prune: async () => [],
+        startGuardian: () => () => {},
         typecheck: () => {
           order.push("typecheck");
           return { status: 0 };

@@ -16,6 +16,7 @@ import {
 import { agentToolsPortClaimsDir, claimAgentToolsPort } from "./agent-tools-port-claims.js";
 import { parsePruneArguments } from "./arguments.js";
 import {
+  boundedCommandRunner,
   dockerBuildCacheWarning,
   formatPruneOutcome,
   KEYCHAIN_ITEM_NOT_FOUND_EXIT,
@@ -827,4 +828,20 @@ test("cleanup releases linked worktrees from a persisted non-default internal di
   expect(existsSync(linked)).toBe(false);
   expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(linked);
   expect(git(checkout, "branch", "--list", "custom-branch")).toBe("");
+});
+
+test("commands over the cleanup budget are killed, and the profile is kept", async () => {
+  const profile = await createProfile("docker-hangs");
+  const started = performance.now();
+  const bounded = boundedCommandRunner(300);
+  // Stands in for a Docker daemon that does not answer.
+  const stalled: CommandRunner = (command, args) =>
+    command === "docker" ? bounded("sleep", ["60"]) : run(command, args);
+  await expect(
+    removeProfile(profile, { roots, run: stalled, force: true, keepToolchains: false }),
+  ).rejects.toThrow("sleep 60 did not finish: cleanup is limited to 300 ms");
+  expect(performance.now() - started).toBeLessThan(30_000);
+  // Its state names the containers, so a later reset can still find them.
+  expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+  expect(() => bounded("true", [])).toThrow("did not finish");
 });

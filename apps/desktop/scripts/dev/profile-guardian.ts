@@ -1,7 +1,7 @@
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import { stoppedRuntimeStatusIfUnchanged, stopTrackedRuntimeProcesses } from "./lifecycle.js";
 import { atomicWriteJson, readStatus } from "./profile-io.js";
-import { parseProfileOwner } from "./profile-ownership.js";
+import { isLaunchersStatus, parseProfileOwner } from "./profile-ownership.js";
 
 /**
  * Started by a profile's launcher (`startProfileGuardian`). Waits for the
@@ -27,11 +27,11 @@ for await (const _ of Bun.stdin.stream()) {
 
 const status = await readStatus(statusPath);
 // A profile started again since then has its own launcher and guardian.
-if (
-  status?.pids.launcher === launcher.pid &&
-  status.processStartTimes.linuxIdentities?.launcher === launcher.identity
-) {
-  const survivors = await stopTrackedRuntimeProcesses(status);
+if (status && isLaunchersStatus(status, launcher)) {
+  // Never the launcher: it is dead, or it dismissed this process and is exiting
+  // with its own code, which a signal would replace.
+  const { launcher: _launcher, ...pids } = status.pids;
+  const survivors = await stopTrackedRuntimeProcesses({ ...status, pids });
   const stopped = stoppedRuntimeStatusIfUnchanged(status, await readStatus(statusPath));
   if (
     stopped &&

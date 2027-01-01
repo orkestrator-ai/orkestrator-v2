@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -6,7 +7,13 @@ import { homedir, tmpdir } from "node:os";
 import { testSchedulingPolicy } from "@orkestrator/protocol/node/host-test-scheduler";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
-import { resolveElectronHeadless } from "./lifecycle.js";
+import {
+  defaultRuntimeProfileRoots,
+  resolveRuntimeProfile,
+  statusManifestPath,
+} from "../../electron/runtime-profile.js";
+import { recordedProcess, resolveElectronHeadless } from "./lifecycle.js";
+import { atomicWriteJson, initializeProfile } from "./profile-io.js";
 import { parseAgentTestArguments } from "./arguments.js";
 import { TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import {
@@ -14,6 +21,7 @@ import {
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
   browserSuiteSpecs,
+  cleanWithoutCheckout,
   dockerFixtureShards,
   dockerProfileArguments,
   isolatedLauncherTimeoutMs,
@@ -1119,6 +1127,126 @@ test("a checkout deleted during the tests still has every profile stopped and re
   expect(started.length).toBeGreaterThan(1);
   expect(cleaned.sort()).toEqual(started.sort());
   expect(events.filter((event) => ["dev:stop", "dev:reset"].includes(event.task))).toEqual([]);
+});
+
+test("cleanup without the checkout ends the apps, and a hung Docker fails only its own profile", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "isolated-deleted-checkout-"));
+  roots.push(root);
+  // The runner's own code in a checkout that can be deleted under it.
+  const checkout = path.join(root, "checkout");
+  const built = await Bun.build({
+    entrypoints: [path.join(import.meta.dir, "isolated-browser.ts")],
+    outdir: path.join(checkout, "apps/desktop/scripts/dev"),
+    target: "bun",
+  });
+  expect(built.success).toBe(true);
+  const env = {
+    ...process.env,
+    HOME: root,
+    XDG_CONFIG_HOME: path.join(root, "config"),
+    PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
+  };
+  const profileRoots = defaultRuntimeProfileRoots(process.platform, env, root);
+  const create = async (requestedId: string) => {
+    const profile = resolveRuntimeProfile({
+      repositoryRoot: checkout,
+      requestedId,
+      flavor: "agent-test",
+      roots: profileRoots,
+    });
+    await initializeProfile(profile);
+    const app = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+    const ended = new Promise<NodeJS.Signals | null>((resolve) =>
+      app.once("exit", (_code, signal) => resolve(signal)),
+    );
+    const now = new Date().toISOString();
+    await atomicWriteJson(statusManifestPath(profile), {
+      version: 1,
+      status: "ready",
+      profile: profile.id,
+      flavor: profile.flavor,
+      dataDir: profile.dataDir,
+      electronTitle: profile.electronTitle,
+      rendererUrl: "http://127.0.0.1:1",
+      logDir: profile.logDir,
+      statusPath: statusManifestPath(profile),
+      startedAt: now,
+      updatedAt: now,
+      ...recordedProcess({ pids: {}, processStartTimes: {} }, "electron", app.pid),
+    });
+    return { profile, app, ended, stored: path.join(profile.profileRoot, "profile.json") };
+  };
+  const hung = await create("qa-docker-hangs");
+  const companion = await create("qa-docker-answers");
+  try {
+    await mkdir(path.join(root, "bin"));
+    await writeFile(
+      path.join(root, "bin", "docker"),
+      `#!/bin/sh
+case "$*" in *${hung.profile.dockerOwner}*) exec sleep 60;; esac
+echo "$*" >> "${root}/docker-calls"
+case "$1" in ps) echo its-container;; esac
+`,
+      { mode: 0o755 },
+    );
+    // No login Keychain item: this must not reach the host's own on macOS.
+    await writeFile(path.join(root, "bin", "security"), "#!/bin/sh\nexit 44\n", { mode: 0o755 });
+    const program = path.join(root, "clean.ts");
+    await writeFile(
+      program,
+      `import { rmSync, writeFileSync } from "node:fs";
+const { cleanWithoutCheckout } = await import(${JSON.stringify(path.join(checkout, "apps/desktop/scripts/dev/isolated-browser.js"))});
+rmSync(${JSON.stringify(checkout)}, { recursive: true });
+const cleaned = await Promise.all(["qa-docker-hangs", "qa-docker-answers"].map((name) => cleanWithoutCheckout(name, 2_000)));
+writeFileSync(${JSON.stringify(path.join(root, "cleaned"))}, JSON.stringify(cleaned));
+`,
+    );
+    const cleaner = Bun.spawn([process.execPath, program], {
+      cwd: checkout,
+      env,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await cleaner.exited).toBe(0);
+    expect(existsSync(checkout)).toBe(false);
+    expect(JSON.parse(await readFile(path.join(root, "cleaned"), "utf8"))).toEqual([false, true]);
+    expect(await Promise.all([hung.ended, companion.ended])).toEqual(["SIGTERM", "SIGTERM"]);
+    // Kept, so a later reset still finds the containers it names.
+    expect(existsSync(hung.stored)).toBe(true);
+    expect(existsSync(companion.stored)).toBe(false);
+    expect(await readFile(path.join(root, "docker-calls"), "utf8")).toContain(
+      "rm -f its-container\n",
+    );
+  } finally {
+    for (const { app } of [hung, companion]) app.kill("SIGKILL");
+  }
+});
+
+test("cleanup without the checkout resets a profile whose stop failed, and still reports it", async () => {
+  const cwd = process.cwd();
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const stop of [
+      async () => 1,
+      async () => {
+        throw new Error("the stop failed");
+      },
+    ]) {
+      const reset: Array<string | undefined> = [];
+      const cleaned = await cleanWithoutCheckout("qa-stop-fails", 1_000, {
+        stop,
+        reset: async (args) => {
+          reset.push(args.profile);
+          return 0;
+        },
+      });
+      expect(reset).toEqual(["qa-stop-fails"]);
+      expect(cleaned).toBe(false);
+    }
+  } finally {
+    errors.mockRestore();
+    process.chdir(cwd);
+  }
 });
 
 test("launchers and Playwright are told which process they belong to", async () => {

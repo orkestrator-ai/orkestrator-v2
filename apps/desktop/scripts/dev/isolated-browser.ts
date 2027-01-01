@@ -8,7 +8,13 @@ import {
   type RuntimeToolDownload,
 } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments, parseDevArguments } from "./arguments.js";
-import { processIdentity, processStartTime, sameProcessStart } from "./profile-io.js";
+import {
+  processAwaitsReaping,
+  processIdentity,
+  processStartTime,
+  sameProcessStart,
+} from "./profile-io.js";
+import { boundedCommandRunner } from "./profile-cleanup.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import { AGENT_TEST_OWNER_ENV, checkoutIsGone, profileOwner } from "./profile-ownership.js";
@@ -53,6 +59,7 @@ function processFinding(
       ? "is not running"
       : "runs, but this user may not signal it";
   }
+  if (processAwaitsReaping(pid)) return "has exited, but its parent has not reaped it";
   const matches = "runs and matches its record now, although the last status did not see it";
   if (recorded.identity) {
     const identity = read.identityOf(pid);
@@ -610,7 +617,7 @@ export interface IsolatedBrowserOptions {
   testTimeoutMs?: number;
   cleanupTimeoutMs?: number;
   /** Stops and resets one profile when the checkout its tasks run from is gone. */
-  cleanWithoutCheckout?: (profile: string) => Promise<boolean>;
+  cleanWithoutCheckout?: (profile: string, timeoutMs: number) => Promise<boolean>;
   /** Pause between `dev:status` probes while a profile starts; defaults to 250 ms. */
   statusPollMs?: number;
 }
@@ -618,13 +625,26 @@ export interface IsolatedBrowserOptions {
 /**
  * `dev:stop` and `dev:reset` in this process. An environment can be deleted
  * while its suite runs; a command cannot start in a folder that is gone, so the
- * tasks would leave the profile running with nobody to stop it.
+ * tasks would leave the profile running with nobody to stop it. Nothing can kill
+ * this process when Docker hangs, as the tasks' deadline does, so the reset's
+ * commands get `timeoutMs`. Like the tasks, the reset runs also after a stop that
+ * failed, and refuses a profile that is still running.
  */
-async function cleanWithoutCheckout(profile: string): Promise<boolean> {
+export async function cleanWithoutCheckout(
+  profile: string,
+  timeoutMs: number,
+  steps = { stop: stopProfile, reset: resetProfile },
+): Promise<boolean> {
   // Git and Docker, which the reset runs, need a working directory that exists.
   process.chdir(path.parse(repositoryRoot).root);
   const args = parseDevArguments(["--profile", profile]);
-  return (await stopProfile(args)) === 0 && (await resetProfile(args)) === 0;
+  const failed = (error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    return 1;
+  };
+  const stopped = await steps.stop(args).catch(failed);
+  const reset = await steps.reset(args, { run: boundedCommandRunner(timeoutMs) }).catch(failed);
+  return stopped === 0 && reset === 0;
 }
 
 /** A foreground launcher is started concurrently, never awaited as a setup command. */
@@ -771,10 +791,12 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       if (!checkoutIsGone(root)) return false;
     }
     console.log(`The checkout is gone; cleaning ${name} without it`);
-    return (options.cleanWithoutCheckout ?? cleanWithoutCheckout)(name).catch((error: unknown) => {
-      console.error(error instanceof Error ? error.message : error);
-      return false;
-    });
+    return (options.cleanWithoutCheckout ?? cleanWithoutCheckout)(name, cleanupTimeout).catch(
+      (error: unknown) => {
+        console.error(error instanceof Error ? error.message : error);
+        return false;
+      },
+    );
   };
   /**
    * Starts one profile's foreground launcher and waits for it to report

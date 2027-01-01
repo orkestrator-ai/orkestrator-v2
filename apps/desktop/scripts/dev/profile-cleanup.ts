@@ -37,6 +37,36 @@ const runCommand: CommandRunner = (command, args) => {
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
+/**
+ * Runs commands that may together take `budgetMs`, for a caller that cannot be
+ * killed when Docker stops answering: `spawnSync` blocks its whole process. The
+ * command that exceeds the budget is killed and throws, as does any after it. It
+ * must not merely fail, because {@link removeProfile} reads a failed container
+ * listing as a host without Docker and would drop the profile that names them.
+ * Only the time of its own commands counts, so profiles cleaned side by side do
+ * not use up each other's.
+ */
+export function boundedCommandRunner(budgetMs: number): CommandRunner {
+  let remainingMs = budgetMs;
+  return (command, args) => {
+    const overdue = () =>
+      new Error(`${command} ${args[0]} did not finish: cleanup is limited to ${budgetMs} ms`);
+    if (remainingMs <= 0) throw overdue();
+    const started = performance.now();
+    const result = spawnSync(command, args, {
+      encoding: "utf8",
+      timeout: Math.ceil(remainingMs),
+      killSignal: "SIGKILL",
+    });
+    remainingMs -= performance.now() - started;
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+      remainingMs = 0;
+      throw overdue();
+    }
+    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 function isSameOrInside(candidate: string, root: string): boolean {

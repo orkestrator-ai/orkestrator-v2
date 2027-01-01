@@ -7,8 +7,8 @@ import path from "node:path";
 let directory: string;
 
 /**
- * A main process like the app's: it logs now and then, and logs an uncaught
- * exception to the same streams. Half a second after its reader is gone it
+ * A main process like the app's: it logs to both streams now and then, and logs
+ * an uncaught exception to them. Half a second after its reader is gone it
  * records how many exceptions it has had.
  */
 const program = `
@@ -22,7 +22,10 @@ process.on("uncaughtException", (error) => {
   console.error("uncaught", error.message);
 });
 process.on("message", () => {
-  setInterval(() => console.log("a line"), 20);
+  setInterval(() => {
+    console.log("a line");
+    console.error("a line");
+  }, 20);
   setTimeout(() => {
     writeFileSync(result, String(uncaught));
     process.exit(0);

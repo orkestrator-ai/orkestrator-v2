@@ -16,6 +16,7 @@ import * as bridgeBuilds from "./bridge-builds.js";
 import * as profileIo from "./profile-io.js";
 import { atomicWriteJson, initializeProfile } from "./profile-io.js";
 import { parseAgentTestArguments, parseDevArguments } from "./arguments.js";
+import { isLaunchersStatus } from "./profile-ownership.js";
 import {
   assertElectronReadiness,
   compileElectronForDevelopment,
@@ -473,7 +474,10 @@ describe("Electron readiness", () => {
       let electronOptions: SpawnOptions | undefined;
       let viteOptions: SpawnOptions | undefined;
       const dismissGuardian = mock(() => {});
-      const startGuardian = mock(() => dismissGuardian);
+      const startGuardian = mock(
+        (_statusPath: string, _launcher: { pid: number; startTime: number; identity?: string }) =>
+          dismissGuardian,
+      );
       try {
         await startDevelopment(args, flavor, {
           startGuardian,
@@ -620,6 +624,15 @@ describe("Electron readiness", () => {
         // A person's own `mise run dev` has no guardian.
         expect(startGuardian).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
         expect(dismissGuardian).toHaveBeenCalledTimes(flavor === "agent-test" ? 1 : 0);
+        if (flavor === "agent-test") {
+          // It acts only on the file and the launcher it was told of.
+          const [guardedPath, launcher] = startGuardian.mock.calls[0]!;
+          expect(guardedPath).toBe(statusManifestPath(profile));
+          expect(launcher.pid).toBe(process.pid);
+          expect(isLaunchersStatus((await profileIo.readStatus(guardedPath))!, launcher)).toBe(
+            true,
+          );
+        }
         // The launcher appends output without waiting for the write.
         const electronLog = path.join(profile.logDir, "electron.log");
         const readLog = () => readFile(electronLog, "utf8").catch(() => "");

@@ -130,7 +130,10 @@ to within a second (flake
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
 If the checkout is deleted meanwhile, as when its environment is deleted, the
 supervisor stops and resets the profiles itself, because `mise run dev:stop`
-cannot start in a folder that is gone. If the supervisor is killed too, each
+cannot start in a folder that is gone. Its `docker` and `git` commands then
+share the same 45 s a `dev:reset` gets; a profile whose reset runs over is
+reported and keeps its state folder, so a later `dev:reset` still finds its
+containers. If the supervisor is killed too, each
 profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
 then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
@@ -1378,6 +1381,12 @@ An agent-test profile stops itself in these cases
 | The isolated runner that started it | The launcher, which gets the runner's PID and start in `ORKESTRATOR_AGENT_TEST_OWNER` | Two checks, 2 s apart |
 | The checkout (no `mise.toml` in it) | The launcher | The same |
 | The launcher, killed before it stopped anything | `profile-guardian.ts`, a process the launcher starts and holds a pipe to | At once |
+
+The guardian stops what `status.json` names, so Vite and Electron start behind a
+shell that waits until they are recorded there and then becomes them. A launcher
+killed before that leaves nothing: the shell exits. The guardian never signals
+the launcher itself. A runner that has exited counts as gone also while its
+parent has not reaped it.
 
 `status.json` then says `failed` with the reason. A profile you start by hand
 with `dev:test` has no runner to lose, so only the last two apply, and

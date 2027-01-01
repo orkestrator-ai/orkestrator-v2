@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { RuntimeStatusManifest } from "../../electron/runtime-profile.js";
 import { processIdentity, processMatches, processStartTime } from "./profile-io.js";
 
 /**
@@ -10,7 +11,9 @@ import { processIdentity, processMatches, processStartTime } from "./profile-io.
  * asked to. Deleting an environment can kill the runner that would ask, delete
  * the checkout that `mise run dev:stop` runs from, or kill the launcher itself.
  * So the launcher watches its runner and its checkout (`watchProfileOwnership`),
- * and a guardian process watches the launcher (`profile-guardian.ts`).
+ * and a guardian process watches the launcher (`profile-guardian.ts`). The
+ * guardian stops what the status file names, so a child runs nothing until it
+ * is recorded there (`spawnUntilRecorded`).
  */
 
 /** The process a launcher belongs to; set by the isolated runner for the launchers it starts. */
@@ -104,9 +107,54 @@ export function onStopSignals(
 }
 
 /**
+ * Whether `status` was written by this launcher. Its start is compared exactly,
+ * because both come from the launcher's one record of itself; without a Linux
+ * identity (macOS) it is all that tells a later launcher with the same PID apart.
+ */
+export function isLaunchersStatus(
+  { pids, processStartTimes }: Pick<RuntimeStatusManifest, "pids" | "processStartTimes">,
+  launcher: ProfileOwner,
+): boolean {
+  return (
+    pids.launcher === launcher.pid &&
+    processStartTimes.launcher === launcher.startTime &&
+    processStartTimes.linuxIdentities?.launcher === launcher.identity
+  );
+}
+
+/** Waits for one line, then becomes the command; exits if the pipe closes without one. */
+const START_GATE = 'read -r _ || exit 1; exec "$@" </dev/null';
+
+/**
+ * `spawn` for a child the guardian must know: the command starts only once
+ * {@link startRecorded} is called, after the child is in the status file. The
+ * PID and start time are already the command's own, as the shell becomes it. A
+ * launcher killed before that closes the pipe, and the child exits by itself.
+ */
+export const spawnUntilRecorded = ((
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => {
+  const child = spawn("/bin/sh", ["-c", START_GATE, "start-gate", command, ...args], {
+    ...options,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  // The child can be stopped before it is let through.
+  child.stdin?.on("error", () => undefined);
+  return child;
+}) as unknown as typeof spawn;
+
+/** Lets a child of {@link spawnUntilRecorded} run; does nothing for one that already does. */
+export function startRecorded(child: ChildProcess): void {
+  child.stdin?.end("recorded\n");
+}
+
+/**
  * Starts the process that stops this profile if its launcher dies without doing
  * so. It holds the read end of a pipe whose write end only this launcher has,
- * so it learns of the launcher's end however that comes. Returns its dismissal.
+ * so it learns of the launcher's end however that comes. Returns its dismissal,
+ * after which it still stops a child that outlived the launcher's own stop.
  */
 export function startProfileGuardian(statusPath: string, launcher: ProfileOwner): () => void {
   const guardian = spawn(

@@ -74,6 +74,7 @@ const ENVIRONMENT_PREFIX = "ui-load-";
 const TARGET_NAME = `${ENVIRONMENT_PREFIX}target`;
 export const STOP_FILE = "/tmp/orkestrator-ui-load.stop";
 const DONE_FILE = `${STOP_FILE}.done`;
+const DEADLINE_FILE = `${STOP_FILE}.deadline`;
 const CHURN_FILE = "ui-load-churn.txt";
 /** How long `<main>` must stay unchanged before a switch counts as settled. */
 const QUIET_MS = 300;
@@ -244,7 +245,8 @@ export function loadLimitSeconds(
 /**
  * The load of one container. Each worker ends at the stop file or at the
  * script's own clock limit, whichever comes first. The spin loop reads the
- * clock only once per 100000 turns, so that it stays a pure shell loop.
+ * clock only once per 100000 turns, so that it stays a pure shell loop. The
+ * limit is also written to a file, where `stopLoadScript` compares it.
  */
 export function loadScript(workers: number, memoryMiB: number, limitSeconds: number): string {
   const running = `[ ! -e ${STOP_FILE} ] && [ "$(date +%s)" -lt "$end" ]`;
@@ -259,6 +261,7 @@ export function loadScript(workers: number, memoryMiB: number, limitSeconds: num
       : "";
   return [
     `end=$(($(date +%s) + ${limitSeconds}))`,
+    `echo "$end" > ${DEADLINE_FILE}`,
     spinners,
     memory,
     `(n=0; while ${running}; do n=$((n+1)); echo "$n" > ${CHURN_FILE}; sleep 1; done; rm -f ${CHURN_FILE}) &`,
@@ -270,7 +273,7 @@ export function loadScript(workers: number, memoryMiB: number, limitSeconds: num
 }
 
 function startLoad(containerId: string, options: Options): void {
-  if (!docker(["exec", containerId, "rm", "-f", STOP_FILE, DONE_FILE]).ok) {
+  if (!docker(["exec", containerId, "rm", "-f", STOP_FILE, DONE_FILE, DEADLINE_FILE]).ok) {
     throw new Error("Could not prepare the load in a probe container");
   }
   const started = docker([
@@ -288,16 +291,30 @@ function startLoad(containerId: string, options: Options): void {
   if (!started.ok) throw new Error("Could not start the load in a probe container");
 }
 
-/** Prints `expired` and fails when the load ended by itself before this stop. */
+/**
+ * Stops the load and waits for its workers. Prints `expired` and fails when the
+ * load reached its limit, or ended by itself, before the first stop. The clock
+ * decides that, not the done file alone: the workers end up to a second or so
+ * apart, and the done file appears only after the last one. The stop file keeps
+ * the outcome of the first stop, so a repeated stop reports the same.
+ */
 export function stopLoadScript(): string {
-  return `if [ -e ${DONE_FILE} ] && [ ! -e ${STOP_FILE} ]; then echo expired; exit 1; fi
-touch ${STOP_FILE}
+  return `if [ ! -e ${STOP_FILE} ]; then
+  outcome=stopped
+  if [ -e ${DONE_FILE} ] || [ "$(date +%s)" -ge "$(cat ${DEADLINE_FILE} 2>/dev/null || echo 9999999999)" ]; then
+    outcome=expired
+  fi
+  echo "$outcome" > ${STOP_FILE}
+fi
+outcome=$(cat ${STOP_FILE})
+[ "$outcome" != expired ] || echo expired
 n=0
 while [ ! -e ${DONE_FILE} ]; do
   n=$((n+1))
   [ "$n" -le 100 ] || exit 1
   sleep 0.1
-done`;
+done
+[ "$outcome" != expired ]`;
 }
 
 function stopLoad(containerId: string): void {

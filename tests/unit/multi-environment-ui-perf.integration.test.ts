@@ -48,6 +48,7 @@ test("generated workload waits for CPU, memory and churn workers before a consec
     for (let phase = 0; phase < 2; phase++) {
       rmSync(token, { force: true });
       rmSync(token + ".done", { force: true });
+      rmSync(token + ".deadline", { force: true });
       const child = spawn("sh", ["-c", rewrite(loadScript(1, 1, 180))], {
         cwd: root,
         stdio: "ignore",
@@ -75,31 +76,120 @@ test("generated workload waits for CPU, memory and churn workers before a consec
   }
 }, 15000);
 
-test("generated workload ends by itself at its limit when nothing stops it", async () => {
+interface GeneratedLoad {
+  root: string;
+  token: string;
+  /** Exit code of the load script, which waits for all its workers. */
+  exit: Promise<number | null>;
+  /** Runs the generated stop script to its end, with the test free to go on meanwhile. */
+  stop: () => Promise<{ status: number | null; stdout: string }>;
+  /** Lets the held worker end (see `held`). */
+  release: () => void;
+}
+
+async function waitForFile(file: string): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`${path.basename(file)} did not appear`);
+    await Bun.sleep(10);
+  }
+}
+
+/**
+ * Runs the generated load in a process group of its own and ends it on every
+ * path, also when a worker ignores its limit or the stop file. With `held` the
+ * load gets one more worker, which writes `started` and then outlasts both the
+ * limit and the stop file until `release`, or for at least a minute.
+ */
+async function withGeneratedLoad(
+  { limitSeconds, held = false }: { limitSeconds: number; held?: boolean },
+  run: (load: GeneratedLoad) => Promise<void>,
+): Promise<void> {
   const root = mkdtempSync(path.join(os.tmpdir(), "ui-load-test-"));
   const token = path.join(root, "stop");
+  const releaseFile = path.join(root, "release");
   const rewrite = (script: string) => script.replaceAll(STOP_FILE, token);
+  const release = () => writeFileSync(releaseFile, "");
+  let script = rewrite(loadScript(1, 1, limitSeconds));
+  if (held) {
+    const worker = `(touch ${path.join(root, "started")}; n=0; while [ ! -e ${releaseFile} ] && [ "$n" -lt 1200 ]; do n=$((n+1)); sleep 0.05; done) &`;
+    expect(script).toContain("\nwait\n");
+    script = script.replace("\nwait\n", () => `\n${worker}\nwait\n`);
+  }
+  const child = spawn("sh", ["-c", script], { cwd: root, stdio: "ignore", detached: true });
+  const exit = new Promise<number | null>((resolve) => child.once("exit", resolve));
   const stop = () =>
-    spawnSync("sh", ["-c", rewrite(stopLoadScript())], { encoding: "utf8", timeout: 15_000 });
+    new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+      const stopping = spawn("sh", ["-c", rewrite(stopLoadScript())], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let stdout = "";
+      stopping.stdout.on("data", (chunk) => (stdout += String(chunk)));
+      stopping.once("error", reject);
+      stopping.once("close", (status) => resolve({ status, stdout }));
+    });
   try {
-    const start = Date.now();
-    const child = spawn("sh", ["-c", rewrite(loadScript(1, 1, 3))], { cwd: root, stdio: "ignore" });
-    // The script waits for its CPU, memory and churn workers, so its exit means all ended.
-    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
-    expect(code).toBe(0);
+    await run({ root, token, exit, stop, release });
+  } finally {
+    writeFileSync(token, "");
+    release();
+    const ended = await withinStep("stop the generated load", exit, 5_000).then(
+      () => true,
+      () => false,
+    );
+    // The group is this test's own, and its leader has not been reaped yet.
+    if (!ended && child.pid !== undefined) {
+      process.kill(-child.pid, "SIGKILL");
+      await exit;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("generated workload ends by itself at its limit when nothing stops it", async () => {
+  const start = Date.now();
+  await withGeneratedLoad({ limitSeconds: 3 }, async ({ root, token, exit, stop }) => {
+    // The script waits for its CPU, memory and churn workers, so its exit means
+    // all ended. The bound is shorter than the test's own, so a worker without
+    // a limit fails here and the load is still cleaned up.
+    expect(await withinStep("the load's own end", exit, 30_000)).toBe(0);
     // The limit counts whole seconds of the clock, so it can be up to one short.
     expect(Date.now() - start).toBeGreaterThanOrEqual(2_000);
     expect(existsSync(token)).toBe(false);
     expect(existsSync(path.join(root, "ui-load-churn.txt"))).toBe(false);
     // The run must not pass a phase whose load was gone as a loaded one.
-    expect(stop()).toMatchObject({ status: 1, stdout: "expired\n" });
-    // Stopping a load again that was stopped in time is no failure.
-    writeFileSync(token, "");
-    expect(stop()).toMatchObject({ status: 0, stdout: "" });
-  } finally {
-    writeFileSync(token, "");
-    rmSync(root, { recursive: true, force: true });
-  }
+    expect(await stop()).toEqual({ status: 1, stdout: "expired\n" });
+  });
+}, 60_000);
+
+test("a stop after the limit reports expiry while a worker is still ending", async () => {
+  await withGeneratedLoad({ limitSeconds: 1, held: true }, async (load) => {
+    await waitForFile(path.join(load.root, "started"));
+    // The limit was set before the worker started, so it has passed after this.
+    await Bun.sleep(1_100);
+    expect(existsSync(load.token + ".done")).toBe(false);
+    const stopping = load.stop();
+    await waitForFile(load.token);
+    expect(existsSync(load.token + ".done")).toBe(false);
+    load.release();
+    expect(await stopping).toEqual({ status: 1, stdout: "expired\n" });
+    // It still waited for the last worker, and a retry reports the same.
+    expect(existsSync(load.token + ".done")).toBe(true);
+    expect(await load.stop()).toEqual({ status: 1, stdout: "expired\n" });
+  });
+}, 60_000);
+
+test("a stop in time succeeds when the last worker ends after the limit", async () => {
+  await withGeneratedLoad({ limitSeconds: 180, held: true }, async (load) => {
+    await waitForFile(path.join(load.root, "started"));
+    const stopping = load.stop();
+    await waitForFile(load.token);
+    // The stop has judged the limit by now. Move it into the past instead of waiting for it.
+    writeFileSync(load.token + ".deadline", "0\n");
+    load.release();
+    expect(await stopping).toEqual({ status: 0, stdout: "" });
+    expect(await load.stop()).toEqual({ status: 0, stdout: "" });
+  });
 }, 60_000);
 
 test("the workload limit outlasts every deadline of a busy phase", () => {

@@ -299,8 +299,8 @@ export class TmuxSession {
   }
 
   /** The `claude` the next launch runs: one installed since this tab was opened counts. */
-  setClaudeCommand(claudeCommand: string | undefined): void {
-    this.claudeCommand = claudeCommand ?? "claude";
+  setClaudeCommand(claudeCommand: string): void {
+    this.claudeCommand = claudeCommand;
   }
 
   status(running: boolean): TmuxStatus {
@@ -2240,7 +2240,8 @@ export async function getOrCreateSession(
   const sessions = context.runtime.tmux.sessions;
   const existing = sessions.get(environmentId, tabId);
   if (existing) {
-    existing.setClaudeCommand(resolvePinnedClaudeCommand(context, existing.backend));
+    const pinned = resolvePinnedClaudeCommand(context, existing.backend);
+    if (pinned) existing.setClaudeCommand(pinned);
     return existing;
   }
 

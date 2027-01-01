@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { scrollQuiet } from "./scroll-quiet";
 import { scrollDiagnostics } from "./transcript-anchor-probe";
 
 test("prompt rail glides to a distant virtualized row and reader wheel cancels ownership", async ({
@@ -60,10 +61,44 @@ test("prompt rail glides to a distant virtualized row and reader wheel cancels o
   // Pointer stays over the rail after clicking; the sibling scroller never sees this wheel.
   await page.mouse.wheel(0, 90);
   await expect.poll(async () => (await scrollDiagnostics(scroller)).lastOutcome).toBe("cancelled");
-  const stopped = await scroller.evaluate((el) => el.scrollTop);
+  const { writes } = await scrollDiagnostics(scroller);
+  // The reader's place is a row's, not `scrollTop`: WebKit animates a wheel, and each
+  // step can mount rows above that measure shorter than estimated. Virtuoso then
+  // lowers `scrollTop` by that much and the rows on screen stay where they are, so
+  // the list moved under the reader while `scrollTop` went down (flake 10971).
+  await scrollQuiet(scroller);
+  const row = await scroller.evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const found = Array.from(el.querySelectorAll<HTMLElement>("[data-chat-message-key]")).find(
+      (candidate) => candidate.getBoundingClientRect().top > top + 20,
+    )!;
+    return found.dataset.chatMessageKey!;
+  });
+  const placeOf = () =>
+    scroller.evaluate((el, key) => {
+      const found = el.querySelector(`[data-chat-message-key="${key}"]`);
+      return found ? found.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+    }, row);
+  const stopped = await placeOf();
+  if (stopped === null) throw new Error(`Row ${row} left the page before the wheel`);
   await page.mouse.wheel(0, 90);
-  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(stopped + 60);
-  const after = await scroller.evaluate((el) => el.scrollTop);
+  await expect
+    .poll(async () => {
+      const place = await placeOf();
+      return place === null ? 0 : stopped - place;
+    })
+    .toBeGreaterThan(60);
+  await scrollQuiet(scroller);
+  // Where it came to rest, not only that it did: the wait above would take in a
+  // pull-back or a glide that went on. Only the wheel's own 90 px may have moved it.
+  const after = await placeOf();
+  if (after === null) throw new Error(`The list left row ${row} behind after the wheel`);
+  expect(stopped - after).toBeGreaterThan(60);
+  expect(stopped - after).toBeLessThanOrEqual(92);
   await page.waitForTimeout(700);
-  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - after)).toBeLessThanOrEqual(1);
+  const rested = await placeOf();
+  if (rested === null) throw new Error(`The list left row ${row} behind at rest`);
+  expect(Math.abs(rested - after)).toBeLessThanOrEqual(1);
+  // Nor did the cancelled glide write again, after either wheel.
+  expect((await scrollDiagnostics(scroller)).writes).toBe(writes);
 });

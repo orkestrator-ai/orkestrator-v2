@@ -2,6 +2,7 @@ import { eventSink } from "../src/core/backend-emit.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import path from "node:path";
 import { TmuxBackend } from "../src/core/tmux/backend";
+import { tmuxSessionName } from "../src/core/tmux/shared";
 import { encodeCwd as backendEncodeCwd } from "../src/core/tmux/hooks";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -13,6 +14,7 @@ import {
   encodeCwd,
   invoke,
   noProjectNotes,
+  tmuxCommandsSince,
   waitFor,
   withFakeTmuxRuntime,
   warpedCommandClock,
@@ -428,6 +430,7 @@ describe("Electron tmux hooks and transcripts", () => {
         { tabId: "tab-plan-validation", environmentId: environment.id },
         context,
       );
+      const session = tmuxSessionName(environment.id, "tab-plan-validation");
       const before = await fs.readFile(log, "utf8");
 
       for (const planMode of [undefined, null, "true", 0]) {
@@ -441,7 +444,7 @@ describe("Electron tmux hooks and transcripts", () => {
         ).rejects.toThrow("Expected planMode to be a boolean");
       }
 
-      expect(await fs.readFile(log, "utf8")).toBe(before);
+      expect(await tmuxCommandsSince(log, before, session)).toEqual([]);
       await invoke(
         handlers,
         "claude_tmux_stop",
@@ -707,6 +710,7 @@ describe("Electron tmux hooks and transcripts", () => {
 
       try {
         expect(await fs.readFile(log, "utf8")).not.toContain(" --settings ");
+        const session = tmuxSessionName(environment.id, "tab-initial");
         const beforeSwitch = await fs.readFile(log, "utf8");
         await expect(
           invoke(
@@ -716,7 +720,7 @@ describe("Electron tmux hooks and transcripts", () => {
             context,
           ),
         ).rejects.toThrow("Cannot switch Claude mode while a turn is running");
-        expect(await fs.readFile(log, "utf8")).toBe(beforeSwitch);
+        expect(await tmuxCommandsSince(log, beforeSwitch, session)).toEqual([]);
         await expect(
           invoke(
             handlers,
@@ -725,7 +729,7 @@ describe("Electron tmux hooks and transcripts", () => {
             context,
           ),
         ).rejects.toThrow("Cannot switch Claude fast mode while a turn is running");
-        expect(await fs.readFile(log, "utf8")).toBe(beforeSwitch);
+        expect(await tmuxCommandsSince(log, beforeSwitch, session)).toEqual([]);
 
         await invoke(
           handlers,

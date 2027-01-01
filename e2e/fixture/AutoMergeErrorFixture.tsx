@@ -19,6 +19,39 @@ const MESSAGES = {
 
 const PR_URL = "https://github.com/fixture/project/pull/7";
 
+/** What the tests before a merge do, as the backend stores it on the environment. */
+const MERGE_CHECKS = {
+  running: {
+    status: "running",
+    reason: "The affected tests are running.",
+    tests: { done: 3, total: 12 },
+  },
+  waiting: {
+    status: "running",
+    reason: "An agent is working in the environment. The affected tests start once it is done.",
+  },
+  held: {
+    status: "running",
+    held: true,
+    reason:
+      "The workspace has changes that are not committed. Look at each change, and commit and push only those that belong in the pull request. Keep local setup files such as .env out of the commit, and save a copy of anything you still need before you undo it.",
+    tests: { done: 3, total: 12 },
+  },
+} as const;
+
+/** Times of today, so they show without a date; the screenshots fix the clock. */
+function mergeCheck(key: string | null) {
+  const check = MERGE_CHECKS[key as keyof typeof MERGE_CHECKS];
+  if (!check) return undefined;
+  return {
+    prUrl: PR_URL,
+    source: "merge-check",
+    since: new Date(Date.now() - 12 * 60_000).toISOString(),
+    ...check,
+    ...("held" in check ? { retryAt: new Date(Date.now() + 5 * 60_000).toISOString() } : {}),
+  } as const;
+}
+
 /** The toolbar renders without its background answers, which stay pending. */
 function installFixture(
   message: string | undefined,
@@ -27,6 +60,7 @@ function installFixture(
   prBaseBranch: string | null,
   branch: string | null,
   prTitle: string | undefined,
+  check: string | null,
 ) {
   delete window.orkestrator;
   window.orkestrator = {
@@ -55,6 +89,7 @@ function installFixture(
   appCommandStore(useConfigStore.def).setState(({ config }) => ({
     config: {
       ...config,
+      global: { ...config.global, ...(check ? { autoMergeRequireChecks: false } : {}) },
       repositories: {
         ...config.repositories,
         [PROJECT_ID]: { ...config.repositories[PROJECT_ID], prBaseBranch: "main" },
@@ -79,12 +114,13 @@ function installFixture(
         hasMergeConflicts,
         autoMerge,
         autoMergeError: message,
+        prPipelineResult: mergeCheck(check),
         networkAccessMode: "restricted",
         createdAt: "2026-11-04T00:00:00.000Z",
       } as Environment,
     ],
   });
-  if (prTitle) {
+  if (prTitle || check) {
     appCommandStore(usePrMonitorStore.def).setState({
       syncStatus: "current",
       states: new Map([
@@ -99,8 +135,8 @@ function installFixture(
             prUrl: PR_URL,
             prState: "open",
             hasMergeConflicts,
-            checkSummary: null,
-            prTitle,
+            checkSummary: check ? { passed: 24, total: 24, pending: 0 } : null,
+            ...(prTitle ? { prTitle } : {}),
           },
         ],
       ]),
@@ -115,6 +151,8 @@ function installFixture(
  * mergeability and `?autoMerge=off` turns auto-merge off.
  * `?title=short|long` gives the PR monitor a title and `?branch=` names the
  * environment's branch; an opened link lands in `document.body.dataset.openedUrl`.
+ * `?check=running|waiting|held` has the tests before a merge under way, with
+ * every GitHub check passed and "Require checks to pass" off (`none`: no tests).
  * `?terminalControls` registers a stub tab factory to enable the toolbar buttons.
  * A `fixture:pr-base-branch` window event changes the PR's branch while open.
  */
@@ -133,6 +171,7 @@ export function AutoMergeErrorFixture() {
       params.has("unknownBase") ? null : (params.get("base") ?? "main"),
       params.get("branch"),
       PULL_REQUEST_TITLES[params.get("title") as keyof typeof PULL_REQUEST_TITLES],
+      params.get("check"),
     ),
   );
   useEffect(() => {

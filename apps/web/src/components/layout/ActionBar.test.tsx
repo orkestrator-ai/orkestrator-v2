@@ -388,6 +388,7 @@ let currentMultiReviewSettings: AgentSettingsTier["multiReview"];
 let currentPreferredEditor: "vscode" | "cursor" | undefined = "vscode";
 let currentExperimentalGraphs: boolean | undefined;
 let currentExperimentalTmux: boolean | undefined;
+let currentAutoMergeRequireChecks: boolean | undefined;
 let currentRepositoryConfig: Record<
   string,
   { prBaseBranch?: string; defaultBranch?: string; agentSettings?: AgentSettingsTier }
@@ -632,6 +633,7 @@ mock.module("@/stores", () => ({
           preferredEditor?: "vscode" | "cursor";
           experimentalGraphs?: boolean;
           experimentalTmux?: boolean;
+          autoMergeRequireChecks?: boolean;
           reviewInstruction?: string;
           enabledAgentPlatforms?: Array<"claude" | "codex" | "cursor" | "grok" | "opencode">;
           agentSettings?: AgentSettingsTier;
@@ -647,6 +649,7 @@ mock.module("@/stores", () => ({
             preferredEditor: currentPreferredEditor,
             experimentalGraphs: currentExperimentalGraphs,
             experimentalTmux: currentExperimentalTmux,
+            autoMergeRequireChecks: currentAutoMergeRequireChecks,
             reviewInstruction: currentReviewPrompt,
             enabledAgentPlatforms: currentEnabledAgentPlatforms,
             agentSettings: {
@@ -8344,6 +8347,32 @@ describe("ActionBar auto-merge", () => {
     view.rerender(<ActionBar presentation="grid" />);
     expect(screen.queryByText(report.join(" ")) === null).toBe(true);
   });
+
+  test.each(["bar", "grid"] as const)(
+    "the tests before a merge show in the %s without a hover",
+    (presentation) => {
+      currentAutoMergeRequireChecks = false;
+      try {
+        currentEnvironment = {
+          ...selectedEnvironment,
+          prState: "open",
+          autoMerge: true,
+          prPipelineResult: {
+            status: "running",
+            prUrl: selectedEnvironment.prUrl!,
+            source: "merge-check",
+            tests: { done: 3, total: 12 },
+          },
+        };
+        renderInAppCommandScope(<ActionBar presentation={presentation} />);
+        const note = screen.getByTestId("merge-check-note");
+        expect(note.textContent).toBe("Tests run before the merge: 3 of 12 done.");
+        expect(note.closest("[data-testid='tooltip-content']") === null).toBe(true);
+      } finally {
+        currentAutoMergeRequireChecks = undefined;
+      }
+    },
+  );
 
   const failWith = (autoMergeError: string | null) => {
     currentEnvironment = {

@@ -609,9 +609,9 @@ new.
     `registry-docker.ts`, `registry-mcp.ts`, `registry-projects.ts`,
     `registry-self-improvement.ts`, `registry-user-commands.ts`), the two
     modules the composition root starts (`project-move-journal.ts`,
-    `home-status-sender.ts`), or the eleven handler modules that reach the container, environment, server and
+    `home-status-sender.ts`), or the twelve handler modules that reach the container, environment, server and
     review layers (`agent-support.ts`, `containers.ts`, `environment.ts`,
-    `environment-fork.ts`, `files.ts`, `local-server-lifecycle.ts`,
+    `environment-fork.ts`, `files.ts`, `local-server-lifecycle.ts`, `merge-checks.ts`,
     `pr-monitor.ts`, `pr-monitor-batch.ts`, `projects.ts`, `review.ts`,
     `servers.ts`). Like `storage/index.ts`, it still re-exports their types
     with `export type`. `commands/helpers.ts`, the re-export list the handler

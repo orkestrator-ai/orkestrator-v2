@@ -69,10 +69,10 @@ export function useAutoMergeHold(
   const checkSummary = usePrMonitorStore(
     (state) => state.states.get(environmentId)?.checkSummary ?? null,
   );
-  const pipelineReason = environment?.prPipelineResult?.reason;
+  const pipeline = environment?.prPipelineResult;
   return useMemo(
-    () => describeAutoMergeHold(reason, checkSummary, pipelineReason),
-    [reason, checkSummary, pipelineReason],
+    () => describeAutoMergeHold(reason, checkSummary, pipeline),
+    [reason, checkSummary, pipeline],
   );
 }
 

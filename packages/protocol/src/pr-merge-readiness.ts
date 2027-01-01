@@ -114,8 +114,26 @@ export interface PrPipelineResult {
   held?: boolean;
   /** The newest merge check, so what follows it is news again. */
   checkId?: string;
-  /** Why it failed, in one sentence. */
+  /** Why it failed or what it waits for, in a sentence or two. */
   reason?: string;
+  /** When that running check started (ISO time). */
+  since?: string;
+  /** What that running check has to run, and how much of it is done. Absent until known. */
+  tests?: { done: number; total: number };
+  /** When a check on hold is tried again (ISO time). */
+  retryAt?: string;
+}
+
+const isTime = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
+
+function parsePipelineTests(value: unknown): PrPipelineResult["tests"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { done, total } = value as Record<string, unknown>;
+  const counts = [done, total].every((count) => Number.isSafeInteger(count) && Number(count) >= 0);
+  return counts && Number(done) <= Number(total)
+    ? { done: Number(done), total: Number(total) }
+    : undefined;
 }
 
 const PIPELINE_STATUS_SET: ReadonlySet<unknown> = new Set(PR_PIPELINE_STATUSES);
@@ -125,14 +143,15 @@ const PIPELINE_SOURCES: ReadonlySet<unknown> = new Set([
   "merge-check",
 ]);
 export const PR_PIPELINE_REASON_MAX = 1_000;
+/** The reason of a merge check whose tests simply run: nothing else is in their way. */
+export const MERGE_CHECK_RUNNING_REASON = "The affected tests are running.";
 
 /** Reads a stored or relayed result; anything malformed is null. */
 export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
   if (typeof value !== "object" || value === null) return null;
-  const { status, prUrl, source, headSha, mergedFrom, held, checkId, reason } = value as Record<
-    string,
-    unknown
-  >;
+  const record = value as Record<string, unknown>;
+  const { status, prUrl, source, headSha, mergedFrom, held, checkId, reason } = record;
+  const tests = parsePipelineTests(record.tests);
   if (
     !PIPELINE_STATUS_SET.has(status) ||
     !PIPELINE_SOURCES.has(source) ||
@@ -154,6 +173,9 @@ export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
     ...(typeof reason === "string" && reason
       ? { reason: reason.slice(0, PR_PIPELINE_REASON_MAX) }
       : {}),
+    ...(isTime(record.since) ? { since: record.since } : {}),
+    ...(tests ? { tests } : {}),
+    ...(isTime(record.retryAt) ? { retryAt: record.retryAt } : {}),
   };
 }
 

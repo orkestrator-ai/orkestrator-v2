@@ -1248,7 +1248,8 @@ which runs what the new commits affect and returns.
 While **Require checks to pass** is off, these results also decide whether the
 pull request merges by itself. A failure the change caused holds it, and so does
 a commit the step did not test. A test gap does not. When the pull request got
-such a commit, a failure is still open, or the target branch changed something
+such a commit that GitHub's checks did not
+[all pass for](merge-decisions.md#when-githubs-checks-spare-a-run), a failure is still open, or the target branch changed something
 the change uses, a merge check runs the affected entries again on a copy of the
 list, through the same `advanceChangeTests` and rules. The finished step's own
 record does not change. See [merge decisions](merge-decisions.md).

@@ -675,6 +675,7 @@ test("with checks not required, a passed pipeline merges past failing checks and
         projectId: "project",
         coordinatorId: "coord",
         mode: "autonomous",
+        request: "autonomous",
       },
     },
   ]);
@@ -1079,12 +1080,32 @@ test("another machine's pipeline decides, and keeps its own merges waiting until
       prUrl: url,
       headSha: sha,
       baseRef: "main",
-      origin: { kind: "remote-coordinator", at: expect.any(String) },
+      origin: {
+        kind: "remote-coordinator",
+        at: expect.any(String),
+        request: "coord:autonomous",
+      },
     },
   ]);
   expect(f.routed).toEqual(["prepare_controller_merge", "finish_controller_merge"]);
   expect(f.writes).toHaveLength(1);
   expect(await f.laneFree()).toBe(true);
+});
+
+test("an On request merge names the user's request, here and on another machine", async () => {
+  for (const [machine, name] of [
+    [withPipeline, ""],
+    [onAnotherMachine, "coord:"],
+  ] as const) {
+    const f = machine({ kind: "ready", report: [] });
+    f.config.authorizedMerge = "on-request";
+    const own = f.conversation.requestedMerges![0]!.requestedAt;
+    await f.merge();
+    const asked = "asked" in f ? (f.asked as { origin: unknown }[]) : f.decided;
+    expect(asked.map((input) => input.origin)).toEqual([
+      expect.objectContaining({ request: `${name}${own}` }),
+    ]);
+  }
 });
 
 test("another machine's tests or refusal hold the merge there", async () => {

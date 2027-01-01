@@ -8,7 +8,7 @@
 - **Owning file:** `e2e/agent-testing/design-canvas.spec.ts`
 - **Base:** `922113751` (`main`), branch `20261208-004236-320feaa13e4c`, no
   design or renderer change on the branch when first seen.
-- **Host:** Linux (omarchy-hp, 12 cores), headless, credential-free.
+- **Host:** Linux host C (12 cores), headless, credential-free.
 
 ## Observations
 

@@ -16,7 +16,7 @@ endpoint generation. The cause of the generation delay remains unverified.
 
 ## Root cause and fix (2026-12-11)
 
-- **Branch base:** `69d1013513d1fd6336385285997d3119fe7fec19`, host `beelink`
+- **Branch base:** `69d1013513d1fd6336385285997d3119fe7fec19`, Linux host A
   (Linux, 16 cores, no `lsof`, so port lookups use `ss`; load average 41–46
   from other worktrees during the runs).
 

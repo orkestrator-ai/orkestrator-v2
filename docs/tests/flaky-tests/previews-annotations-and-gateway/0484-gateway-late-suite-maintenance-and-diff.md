@@ -57,10 +57,10 @@ changed.
 
 ## Causes and fixes on macOS — 2026-11-14 (resolved)
 
-Found and fixed by to-do 8015 (retired 2026-11-14) task 2 on `arktech-mini`
-(macOS 27.2), base `dc90609bf`, credential-free profile `t8015-mac`
-(`ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile t8015-mac
---fixture --no-agent-credentials --no-host-seed --headless --agent-platforms codex`).
+Found and fixed by to-do 8015 (retired 2026-11-14) task 2 on Mac A
+(Apple M5 Pro, 18 cores; macOS 27.2), base `dc90609bf`, credential-free profile
+`t8015-mac`
+(`ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile t8015-mac --fixture --no-agent-credentials --no-host-seed --headless --agent-platforms codex`).
 
 - **Narrow maintenance case: the hypothesis above was right.** The `toPass`
   body was not idempotent: when an attempt's click opened **Settings** after its

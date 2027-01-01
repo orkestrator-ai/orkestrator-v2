@@ -122,4 +122,4 @@ results above preserve their outcomes. Existing cases 0192, 0259, 0160, 0082,
 
 ## Triage 2026-10-25
 
-Environmental: one load snapshot was 110.60/133.49/96.04 on 18 cores and the outer runner hit its 1,800-second deadline. Fifteen unchanged failing owners passed alone. The firewall owner's failures are the mbp3 host condition recorded in [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md); preview latency is tracked in 0771.
+Environmental: one load snapshot was 110.60/133.49/96.04 on 18 cores and the outer runner hit its 1,800-second deadline. Fifteen unchanged failing owners passed alone. The firewall owner's failures are the Mac B (MacBook Pro, Apple M5 Max, 18 cores) host condition recorded in [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md); preview latency is tracked in 0771.

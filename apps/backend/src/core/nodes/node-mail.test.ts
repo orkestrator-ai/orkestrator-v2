@@ -129,7 +129,7 @@ describe("UP-02/UP-03 routing a leaf agent's mail", () => {
   // report from a local coordinator's workers to that command node's outbox,
   // because the command node had contacted this leaf most recently.
   test("a worker a local coordinator launched reports locally, not to the most recent command node", async () => {
-    const { mail } = leaf(["bk_mini"], "bk_mini", {
+    const { mail } = leaf(["bk_mill"], "bk_mill", {
       worker: { at: "2026-10-26T13:21:50.000Z" },
     });
     expect(
@@ -144,10 +144,10 @@ describe("UP-02/UP-03 routing a leaf agent's mail", () => {
   // A user told an agent on a leaf to tell "the coordinator". It reached the
   // leaf's own, which cannot act across nodes, and stranded there.
   test("with no coordinator contact, mail reaches the command node's coordinator", async () => {
-    const { mail } = leaf(["bk_mini"], "bk_mini", { other: {} });
+    const { mail } = leaf(["bk_mill"], "bk_mill", { other: {} });
     expect(await mail.route({ fromEnvironmentId: "own", toEnvironmentId: "coordinator" })).toEqual({
-      controllerId: "bk_mini" as BackendId,
-      controllerName: "bk_mini",
+      controllerId: "bk_mill" as BackendId,
+      controllerName: "bk_mill",
     });
   });
 
@@ -159,8 +159,8 @@ describe("UP-02/UP-03 routing a leaf agent's mail", () => {
   });
 
   test("the local address never goes up; it is not a route", async () => {
-    const { mail } = leaf(["bk_mini"], "bk_mini");
-    await mail.recordOrigin("e1", coordinatorOf("bk_mini"));
+    const { mail } = leaf(["bk_mill"], "bk_mill");
+    await mail.recordOrigin("e1", coordinatorOf("bk_mill"));
     expect(
       await mail.route({ fromEnvironmentId: "e1", toEnvironmentId: "local-coordinator" }),
     ).toBeNull();

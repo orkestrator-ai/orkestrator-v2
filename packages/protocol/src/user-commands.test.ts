@@ -22,7 +22,7 @@ function command(overrides: Partial<UserCommandRecord> = {}): UserCommandRecord 
     status: "exited",
     exitCode: 0,
     startedAt: "2026-10-26T13:00:00.000Z",
-    output: "arkaydeus\n",
+    output: "sampleuser\n",
     outputTruncated: false,
     context: { state: "pending" },
     revision: 1,

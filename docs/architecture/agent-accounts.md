@@ -871,7 +871,8 @@ the same everywhere:
 - **When.** "Updated 9 Nov 2026, 14:03 (3m ago)": the reading's `fetchedAt` in
   the reader's own locale and time zone, with its age, which moves on every half
   minute while the page is open. A [shared reading](#shared-readings) adds the
-  machine that took it ("… on beelink"); a reading this machine took names none.
+  machine that took it ("… on Linux host A"); a reading this machine took names
+  none.
 - **Stale.** Past `PLAN_USAGE_DISPLAY_STALE_MS` (30 minutes), or served as the
   last known reading after a failed read (`stale: true`), or with an unreadable
   time, the bars are muted and the line carries a **Stale** label
@@ -895,10 +896,10 @@ without a refresh.
 
 Each machine reads usage only for its own logins, and the same login is often
 signed in on several machines under different local account ids (`default` is
-the host login). On 2026-11-08 omarchy-hp moved to a login on its own
-2.5-day-old 31% reading while another machine had just read it at 100%. So the
-newest reading of each login, from any machine, is kept by the command node and
-handed to every machine with the same login.
+the host login). On 2026-11-08 Linux host C (x64, 12 cores) moved to a login on
+its own 2.5-day-old 31% reading while another machine had just read it at 100%.
+So the newest reading of each login, from any machine, is kept by the command
+node and handed to every machine with the same login.
 
 - **Identity.** A login is its provider, its email (trimmed, lower case) and,
   where the provider reports one, its organisation or workspace id: Claude's
@@ -1441,11 +1442,11 @@ On 2026-11-16 two machines moved between two logins every few minutes: a fresh
 reading it idle from an earlier, lower reading, moved back because its week ended
 sooner (`soonest-reset`). `agent-accounts/auto-switch-flap.test.ts` replays that
 for both limits on Claude and Codex. On 2.39.2-beta, with that hold in place,
-beelink2 and omarchy-hp (where the other login was the host login) still cycled
-the same way: the hold skipped any idle entry whose reading was fresh, and a
-fresh weekly window with no percentage counted as room, so the login came back
-first in the order. `agent-accounts/auto-switch-flap-replay.test.ts` replays both
-machines' sequences, with the reset-only reading, a failed read, an older reading
+Linux host B (x64, 16 cores) and Linux host C (where the other login was the
+host login) still cycled the same way: the hold skipped any idle entry whose
+reading was fresh, and a fresh weekly window with no percentage counted as room,
+so the login came back first in the order.
+`agent-accounts/auto-switch-flap-replay.test.ts` replays both machines' sequences, with the reset-only reading, a failed read, an older reading
 below 98% and a stale lower one, and checks that a later fresh reading below 98%
 or the weekly reset still lets the login back.
 
@@ -1478,15 +1479,15 @@ the second one disputes it. Every automatic move is now logged too, as
 ([logging.md](logging.md#the-essential-event-log)), so a machine's own record says
 why it moved.
 
-On 2026-11-17, on 2.39.3-beta, mbp3 shared a reading filed under one login
-(84% weekly, its week ending on the 21st on every other machine) that matched a
-different login to the digit: 0%, ending on the 24th, with the other login's
-limit-reset grants. Whichever of the two was newest won
-([Shared readings](#shared-readings)), so machines with that login and one whose
-week ended between the two moved off it and back (`soonest-reset` both ways)
-every time the newest reading changed sides; neither reading was near 98%, so the
-hold did not apply. `agent-accounts/auto-switch-reset-dispute.test.ts` replays
-it on Claude and Codex. How mbp3 came to read the other login's usage was not
+On 2026-11-17, on 2.39.3-beta, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
+shared a reading filed under one login (84% weekly, its week ending on the 21st
+on every other machine) that matched a different login to the digit: 0%, ending
+on the 24th, with the other login's limit-reset grants. Whichever of the two was
+newest won ([Shared readings](#shared-readings)), so machines with that login
+and one whose week ended between the two moved off it and back (`soonest-reset`
+both ways) every time the newest reading changed sides; neither reading was near
+98%, so the hold did not apply.
+`agent-accounts/auto-switch-reset-dispute.test.ts` replays it on Claude and Codex. How Mac B came to read the other login's usage was not
 established; this rule keeps any such reading from moving machines back and forth.
 
 ### Paid overage

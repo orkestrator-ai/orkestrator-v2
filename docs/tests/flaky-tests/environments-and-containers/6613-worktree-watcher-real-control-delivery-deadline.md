@@ -18,11 +18,12 @@ Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`. Since this obse
 `a584a4377`, `072c13ce3`, `6e7ec6d9d` and `08e22d577`. None of them changes
 how fast `fseventsd` delivers. [9821](9821-worktree-watcher-real-in-process-watch-saturated-fseventsd.md)
 saw the same host fail this file again on 2026-11-15/16 with all but
-`08e22d577` in place, so no fix is on `main`. Not attempted on beelink:
-the failure needs a macOS host with a saturated `fseventsd`, and Linux uses
-inotify. Needed: the same run on arktech-mini after the reboot listed in the
-[manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md)
-(the 8171 task 1 item), with `fseventsd`'s CPU recorded.
+`08e22d577` in place, so no fix is on `main`. Not attempted on Linux host A
+(x64, 16 cores): the failure needs a macOS host with a saturated `fseventsd`,
+and Linux uses inotify. Needed: the same run on Mac A (Apple M5 Pro, 18 cores)
+after the reboot listed in the [manual-test
+checklist](../../../todo/manual-test/7568-manual-test-checklist.md) (the 8171
+task 1 item), with `fseventsd`'s CPU recorded.
 
 ## Investigation (2026-12-16, stays open)
 

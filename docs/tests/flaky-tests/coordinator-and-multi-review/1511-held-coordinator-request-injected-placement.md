@@ -10,7 +10,8 @@
 - **Owning file rerun:** `bun test src/core/nodes/node-coordination.test.ts` in `apps/backend` passed unchanged: 24 pass, 0 fail, 1.2 s.
 - **Full rerun:** the exact original command passed on the same branch straight afterwards (every group, workspace 310.9 s), once `mise run download:codex` had provided the pinned Codex CLI.
 - **Cause:** unconfirmed. It reads as the injection after the finished turn not having landed before the placement read. Aggregate case [1324](../aggregate-validation-runs/1324-storage-test-split-0930-validation.md) recorded a different test in this file reading the opposite state (`injected` where `pending-inject` was expected), so the file's placement reads may not wait for the inject to settle in either direction. Hypothesis only.
-- **Evidence:** failure artifacts `/tmp/orkestrator-test-run.ry7ngK` on beelink (temporary).
+- **Evidence:** failure artifacts `/tmp/orkestrator-test-run.ry7ngK` on
+  Linux host A (x64, 16 cores; temporary).
 
 
 ### Resolution — 2026-11-06

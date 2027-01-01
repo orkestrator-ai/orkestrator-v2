@@ -83,6 +83,6 @@ The earlier `beforeAll` browser warm-up from `ee2cc8423` (#1951, 2026-11-06) sta
   TMPDIR wiring". The case's condition for closing, "CI shows the original
   failure gone", is met.
 - **Stress:** `mise run test:logged -- --name pw-tmpdir-2931-stress -- bash -c 'for i in 1 2 3; do bun scripts/test-under-contention.ts --core 9 --burners 6 -- bun test --preload ./tests/setup-node.ts tests/unit/private-tmpdir-playwright.integration.test.ts --parallel=1 || exit 1; done'`
-  passed 3 of 3 (exit 0, 205.3 s) on omarchy-hp, base `922113751`, load
-  average about 30. This is evidence from a stress run, not from a
-  reproduction.
+  passed 3 of 3 (exit 0, 205.3 s) on Linux host C (x64, 12 cores), base
+  `922113751`, load average about 30. This is evidence from a stress run, not
+  from a reproduction.

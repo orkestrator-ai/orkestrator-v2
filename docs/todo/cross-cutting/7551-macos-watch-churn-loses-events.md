@@ -12,7 +12,7 @@ done then.
 
 1. **Decide how a watch owner learns that its events were lost by a stream rebuild**: choose between telling every other watch after a rebuild, one helper per worktree, and leaving it to the next event and the safety scan; then implement and test the choice. Status: done (2026-11-11).
 2. **Ask Bun to rebuild its FSEvents stream from the last event it saw**: read Bun's macOS `fs.watch` source to confirm the rebuild starts from "now", and draft the upstream report with the reproduction below in this file. Status: done (2026-11-11); the report is drafted in [`docs/upstream-issues/bun-fsevents-rebuild-loses-events.md`](../../upstream-issues/bun-fsevents-rebuild-loses-events.md) (2026-11-14). On 2026-11-15 its duplicate search found [oven-sh/bun#44385](https://github.com/oven-sh/bun/issues/44385), open since 2026-10-01 with the same cause, so the report is now a comment for that issue, marked ready, and the user posts it.
-3. **Measure the `lost` flag through the helper on a healthy `fseventsd`**: run the `--host` benchmark and record how many lost writes no flag covered. Status: open (blocked: waits on a healthy `fseventsd` on arktech-mini).
+3. **Measure the `lost` flag through the helper on a healthy `fseventsd`**: run the `--host` benchmark and record how many lost writes no flag covered. Status: open (blocked: waits on a healthy `fseventsd` on Mac A, Apple M5 Pro, 18 cores).
 
 ### 1. Tell a watch when a rebuild may have lost its events
 
@@ -38,7 +38,7 @@ exclusion and asks Git again (two processes) as well as starting a scan (about
 six git processes), because an unnamed event can mean an ancestor was renamed.
 Linux is not affected: inotify has no shared stream.
 
-**Investigation.** Measured on arktech-mini (macOS 27.2, Bun 1.4.4) on
+**Investigation.** Measured on Mac A (macOS 27.2, Bun 1.4.4) on
 2026-11-10, `fseventsd` healthy at 5–8% of a core. A live watch was given a
 numbered file every 10 ms for 2 s:
 
@@ -219,7 +219,7 @@ through the real helper. `steadyLost` is the writes the live watch never saw,
 `steadyUncovered` the lost writes no flag arrived for within a second.
 Expected on a healthy host: `controlLost` 0 and `steadyUncovered` 0 or close to it.
 
-**Investigation.** Tried on arktech-mini on 2026-11-11 (macOS 27.2, Bun 1.4.4,
+**Investigation.** Tried on Mac A on 2026-11-11 (macOS 27.2, Bun 1.4.4,
 load average about 31). `fseventsd` was at 103% of a core after five days up,
 and the control lost events with no churn at all, so the numbers prove nothing:
 
@@ -234,13 +234,15 @@ restart `fseventsd` on a shared host to get a better reading.
 **Decisions.**
 
 - **Where to measure.**
-  - **arktech-mini once `fseventsd` is back under about 10% of a core, for example after the next reboot (recommended).**
+  - **Mac A once `fseventsd` is back under about 10% of a core, for example
+    after the next reboot (recommended).**
     - Pros: the same host and conditions as the 2026-11-10 baseline, so the
       numbers compare directly.
     - Cons: waits on the host.
   - **Another Mac.**
     - Pros: possibly sooner.
-    - Cons: no baseline there; rkmbp did not resolve over SSH from mini on 2026-11-11.
+    - Cons: no baseline there; Mac C (arm64) did not resolve over SSH from Mac A
+      on 2026-11-11.
 
 ## Constraints and rationale
 
@@ -303,7 +305,7 @@ so the report is not dismissed by that comment.
 
 ### Task 3: added, not run
 
-The live reading needs a host whose `fseventsd` delivers events; mini's did not
+The live reading needs a host whose `fseventsd` delivers events; Mac A's did not
 on 2026-11-11. Kept as an agent task, blocked on the host rather than moved to
 7568, because no human judgement is needed once the host is healthy.
 

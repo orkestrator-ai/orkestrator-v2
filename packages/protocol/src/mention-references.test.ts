@@ -5,7 +5,7 @@ import {
   formatProjectEnvironmentReference,
 } from "./mention-references";
 
-const machines = ["Laptop", "Studio", "Build box", "CI 1", "CI 2", "CI 3", "Mini", "Spare"];
+const machines = ["Laptop", "Studio", "Build box", "CI 1", "CI 2", "CI 3", "Mill", "Spare"];
 
 function projectReference(
   name = "orkestrator-ai/orkestrator-v2",
@@ -85,11 +85,11 @@ describe("foldMentionReferences", () => {
     expect(foldMentionReferences(`Run it on ${machine("Build box")}, please`)).toBe(
       "Run it on @Build box, please",
     );
-    expect(foldMentionReferences(machine('Mini"}) (x', "outside-view"))).toBe('@Mini"}) (x');
+    expect(foldMentionReferences(machine('Mill"}) (x', "outside-view"))).toBe('@Mill"}) (x');
     for (const text of [
-      formatDirectoryReference("machine", { nodeId: "" }, { name: "Mini" }),
-      formatDirectoryReference("machine", { nodeId: "a", projectKey: "k" }, { name: "Mini" }),
-      formatDirectoryReference("machine", { nodeId: "a" }, { name: "Mini", project: "p" }),
+      formatDirectoryReference("machine", { nodeId: "" }, { name: "Mill" }),
+      formatDirectoryReference("machine", { nodeId: "a", projectKey: "k" }, { name: "Mill" }),
+      formatDirectoryReference("machine", { nodeId: "a" }, { name: "Mill", project: "p" }),
     ]) {
       expect(foldMentionReferences(text)).toBe(text);
     }

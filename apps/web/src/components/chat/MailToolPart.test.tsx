@@ -200,13 +200,13 @@ describe("mounted mail tool tiles", () => {
             tabId: "startup-agent",
             environmentName: "fix-login-bug",
             tabName: "Claude 2",
-            node: "omarchy-hp",
+            node: "orchard-hq",
           },
         }}
         expansionKey="remote"
       />,
     );
-    expect(senderText()).toBe("To fix-login-bug · Claude 2 on omarchy-hp");
+    expect(senderText()).toBe("To fix-login-bug · Claude 2 on orchard-hq");
     expect(invokeMock.mock.calls.length).toBe(0);
   });
   test.each([

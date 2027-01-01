@@ -1558,7 +1558,7 @@ Those three copies into a created container (the GitHub seed only for a
 container created before its bind) go through `copyIntoContainer`,
 which also handles a daemon that cannot mount the container's filesystem
 because it is busy (`failed to mount … device or resource busy`, seen once,
-on beelink2's rootless daemon on 2026-11-09, and not reproduced since,
+on Linux host B's rootless daemon on 2026-11-09, and not reproduced since,
 [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md)
 task 2). It retries after 1 and 3 s (`COPY_BUSY_RETRY_DELAYS_MS`); a copy
 still busy fails creation with `unsupported-topology` naming the busy
@@ -2227,9 +2227,9 @@ The peer address a container's call arrives from, by topology:
 | Topology | Peer seen by the server | Admitted by | Evidence |
 | --- | --- | --- | --- |
 | Docker Desktop (macOS) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike | Loopback | Run 2026-11-05 on Docker Desktop 4.98.0 (Engine 29.9.2, arm64) with `apps/backend/scripts/agent-tools-peer-evidence.ts` |
-| Linux Engine (rootful) | The container's own address on its network (no NAT for traffic to a host address): `172.30.0.2` on the environment network, `10.213.0.2` on the default bridge; an unowned network's `172.30.1.2` is refused | The network's subnet | Run twice 2026-11-10 on beelink with the same script, inside the network namespace of `docker:disposable`'s nested rootful daemon (Engine 29.9.3, linux/amd64) on the host's rootful Engine 29.9.2; 6820 (retired) task 1 |
+| Linux Engine (rootful) | The container's own address on its network (no NAT for traffic to a host address): `172.30.0.2` on the environment network, `10.213.0.2` on the default bridge; an unowned network's `172.30.1.2` is refused | The network's subnet | Run twice 2026-11-10 on Linux host A (x64, 16 cores) with the same script, inside the network namespace of `docker:disposable`'s nested rootful daemon (Engine 29.9.3, linux/amd64) on the host's rootful Engine 29.9.2; 6820 (retired) task 1 |
 | Rootless, slirp4netns, host loopback on (`10.0.2.2`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike | Loopback | Run 2026-11-09 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, slirp4netns 1.3.3, linux/amd64) with the same script; 6820 (retired) task 2 |
-| Rootless, gvisor-tap-vsock, host loopback on (`10.0.2.1`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike; `10.0.2.2` is unreachable | Loopback | Run 2026-11-10 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, linux/amd64) with the same script; todo 7548, [evidence](../development/container-qualification.md#rootless-host-loopback-and-docker-cp-refusals-on-beelink-2026-11-10) |
+| Rootless, gvisor-tap-vsock, host loopback on (`10.0.2.1`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike; `10.0.2.2` is unreachable | Loopback | Run 2026-11-10 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, linux/amd64) with the same script; todo 7548, [evidence](../development/container-qualification.md#rootless-host-loopback-and-docker-cp-refusals-on-linux-host-a-2026-11-10) |
 | Rootless, VPNKit, host loopback on (`192.168.65.2`) | `127.0.0.1`, for the default bridge and an environment network (the backend's check and the live suites; the peer-evidence script was not run) | Loopback | Run 2026-11-18 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, vpnkit `7f0eff0d`, linux/amd64) with the production agent tools server; to-do 8305 (retired), [evidence](../development/container-qualification.md#vpnkit-host-loopback-in-the-reachability-check-8305-2026-11-18) |
 | Rootless, `host-gateway` | Nothing: the gateway is RootlessKit's own bridge, which refuses the connection | — | Same runs; the host check then switches to whichever host loopback address answers |
 
@@ -3191,7 +3191,7 @@ each. A file change reaches a completed scan in about 0.45 s.
 Linux Engine measured the same: on GitHub's `ubuntu-24.04` and
 `ubuntu-24.04-arm` runners (2026-10-26) the watcher set up 520 watches in
 about 0.35–0.37 s at about 7 MB RSS and no idle CPU, and arm to confirmed
-took about 0.42–0.45 s. On a firewalled Linux desktop host (beelink,
+took about 0.42–0.45 s. On a firewalled Linux desktop host (Linux host A,
 2026-11-17), with the signal confirmed through the profile's agent tools
 port, an idle container cost 1.5 diff scans and no tree walks a minute, an
 open Files panel added 1.5 tree walks, and a change was visible 424–528 ms

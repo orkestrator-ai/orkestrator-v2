@@ -388,7 +388,7 @@ it. That made a first snapshot, the read a tab pays on open, reload and every
 snapshot fallback, slower than plain `JSON.stringify`, by up to about twice on
 rows of a few KiB. Measured on 2026-11-11 (to-do 7553, retired) with
 `bun scripts/benchmark-transcript-changed-read.ts --snapshot --gateway
---samples=600`, on beelink2 (Intel Core Ultra 9 285H, Bun 1.4.4) while other
+--samples=600`, on Linux host B (Intel Core Ultra 9 285H, Bun 1.4.4) while other
 builds were running, so the host was busy; each figure is the median of
 per-round means with the two encodings alternating, from two or three runs.
 In-process, each column is the gateway's whole encoding (bytes and their

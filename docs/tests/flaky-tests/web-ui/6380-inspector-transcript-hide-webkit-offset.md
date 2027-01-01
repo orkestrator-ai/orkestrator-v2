@@ -40,8 +40,8 @@ task 2, describes. CI runs on 2026-11-06 (42222311479, 42222507446, 42222625263,
 ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name inspector-transcript-webkit -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
 ```
 
-Not reproduced on beelink on 2026-11-05: Playwright's WebKit could not launch
-there (missing `libicu74`, `libxml2`, `libflite1`).
+Not reproduced on Linux host A (x64, 16 cores) on 2026-11-05: Playwright's
+WebKit could not launch there (missing `libicu74`, `libxml2`, `libflite1`).
 
 ## Reproduction
 

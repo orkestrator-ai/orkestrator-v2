@@ -98,10 +98,11 @@ declared before Chromium, Starship or mise, or anywhere but directly before
 its install (checked to fail on the old Dockerfile). `docker/AGENTS.md`
 records the rule.
 
-**Layers (uncompressed bytes, linux/amd64, measured on beelink).** Before:
-`orkestrator-v2:dev-5afbc2ce5fca`, built from main two hours earlier (Claude
-2.1.335, OpenCode 2.4.4, Pi 1.8.0; otherwise the same pins). After: this
-branch, built with `docker/build.sh`'s arguments under a throwaway tag.
+**Layers (uncompressed bytes, linux/amd64, measured on Linux host A, x64, 16
+cores).** Before: `orkestrator-v2:dev-5afbc2ce5fca`, built from main two hours
+earlier (Claude 2.1.335, OpenCode 2.4.4, Pi 1.8.0; otherwise the same pins).
+After: this branch, built with `docker/build.sh`'s arguments under a throwaway
+tag.
 
 | Layer | Before: position, size | After: position, size |
 | --- | --- | --- |

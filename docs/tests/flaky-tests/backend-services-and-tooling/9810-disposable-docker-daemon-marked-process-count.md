@@ -42,9 +42,9 @@ Shared with [9824](9824-disposable-docker-daemon-reap-missed-dead-instance.md); 
   starved parent that has not yet run its exit still has a readable
   `/proc/<pid>/environ` with the marker, and `isRunning` rightly reports the
   instance alive (9824). The launcher itself is correct in both cases.
-- **Reproduced:** yes, on beelink (Linux, Bun 1.4.4) with a copy of the
-  unchanged test whose stub first runs `chrt -i -p 0 $$` (SCHED_IDLE, so it is
-  starved like a loaded host) under
+- **Reproduced:** yes, on Linux host A (x64, 16 cores, Bun 1.4.4) with a
+  copy of the unchanged test whose stub first runs `chrt -i -p 0 $$`
+  (SCHED_IDLE, so it is starved like a loaded host) under
   `bun scripts/test-under-contention.ts --burners 4 -- bun test <copy> -t lifecycle --rerun-each=5`:
   10 of 10 failed with exactly the recorded messages
   (`expect(markedProcesses(...).length).toBe(2)` received 1;
@@ -62,7 +62,7 @@ Shared with [9824](9824-disposable-docker-daemon-reap-missed-dead-instance.md); 
   it. No assertion was removed or loosened.
 - **Verified under the same condition:** the reproduction above with the
   fixed test passed 15 of 15 (`--burners 4 --rerun-each=5`, exit 0).
-- **Stress:** the complete fixed owner on beelink,
+- **Stress:** the complete fixed owner on Linux host A,
   `bun scripts/test-under-contention.ts --burners 6 -- bun test tests/unit/disposable-docker-daemon.test.ts --rerun-each=10`,
   passed 290 of 290 (exit 0, 154.9 s). The lifecycle cases are skipped on
   macOS, so no macOS run exercises them.

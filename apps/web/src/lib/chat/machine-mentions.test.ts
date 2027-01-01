@@ -19,22 +19,22 @@ function machines(...nodes: Array<[nodeId: string, name: string]>) {
   );
 }
 
-/** `count` machines named Mini, whose ids start `n00`, `n01`, … */
-const minis = (count: number) =>
+/** `count` machines named Mill, whose ids start `n00`, `n01`, … */
+const mills = (count: number) =>
   Array.from({ length: count }, (_, index): [string, string] => [
     `bk_N${String(index).padStart(2, "0")}-suffix-id`,
-    "Mini",
+    "Mill",
   ]);
 
 const ids = (rows: FileCandidate[]) => rows.map((row) => row.machine?.nodeId ?? row.filename);
 
 test("the row limit keeps the best matches, not the first machines", () => {
   const many = machines(
-    ...minis(MAX_MACHINE_MENTION_RESULTS + 5),
-    ["bk_x", "My mini"],
-    ["bk_y", "Min"],
+    ...mills(MAX_MACHINE_MENTION_RESULTS + 5),
+    ["bk_x", "My mill"],
+    ["bk_y", "Mil"],
   );
-  const rows = ids(placeMachineMentions([], many, "min"));
+  const rows = ids(placeMachineMentions([], many, "mil"));
   expect(rows).toHaveLength(MAX_MACHINE_MENTION_RESULTS);
   // An exact name listed after more matches than fit still comes first.
   expect(rows[0]).toBe("bk_y");
@@ -43,10 +43,10 @@ test("the row limit keeps the best matches, not the first machines", () => {
 });
 
 test("a machine past the limit is reached by the id its row shows", () => {
-  const twins = machines(...minis(MAX_MACHINE_MENTION_RESULTS + 1), ["bk_n99-other", "Laptop"]);
+  const twins = machines(...mills(MAX_MACHINE_MENTION_RESULTS + 1), ["bk_n99-other", "Laptop"]);
   const last = twins.find(({ nodeId }) => nodeId === "bk_N20-suffix-id")!;
   expect(last.hint).toBe("id N20-suff");
-  expect(ids(placeMachineMentions([], twins, "mini"))).not.toContain(last.nodeId);
+  expect(ids(placeMachineMentions([], twins, "mill"))).not.toContain(last.nodeId);
   for (const query of ["n20", "N20-suff", "n20-suffix-id", "bk_N20-suffix-id"])
     expect(ids(placeMachineMentions([], twins, query))).toEqual([last.nodeId]);
   // The shared prefix names no machine, and an id that no row shows needs typing in full.
@@ -58,9 +58,9 @@ test("a machine past the limit is reached by the id its row shows", () => {
 test("a machine matched only by its id follows the other entries", () => {
   // The environment matches by its branch, which its name does not show.
   const entry: FileCandidate = { filename: "build", relativePath: "" };
-  const twins = machines(...minis(2));
+  const twins = machines(...mills(2));
   expect(ids(placeMachineMentions([entry], twins, "n01"))).toEqual(["build", "bk_N01-suffix-id"]);
-  expect(ids(placeMachineMentions([entry], twins, "mini"))).toEqual([
+  expect(ids(placeMachineMentions([entry], twins, "mill"))).toEqual([
     "bk_N00-suffix-id",
     "bk_N01-suffix-id",
     "build",

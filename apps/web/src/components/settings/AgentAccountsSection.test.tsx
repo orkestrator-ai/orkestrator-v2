@@ -251,12 +251,12 @@ describe("AgentAccountsSection", () => {
   test("acts on the chosen machine through the command node", async () => {
     await act(async () => {
       render(
-        <AccountMachineProvider value={{ machine: "node-leaf", name: "MBP3" }}>
+        <AccountMachineProvider value={{ machine: "node-leaf", name: "LAB3" }}>
           <AgentAccountsSection platform="codex" />
         </AccountMachineProvider>,
       );
     });
-    expect(await screen.findByText("Accounts on MBP3")).toBeTruthy();
+    expect(await screen.findByText("Accounts on LAB3")).toBeTruthy();
     expect(calls).toContainEqual({
       command: "invoke_on_node",
       args: { nodeId: "node-leaf", command: "list_agent_accounts" },
@@ -331,12 +331,12 @@ describe("AgentAccountsSection", () => {
     usageResult = {
       ...usage,
       fetchedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
-      readOn: { nodeId: "bk_beelink", nodeName: "beelink" },
+      readOn: { nodeId: "bk_birch", nodeName: "birch" },
     };
     await mount();
     const row = await screen.findByRole("listitem", { name: "second@example.com" });
     const age = await within(row).findByTestId("usage-reading-age");
-    expect(age.textContent).toMatch(/^Updated .+ \(2m ago\) on beelink$/);
+    expect(age.textContent).toMatch(/^Updated .+ \(2m ago\) on birch$/);
     expect(age.getAttribute("data-stale")).toBe("false");
   });
 

@@ -39,11 +39,11 @@ describe("parseRemoteReleaseArgs", () => {
 
   test("environment, then flags, override the builder", () => {
     const env = {
-      ORKESTRATOR_RELEASE_LINUX_HOST: "arkaydeus@builder",
+      ORKESTRATOR_RELEASE_LINUX_HOST: "sampleuser@builder",
       ORKESTRATOR_RELEASE_LINUX_CHECKOUT: "/srv/ork",
     };
     expect(parseRemoteReleaseArgs(["check"], env)).toMatchObject({
-      host: "arkaydeus@builder",
+      host: "sampleuser@builder",
       checkout: "/srv/ork",
     });
     expect(

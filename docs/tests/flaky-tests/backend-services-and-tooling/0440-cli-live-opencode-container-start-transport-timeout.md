@@ -23,7 +23,7 @@
   has come back `not-found`: the ordering behind this case, an admission
   slower than the client's request budget. It also loses an `exec` answer after
   admission. Both go through `submitForWait`, the function `session start
-  --wait` uses. On arktech-mini (macOS, Docker Desktop 29.9.2, image
+  --wait` uses. On Mac A (macOS, Docker Desktop 29.9.2, image
   `orkestrator-v2:dev-cc80206a42eb`), with about a dozen other builds running:
   - Local: three concurrent `lost-response` runs beside the full local matrix,
     load average 42.8 to 49.3: 4/4 `lost-response` and 10/10 matrix pass.

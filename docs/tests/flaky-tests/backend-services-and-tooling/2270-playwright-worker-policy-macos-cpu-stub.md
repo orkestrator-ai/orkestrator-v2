@@ -4,7 +4,7 @@
 - **Status:** resolved
 - **Date observed:** 2026-11-01
 - **Test:** `Playwright worker cap and retry policy: %j`, all six cases (`tests/unit/playwright-validation.test.ts:11`)
-- **Original command:** the default suite's root and agent-support group, `mise run test:logged -- … mise run test`, on branch `agent-start-failure-28f9b34a1026-r1` (todo 1090), macOS arm64 (arktech-mini). Evidence: `orkestrator-test-run.AzaQ6M/root-and-agent-support-tests.log.gz` under the host temporary directory.
+- **Original command:** the default suite's root and agent-support group, `mise run test:logged -- … mise run test`, on branch `agent-start-failure-28f9b34a1026-r1` (todo 1090), macOS arm64 (Mac A, Apple M5 Pro, 18 cores). Evidence: `orkestrator-test-run.AzaQ6M/root-and-agent-support-tests.log.gz` under the host temporary directory.
 - **Failure:** each case expected the child's exit status 0 and got 1, with no stdout.
 - **Not a flake:** it fails every time on macOS, alone and in the aggregate, and on clean `origin/main` (`93b99bfba`): `mise exec -- bun test tests/unit/playwright-validation.test.ts -t "worker cap"` in a detached `origin/main` worktree gave 0 pass, 6 fail.
 

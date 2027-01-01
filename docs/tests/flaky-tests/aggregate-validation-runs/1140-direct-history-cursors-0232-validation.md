@@ -2,7 +2,7 @@
 
 - **ID:** 1140
 - **Status:** environmental
-- **Date observed:** 2026-10-27, node mbp3
+- **Date observed:** 2026-10-27, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
 - **Scope:** todo 0232 branch (`todo-0232-direct-history-cursor-minting-cefd99084746`) on `main` at `863b57821`.
 
 ## Non-iOS repository suite

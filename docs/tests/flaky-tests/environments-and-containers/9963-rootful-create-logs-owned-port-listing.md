@@ -37,7 +37,7 @@ Observed 2026-11-11 on `provisional-captures-510c8fc4900c-r1` (head `e188947f2`)
 the failure as a recurrence"). The branch changes only backend change-tracking code, the worktree watcher, a benchmark script and documentation; it touches nothing under `apps/web/` and no container code.
 
 - **Command:** `ORKESTRATOR_TEST_SKIP_GUARDS=1 mise run test:logged -- --name review-default-tests-rerun -- mise run test`
-  on beelink (Linux x86_64, 16 cores), guard stage skipped for an unrelated
+  on Linux host A (Linux x86_64, 16 cores), guard stage skipped for an unrelated
   `main` finding; host load average about 35 to 42 at the end of the run.
 - **Failure:** the same case, Expected false, Received true.
 - **Suite counts:** backend 18,020 pass and 1 fail; web 14,637 pass and 1

@@ -74,7 +74,7 @@ describe("list_nodes over Control MCP", () => {
   beforeEach(async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), "orkestrator-machine-load-"));
     clock = Date.UTC(2026, 9, 31, 12);
-    ownName = "Mini";
+    ownName = "Mill";
     routedCommands.length = 0;
     routedSignals.length = 0;
     answers.clear();
@@ -256,7 +256,7 @@ describe("list_nodes over Control MCP", () => {
     answerAllHealthy();
     for (const role of ["main", "side"] as const) {
       const listed = await listNodes(role);
-      expect(listed.self).toMatchObject({ nodeId: "bk_self", name: "Mini" });
+      expect(listed.self).toMatchObject({ nodeId: "bk_self", name: "Mill" });
       expect(listed.nodes[0]).toMatchObject({ nodeId: "bk_new", name: "Build box" });
     }
   });

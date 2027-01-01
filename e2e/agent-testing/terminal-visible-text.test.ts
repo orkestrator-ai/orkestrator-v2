@@ -8,14 +8,14 @@ const ESC = "\x1b";
 const BEL = "\x07";
 const ST = `${ESC}\\`;
 
-/** A beelink-style prompt: OSC 3008 context marks, a title and colours around the text. */
-const BEELINK_PROMPT =
-  `${ESC}]3008;start=7f3c;user=node;hostname=beelink2;machineid=0;type=shell${ST}` +
-  `${ESC}]0;node@beelink2: ~/project${BEL}` +
-  `${ESC}[1;32mnode@beelink2${ESC}[0m:${ESC}[1;34m~/project${ESC}[0m$ `;
+/** An Arch Linux prompt: OSC 3008 context marks, a title and colours around the text. */
+const ARCH_PROMPT =
+  `${ESC}]3008;start=7f3c;user=node;hostname=birch2;machineid=0;type=shell${ST}` +
+  `${ESC}]0;node@birch2: ~/project${BEL}` +
+  `${ESC}[1;32mnode@birch2${ESC}[0m:${ESC}[1;34m~/project${ESC}[0m$ `;
 
 const SAMPLES = [
-  `${BEELINK_PROMPT}echo ready\r\nready\r\n`,
+  `${ARCH_PROMPT}echo ready\r\nready\r\n`,
   `before${ESC}P1$r0;1m${ST}after\n`,
   `${ESC}=keypad on${ESC}>keypad off${ESC}7saved${ESC}8${ESC}(Breset${ESC}[m${ESC}M\n`,
   `${ESC}[?2004hbracketed${ESC}[?2004l${ESC}[2K${ESC}[1G\tindented\n`,
@@ -23,9 +23,9 @@ const SAMPLES = [
 ];
 
 describe("terminalVisibleText", () => {
-  test("a beelink prompt leaves only the prompt text, so whole lines compare", () => {
+  test("an Arch Linux prompt leaves only the prompt text, so whole lines compare", () => {
     const lines = terminalVisibleText(SAMPLES[0]!).split("\n");
-    expect(lines).toEqual(["node@beelink2:~/project$ echo ready", "ready", ""]);
+    expect(lines).toEqual(["node@birch2:~/project$ echo ready", "ready", ""]);
     expect(lines).toContain("ready");
   });
 

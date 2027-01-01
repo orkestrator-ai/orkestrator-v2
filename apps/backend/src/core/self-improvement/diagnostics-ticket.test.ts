@@ -24,7 +24,7 @@ function signal(overrides: Partial<DigestSignal>): DigestSignal {
     activeDays: 3,
     measure: { kind: "rate", unit: "per day", value: 0.064 },
     versions: { unknown: { count: 13 } },
-    evidence: { level: "error", machines: "beelink, beelink2" },
+    evidence: { level: "error", machines: "birch, birch2" },
     score: 60,
     trend: "new",
     previousValue: null,
@@ -40,7 +40,7 @@ describe("a diagnostics ticket", () => {
     const sections = parseTicketMarkdown(ticket.description);
     expect(sections.summary).toContain("An error in the app's own diagnostics.");
     expect(sections.summary).toContain("Seen 13 times on 3 days");
-    expect(sections.summary).toContain("on beelink, beelink2.");
+    expect(sections.summary).toContain("on birch, birch2.");
     // What happened, where, and why it matters, not just the event name.
     expect(sections.problem).toContain(
       "A prompt accepted by the route failed while processing, before the turn could report it.",
@@ -239,7 +239,7 @@ describe("a diagnostics ticket", () => {
         "crashReport.false": 1,
         faultSeconds: 90,
         failureRate: 0.25,
-        machines: "beelink",
+        machines: "birch",
       }),
     ).toEqual([
       "Ended by signal SIGTERM 2 times. SIGTERM means something asked the process to stop, for example the app shutting it down or the operating system logging out.",

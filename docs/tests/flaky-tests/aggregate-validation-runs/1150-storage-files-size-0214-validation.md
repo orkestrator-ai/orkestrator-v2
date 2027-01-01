@@ -11,8 +11,8 @@
   host temporary directory), exit 1 after 812.0 s. Bridges and the Codex
   protocol lockfile passed. Backend 12,043 passed, 120 skipped, 9 failed;
   desktop two failed; web 9,941 passed; root/support 3,526 passed, two failed.
-- **Host:** shared macOS host (node mbp3), load average about 12–17 after the
-  run, other sessions' suites in parallel.
+- **Host:** shared macOS host (Mac B, MacBook Pro, Apple M5 Max, 18 cores), load
+  average about 12–17 after the run, other sessions' suites in parallel.
 
 ## Failures and what they are
 

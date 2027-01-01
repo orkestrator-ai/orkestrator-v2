@@ -4,26 +4,26 @@
 
 Analysed 2026-11-01 against `main` at `93b99bfba`. Acted on 2026-11-03 against
 `main` at `4d9ff8690`, on 2026-11-06 against `main` at `c1724ab74` (task 1's
-macOS half, tasks 2 and 3, on the Mac `arktech-mini`), and on 2026-11-11 against
-`main` at `498b68766` (task 1's Linux re-check and the CI real-display run, on
-the Linux host `omarchy-hp`), and on 2026-11-13 against `main` at `17d28238c`
-(task 4's agent checks on `arktech-mini`; 5460 task 3's Linux run moved into
+macOS half, tasks 2 and 3, on Mac A, Apple M5 Pro, 18 cores), and on 2026-11-11
+against `main` at `498b68766` (task 1's Linux re-check and the CI real-display
+run, on Linux host C, x64, 12 cores), and on 2026-11-13 against `main` at
+`17d28238c` (task 4's agent checks on Mac A; 5460 task 3's Linux run moved into
 task 1 when 5460 was retired; the same day's review repairs moved its
 covered-window decision to 7568), and on 2026-11-15 against `main` at
 `47110af03` (task 1's real-display run of the whole Electron suite on the
-MacBook Pro `mbp3`, at the user's request; the suite itself ran at
-`a8b89f154`), and on 2026-11-28 against `main` at `a8e5ea708` (task 1's
-Linux real-display run of the whole Electron suite on beelink, under Xvfb
-with openbox, once the user had installed a disposable display there), and
-on 2026-12-02 against `main` at `1d7dbe8fa` (task 1's terminal resume case
-on a small screen, fixed in the spec and re-run on beelink), and on
-2026-12-06 against `main` at `5124c9a58` (task 1's terminal resume case
-re-run on macOS on `arktech-mini` with its window hidden).
+Mac B (a MacBook Pro, Apple M5 Max, 18 cores), at the user's
+request; the suite itself ran at `a8b89f154`), and on 2026-11-28 against `main`
+at `a8e5ea708` (task 1's Linux real-display run of the whole Electron suite on
+Linux host A, x64, 16 cores, under Xvfb with openbox, once the user had
+installed a disposable display there), and on 2026-12-02 against `main` at
+`1d7dbe8fa` (task 1's terminal resume case on a small screen, fixed in the spec
+and re-run on Linux host A), and on 2026-12-06 against `main` at `5124c9a58`
+(task 1's terminal resume case re-run on macOS on Mac A with its window hidden).
 
 ### Tasks
 
-1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 13 of 13 runs at 1280x800 and 8 of 8 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). Re-run on macOS on 2026-12-06 on `arktech-mini` with its window hidden: 10 of 10 passed at `a16fe76cc`. The first ten runs (9 of 10) hit flake 1320, a spec race with a startup dialog, which was reproduced and fixed (Current state, "Terminal resume on macOS"). Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
-2. **Home terminal on a host without systemd OSC context**: qualify the repaired exact-line assertion outside beelink. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06, passed on macOS).
+1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on Linux host A on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On Linux host A, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 13 of 13 runs at 1280x800 and 8 of 8 at 1920x1200 on Linux host A (Current state, "Terminal resume on a small screen"). Re-run on macOS on 2026-12-06 on Mac A with its window hidden: 10 of 10 passed at `a16fe76cc`. The first ten runs (9 of 10) hit flake 1320, a spec race with a startup dialog, which was reproduced and fixed (Current state, "Terminal resume on macOS"). Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on Mac B on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
+2. **Home terminal on a host without systemd OSC context**: qualify the repaired exact-line assertion outside Linux host A. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06, passed on macOS).
 3. **Audit other terminal snapshot line comparisons**: check for the same OSC-sensitive assertion elsewhere. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06; every whole-line comparison already used visible text, so no spec changed).
 4. **Keep agent-test Electron off the macOS desktop**: on macOS `--headless` changed nothing, so every agent's profile opened a window (and a detached DevTools window) on the user's desktop. Status: done (2026-11-13: the browser smoke and the native-dialog checks passed on macOS with the window kept hidden; implementation done 2026-11-06; the checks that need a person watching the Mac's screen are in [7568](../manual-test/7568-manual-test-checklist.md) since 2026-11-11).
 
@@ -65,8 +65,8 @@ about a covered Linux window that stays visible"); an agent then applies the
 choice here.
 
 On 2026-11-15 the whole suite ran under a real display on macOS, on the
-MacBook Pro `mbp3`, at the user's request (Current state, "Real-display run on
-mbp3"). The desktop case of `window-visibility-polls-electron.spec.ts` ran
+Mac B, at the user's request (Current state, "Real-display run
+on Mac B"). The desktop case of `window-visibility-polls-electron.spec.ts` ran
 there for the first time on a Mac: hidden, minimised and covered windows all
 reported `hidden` and read nothing, and the window read again once back. The
 one spec defect the run found is fixed; the failures that passed alone are
@@ -81,15 +81,15 @@ manager, so its desktop case cannot minimise the window (the spec records
 `not-minimised`), but it still records the covered state.
 
 On 2026-11-28 the fleet display host came first. The user installed a
-disposable display on beelink (Xvfb, xauth, xdotool, ImageMagick and
+disposable display on Linux host A (Xvfb, xauth, xdotool, ImageMagick and
 openbox) and keeps it, and the whole suite ran there under Xvfb with openbox
-(Current state, "Real-display run on beelink"). The desktop case of
+(Current state, "Real-display run on Linux host A"). The desktop case of
 `window-visibility-polls-electron.spec.ts` gave the same answer as the
 2026-11-13 container run and as macOS: hidden, minimised and covered windows
 all reported `hidden` and read nothing. Only one case failed:
 `terminal-input-resume-electron.spec.ts` timed out at the native resize.
-On beelink it failed again at 1280x800 under Xvfb with openbox and without a
-window manager, and passed at 1920x1200 with openbox. That failure was fixed
+On Linux host A it failed again at 1280x800 under Xvfb with openbox and without
+a window manager, and passed at 1920x1200 with openbox. That failure was fixed
 in the spec on 2026-12-02 (Current state, "Terminal resume on a small
 screen").
 
@@ -105,11 +105,11 @@ screen").
 
 ### 2. Home terminal on a host without systemd OSC context
 
-**Problem.** The repaired Home terminal assertion has only run on beelink,
+**Problem.** The repaired Home terminal assertion has only run on Linux host A,
 whose login shell loads `/etc/profile.d/80-systemd-osc-context.sh`.
 
 **Context.** Retired 4741's Needs verification explicitly owed a host without
-that script. Its beelink pass does not establish this second host path.
+that script. Its Linux host A pass does not establish this second host path.
 
 **Investigation.** On such a host, start a unique `dev:test --fixture` profile,
 confirm the login shell does not load that systemd script, and run the
@@ -121,8 +121,8 @@ Record host/shell, commit and result without terminal contents; stop and reset
 the profile afterwards.
 
 **Decisions.** Use another host (recommended): preserves the real login-shell
-path, but requires that host. Disabling beelink's profile script is easier but
-does not qualify a different host.
+path, but requires that host. Disabling Linux host A's profile script is easier
+but does not qualify a different host.
 
 ### 3. Audit other terminal snapshot line comparisons
 
@@ -176,7 +176,7 @@ profile) and 4 (an instrumented disposable Electron run that triggers each
 native dialog source and checks the `hidden-cancelled` events) are agent work
 that needs a Mac; this Linux host cannot run them.
 
-On 2026-11-13 both ran on `arktech-mini` and passed (Current state, "macOS
+On 2026-11-13 both ran on Mac A and passed (Current state, "macOS
 hidden profile"). Step 4 is now `hidden-dialogs-electron.spec.ts` in the
 Electron suite, so it reruns with every `mise run test:agent:electron` on a
 Mac.
@@ -211,7 +211,7 @@ icons on the Mac's desktop, which the ticket's standing constraints rule out.
     change are still real. The startup assertion catches a window or Dock
     icon that is visible when the initial title has loaded.
   - Cons: the macOS run no longer covers a shown window. The 2026-11-15
-    whole-suite run on `mbp3`'s real display covered that case.
+    whole-suite run on Mac B's real display covered that case.
 - **Set the variable from the shell.**
   - Pros: no spec change.
   - Cons: does not work: `scrubProfileEnvironment` drops it as a
@@ -235,7 +235,7 @@ the entry shows, within the same 60 s.
   - Cons: there is no signal that no dialog will open later, so the wait
     would be a sleep.
 
-### Task 1: the Linux run on beelink, and its display (2026-11-28)
+### Task 1: the Linux run on Linux host A, and its display (2026-11-28)
 
 The run followed agent-testing.md's command and added three things. A
 1280x800x24 screen, as the coordinator's brief asked. openbox, so that the
@@ -288,10 +288,10 @@ Headless Ozone keeps its fixed 1280x860 start.
 
 ### Task 1: the terminal resume case on a 1280x800 screen (2026-11-28)
 
-On beelink, `terminal-input-resume-electron.spec.ts` timed out at its native
-resize on a 1280x800 Xvfb screen with openbox and without a window manager.
-It passed at 1920x1200 with openbox. The 1400x900 window's fit within the
-display is a possible cause. The recorded runs leave the cause and minimum
+On Linux host A, `terminal-input-resume-electron.spec.ts` timed out at its
+native resize on a 1280x800 Xvfb screen with openbox and without a window
+manager. It passed at 1920x1200 with openbox. The 1400x900 window's fit within
+the display is a possible cause. The recorded runs leave the cause and minimum
 working size unverified (Current state). The coordinator owns the choice.
 
 - **Fit the starting window to the display's work area (recommended).**
@@ -310,9 +310,9 @@ working size unverified (Current state). The coordinator owns the choice.
   - Pros: nothing to change.
   - Cons: the observed 1280x800 Xvfb failure remains unresolved.
 
-### Task 1: showing the desktop case's windows on mbp3 (2026-11-15)
+### Task 1: showing the desktop case's windows on Mac B (2026-11-15)
 
-The user asked for this run on `mbp3`, so the suite ran with
+The user asked for this run on Mac B, so the suite ran with
 `ORKESTRATOR_AGENT_TEST_SHOWN_WINDOWS=1` and the desktop case of
 `window-visibility-polls-electron.spec.ts` put its small windows on that
 Mac's unlocked desktop. The opt-in exists because a lock check is not a
@@ -325,7 +325,7 @@ have skipped, and its per-state answer on a Mac was what the run was for.
 
 ### Task 1: bound the fullscreen exit in `renderer-permissions-electron.spec.ts` (2026-11-15)
 
-The case failed 3 of 3 on `mbp3` (120 s timeout), alone as well as in the
+The case failed 3 of 3 on Mac B (120 s timeout), alone as well as in the
 suite. A timed copy of its page steps showed why: under Playwright's
 `electron.launch()` the native window never entered fullscreen
 (`isFullScreen()` stayed false) while the document reported
@@ -487,7 +487,7 @@ flake: it failed every time.
 ### Task 1: the real-display run waits on a display host (2026-11-11)
 
 The full `mise run test:agent:electron` under a disposable display cannot run
-on any agent host: `omarchy-hp` and beelink have no Xvfb, an agent may not
+on any agent host: Linux host C and Linux host A have no Xvfb, an agent may not
 install it, and the specs must never use the signed-in desktop. Whether a
 fleet host gets Xvfb is already a user decision in 7568 (2181 task 1 Linux display host), so task
 1 now waits on that item instead of adding a second one. The CI workflow covers
@@ -665,7 +665,7 @@ did. Unit tests cover both platforms; the live run is in Current state.
 
 ### Task 2: which host and run (2026-11-06)
 
-The Mac `arktech-mini` is the other host: its login shell is `/bin/zsh`, it has
+Mac A is the other host: its login shell is `/bin/zsh`, it has
 no `/etc/profile.d`, and none of `/etc/profile`, `/etc/zprofile`, `/etc/zshrc` or
 the user's zsh startup files mention the systemd OSC context script. An
 interactive login zsh started under a pseudo-terminal emitted no OSC 3008
@@ -686,17 +686,17 @@ real display to run, so it is recorded as 7340 rather than done here.
 
 To-do 7340 (retired 2026-11-11) merged the copies into
 `e2e/agent-testing/terminal-visible-text.ts` on 2026-11-10, and every owner
-then passed live on beelink2: `terminal-input-resume.spec.ts` (2026-11-10);
-`terminal-mobile-panes.spec.ts`, `browser-gateway.spec.ts`'s project Home case,
-`client-outage.spec.ts`'s backpressure cases, the three container terminal specs
-on a disposable Docker daemon, and `terminal-input-resume-electron.spec.ts` and
+then passed live on Linux host B (x64, 16 cores):
+`terminal-input-resume.spec.ts` (2026-11-10); `terminal-mobile-panes.spec.ts`,
+`browser-gateway.spec.ts`'s project Home case, `client-outage.spec.ts`'s
+backpressure cases, the three container terminal specs on a disposable Docker daemon, and `terminal-input-resume-electron.spec.ts` and
 `local-gateway-transport-electron.spec.ts` headless (2026-11-11, after both were
 made headless-capable). Its earlier record is
 `git show 14df96544:docs/todo/cross-cutting/7340-shared-terminal-visible-text-helper.md`.
 
 The review of that change (2026-11-11) noted that its validation ran these two
 specs only under a display. They were then run headless at `13e4dd6ae` on
-beelink2 (load average about 40), with the production bundles built:
+Linux host B (load average about 40), with the production bundles built:
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 \
@@ -717,9 +717,10 @@ Electron specs' needs in
 [its own section](../../development/agent-testing.md#electron-specs-and-their-display).
 The decision is `resolveElectronHeadless` in `apps/desktop/scripts/dev/lifecycle.ts`.
 
-Live evidence, 2026-11-03 on beelink (Hyprland), branch based on `4d9ff8690`. Every
-run used a fake `DISPLAY=:4242` and `WAYLAND_DISPLAY=ork-no-such-display`, so a
-launcher that failed to clear them would crash rather than reach the real desktop.
+Live evidence, 2026-11-03 on Linux host A (Hyprland), branch based on
+`4d9ff8690`. Every run used a fake `DISPLAY=:4242` and
+`WAYLAND_DISPLAY=ork-no-such-display`, so a launcher that failed to clear them
+would crash rather than reach the real desktop.
 
 | Run | Launcher | Electron | Window for the profile (`hyprctl clients`) |
 | --- | --- | --- | --- |
@@ -801,7 +802,7 @@ branch to anything they load. To-do 4222 (done; deleted 2026-11-06) found the fi
 
 ### macOS, 2026-11-06
 
-On `arktech-mini` (macOS 27.2, zsh), branch based on `c1724ab74`, profile
+On Mac A (macOS 27.2, zsh), branch based on `c1724ab74`, profile
 `t2181-mac-home` (`--fixture --no-agent-credentials --agent-platforms codex`,
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`), started from an agent shell with no
 TTY on stdin or stdout. Nothing bound 34121 or 34122. The profile was stopped and
@@ -845,8 +846,8 @@ not a terminal snapshot, so it is outside this audit. The backend scripts under
 
 ### Linux re-check, 2026-11-11 (task 1)
 
-On `omarchy-hp` (Linux, Hyprland), `main` at `498b68766`. Profile `t2181-hp`
-(`mise run dev:test --profile t2181-hp --fixture --no-agent-credentials
+On Linux host C (Linux, Hyprland), `main` at `498b68766`. Profile `t2181-linux`
+(`mise run dev:test --profile t2181-linux --fixture --no-agent-credentials
 --agent-platforms codex`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`), started
 with stdin from `/dev/null` and output to a file, with fake
 `DISPLAY=:4242` and `WAYLAND_DISPLAY=ork-no-such-display`. Stopped and reset
@@ -866,8 +867,8 @@ afterwards.
 | --- | --- |
 | Native menu workflow before the Playwright 1.65.0 bump (42914911189, 42811237362) | Passed on Linux (Xvfb) and Windows |
 | The bump's PR and the next two PRs (42915046527, 42919185176, 42938555611) | Failed 5 of 5 on Linux and Windows, `Test timeout of 120000ms exceeded`; the menu and renderer-log specs passed |
-| This branch, headless on `omarchy-hp`, before the repair | Failed 5 of 5 (no `before-quit` within the bound) |
-| This branch, headless on `omarchy-hp`, after the repair | Passed 10 of 10 |
+| This branch, headless on Linux host C, before the repair | Failed 5 of 5 (no `before-quit` within the bound) |
+| This branch, headless on Linux host C, after the repair | Passed 10 of 10 |
 
 This branch's own native-menu run (Linux under Xvfb, and Windows) is the
 real-display confirmation of the repair. It is still pending: the branch had not
@@ -876,7 +877,7 @@ and result here once CI has run it on the pull request.
 
 ### macOS hidden profile, 2026-11-13 (task 4)
 
-On `arktech-mini` (macOS 27.2, Electron 45.2.3), `main` at `17d28238c`, from an
+On Mac A (macOS 27.2, Electron 45.2.3), `main` at `17d28238c`, from an
 agent shell with no terminal. The screen
 was locked for part of the run and unlocked for the rest; nothing here depends
 on which.
@@ -932,7 +933,7 @@ locked:
 | --- | --- |
 | Never-shown window | `hidden` from the first frame, coordinator paused, 0 reads; once Electron's `setBackgroundThrottling(false)` made it `visible`, first read after 579–602 ms and 5–8 reads in 2 s; `hidden` again with 0 reads once throttling was back on |
 | Shown under the lock screen (run while locked) | `isVisible()` true but the document `hidden`, 0 reads in 2 s; read again 636 ms after throttling was turned off. Since the review repair the case needs `ORKESTRATOR_AGENT_TEST_SHOWN_WINDOWS=1`, so these runs predate it; later agent runs skip it |
-| Hidden, minimised, covered on a desktop | Skipped: no disposable display on a Mac (ran on `mbp3` on 2026-11-15, "Real-display run on mbp3" below) |
+| Hidden, minimised, covered on a desktop | Skipped: no disposable display on a Mac (ran on Mac B on 2026-11-15, "Real-display run on Mac B" below) |
 
 **5460 task 3 on Linux, in a throwaway container (2026-11-13).** On the same
 Mac's Docker (linux/arm64, the released image
@@ -968,9 +969,9 @@ even in a never-shown window. A hidden agent-test profile's windows turn
 background throttling off (`hidden-windows.ts`), so their renderer keeps
 polling, as intended.
 
-### Real-display run on mbp3, 2026-11-15 (task 1)
+### Real-display run on Mac B, 2026-11-15 (task 1)
 
-On the MacBook Pro `mbp3` (macOS 27.2, Apple M5 Max, 18 cores; the built-in
+On Mac B (a MacBook Pro, macOS 27.2, Apple M5 Max, 18 cores; the built-in
 display and two 6016x3384 external displays; Electron 45.2.3), from an agent
 shell, at the user's request. The screen was unlocked throughout and the
 user's production Orkestrator was the front application. Other builds kept
@@ -980,7 +981,7 @@ build`, the same for `apps/backend` and `apps/web`). No profile was started
 and nothing bound 34121 or 34122.
 
 **Whole suite**, at `a8b89f154`:
-`ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 ORKESTRATOR_AGENT_TEST_SHOWN_WINDOWS=1 mise run test:logged -- --name t2181-mbp3-electron -- mise run test:agent:electron`
+`ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 ORKESTRATOR_AGENT_TEST_SHOWN_WINDOWS=1 mise run test:logged -- --name t2181-mac-b-electron -- mise run test:agent:electron`
 (one worker): 37 passed, 38 skipped, 7 failed, 952.6 s, and a worker
 teardown timeout after the seeded preview case. A first attempt was cut off
 when the agent's session ended and is not counted. The skips are the opt-in
@@ -1016,14 +1017,14 @@ No read while hidden in any run. The four passing desktop runs agree with the
 first: first reads after 218 to 637 ms when shown again and 896 to 1207 ms
 when restored. So on macOS a hidden, a minimised and a covered window all
 pause their polls. The never-shown-window case gave the same answer as on
-`arktech-mini` (`hidden` and 0 reads; `visible` with throttling off, first read
+Mac A (`hidden` and 0 reads; `visible` with throttling off, first read
 after 587 ms, 6 reads; `hidden` and 0 reads again) and passed in the suite
 and in 4 of 6 runs alone; the other two timed out at load averages near 145,
 before the fixture's page had loaded. The lock-screen case was not run (7568).
 
-### Real-display run on beelink, 2026-11-28 (task 1)
+### Real-display run on Linux host A, 2026-11-28 (task 1)
 
-On beelink (Omarchy 4.0.6, Linux 7.1.8-arch1-3, 16 cores, load average
+On Linux host A (Omarchy 4.0.6, Linux 7.1.8-arch1-3, 16 cores, load average
 below 2 before the run). The display was Xvfb from `xorg-server-xvfb`
 21.1.25 with openbox 3.6.1 as its window manager; the user installed both
 that day. The run used Electron 45.4.1 and this branch at `a8e5ea708`. It
@@ -1042,8 +1043,8 @@ background, waited two seconds, ran `mise run test:agent:electron "$@"`
 and then stopped the openbox it had started:
 
 ```bash
-ORKESTRATOR_AGENT_TEST_RUN_ID=t2181-beelink ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 \
-  mise run test:logged -- --name t2181-beelink-electron -- \
+ORKESTRATOR_AGENT_TEST_RUN_ID=t2181-linux-host-a ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 \
+  mise run test:logged -- --name t2181-linux-host-a-electron -- \
   env -u DISPLAY -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT -u XDG_SESSION_TYPE \
     -u HYPRLAND_INSTANCE_SIGNATURE ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
     ORKESTRATOR_NATIVE_MENU_INPUT=1 \
@@ -1110,7 +1111,7 @@ Ozone. Flake cases 1320, 9937 and 0470 cover other steps of the same case.
 The scheduled `electron-qualification.yml` workflow invokes `xvfb-run -a`
 with no explicit screen size. Whether it reproduces the resize timeout is
 open. Record the effective Xvfb dimensions from the first observed CI run
-before comparing it with beelink.
+before comparing it with Linux host A.
 
 **`window-visibility-polls-electron.spec.ts`**, its `desktop-window-polls`
 attachment (400 ms poll, 2 s windows), in the whole suite and in a run of the
@@ -1130,7 +1131,7 @@ spec alone just before it (2 passed, 1 skipped, 27.7 s):
 No read happened while the window was hidden, in either run
 (`hiddenReads: 0`). So under Xvfb with openbox on the fleet's display host,
 as in the 2026-11-13 container and on macOS, a hidden, a minimised and a
-covered window all paused their polls. The beelink run did not trigger
+covered window all paused their polls. The Linux host A run did not trigger
 the covered-window decision in 7568. That decision remains conditional on
 a covered window reporting `visible` in the Windows run or the first
 scheduled CI runs under Xvfb without a window manager. The never-shown-window
@@ -1140,7 +1141,7 @@ case reported:
 
 ### Terminal resume on a small screen, 2026-12-02 (task 1)
 
-**Root cause.** The agent shell on beelink inherits `GDK_SCALE=2` from its
+**Root cause.** The agent shell on Linux host A inherits `GDK_SCALE=2` from its
 Hyprland session, and `xvfb-run` passes it on, so Electron sees a 1280x800
 Xvfb screen as a 640x400 DIP work area and a 1920x1200 screen as 960x600.
 The app's window asks for 1400x900 with an 800x600 minimum
@@ -1154,7 +1155,7 @@ request became 800x600, a real change, which is why that size passed. With
 run). Whether CI's `xvfb-run -a` screen is small enough to hit the same
 clamp was not observed.
 
-**Runs.** Each was the spec alone on beelink at `1d7dbe8fa` plus this
+**Runs.** Each was the spec alone on Linux host A at `1d7dbe8fa` plus this
 change, through `mise run test:agent:electron
 terminal-input-resume-electron.spec.ts` under `xvfb-run -a -s "-screen 0
 <size>x24" dbus-run-session`, with `DISPLAY`, `WAYLAND_DISPLAY`,
@@ -1182,11 +1183,11 @@ each in about 38 s. The last fixed row is the case the old code already
 handled: the window fits, and the target is the old 1160x820. On macOS the
 fit leaves the window alone when the work area is at least 1400x900, and
 the first resize still targets 1160x820. The confirming macOS run was made
-on `arktech-mini` on 2026-12-06 instead of `mbp3` (below, "Terminal resume
+on Mac A on 2026-12-06 instead of Mac B (below, "Terminal resume
 on macOS"): the window fitted the 1920x960 work area untouched, and the
 resizes targeted 1160x820 then 920x740.
 
-The build pipeline re-ran the committed change on beelink the same day with
+The build pipeline re-ran the committed change on Linux host A the same day with
 the same command and `--repeat-each`, with openbox throughout: 3 of 3 passed
 at 1280x800 with `GDK_SCALE=2` (800x600, 640x400, 1040x680), 2 of 2 at
 1280x800 with `GDK_SCALE` unset (1278x775, 1280x800, 1038x695) and 3 of 3
@@ -1194,7 +1195,7 @@ at 1920x1200 with `GDK_SCALE=2` (960x600, 960x600, 800x600). With these,
 the first version of the fix passed 13 of 13 runs at 1280x800 and 8 of 8
 at 1920x1200.
 
-The review follow-up passed once at each resolution on beelink under Xvfb
+The review follow-up passed once at each resolution on Linux host A under Xvfb
 with openbox and `GDK_SCALE=2`. Both runs observed a new grid for the same
 terminal while input was fenced and after Resume. The requested sizes
 were 1040x680 then 801x600 DIPs at 1280x800, and 800x600 then 960x600
@@ -1203,7 +1204,7 @@ a 919x639 DIP work area.
 
 ### Terminal resume on macOS, 2026-12-06 (task 1)
 
-On `arktech-mini` (macOS 27.2, Apple silicon, one 1920x1080 display, work
+On Mac A (macOS 27.2, Apple silicon, one 1920x1080 display, work
 area 1920x960 DIPs; `/usr/bin/vim`, no `gh`), branch based on `main` at
 `5124c9a58`. Every run was the spec alone through the repository's runner,
 one worker, with the window hidden:
@@ -1245,28 +1246,29 @@ Vite or backend process from these runs remained afterwards.
 
 ## Needs verification
 
-- The Electron specs under a real display on Linux ran in full on beelink on
-  2026-11-28 under Xvfb with openbox (Current state, "Real-display run on
-  beelink"). The one failing case, `terminal-input-resume-electron.spec.ts`,
-  was fixed in the spec on 2026-12-02 and passed alone at 1280x800 and
-  1920x1200 there (Current state, "Terminal resume on a small screen"); a
-  whole-suite run with it passing has not been made. On macOS it passed 10
-  of 10 runs alone on `arktech-mini` on 2026-12-06 with its window hidden
-  (Current state, "Terminal resume on macOS"). On macOS
-  the whole suite ran on `mbp3` on 2026-11-15 (Current state).
-  The design canvas spec is intermittent on beelink (flake
+- The Electron specs under a real display on Linux ran in full on Linux host A
+  on 2026-11-28 under Xvfb with openbox (Current state, "Real-display run on
+  Linux host A"). The one failing case,
+  `terminal-input-resume-electron.spec.ts`, was fixed in the spec on 2026-12-02
+  and passed alone at 1280x800 and 1920x1200 there (Current state, "Terminal
+  resume on a small screen"); a whole-suite run with it passing has not been
+  made. On macOS it passed 10 of 10 runs alone on Mac A on 2026-12-06 with its
+  window hidden (Current state, "Terminal resume on macOS"). On macOS
+  the whole suite ran on Mac B on 2026-11-15 (Current state).
+  The design canvas spec is intermittent on Linux host A (flake
   [4250](../../tests/flaky-tests/design-canvas-and-artifacts/4250-design-electron-reachability-dialog-race.md)),
   with and without this change. CI's native-menu job covers three of them under
   Xvfb; its run on this branch's pull request is still to confirm the
   `electron-cleanup.spec.ts` repair on a real display (see Current state). Until
-  it has run, the repair's evidence is the headless 10-of-10 run on `omarchy-hp`.
+  it has run, the repair's evidence is the headless 10-of-10 run on
+  Linux host C.
 - The Linux answer for `window-visibility-polls-electron.spec.ts` on the fleet
   host's display, from the same run: its `desktop-window-polls` attachment
   says whether a hidden, minimised and covered window reports `hidden` there
-  (task 1's Investigation). Answered on beelink on 2026-11-28: all three
+  (task 1's Investigation). Answered on Linux host A on 2026-11-28: all three
   paused under Xvfb with openbox (Current state). It had already run on macOS
-  (the never-shown and lock-screen cases on `arktech-mini`, 2026-11-13; the
-  desktop case on `mbp3`, 2026-11-15, where all three paused) and, on
+  (the never-shown and lock-screen cases on Mac A, 2026-11-13; the
+  desktop case on Mac B, 2026-11-15, where all three paused) and, on
   2026-11-13, under Xvfb with openbox in a throwaway container, where all
   three paused too. Coverage remains open for other Linux window managers,
   Windows and the scheduled CI job's Xvfb without a window manager. The
@@ -1275,10 +1277,10 @@ Vite or backend process from these runs remained afterwards.
 
 ## Related
 
-- 8300 (retired 2026-11-17; `git show 0265e7882:docs/todo/cross-cutting/8300-electron-suite-on-a-shared-mac-desktop.md`): the flakes (now cases 9938 to 9942 and 9949) and the desktop-focus failure message from task 1's run on `mbp3`, 2026-11-15.
+- 8300 (retired 2026-11-17; `git show 0265e7882:docs/todo/cross-cutting/8300-electron-suite-on-a-shared-mac-desktop.md`): the flakes (now cases 9938 to 9942 and 9949) and the desktop-focus failure message from task 1's run on Mac B, 2026-11-15.
 - [0031](0031-live-provider-and-platform-qualification.md) task 8: `electron-qualification.yml`, the weekly Linux Xvfb run of the whole suite that can give task 1 its Linux answer.
-- [Manual-test checklist](../manual-test/7568-manual-test-checklist.md): the human-only parts of this to-do: the Windows check of task 1 (moved 2026-11-10), the desktop observation of task 4 (moved 2026-11-11), the covered-window decision of task 1 (moved 2026-11-13), the keyboard annotation case at an idle Mac and the lock-screen case of the window-visibility spec (both 2026-11-15), and the Linux display host, one of the two Linux runs task 1 waited on (filed under 6303 task 2 until 2026-11-15; answered 2026-11-28: beelink).
-- 6303 (retired 2026-11-15; `git show a8b89f154:docs/todo/cross-cutting/6303-window-close-during-request-throws.md`): its task 2 first asked for the display host; its own run was done on mbp3's real macOS display, and the crash it found is recorded in [process-crashes-and-kills.md](../../debugging/process-crashes-and-kills.md#7-a-native-dialog-during-a-quit-macos-sigsegv).
+- [Manual-test checklist](../manual-test/7568-manual-test-checklist.md): the human-only parts of this to-do: the Windows check of task 1 (moved 2026-11-10), the desktop observation of task 4 (moved 2026-11-11), the covered-window decision of task 1 (moved 2026-11-13), the keyboard annotation case at an idle Mac and the lock-screen case of the window-visibility spec (both 2026-11-15), and the Linux display host, one of the two Linux runs task 1 waited on (filed under 6303 task 2 until 2026-11-15; answered 2026-11-28: Linux host A).
+- 6303 (retired 2026-11-15; `git show a8b89f154:docs/todo/cross-cutting/6303-window-close-during-request-throws.md`): its task 2 first asked for the display host; its own run was done on Mac B's real macOS display, and the crash it found is recorded in [process-crashes-and-kills.md](../../debugging/process-crashes-and-kills.md#7-a-native-dialog-during-a-quit-macos-sigsegv).
 - [0048](../transcripts-and-observation/0048-recurring-work-qualification.md), where this was found.
 - 7340 (retired 2026-11-11, see task 3 above), found in task 3's audit.
 - 8015 (retired 2026-11-14), the browser-suite cases that failed on the Mac in task 4's run; its fixes are described in flakes 0484 and 0380.

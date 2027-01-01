@@ -115,7 +115,7 @@ function watchedInputs(watch: <T extends object>(value: T) => T, environmentName
     projects: watch([watch(ork), watch(docs)]),
     environments: watch([watch(environment(`e-${environmentName}`, "p-ork", environmentName))]),
     repositories: watch({ "p-ork": { defaultBranch: "main" } }),
-    remoteMachines: watch([watch(machineView("bk_mbp3", "mbp3", [`remote-${environmentName}`]))]),
+    remoteMachines: watch([watch(machineView("bk_lab3", "lab3", [`remote-${environmentName}`]))]),
     recentKeys: watch([projectKey(projectRef(backendId, "p-docs"))]),
     recentProjectIds: watch(["p-ork"]),
   };
@@ -188,7 +188,7 @@ describe("useProjectSearchResults", () => {
     expect(names(result.current.results).environments).toEqual(["two", "remote-two-env"]);
 
     rerender(
-      input({ ...watchedInputs(counter.watch, "two"), open: true, machineFilter: "bk_mbp3" }),
+      input({ ...watchedInputs(counter.watch, "two"), open: true, machineFilter: "bk_lab3" }),
     );
     expect(names(result.current.results).environments).toEqual(["remote-two-env"]);
 

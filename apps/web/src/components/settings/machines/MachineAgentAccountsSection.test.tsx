@@ -149,7 +149,7 @@ beforeEach(() => {
   subscribers.clear();
   machines = [
     { nodeId: "node-self", name: "Studio", self: true, state: "ok", snapshot: SNAPSHOT },
-    { nodeId: "node-leaf", name: "MBP3", self: false, state: "ok", snapshot: SNAPSHOT },
+    { nodeId: "node-leaf", name: "LAB3", self: false, state: "ok", snapshot: SNAPSHOT },
     { nodeId: "node-off", name: "VPS", self: false, state: "unavailable" },
   ];
 });
@@ -166,7 +166,7 @@ describe("MachineAgentAccountsSection", () => {
     expect(await screen.findAllByTestId("machine-agent-accounts-row")).toHaveLength(3);
     expect(screen.getAllByText("Not connected")).toHaveLength(2);
 
-    const cell = screen.getByRole("combobox", { name: "Claude Code account on MBP3" });
+    const cell = screen.getByRole("combobox", { name: "Claude Code account on LAB3" });
     fireEvent.keyDown(cell, { key: "Enter" });
     await act(async () => {
       fireEvent.click(screen.getByRole("option", { name: /Work \(work@example\.com\)/ }));
@@ -182,7 +182,7 @@ describe("MachineAgentAccountsSection", () => {
     });
     await waitFor(() =>
       expect(
-        screen.getByRole("combobox", { name: "Claude Code account on MBP3" }).textContent,
+        screen.getByRole("combobox", { name: "Claude Code account on LAB3" }).textContent,
       ).toContain("Work"),
     );
     // The command node's own row is unchanged.
@@ -197,8 +197,8 @@ describe("MachineAgentAccountsSection", () => {
     });
     const rows = await screen.findAllByTestId("machine-agent-accounts-row");
     expect(rows).toHaveLength(1);
-    expect(screen.getByRole("combobox", { name: "Claude Code account on MBP3" })).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "Codex account on MBP3" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Claude Code account on LAB3" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Codex account on LAB3" })).toBeTruthy();
     expect(screen.getAllByRole("term").map((term) => term.textContent)).toContain("Claude Code");
     // A one-row table would scroll sideways in the dialog's column.
     expectDomAbsent(screen.queryByTestId("machine-agent-accounts-table"), "accounts table");
@@ -241,7 +241,7 @@ describe("MachineAgentAccountsSection", () => {
     });
     await waitFor(() =>
       expect(
-        screen.getByRole("combobox", { name: "Claude Code account on MBP3" }).textContent,
+        screen.getByRole("combobox", { name: "Claude Code account on LAB3" }).textContent,
       ).toContain("Work"),
     );
     const read = calls.filter((call) => call.args.command === "list_agent_accounts");
@@ -266,7 +266,7 @@ describe("MachineAgentAccountsSection", () => {
     const identities = screen.getAllByTestId("machine-agent-identity");
     const row = identities.find((entry) => entry.textContent?.includes("work@example.com"))!;
     expect(row.textContent).toContain("Studio");
-    expect(row.textContent).toContain("MBP3: sign in");
+    expect(row.textContent).toContain("LAB3: sign in");
     expect(row.textContent).toContain("VPS: not connected");
   });
 
@@ -284,7 +284,7 @@ describe("MachineAgentAccountsSection", () => {
     // Pi is reported by no machine, so it has no column.
     expect(screen.queryByRole("columnheader", { name: "Pi" }) === null).toBe(true);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Sign in to Grok Build on MBP3" }));
+      fireEvent.click(screen.getByRole("button", { name: "Sign in to Grok Build on LAB3" }));
     });
     expect(useAccountMachineStore.getState().chosen).toBe("node-leaf");
     expect(calls.some((call) => call.args.command === "open_agent_sign_in_terminal")).toBe(false);
@@ -319,7 +319,7 @@ test("a malformed live account snapshot shows an error in By account", async () 
   );
   await screen.findAllByText("Could not read accounts");
   fireEvent.click(screen.getByRole("button", { name: "By account" }));
-  expect(document.body.textContent).toContain("MBP3");
+  expect(document.body.textContent).toContain("LAB3");
 });
 
 describe("preferred login", () => {
@@ -392,8 +392,8 @@ describe("preferred login", () => {
       snapshot: { ...SNAPSHOT, accounts: SNAPSHOT.accounts.filter((a) => a.id !== WORK) },
     };
     machines.push({
-      nodeId: "node-mini",
-      name: "Mini",
+      nodeId: "node-mill",
+      name: "Mill",
       self: false,
       state: "ok",
       snapshot: SNAPSHOT,
@@ -420,7 +420,7 @@ describe("preferred login", () => {
             ]
           : [],
     );
-    expect(switched.sort()).toEqual([`node-mini:${WORK}`, `node-self:${WORK}`]);
+    expect(switched.sort()).toEqual([`node-mill:${WORK}`, `node-self:${WORK}`]);
     await waitFor(() =>
       expect(screen.getByTestId("machine-agent-preferred").textContent).toContain(
         "2 of 3 machines on it",
@@ -640,8 +640,8 @@ test("an independent account choice cannot clear an in-flight preference's busy 
 test("bulk switching joins partial failures, rereads failed machines and recovers pending controls", async () => {
   preferred = { claude: "work@example.com" };
   machines.push({
-    nodeId: "node-mini",
-    name: "Mini",
+    nodeId: "node-mill",
+    name: "Mill",
     self: false,
     state: "ok",
     snapshot: SNAPSHOT,
@@ -652,7 +652,7 @@ test("bulk switching joins partial failures, rereads failed machines and recover
   intercept = (node, command) => {
     if (command === "set_active_agent_account") {
       if (node === "node-leaf") return failed.promise;
-      if (node === "node-mini") return malformed.promise;
+      if (node === "node-mill") return malformed.promise;
     }
     if (command === "list_agent_accounts" && node !== "node-self") return fallback.promise;
     return undefined;
@@ -664,7 +664,7 @@ test("bulk switching joins partial failures, rereads failed machines and recover
   await act(async () => failed.reject(new Error("offline")));
   expect(bulk.hasAttribute("disabled")).toBe(true);
   await act(async () => malformed.resolve({ accounts: "invalid" }));
-  expect(await screen.findByText("MBP3: offline; Mini: Invalid account snapshot")).toBeTruthy();
+  expect(await screen.findByText("LAB3: offline; Mill: Invalid account snapshot")).toBeTruthy();
   const recovered = screen.getByRole("button", { name: "Use on 2 more machines" });
   expect(recovered.hasAttribute("disabled")).toBe(false);
   expect(
@@ -672,7 +672,7 @@ test("bulk switching joins partial failures, rereads failed machines and recover
       .filter((call) => call.args.command === "list_agent_accounts")
       .map((call) => call.args.nodeId)
       .sort(),
-  ).toEqual(["node-leaf", "node-mini"]);
+  ).toEqual(["node-leaf", "node-mill"]);
   expect(screen.getByTestId("machine-agent-preferred").textContent).toContain(
     "1 of 3 machines on it",
   );

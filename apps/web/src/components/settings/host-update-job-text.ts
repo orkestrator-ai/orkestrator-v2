@@ -6,7 +6,7 @@ import { summarizeUpdateError } from "./host-update-errors";
 
 /**
  * One line about a host update job. `host` names the machine being updated
- * ("mini"); without it the text says "the host", for places where the
+ * ("mill"); without it the text says "the host", for places where the
  * machine is already clear from the surrounding row or page.
  */
 export function describeHostUpdateJob(

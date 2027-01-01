@@ -776,8 +776,8 @@ disposable VM or a spare macOS account.
   `--version` probe) and selects it, marked `latest`; `host gh pinned --wait`
   returns to the managed pin.
 
-**Results on 2026-11-13** (beelink, Linux x64, Debian 13 container with
-systemd 257, disposable rootless daemon):
+**Results on 2026-11-13** (Linux host A, x64, 16 cores, Linux x64, Debian 13
+container with systemd 257, disposable rootless daemon):
 
 One run of `qualify-host-upgrades-container.ts` with its defaults, 00:51 to
 00:59 UTC, passed all 32 checks (the 18 of the service part and 14 of its
@@ -802,7 +802,7 @@ The macOS `gh` archive was inspected, not run: `gh_2.104.0_macOS_arm64.zip`
 is listed in `gh_2.104.0_checksums.txt` with the SHA-256 it has, and holds
 `gh_2.104.0_macOS_arm64/bin/gh`, the path the code extracts.
 
-**The lockfile install, 2026-11-14** (beelink, the same container, systemd
+**The lockfile install, 2026-11-14** (Linux host A, the same container, systemd
 257, disposable rootless daemon; to-do 5022 task 2, retired that day:
 `git show $(git log -1 --diff-filter=D --format=%h -- docs/todo/cross-cutting/5022-release-chain-live-evidence.md)^:docs/todo/cross-cutting/5022-release-chain-live-evidence.md`).
 `qualify-host-upgrades-container.ts --phases service`, 02:13 to 02:18 UTC,

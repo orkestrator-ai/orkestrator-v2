@@ -476,7 +476,7 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
    * any event does restarts the distrust: a saturated `fseventsd` still hands
    * out a few events tens of seconds late, and each of those would otherwise
    * restore coverage that the next change then waits out the safety scan for
-   * (measured on arktech-mini, #2305). A watcher left unqualified by
+   * (measured on an 18-core Mac, #2305). A watcher left unqualified by
    * something else (an unreadable directory, a tree left out) is not covering
    * the change, so its miss proves nothing about delivery.
    */

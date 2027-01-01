@@ -19,8 +19,8 @@
   the same case passed.
 - **Isolated rerun:** `CI=1 ORKESTRATOR_E2E_PORT=1537 mise run test:logged -- --name close-retention-pi-rerun -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --project desktop-chromium --grep "closing a Pi tab keeps" --repeat-each 2`
   passed both repetitions (41.8 s).
-- **Host:** beelink with about ten concurrent builds; load average 71.6 (1 min)
-  just after the failing run.
+- **Host:** Linux host A (x64, 16 cores) with about ten concurrent builds; load
+  average 71.6 (1 min) just after the failing run.
 - **Evidence:** `/tmp/orkestrator-test-run.s4tlvf/close-retention-all.log.gz` on
   the observing host. The isolated rerun replaced the failing case's
   `error-context.md`, so the page snapshot at the failure was not kept.

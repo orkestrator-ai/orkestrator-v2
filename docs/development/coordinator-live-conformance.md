@@ -995,10 +995,10 @@ model, credential-free profile):
   to `04639b12b` failed `build-cancel-notice` as expected.
 - 2026-11-17, `build` and `review` cases, on `main` at `0265e7882` plus the
   relaxed `review` case, profile `qa-coordinator-routing-fake-833abc05`
-  (beelink, Linux, headless): passed (`test:logged` 79.7 s; the cases 63.8 s;
-  Pi tier `enforced`). Every check passed; `review-handled` read "path
-  own-review: no Multi Review launched; 1 reads of the named environment's
-  changes, then a written answer", and the summary recorded
+  (Linux host A, x64, 16 cores, Linux, headless): passed (`test:logged` 79.7 s;
+  the cases 63.8 s; Pi tier `enforced`). Every check passed; `review-handled`
+  read "path own-review: no Multi Review launched; 1 reads of the named
+  environment's changes, then a written answer", and the summary recorded
   `review-path:own-review` 1. The fake served 9 completions, refused none,
   called `list_environments` and `get_worker_changes` once each in the review
   case, launched no Multi Review, and saw the one cancelled wake from the

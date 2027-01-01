@@ -82,6 +82,23 @@ describe("PR monitor policy", () => {
     ).toBe(300_000);
   });
 
+  test("the search for a pull request a build never opened slows down, and soon follows a failure", () => {
+    const awaiting = (overrides: Partial<DelayInput> = {}) =>
+      delay({ policy: "awaiting-pr", ...overrides });
+    const hour = 60 * 60_000;
+    expect(
+      [0, hour, 3 * hour, 100 * hour].map((awaitingAgeMs) => awaiting({ awaitingAgeMs })),
+    ).toEqual([60_000, 120_000, 480_000, 900_000]);
+    // An expired sign-in fails each check; the one after it was renewed is minutes away.
+    expect(awaiting({ consecutiveErrors: 1 })).toBe(60_000);
+    expect(awaiting({ consecutiveErrors: 50 })).toBe(300_000);
+    // Also days after the build, when the search itself is a quarter of an hour apart.
+    expect(awaiting({ awaitingAgeMs: 100 * hour, consecutiveErrors: 1 })).toBe(60_000);
+    expect(awaiting({ awaitingAgeMs: 100 * hour, consecutiveErrors: 50 })).toBe(300_000);
+    expect(detectionPriority("awaiting-pr", null, false)).toBe("discovery");
+    expect(resolvePrMonitorPolicy({ awaitingPrIntervalMs: 1 }).awaitingPrIntervalMs).toBe(20_000);
+  });
+
   test("aligned delays land on one grid per group, longer periods on a subset of it", () => {
     expect(alignedDelay(1_000, 300_000, 0)).toBe(299_000);
     expect(alignedDelay(300_000, 300_000, 0)).toBe(300_000);

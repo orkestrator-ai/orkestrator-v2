@@ -149,6 +149,10 @@ export class MergeHarness {
   repo = mergeRepository();
   changes: TargetChanges = NO_CHANGES;
   compareError: Error | null = null;
+  /** The pull request's own branch, where the environment recorded another one. */
+  headBranch: string | undefined = undefined;
+  /** The branches Git was told the environment is on. */
+  readonly usedBranches = new Set<string>();
   /** The commit GitHub shows for the pull request. */
   monitored: string | null = sha("a");
   busy = false;
@@ -255,9 +259,10 @@ export class MergeHarness {
       writeArtifact: async () => {},
       workspace: {
         ensureCommit: async () => {},
-        fetch: async (_environment, branch) => {
+        fetch: async (environment, branch) => {
           this.calls.push(`fetch ${branch}`);
-          if (branch === this.environment.branch) return this.branchTip;
+          this.usedBranches.add(environment.branch);
+          if (branch === (this.headBranch ?? this.environment.branch)) return this.branchTip;
           if (this.targetError) throw this.targetError;
           return this.target;
         },
@@ -268,13 +273,17 @@ export class MergeHarness {
         assertAt: async () => {
           if (this.movedError) throw new MergeWorkspaceError(this.movedError);
         },
-        undoMerge: async (_environment, merged) =>
-          void this.calls.push(`undo ${merged.slice(0, 1)}`),
-        checkoutHead: async (_environment, head) => {
+        undoMerge: async (environment, merged) => {
+          this.calls.push(`undo ${merged.slice(0, 1)}`);
+          this.usedBranches.add(environment.branch);
+        },
+        checkoutHead: async (environment, head) => {
+          this.usedBranches.add(environment.branch);
           if (this.checkoutError) throw new MergeWorkspaceError(this.checkoutError);
           this.repo.head = head;
         },
-        mergeTarget: async (_environment, input) => {
+        mergeTarget: async (environment, input) => {
+          this.usedBranches.add(environment.branch);
           this.calls.push(`merge ${input.targetBranch} ${input.targetSha.slice(0, 1)}`);
           if (this.mergeError) throw new Error(this.mergeError);
           if (!this.merged) return null;
@@ -344,6 +353,7 @@ export class MergeHarness {
       prUrl: PR_URL,
       headSha,
       ...(baseRef ? { baseRef } : {}),
+      ...(this.headBranch ? { headBranch: this.headBranch } : {}),
       origin: this.origin,
     });
   }

@@ -3,10 +3,12 @@
  * `docs/architecture/merge-decisions.md`.
  */
 export { createMergeDecisionService, unmetRequiredChecksMessage } from "./create.js";
+export { readPipelineEvidence } from "./evidence.js";
 export type { GitHubChecksReading } from "./github-checks.js";
 export { MergeLanes } from "./lane.js";
 export {
   MergeDecisionService,
+  NOT_TESTED_REPORT,
   type MergeDecision,
   type MergeDecisionDependencies,
   type MergeDecisionInput,

@@ -83,6 +83,11 @@ export interface MergeCheckRecord {
   projectId: string;
   prUrl: string;
   targetBranch: string;
+  /**
+   * The pull request's branch, when the environment is recorded on another one:
+   * an agent switched its checkout, and Git works on that branch.
+   */
+  headBranch?: string;
   /** The pipeline or Multi Review whose results it continues. */
   basis: string;
   /** Which of that workflow's results it continues; newer results replace the check. */
@@ -235,6 +240,7 @@ export function isMergeCheckRecord(value: unknown): value is MergeCheckRecord {
     (record.outcome === undefined ||
       MERGE_CHECK_OUTCOMES.includes(record.outcome as MergeCheckOutcome)) &&
     isMergeOrigin(record.origin) &&
+    optionalText(record.headBranch) &&
     commit(record.headSha) &&
     (record.mergedFrom === undefined || commit(record.mergedFrom)) &&
     (record.createdMerge === undefined || commit(record.createdMerge)) &&

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CommandContext } from "./commands/context.js";
 import { OrkestratorBackend } from "./index.js";
+import { buildPipelineRecord } from "./merge-decisions/merge-test-support.js";
 import { createEnvironment } from "./storage/service.js";
 import { seedStore, storageDatabase } from "./storage/test-support.js";
 
@@ -200,6 +201,61 @@ test.each([false, true])("startup restores PR and diff monitors (%s)", async (au
     scheduleCleanup.mockRestore();
     start.mockRestore();
     reachability?.mockRestore();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a build that stops without a pull request is watched from the moment it is saved", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "ork-awaiting-pr-"));
+  seedStore(dataDir, "environments.json", [
+    {
+      ...createEnvironment("project"),
+      id: "env-1",
+      environmentType: "local",
+      worktreePath: dataDir,
+      status: "running",
+      setupPhase: "ready",
+      setupScriptsComplete: true,
+    },
+  ]);
+  const backend = new OrkestratorBackend({
+    dataDir,
+    toolchainBinDir: "",
+    appRoot: "",
+    resourceRoot: "",
+    emit: () => undefined,
+  });
+  const { context } = backend as unknown as { context: CommandContext };
+  const { service } = context.runtime.prMonitor;
+  // No check runs: only who is watched matters here.
+  const { options } = service as unknown as {
+    options: import("./git/pr-monitor.js").PrMonitorServiceOptions;
+  };
+  options.schedule = (callback) => callback;
+  options.cancel = () => undefined;
+  const save = (change: Parameters<typeof buildPipelineRecord>[0]) => {
+    const record = buildPipelineRecord(change);
+    return context.storage.saveBuildPipeline(record.id, "project", "env-1", 1, record);
+  };
+  const until = async (condition: () => boolean, what: string) => {
+    for (const deadline = Date.now() + 10_000; !condition(); await Bun.sleep(5))
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+  };
+  try {
+    await context.storage.init();
+    await save({ phase: "creating-pr" });
+    await Bun.sleep(0);
+    expect(service.trackedIds()).toEqual([]);
+    // Nothing else asks the monitor to look.
+    await save({
+      phase: "failed",
+      failureContext: { phase: "creating-pr", kind: "stage-transition" },
+    });
+    await until(() => service.observationPolicy("env-1") === "awaiting-pr", "the search to start");
+    await save({ phase: "creating-pr" });
+    await until(() => service.trackedIds().length === 0, "the search to end");
+  } finally {
+    await backend.shutdown();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

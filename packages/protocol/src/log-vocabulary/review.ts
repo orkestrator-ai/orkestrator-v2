@@ -102,6 +102,8 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
         "The tests of files that were stopped partway could not be listed (`commands` counts them); those files run again as a whole.",
       "test-step.report-unavailable":
         "One command's per-test results could not be read before a merge; its exit status still decides.",
+      "monitor.awaiting-pr-failed":
+        "Looking for environments whose build stopped before it had a pull request failed.",
       "monitor.detection-failed": "Checking an environment for its pull request failed.",
       "monitor.detection-admission-failed":
         "A pull request check could not be admitted to the work pool.",

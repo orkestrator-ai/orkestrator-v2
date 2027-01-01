@@ -609,6 +609,30 @@ limits and timeouts from the query reach the monitor's cooldown as before.
 Container environments are not batched here and keep their own discovery, at
 the same lengthening period (network-bytes 2029).
 
+An environment without a pull request is not polled: the end of an agent's turn
+looks once. The exception is one whose newest build pipeline stopped (failed or
+paused) in its pull request step, for example because the machine's GitHub
+sign-in had expired (`environmentsAwaitingPullRequest`). Nothing else would
+notice a pull request that a person opens from its branch afterwards, so the
+monitor looks for one (`awaiting-pr`): after 1 min, the period doubling for each
+hour in which nothing happened, to at most 15 min. A check that fails is tried
+again after at most 5 min, however long ago the build was, and each one reads the sign-in anew, so a renewed
+sign-in needs no restart. Clients hear of the search only once it finds
+something. A reused branch can also list a pull request that merged or closed
+before this build. It is this build's only when its last commit is the one the
+checkout is on; otherwise it is ignored, because its merge would close the
+ticket, and the search goes on. It ends with the pull request, or when the pipeline runs again. A
+cancelled build and one that only pushes its branch are not searched for.
+
+While the pull request or conflict step runs, it records its own verified
+reading and the monitor's is not applied. Once the pipeline stopped there, the
+monitor's is.
+
+When `gh` in a container cannot list its branch's pull requests, the host's `gh`
+is asked about the same branch of the project's repository. The container may
+have no sign-in, or one the host has renewed since. A rate limit is waited out
+instead.
+
 An environment stops being monitored as soon as its deletion begins, when the
 tombstone is written, not when its record is removed: the steps in between take
 its worktree and container apart, and a check run against what was left failed.

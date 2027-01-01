@@ -547,8 +547,9 @@ node's own node credential, and a workspace grant cannot make a `nodeId` set
 
 ### Explicit-owner actions and unknown outcomes
 
-`federated-actions.ts` takes the concrete `EnvironmentRef`/`ProjectRef` it was
-started with and sends the node's ordinary command through
+`federated-actions.ts` and `federated-lifecycle.ts` (start, stop, restart and
+fork, loaded with the first one) take the concrete `EnvironmentRef`/`ProjectRef`
+they were started with and send the node's ordinary command through
 `portalStore.invokeOnNode`, which calls `invoke_on_node` on the command node
 (or the command itself when the ref is the command node's own). Later focus or
 filter changes cannot retarget it. A delete confirmation names the machine.

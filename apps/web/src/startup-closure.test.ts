@@ -122,6 +122,8 @@ const ON_DEMAND_MODULES = [
   // The message on opening an environment with unread work loads with the first one.
   "components/environments/environmentUnreadToast.tsx",
   "lib/agent-tab-name.ts",
+  // Start, stop, restart and fork on another machine load with the first one.
+  "lib/federation/federated-lifecycle.ts",
   // Following a deletion on another machine loads with the first one.
   "components/federation/delete-federated-environment.ts",
   "components/federation/deletion-toast.tsx",
@@ -342,6 +344,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * artifact host's store (87 KB in five modules with its wrapper), which only
  * an opened artifact uses, with the window's observers just after first paint
  * left 797 modules and 6,865,386 bytes, under the unchanged budget.
+ * The branch that follows a deletion on another machine measured 804 modules
+ * and 6,951,105 bytes, over the bytes. Loading start, stop, restart and fork on
+ * another machine (`federated-lifecycle.ts`) with the first one left 804
+ * modules and 6,949,268 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

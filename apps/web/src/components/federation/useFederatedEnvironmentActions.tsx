@@ -15,12 +15,6 @@ import { routedUnreadOwner } from "@/lib/portal/routed-unread-owner";
 import { FEDERATED_LINK_PARAM, encodeResourceLink } from "@orkestrator/protocol/federation";
 import { isMachineWritable, type MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment, FederatedProject } from "@/lib/federation/summaries";
-import {
-  forkFederatedEnvironment,
-  restartFederatedEnvironment,
-  startFederatedEnvironment,
-  stopFederatedEnvironment,
-} from "@/lib/federation/federated-actions";
 import { OutcomeUnknownError, type PortalStore } from "@/lib/portal/portal-store";
 import { incompatibilityNotice, updatableMachine } from "@/lib/federation/fleet-currency";
 import { useUIStore } from "@/stores/uiStore";
@@ -77,11 +71,9 @@ export function reportFederatedActionError(
   }
 }
 
-const POWER_ACTIONS = {
-  start: { label: "Start", run: startFederatedEnvironment },
-  stop: { label: "Stop", run: stopFederatedEnvironment },
-  restart: { label: "Restart", run: restartFederatedEnvironment },
-} as const;
+const POWER_LABELS = { start: "Start", stop: "Stop", restart: "Restart" } as const;
+
+const loadLifecycle = () => import("@/lib/federation/federated-lifecycle");
 
 /**
  * Start, stop or restart another machine's environment: the row's menu items
@@ -94,12 +86,13 @@ export async function runFederatedEnvironmentPower(
   portal: PortalStore,
   machine: Pick<MachineView, "name" | "backendId" | "release">,
   environment: Pick<FederatedEnvironment, "key" | "ref">,
-  action: keyof typeof POWER_ACTIONS,
+  action: keyof typeof POWER_LABELS,
 ): Promise<void> {
-  const { label, run } = POWER_ACTIONS[action];
   const ref = environment.ref;
   if (!claimSidebarAction(environment.key)) return;
   try {
+    const { powerFederatedEnvironment } = await loadLifecycle();
+    const run = () => powerFederatedEnvironment(portal, ref, action);
     const scope =
       action === "restart"
         ? getWindowScope()
@@ -110,12 +103,12 @@ export async function runFederatedEnvironmentPower(
       await scope
         .store(nativeAgentProjectionStore)
         .getState()
-        .withBackendRestart(ref.environmentId, () => run(portal, ref));
+        .withBackendRestart(ref.environmentId, run);
     } else {
-      await run(portal, ref);
+      await run();
     }
   } catch (error) {
-    reportFederatedActionError(label, machine, error);
+    reportFederatedActionError(POWER_LABELS[action], machine, error);
   } finally {
     releaseSidebarAction(environment.key);
   }
@@ -228,6 +221,7 @@ export function useFederatedEnvironmentActions(
     fork: (environmentType) => {
       const ref = environment.ref;
       void run("Fork", async () => {
+        const { forkFederatedEnvironment } = await loadLifecycle();
         const fork = await forkFederatedEnvironment(portal, ref, environmentType);
         toast.success(
           environmentType === "local" ? "Local environment forked" : "Container environment forked",

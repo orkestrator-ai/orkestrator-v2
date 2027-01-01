@@ -162,7 +162,8 @@ describe("an answered request does not hold the app while it runs", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Apply 2 files" }));
     expect(resolved).toEqual([
-      { requestId: "req-a", decision: "approve" },
+      // A deletion is answered early and then followed; the other kinds are not.
+      { requestId: "req-a", decision: "approve", detach: true },
       {
         requestId: rootRequest.requestId,
         decision: "approve",
@@ -172,19 +173,27 @@ describe("an answered request does not hold the app while it runs", () => {
     expect((await screen.findByTestId("deletion-requests")).textContent).toContain("first");
   });
 
-  test("a lost decision reply keeps an accepted deletion hidden through failed reconciliation", async () => {
+  test("a lost decision reply keeps an accepted deletion hidden until its real outcome is read", async () => {
     const refreshRead = Promise.withResolvers<unknown>();
     const decision = Promise.withResolvers<unknown>();
     const firstPending = [deletion("req-accepted", "already-deleting")];
-    let list = () => Promise.resolve<unknown>(firstPending);
-    let onChanged: (event: { payload: unknown }) => void = () => {};
-    listenMock.mockImplementation(async (event: string, handler: typeof onChanged) => {
-      if (event === NODE_ACTION_REQUESTS_CHANGED_EVENT) onChanged = handler;
-      return () => {};
-    });
-    invokeMock.mockImplementation(async (command: string) => {
-      if (command === "list_node_action_requests") return list();
-      if (command === "resolve_node_action_request") return decision.promise;
+    let list = (_requestId?: unknown) => Promise.resolve<unknown>(firstPending);
+    let decisions = 0;
+    // The popup and the approval each listen for changes.
+    const onChanged = new Set<(event: { payload: unknown }) => void>();
+    listenMock.mockImplementation(
+      async (event: string, handler: (event: { payload: unknown }) => void) => {
+        if (event !== NODE_ACTION_REQUESTS_CHANGED_EVENT) return () => {};
+        onChanged.add(handler);
+        return () => onChanged.delete(handler);
+      },
+    );
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_node_action_requests") return list(args?.requestId);
+      if (command === "resolve_node_action_request") {
+        decisions++;
+        return decision.promise;
+      }
       return undefined;
     });
     render(
@@ -194,15 +203,30 @@ describe("an answered request does not hold the app while it runs", () => {
     );
     await screen.findByTestId("deletion-requests");
     confirmDeletion();
-    list = () => refreshRead.promise;
+    let followed = 0;
+    list = (requestId) => {
+      if (requestId) followed++;
+      return refreshRead.promise;
+    };
     await act(async () => decision.reject(new Error("connection dropped")));
-    expect(mockToastError).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(followed).toBeGreaterThan(0));
+    // Nobody knows yet whether the approval arrived, so nothing is reported.
+    expect(mockToastError).not.toHaveBeenCalled();
     expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
     await act(async () => refreshRead.reject(new Error("still disconnected")));
+    expect(mockToastError).not.toHaveBeenCalled();
     expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
 
-    list = () => Promise.resolve([]);
-    await act(async () => onChanged({ payload: undefined }));
+    // It had arrived, and has ended: no longer pending, and recorded as executed.
+    list = async (requestId) =>
+      requestId ? firstPending.map((entry) => ({ ...entry, state: "executed" })) : [];
+    await act(async () => {
+      for (const handler of Array.from(onChanged)) handler({ payload: undefined });
+    });
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
+    expect(mockToastSuccess.mock.calls[0]?.[0]).toBe("Deleted 1 environment.");
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(decisions).toBe(1);
     expect(screen.queryByTestId("deletion-requests") === null).toBe(true);
   });
 });

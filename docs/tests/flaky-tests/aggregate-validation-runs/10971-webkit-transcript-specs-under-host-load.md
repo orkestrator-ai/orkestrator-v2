@@ -252,6 +252,41 @@ cases also failed once, as in the first Test step.
 - **Result:** the released-reader cases passed 60 of 60 in WebKit with two workers
   (5 repeats), on the fixed app and on the base's.
 
+## Two more cases from the Test step (2027-01-01)
+
+Both are in `e2e/StreamingTranscript.spec.ts`. Neither is a fault in the app: the
+list behaved as it does for any reader, and each test asked too early.
+
+- **`a real wheel after a history jump is never pulled back`.** The test read
+  `scrollTop` ten frames after a wheel of 240 px, and again one second later.
+  Ten frames is about 170 ms at 60 Hz, shorter than WebKit's wheel animation, so
+  the first read was taken while the list still moved: the second was 1 to 5 px
+  further down (11410, 11412, 11778 and 11781 against a final 11414 or 11783, the
+  same value every run). Run alone, 15 of 16 runs failed this way the first
+  time and 8 of 16 the second (8 runs in each project); with the same app, without the `itemSize` change, 12 of 12 desktop runs passed, so the
+  row measurement is not the cause and the wait is. The test now waits until the
+  list has not scrolled for five frames (`scrollQuiet`), reads the position
+  there, and also asserts that the cancelled jump writes no more (`writes`
+  unchanged). After it: 30 of 30 runs passed, and 144 of 144 in the whole file
+  (`--repeat-each=4`, six workers, 32 busy loops on 16 cores).
+- **`rows that leave the rendered window take their exact height with them`.**
+  It failed in several runs of the Test step (most passed on the retry), in two ways: the spacer was 0 after the
+  scroll (off by 439.75, the height of the five leaving rows), or it never rose
+  above 0 in 30 s. The trace of one run shows the list at the top with seven rows
+  mounted (about 616 px measured) when the test scrolled to 887 px; a moment later
+  rows 4 to 11 were mounted, and within 125 ms the window was back to rows 0 to
+  13 with no spacer. The test scrolled into rows Virtuoso had not measured yet
+  (each stands for 320 px until it mounts), and under load it got there before
+  the top window had filled: five quiet frames are not the same as a full window.
+  With the window full (12 rows, 1050 px measured) the same scroll put the window
+  at row 5 with a spacer of 439.75 px in every frame, in 4 of 4 runs beside 16
+  busy loops. The test now waits until the measured rows reach below the scroll's
+  target before it scrolls. It was not reproduced here: 80 of 80 runs passed
+  before the change, in the file alone and beside 16 to 48 busy loops, so the
+  cause above is read from the trace and a test of the window, not proved by a
+  failure that then stops. After the change: 144 of 144 runs of the file passed
+  (same load as above).
+
 ## Still open
 
 - **Not explained:** the prompt rail's one `expired` outcome; whether the wheel

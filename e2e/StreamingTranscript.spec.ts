@@ -334,10 +334,16 @@ test("a real wheel after a history jump is never pulled back", async ({ page }) 
   await page.getByRole("button", { name: "Scroll to tool history" }).click();
   await scroller.hover();
   await page.mouse.wheel(0, 240);
-  await waitForFrames(page, 10);
+  // Until the wheel's own animation is over, not for ten frames: WebKit's takes
+  // longer than that, and every run that measured sooner found the list still
+  // moving, 1 to 5 px short of where it came to rest (flake 10971).
+  await scrollQuiet(scroller);
   const afterWheel = await scroller.evaluate((element) => element.scrollTop);
+  const { writes } = await scrollDiagnostics(scroller);
   await page.waitForTimeout(1_000);
   expect(await scroller.evaluate((element) => element.scrollTop)).toBeCloseTo(afterWheel, 0);
+  // Nor did the cancelled jump write again.
+  expect((await scrollDiagnostics(scroller)).writes).toBe(writes);
 });
 
 for (const slowFrames of [false, true]) {
@@ -405,11 +411,16 @@ test("rows that leave the rendered window take their exact height with them", as
       return {
         spacer: parseFloat(getComputedStyle(list).paddingTop),
         heights: rows.map((row) => row.getBoundingClientRect().height),
+        // How far down the list the mounted rows are measured, from the top of
+        // the first (the list's own top while nothing is above it).
+        measured:
+          rows.at(-1)!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top,
       };
     });
   await scroller.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
   await expect.poll(async () => (await windowAbove()).spacer).toBe(0);
   await scrollQuiet(scroller);
+  await expect.poll(async () => (await windowAbove()).heights.length).toBeGreaterThan(5);
   const { heights } = await windowAbove();
   // Not vacuous: rounding these rows would change their total.
   const leaving = heights.slice(0, 5);
@@ -417,10 +428,14 @@ test("rows that leave the rendered window take their exact height with them", as
   const rounded = leaving.reduce((total, height) => total + Math.round(height), 0);
   expect(Math.abs(rounded - exact)).toBeGreaterThan(0.5);
   // Past the 400 px kept rendered above the viewport, by less than a sixth row.
-  await scroller.evaluate(
-    (element, top) => element.scrollTo({ top, behavior: "instant" }),
-    exact + 400 + heights[5]! / 2,
-  );
+  const target = exact + 400 + heights[5]! / 2;
+  // Only into rows that are measured. Rows past them stand for 320 px each until
+  // they mount and measure about a quarter of that, so a reader whose top edge is
+  // in one does not stay where the scroll put them. Under load the test reached
+  // this scroll with seven rows mounted (about 616 px measured), and within
+  // 125 ms the window was back at the top (flake 10971).
+  await expect.poll(async () => (await windowAbove()).measured).toBeGreaterThan(target);
+  await scroller.evaluate((element, top) => element.scrollTo({ top, behavior: "instant" }), target);
   await expect.poll(async () => (await windowAbove()).spacer).toBeGreaterThan(0);
   await scrollQuiet(scroller);
   expect(Math.abs((await windowAbove()).spacer - exact)).toBeLessThan(0.1);

@@ -491,7 +491,7 @@ describe("which checks are required", () => {
         scan,
       }).state;
       expect(entry(next, file).gap).toBeUndefined();
-      expect(planned(next, scan)).toContain(`pytest ${file}`);
+      expect(planned(next, scan)).toContain(`pytest -v ${file}`);
     });
 
     test("still leaves out what the target branch's rules leave out", () => {

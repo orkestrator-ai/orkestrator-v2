@@ -596,6 +596,33 @@ exit 0
 });
 
 describe("recovery copy sizes", () => {
+  test("copies are listed without a size when Docker cannot measure them", async () => {
+    const { dir, owner } = await dataDir();
+    const { context } = memoryLifecycleContext([recoveryEnvironment(owner)], dir);
+    await withDockerScript(
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1:$2" in
+  inspect:*) printf '${owner}\\texited\\torkestrator-v2\\tsome-container\\n' ;;
+  volume:inspect) printf '{}\\n' ;;
+  system:df|ps:-a) printf 'Error response from daemon: context deadline exceeded\\n' >&2; exit 1 ;;
+esac
+exit 0
+`,
+      async (log) => {
+        const list = await listRecoveryCopies("env-lifecycle", context, { measureSize: true });
+        expect(list.copies.map((copy) => [copy.copyId, copy.presence, copy.sizeBytes])).toEqual([
+          ["legacy-container", "present", null],
+          ["set-a", "present", null],
+          ["set-x", "present", null],
+        ]);
+        const calls = await log.read();
+        expect(calls).toContain("system df -v");
+        expect(calls).toContain("ps -a --size");
+      },
+    );
+  });
+
   test("volume sizes come from one system df and unparseable answers stay unknown", async () => {
     const { parseVolumeSizes } = await import("../src/core/recovery-copies");
     const sizes = parseVolumeSizes(

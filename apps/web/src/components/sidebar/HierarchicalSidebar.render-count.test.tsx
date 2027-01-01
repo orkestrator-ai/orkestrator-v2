@@ -19,6 +19,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
 import { environmentStore, projectStore, uiStore } from "@/stores";
+import { agentActivityStore } from "@/stores/agentActivityStore";
 import { environmentDiffStore } from "@/stores/environmentDiffStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { Environment, Project } from "@/types";
@@ -46,6 +47,7 @@ const { HierarchicalSidebar } = await import("./HierarchicalSidebar");
 const initialUI = appCommandStore(uiStore).getState();
 const initialProjects = appCommandStore(projectStore).getState();
 const initialEnvironments = appCommandStore(environmentStore).getState();
+const initialActivity = appCommandStore(agentActivityStore).getState();
 const initialDiffs = appCommandStore(environmentDiffStore).getState();
 const initialChrome = useUIChromeStore.getState();
 const invokeMock = invoke as unknown as Mock<(command: string) => Promise<unknown>>;
@@ -70,6 +72,7 @@ afterEach(() => {
   appCommandStore(projectStore).setState(initialProjects, true);
   appCommandStore(environmentStore).setState(initialEnvironments, true);
   appCommandStore(environmentDiffStore).setState(initialDiffs, true);
+  appCommandStore(agentActivityStore).setState(initialActivity, true);
   useUIChromeStore.setState(initialChrome, true);
 });
 
@@ -180,6 +183,38 @@ for (const sortMode of ["project", "activity"] as const) {
     expect(unrelatedRowRenders).toBe(0);
     expect(rowRenders.get("env-7")).toBe(1);
     expect(sidebar.commits()).toBe(1);
+  });
+}
+
+for (const sortMode of ["project", "activity"] as const) {
+  test(`an environment that stops working changes the counts and draws no other row (${sortMode} mode)`, async () => {
+    const sidebar = await renderTenEnvironmentSidebar(sortMode);
+    const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
+    const shown = () => ({
+      list: screen.queryAllByText(/^\d+\/10$/).map((count) => count.textContent),
+      orkestrator: orkestrator.getAttribute("aria-description"),
+    });
+    const counts = (active: number) => ({
+      list: [`${active}/10`],
+      orkestrator: expect.stringContaining(`${active} of `),
+    });
+    // The even ones work.
+    expect(shown()).toEqual(counts(5));
+
+    const report = (state: "working" | "idle", time: string) =>
+      act(() => {
+        appCommandStore(agentActivityStore).setState((current) => ({
+          containerStates: { ...current.containerStates, "env-4": state },
+          containerStateUpdatedAt: { ...current.containerStateUpdatedAt, "env-4": time },
+        }));
+      });
+    report("idle", "2026-12-05T01:00:00Z");
+    expect(shown()).toEqual(counts(4));
+    report("working", "2026-12-05T02:00:00Z");
+    expect(shown()).toEqual(counts(5));
+
+    expect([...rowRenders.keys()].filter((id) => id !== "env-4")).toEqual([]);
+    expect(sidebar.commits()).toBe(2);
   });
 }
 

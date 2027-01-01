@@ -29,7 +29,11 @@ import {
 const COMMAND = "bk_command" as BackendId;
 const LEAF = "bk_leaf" as BackendId;
 const GIT_URL = "https://example.invalid/acme/mail-world.git";
-const RESET_AT = Date.parse("2030-01-01T15:00:00.000Z");
+// The product compares these with the real clock: a limit must not have reset yet
+// and a switch must be recent. So they come from one base time, not fixed dates.
+const STARTED_AT = Date.now();
+const RESET_AT = STARTED_AT + 5 * 60 * 60_000;
+const SWITCHED_AT = new Date(STARTED_AT).toISOString();
 
 const worlds: MailWorld[] = [];
 
@@ -449,7 +453,7 @@ describe("a notice with no main coordinator running", () => {
         from: "a@example.com",
         to: "b@example.com",
         reason: "limit",
-        at: "2030-01-01T10:00:00.000Z",
+        at: SWITCHED_AT,
       },
       "this machine",
     );
@@ -475,7 +479,7 @@ describe("a machine-wide notice on a leaf", () => {
     from: "a@example.com",
     to: "b@example.com",
     reason: "limit" as const,
-    at: "2030-01-01T10:00:00.000Z",
+    at: SWITCHED_AT,
   };
 
   test("goes through the outbox once and survives the link being down", async () => {
@@ -1584,7 +1588,7 @@ test("disabled receiver declines repository, switch and stop notices for leaf fa
         from: "a@example.com",
         to: "b@example.com",
         reason: "limit",
-        at: "2030-01-01T10:00:00.000Z",
+        at: SWITCHED_AT,
       },
       "Leaf",
     );
@@ -1722,7 +1726,7 @@ test("automatic switch reaches the other selected controller exactly once", asyn
       from: "a@example.com",
       to: "b@example.com",
       reason: "limit",
-      at: "2030-01-01T10:00:00.000Z",
+      at: SWITCHED_AT,
     },
     "Leaf",
   );

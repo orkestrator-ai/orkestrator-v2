@@ -97,6 +97,7 @@ export function CoordinatorActivityFixture() {
                   )
                 }
                 environments={[]}
+                workingIds={new Set()}
                 isCollapsed
                 isSelected={index === 0}
                 selectedEnvironmentId={null}

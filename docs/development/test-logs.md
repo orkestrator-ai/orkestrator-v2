@@ -96,7 +96,7 @@ Each command group has these defaults:
 | Persisted output per group | 64 MiB; the child is terminated if exceeded |
 | In-memory/console failure tail | 256 KiB |
 | No-output watchdog | 5 minutes; terminate the command process group |
-| Absolute group deadline | 30 minutes of running (60 for the iOS group, 90 for `mise run test:browser` in `test:logged`), waiting for the machine not counted; terminate the command process group |
+| Absolute group deadline | 30 minutes of running (60 for the iOS group, 90 for each group of `mise run test:slow` and for `mise run test:browser` in `test:logged`), waiting for the machine not counted; terminate the command process group |
 | Waiting for the machine | 2 hours in all; terminate the command process group ([testing-guide.md](testing-guide.md#waiting-is-not-running)) |
 | File permissions | log `0600`, directory `0700` |
 | Passing run | raw group logs deleted; small `summary.json` retained |

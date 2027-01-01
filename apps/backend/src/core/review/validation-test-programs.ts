@@ -92,14 +92,14 @@ export function createTestProgramScanner(): TestProgramScanner {
     path: string[],
     status: Status,
     extra: { durationMs?: number; message?: string } = {},
-  ) => {
-    if (path.length === 0) return;
+  ): ReviewValidationTestCase | undefined => {
+    if (path.length === 0) return undefined;
     const key = [file ?? "", ...path].join("\0");
     const prior = program.tests.get(key);
     if (!prior && ++kept > MAX_CASES) {
       // Its program's totals still count it.
       if (!program.totals) lowerBound = true;
-      return;
+      return undefined;
     }
     const test: ReviewValidationTestCase = {
       file,
@@ -113,6 +113,7 @@ export function createTestProgramScanner(): TestProgramScanner {
     const message = extra.message || (status === "failed" ? prior?.message : undefined);
     if (message) test.message = message.slice(0, 4_000);
     program.tests.set(key, test);
+    return test;
   };
   const listed = (program: Program): Totals => {
     const totals: Totals = { passed: 0, failed: 0, skipped: 0 };
@@ -349,7 +350,7 @@ export function createTestProgramScanner(): TestProgramScanner {
     return used;
   };
   const unittestRead = (stream: number, prefix: string, body: string): boolean => {
-    const known = states.get("unittest\0" + stream + "\0" + prefix);
+    let known = states.get("unittest\0" + stream + "\0" + prefix);
     const verbose =
       /^\s*(.*?) ?\.\.\. (ok|FAIL|ERROR|skipped(?: .*)?|expected failure|unexpected success)$/.exec(
         body,
@@ -358,6 +359,8 @@ export function createTestProgramScanner(): TestProgramScanner {
     if (id && id[2]!.includes(".")) {
       const state = unittestFor(stream, prefix);
       if (!state) return false;
+      // Its first line may already hold the verdict.
+      known = state;
       unittestAnswer(state);
       const named = unittestId(id[1]!, id[2]!);
       const fixture = /^(?:setUp|tearDown)(?:Class|Module)$/.test(named.name);
@@ -368,7 +371,11 @@ export function createTestProgramScanner(): TestProgramScanner {
       if (fixture && !verbose?.[2]!.startsWith("skipped"))
         state.program.classes.set(named.owner, false);
       // `test_a (m.A) ... test_b (m.B) ... ok`: a test ran tests, and this is theirs.
-      const nested = / \.\.\. .*\w+ \(\w[\w<>]*\.[\w.<>]+\)/.test(body);
+      // The reason of a skip may read alike: `skipped 'requires numpy (1.20)'`.
+      const behind = body.includes(" ... ") ? body.slice(body.indexOf(" ... ") + 5) : "";
+      const nested =
+        !/^skipped ['"]/.test(behind) &&
+        /(?:^|\W)\w+ \([A-Za-z_]\w*(?:\.[\w<>]+)+\)(?: \.\.\.|$)/.test(behind);
       state.named = fixture ? undefined : { ...named, nested };
       if (fixture && verbose) return true;
       if (!verbose || nested) return nested;
@@ -471,13 +478,21 @@ export function createTestProgramScanner(): TestProgramScanner {
       /** What its totals have to add up to, where it said so. */
       collected: undefined as number | undefined,
       stopped: false,
+      /** The newest test of each worker of pytest-xdist, or of the one process. */
+      newest: new Map<string, ReviewValidationTestCase>(),
     }));
+  // pytest gives a test's result before it cleans up after it, and only the next test
+  // of the same process shows that this ended.
+  const pytestStopped = (state: any) => {
+    for (const test of state.newest.values()) test.cleanupOpen = true;
+  };
   const pytestLine = (stream: number, prefix: string, body: string): boolean => {
     const key = "pytest\0" + stream + "\0" + prefix;
     if (/^=+ test session starts =+$/.test(body)) {
       const state = pytestFor(stream, prefix);
       if (state?.program) {
         // The run before this one never printed its totals.
+        pytestStopped(state);
         states.delete(key);
         pytestFor(stream, prefix);
       }
@@ -520,7 +535,7 @@ export function createTestProgramScanner(): TestProgramScanner {
       if (!state) return true;
       state.program ??= open("pytest");
       const verdict = test[1] ?? test[6]!;
-      note(
+      const noted = note(
         state.program,
         test[2] ?? test[4]!,
         parts((test[3] ?? test[5]!).replace(/\s+\(.*\)$/, ""), "::"),
@@ -530,6 +545,7 @@ export function createTestProgramScanner(): TestProgramScanner {
             ? "skipped"
             : "failed",
       );
+      if (noted) state.newest.set(/^\[(gw\d+)\]/.exec(body)?.[1] ?? "", noted);
       return true;
     }
     const failure =
@@ -584,6 +600,7 @@ export function createTestProgramScanner(): TestProgramScanner {
     const { passed: ok, failed, skipped } = program.totals;
     program.stopped =
       state.stopped || ok + failed + skipped + (counts.deselected ?? 0) < (state.collected ?? 0);
+    if (program.stopped) pytestStopped(state);
     states.delete(key);
     return true;
   };
@@ -600,6 +617,7 @@ export function createTestProgramScanner(): TestProgramScanner {
     finish() {
       for (const [key, state] of states) {
         if (key.startsWith("cargo\0")) cargoFinish(state);
+        if (key.startsWith("pytest\0")) pytestStopped(state);
         if (key.startsWith("unittest\0")) {
           // The one that was running when it was stopped.
           if (state.named) state.program.classes.set(state.named.owner, false);

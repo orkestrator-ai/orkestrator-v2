@@ -271,6 +271,32 @@ function withoutRepeats(counted: Counted[], files: { target: string; runIndex: n
   return known;
 }
 
+/**
+ * What a command gave that held only the tests a stopped file still needed, together
+ * with those the runs before it finished. Undefined when its own part is not known.
+ */
+function continuedCount(
+  result: TestCommandResult,
+  { kept, ran }: NonNullable<ChangeTestItem["continued"]>,
+): Pick<Counted, "result" | "count"> | undefined {
+  const own: TestCommandCount = ran
+    ? { kind: "counted", ...ran, failed: 0, atLeast: false }
+    : testCommandCount(result);
+  if (own.kind !== "counted") return undefined;
+  const count = {
+    ...own,
+    passed: own.passed + kept.passed,
+    skipped: own.skipped === null ? null : own.skipped + kept.skipped,
+  };
+  const summary = result.testSummary;
+  if (summary?.files?.length !== 1) return { result, count };
+  // A later run of the file takes all of these out again (`withoutRepeats`).
+  const files: typeof summary.files = [
+    [summary.files[0]![0], count.passed, count.failed, count.skipped ?? 0],
+  ];
+  return { result: { ...result, testSummary: { ...summary, files } }, count };
+}
+
 /** What the runs behind a list's results ran, each test counted once. */
 export function testResults(state: ChangeTestState, runs: readonly RecordedTestRun[]): TestResults {
   const order = new Map<string, number>();
@@ -318,21 +344,16 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     }
     results.durationMs += result.durationMs;
     if (item.kind === "check") continue;
+    if (item.continued) {
+      const joined = continuedCount(result, item.continued);
+      if (joined) counted.push({ runIndex, suite: false, ...joined });
+      else results.uncounted++;
+      continue;
+    }
     const own = testCommandCount(result);
     if (own.kind === "unknown") results.uncounted++;
     if (own.kind !== "counted") continue;
-    // The tests an earlier run of this entry finished before it was stopped.
-    const { passed, skipped } = item.continued?.kept ?? { passed: 0, skipped: 0 };
-    counted.push({
-      runIndex,
-      result,
-      suite: item.kind === "command",
-      count: {
-        ...own,
-        passed: own.passed + passed,
-        skipped: own.skipped === null ? null : own.skipped + skipped,
-      },
-    });
+    counted.push({ runIndex, result, suite: item.kind === "command", count: own });
   }
   results.uncounted += ranWithoutRecord;
   if (!withoutRepeats(counted, files)) {

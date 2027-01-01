@@ -13,7 +13,8 @@ import {
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
-import { markRunStarted, settleTestRun } from "./settle.js";
+import type { TestListing } from "./list-tests.js";
+import { markRunStarted, neededAfterRun, settleTestRun } from "./settle.js";
 
 export const NO_RULES = { rules: null, scheduler: null };
 
@@ -90,7 +91,10 @@ export function runAll(
   scan: ChangeTestScan,
   outcome: (command: string) => Partial<ReviewValidationResult> = () => ({}),
   report: (command: string) => ReviewValidationTestReport | undefined = () => undefined,
+  /** What the environment answers when it is asked to list tests. */
+  listing?: (command: string) => TestListing,
 ): ReviewValidationRun {
+  const environment = listing && "packages";
   const planned = planTestRun({
     state,
     scan,
@@ -98,7 +102,7 @@ export function runAll(
     listDirectory: "lists",
   })!;
   const run = newReviewValidationRun(`run-${state.runs.length + 1}`, planned.plan);
-  markRunStarted(state, run, planned.itemsByCommand, undefined, planned);
+  markRunStarted(state, run, planned.itemsByCommand, undefined, { ...planned, environment });
   run.status = "completed";
   run.results = run.results.map((result) => ({
     ...result,
@@ -113,7 +117,11 @@ export function runAll(
     const found = report(result.command);
     if (found) reports.set(result.id, found);
   }
-  settleTestRun(state, run, reports);
+  const needed = listing && neededAfterRun(state, run, reports);
+  settleTestRun(state, run, reports, {
+    environment,
+    lists: new Map(needed?.map(({ item, request }) => [item, listing!(request.command)] as const)),
+  });
   return run;
 }
 

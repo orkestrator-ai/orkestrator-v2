@@ -75,7 +75,7 @@ describe("listing", () => {
 describe("what is installed and set up", () => {
   const project = () =>
     repositoryOf({
-      ".gitignore": "node_modules\n.env\n.venv\n.orkestrator\n",
+      ".gitignore": "node_modules\n.env\n.venv\nbunfig.toml\n",
       "package.json": "{}",
       "app/package.json": "{}",
       "src/a.ts": "one\n",
@@ -83,6 +83,9 @@ describe("what is installed and set up", () => {
 
   test.each<[string, (root: string) => void]>([
     ["an edit that is not committed", (root) => write(root, "src/a.ts", "two\n")],
+    ["a new file that is not committed", (root) => write(root, "tests/conftest.py", "")],
+    ["new settings of a runner", (root) => write(root, "app/pytest.ini", "[pytest]\n")],
+    ["settings of a runner that Git ignores", (root) => write(root, "bunfig.toml", "[test]\n")],
     ["a setting Git ignores", (root) => write(root, ".env", "A=1\n")],
     ["a new package", (root) => write(root, "node_modules/left/package.json", "{}")],
     ["a package of a part", (root) => write(root, "app/node_modules/@a/b/package.json", "{}")],
@@ -113,8 +116,27 @@ describe("what is installed and set up", () => {
     const before = stateOf(root)!;
     write(root, ".orkestrator/review-artifacts/run/out.txt", "x");
     write(root, "node_modules/.cache/x", "x");
+    write(root, "src/__pycache__/a.cpython-313.pyc", "x");
+    write(root, ".pytest_cache/v/cache/lastfailed", "{}");
+    expect(stateOf(root)).toBe(before);
     commit(root, { "src/a.ts": "two\n" });
     expect(stateOf(root)).toBe(before);
+  });
+
+  test("changes with what a new file holds", () => {
+    const root = project();
+    write(root, "conftest.py", "one");
+    const before = stateOf(root)!;
+    write(root, "conftest.py", "two");
+    expect(stateOf(root)).not.toBe(before);
+  });
+
+  test("says nothing for a new repository inside, whose files Git does not name", () => {
+    const root = project();
+    mkdirSync(path.join(root, "other"));
+    git(path.join(root, "other"), "init", "-q");
+    commit(path.join(root, "other"), { "a.txt": "x" });
+    expect(stateOf(root)).toBeUndefined();
   });
 
   test("says nothing where Git does not answer", () => {

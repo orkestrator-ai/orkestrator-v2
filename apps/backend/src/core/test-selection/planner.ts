@@ -22,7 +22,7 @@ import { filesCommandFits } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
 import { dropPartial, isSpent, type ContinuedUnit, type PartialUnit } from "./partial-runs.js";
 import { skipControls } from "./skip-check.js";
-import { testRunnerAdapter, type TestRunnerAdapter } from "./test-runners.js";
+import { quote, testRunnerAdapter, type TestRunnerAdapter } from "./test-runners.js";
 
 /** Commands one plan may hold (the worker's own bound is 32). */
 export const MAX_PLAN_COMMANDS = 30;
@@ -50,9 +50,6 @@ export interface PlannedTestRun {
   /** The commands that hold only the tests a file still needs. */
   continued: Map<string, ContinuedUnit>;
 }
-
-const quote = (value: string): string =>
-  /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
 
 interface FileGroup {
   template: string;
@@ -198,8 +195,7 @@ export function partialUnits(
       return [];
     }
     if (entries.some((item) => isSpent(state, item))) return [];
-    const files = wordsOf(group, entries).map(quote).join(" ");
-    return [{ partial, entries, template: group.template, files }];
+    return [{ partial, entries, template: group.template, files: wordsOf(group, entries) }];
   });
 }
 

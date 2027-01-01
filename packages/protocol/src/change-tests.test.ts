@@ -197,6 +197,7 @@ describe("a change's test state", () => {
       isChangeTestState({ ...newChangeTestState(), partial: [{ ...partial, ...overrides }] });
     expect(valid({})).toBe(true);
     expect(valid({ rest: 1, total: 2, owed: true, whole: "Its list is not certain." })).toBe(true);
+    expect(valid({ listed: "abc" })).toBe(true);
     for (const wrong of [
       { done: undefined },
       { done: Array.from({ length: CHANGE_TEST_LIMITS.partialTests + 1 }, () => "one") },
@@ -205,6 +206,7 @@ describe("a change's test state", () => {
       { runs: -1 },
       { run: { runId: "run" } },
       { owed: false },
+      { listed: "" },
     ])
       expect(valid(wrong)).toBe(false);
     const many = Array.from({ length: CHANGE_TEST_LIMITS.partialRuns + 1 }, () => partial);

@@ -37,8 +37,11 @@ export interface ListedTest {
 export interface TestRunnerAdapter {
   /** The command, made to name each test when it ends. */
   naming(template: string): string;
-  /** A command that lists the tests of these files and runs none. */
-  listing(template: string, files: string): string;
+  /**
+   * A command that lists the tests of these files and runs none. `files` are the words
+   * that name them to the command, as they are and not quoted for a shell.
+   */
+  listing(template: string, files: readonly string[]): string;
   /** Every test of the files; null when that is not certain, as for generated or equal names. */
   readListing(listing: TestListing): ListedTest[] | null;
   /**
@@ -47,22 +50,23 @@ export interface TestRunnerAdapter {
    */
   running(
     template: string,
-    files: string,
+    files: readonly string[],
     tests: readonly ListedTest[],
     listFile: string,
   ): { command: string; contents: string };
   /** The id of the test a result is for; null for one that stands for several. */
   idOf(row: ReviewValidationTestCase): string | null;
+  /** The id says which file or module the test is from, so no other file has the same one. */
+  idNamesFile: boolean;
   /** Whether it runs one file after another, so that only one can be stopped partway. */
   oneByOne(template: string): boolean;
   /**
-   * For a runner that names no file: the results with the listed file instead, for each
-   * file they show to be done. `files` are in the order of the command.
+   * For a runner that names no file: which of these files the results of a stopped
+   * command seem to show as done, by their place in `files`, which has the order of the
+   * command. What a file imports can run in the middle of it, so one counts only once
+   * every test of its own list has its result as well (`withListedFiles`).
    */
-  byFile?(
-    tests: ReviewValidationTestCase[],
-    files: ReadonlyArray<{ target: string; file: string }>,
-  ): ReviewValidationTestCase[];
+  doneFiles?(tests: readonly ReviewValidationTestCase[], files: readonly string[]): number[];
   /** Whether the result belongs to this file, a path from where the command runs. */
   isOf(row: ReviewValidationTestCase, file: string, target: string): boolean;
   /**
@@ -87,10 +91,14 @@ const rowId = (row: ReviewValidationTestCase, separator: string): string | null 
   row.count === undefined ? joined([...row.groups, row.name], separator) || null : null;
 const inFile = (row: ReviewValidationTestCase, _file: string, target: string): boolean =>
   samePath(row.file, target);
-const withFiles = (template: string, files: string): string =>
-  template.replace("{files}", () => files).trim();
-const after = (template: string, files: string, options: string): string =>
-  `${withFiles(template, files)} ${options}`;
+/** A word as a shell reads it back. */
+export const quote = (value: string): string =>
+  /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
+const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
+const withWords = (template: string, words: string): string =>
+  template.replace("{files}", () => words).trim();
+const after = (template: string, files: readonly string[], options: string): string =>
+  `${withWords(template, quoted(files))} ${options}`;
 const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** A list that is certain: one test for each id, and every name as a result would hold it. */
@@ -152,6 +160,7 @@ const cargo: TestRunnerAdapter = {
     const id = rowId(row, "::");
     return id && row.file ? `${row.file} ${id}` : null;
   },
+  idNamesFile: true,
   oneByOne: () => true,
   isOf: inFile,
   skippedItself: () => true,
@@ -177,20 +186,21 @@ const unittestModule = (file: string): string =>
 
 /**
  * unittest runs one class after another, and the next one starting shows that a class is
- * done. A file is done once a class of a later one on the command started.
+ * done. A file may be done once a class of a later one on the command started. It is not
+ * when it imports that class and has others behind it, which only its own list shows.
  */
-function unittestByFile(
-  tests: ReviewValidationTestCase[],
-  files: ReadonlyArray<{ target: string; file: string }>,
-): ReviewValidationTestCase[] {
+function unittestDoneFiles(
+  tests: readonly ReviewValidationTestCase[],
+  files: readonly string[],
+): number[] {
   const fileOf = (name: string): number =>
-    files.findIndex(({ file }) => name.startsWith(`${unittestModule(file)}.`));
+    files.findIndex((file) => name.startsWith(`${unittestModule(file)}.`));
   const classes = new Map<string, { at: number; next?: string }>();
   const failed = new Set<number>();
   for (const row of tests) {
     if (row.file === null) continue;
     // Totals in a stopped command are those of a run inside a test.
-    if (row.fileComplete === true && row.nextFile === undefined) return tests;
+    if (row.fileComplete === true && row.nextFile === undefined) return [];
     const at = fileOf(row.file);
     if (row.status === "failed") failed.add(at);
     classes.set(row.file, { at, ...(row.fileComplete ? { next: row.nextFile } : {}) });
@@ -198,7 +208,7 @@ function unittestByFile(
   const order = [...classes];
   const listed = order.filter(([, { at }]) => at >= 0);
   // A file may also hold the classes of another one that it imports.
-  if (listed.some(([, { at }], index) => index > 0 && at < listed[index - 1]![1].at)) return tests;
+  if (listed.some(([, { at }], index) => index > 0 && at < listed[index - 1]![1].at)) return [];
   const finished = new Set<number>();
   let current = -1;
   for (const [index, [, { at, next }]] of order.entries()) {
@@ -210,12 +220,7 @@ function unittestByFile(
   }
   // A failure is judged by the whole command, as it was before.
   for (const at of failed) finished.delete(at);
-  return tests.map((row) => {
-    const at = classes.get(row.file ?? "")?.at ?? -1;
-    if (!finished.has(at)) return row;
-    const { nextFile: _next, ...rest } = row;
-    return { ...rest, file: files[at]!.target };
-  });
+  return [...finished];
 }
 
 const unittest: TestRunnerAdapter = {
@@ -224,7 +229,7 @@ const unittest: TestRunnerAdapter = {
       ? template
       : template.replace(/(\s-m\s+unittest)\s/, "$1 -v "),
   listing: (template, files) =>
-    template.replace(/\s-m\s+unittest\s.*$/s, () => ` -c '${UNITTEST_LIST}' ${files}`),
+    template.replace(/\s-m\s+unittest\s.*$/s, () => ` -c '${UNITTEST_LIST}' ${quoted(files)}`),
   readListing({ exitCode, stdout }) {
     const lines = stdout.split(/\r?\n/);
     const names = lines.flatMap((line) => /^orkestrator-test (.+)$/.exec(line)?.[1] ?? []);
@@ -234,14 +239,15 @@ const unittest: TestRunnerAdapter = {
     return certain(names.map((name) => ({ id: name, name })));
   },
   running: (template, _files, tests, listFile) => ({
-    command: withFiles(template, `$(cat ${listFile})`),
+    command: withWords(template, `$(cat ${listFile})`),
     contents: `${tests.map((test) => test.name).join("\n")}\n`,
   }),
   // It names a class, `tests.test_orders.Orders`, and not a file.
   idOf: (row) => (row.file && row.count === undefined ? `${row.file}.${row.name}` : null),
+  idNamesFile: true,
   isOf: (row, file) => row.file?.startsWith(`${unittestModule(file)}.`) === true,
   oneByOne: () => true,
-  byFile: unittestByFile,
+  doneFiles: unittestDoneFiles,
   skippedItself: () => true,
 };
 
@@ -263,9 +269,10 @@ const pytest: TestRunnerAdapter = {
     const counted = /^(?:=+ )?(\d+) tests? collected in /m.exec(stdout)?.[1];
     return counted === String(tests.length) ? certain(tests) : null;
   },
-  running(template, files, tests, listFile) {
-    const names = tests.map((test) => `${files}::${test.name}`);
-    const command = withFiles(template, `$(cat ${listFile})`);
+  running(template, [file], tests, listFile) {
+    // The file is read back without a shell looking at it, so nothing in it is quoted.
+    const names = tests.map((test) => `${file}::${test.name}`);
+    const command = withWords(template, `$(cat ${listFile})`);
     return {
       // A parameter may hold spaces or what a shell takes for a file pattern.
       command: names.every((name) => /^[\w./:=,@+-]+$/.test(name))
@@ -275,20 +282,27 @@ const pytest: TestRunnerAdapter = {
     };
   },
   idOf: (row) => rowId(row, "::"),
+  idNamesFile: false,
   isOf: inFile,
   // Nothing shows that a file is done, so each of a stopped command has a part.
   oneByOne: () => false,
   skippedItself: () => true,
 };
 
-/** The suites and tests of Bun's JUnit report, with their names as they are. */
+/**
+ * The suites and tests of Bun's JUnit report, with their names as they are; null for one
+ * that is cut or names a character that does not exist.
+ */
 function bunTests(xml: string): string[][] | null {
+  let valid = true;
   const decode = (text: string): string =>
-    text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) =>
-      named
-        ? { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" }[named as "lt"]
-        : String.fromCodePoint(dec ? Number(dec) : parseInt(hex as string, 16)),
-    );
+    text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) => {
+      if (named) return { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" }[named as "lt"];
+      const code = dec ? Number(dec) : parseInt(hex as string, 16);
+      if (code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
+      valid = false;
+      return "";
+    });
   const tests: string[][] = [];
   const suites: string[] = [];
   for (const [, closing, tag, attributes] of xml.matchAll(
@@ -304,7 +318,7 @@ function bunTests(xml: string): string[][] | null {
     if (tag === "testcase") tests.push([...suites.slice(1), decode(name)]);
     else if (!attributes!.endsWith("/")) suites.push(decode(name));
   }
-  return suites.length === 0 ? tests : null;
+  return valid && suites.length === 0 ? tests : null;
 }
 
 const bun: TestRunnerAdapter = {
@@ -328,6 +342,7 @@ const bun: TestRunnerAdapter = {
     contents: pattern(tests.map((test) => escaped(test.name))),
   }),
   idOf: (row) => rowId(row, " > "),
+  idNamesFile: false,
   isOf: inFile,
   oneByOne: (template) => !/\s--(?:parallel|concurrent)\b/.test(template),
   // Its printed lines leave out what a filter does, its report does not.
@@ -359,6 +374,7 @@ const vitest: TestRunnerAdapter = {
     contents: pattern(tests.map((test) => escaped(test.name).replaceAll(" > ", "(?: >)? "))),
   }),
   idOf: (row) => rowId(row, " > "),
+  idNamesFile: false,
   isOf: inFile,
   oneByOne: () => false,
   skippedItself: () => false,

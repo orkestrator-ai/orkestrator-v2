@@ -55,6 +55,7 @@ import {
 import {
   continuedCommand,
   continuedDetail,
+  doneFileLists,
   dropSettledPartials,
   isOwed,
   isSpent,
@@ -65,6 +66,7 @@ import {
   renewPartialRuns,
   unmarkContinued,
   withListedFiles,
+  type AfterRun,
 } from "./partial-runs.js";
 import type { PlannedTestRun } from "./planner.js";
 import { keepPassesBesideSkips, skipCheckGoesOn } from "./skip-check.js";
@@ -1127,15 +1129,39 @@ function unstartedOf(
 }
 
 /**
+ * What {@link settleTestRun} has to know of the environment after this run: undefined for
+ * nothing, or the lists it needs beside what is installed there, each with its entry.
+ */
+export function neededAfterRun(
+  state: ChangeTestState,
+  run: ReviewValidationRun,
+  reports: ReadonlyMap<string, ReviewValidationTestReport>,
+): ReturnType<typeof doneFileLists> | undefined {
+  const entry = state.runs.find((candidate) => candidate.runId === run.id);
+  const lists = run.results.flatMap((result) => {
+    const own = state.items.filter(
+      (item) =>
+        item.runId === run.id &&
+        item.status === "pending" &&
+        item.commandId === result.id &&
+        !item.coveredBy,
+    );
+    return doneFileLists(entry, result, own, reports.get(result.id));
+  });
+  const continued = state.partial?.some((partial) => partial.run?.runId === run.id) === true;
+  return continued || lists.length > 0 ? lists : undefined;
+}
+
+/**
  * Applies a run that ended, however it ended: the results of finished
- * commands count, and the rest is recorded as unfinished. `environment` is what is
- * installed and set up now, for a run that continued a file.
+ * commands count, and the rest is recorded as unfinished. `after` is what the
+ * environment answered since ({@link neededAfterRun}).
  */
 export function settleTestRun(
   state: ChangeTestState,
   run: ReviewValidationRun,
   reports: ReadonlyMap<string, ReviewValidationTestReport>,
-  environment?: string,
+  after: AfterRun = {},
 ): void {
   const strict = requiresChangeTests(state);
   const entry = state.runs.find((candidate) => candidate.runId === run.id);
@@ -1168,12 +1194,12 @@ export function settleTestRun(
     }
     const report = reports.get(result.id);
     if (continues && result.status !== "skipped") {
-      settleContinued(state, own, result, run, report, environment);
+      settleContinued(state, own, result, run, report, after.environment);
       continue;
     }
     // A wider command ran in its place, and that one ran all of it.
     unmarkContinued(state, run.id, result.id);
-    const listed = withListedFiles(entry, result, own, report);
+    const listed = withListedFiles(entry, result, own, report, after);
     settleCommand(own, result, run, listed, strict, state.cannotRunHere);
     keepPartialRuns(state, entry, result, own, report);
     noteRefusedSkips(own, result, report);

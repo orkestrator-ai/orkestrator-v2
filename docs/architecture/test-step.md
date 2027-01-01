@@ -475,7 +475,7 @@ list that held nothing else counts as empty, and its correction is told why.
   | pytest with `-v` | Its totals, unless it says that it stopped early or they hold fewer tests than it collected. It may return to a file (`--ff`, a session's parameters, a project's own order) | Yes (*) |
   | Vitest | The line it prints for a done file, unless that names a project, or its totals | With the `verbose` reporter or projects (*) |
   | Jest | The same | With projects only (*) |
-  | unittest | A class of a later listed file starting, in a command Orkestrator [knows](#continuing-a-file-that-was-stopped). It names a class and no file | No |
+  | unittest | A class of a later listed file starting, in a command Orkestrator [knows](#continuing-a-file-that-was-stopped), once every test the file holds has its result. It names a class and no file | No |
   | Go, cargo-nextest | Nothing: they name a package or a binary, so every file runs again | No |
 
   (*) Read from output written by hand in the runner's format. The others are recorded
@@ -501,7 +501,10 @@ list that held nothing else counts as empty, and its correction is told why.
     the verdict to the end of a later line, where it is still read. A class counts as
     done once each test named in it has a verdict and the next class started. A test
     that runs unittest itself ends that: nothing after it counts
-    (`validation-test-programs.ts`, `unittestByFile` in `test-runners.ts`).
+    (`validation-test-programs.ts`, `unittestDoneFiles` in `test-runners.ts`). A file
+    also runs the classes it imports, perhaps from a later file on the list and with
+    more of its own behind them. So its tests are listed after the stop, and it is done
+    only when all of them are, each in a class that is done (`withListedFiles`).
   - A command that crashed is held to less: a file loses its pass only when its runner
     is known to have left it partway, such as the one Bun was in. Such a file also
     keeps a failed suite from being replaced by its failing files.
@@ -1118,15 +1121,18 @@ does nothing for it.
 
 1. **Keeping.** After the stop, `partial-runs.ts` keeps the names of the tests of each
    unfinished file that passed or skipped themselves (`partial` on the list's record).
-   A file with a failing test keeps none: the failure counts at once.
+   A file with a failing test keeps none: the failure counts at once. pytest gives a
+   test's result before it cleans up after it, so the newest test of each of its
+   processes is not kept (`cleanupOpen`).
 2. **Listing.** Before the next run the runner is asked which tests the file holds
    (`list_change_tests`, `list-tests.ts`). It loads the files and runs no test.
 3. **Running.** One command of its own runs the tests that are in the list and have no
    result, by name.
 4. **Joining.** The file passes once every test of the list has a result. Every test
-   that was asked for has to appear in the results: an exit code of 0 says nothing,
-   because most runners pass over a name they do not have. Those that do not appear
-   stay open and the entry names them.
+   that was asked for has to appear in the results, as one of this file: an exit code of
+   0 says nothing, because most runners pass over a name they do not have, and a test may
+   run another file with the same names. Those that do not appear stay open and the entry
+   names them.
 
 What a runner does in its own way is in one adapter for each (`test-runners.ts`), and
 nowhere else:
@@ -1148,18 +1154,25 @@ again, as before, when:
   names no files is never continued either;
 - the list is not certain: it could not be read, two tests have one name, or a test that
   finished is not in it, as with names made up at run time;
+- the list is another one than before the last continued run (`listed`). A test that gave
+  no result then may be the one that is gone;
 - the commit, the command, or what is installed and set up changed since
-  (`environment-state.ts`: edits that are not committed, installed packages, ignored
-  `.env` and lock files). That is looked at before the first run, before the continued
+  (`environment-state.ts`: edits and new files that are not committed, installed packages,
+  ignored `.env` and lock files, ignored settings of a runner beside a manifest). A run
+  that leaves new files behind which Git does not ignore changes it too, except for the
+  caches of Python. That is looked at before the first run, before the continued
   one and after it. An install that the stopped run did itself counts as such a change;
-- two files of a runner that takes one after the other both have finished tests: one of
-  them may have run the other;
+- it is not the first unfinished file of a runner that takes one after the other, but has
+  finished tests: the one before it may have run it;
 - it holds more than 5,000 tests, or their names more than 96 KB. 30 files and 400 KB are
-  kept together;
+  kept together, with the names that are asked for while it goes on;
 - **a continued run fails.** The tests may need what an earlier one leaves behind. The
   failure does not count: the whole file runs once, whatever its tries say, and that
   result counts;
 - a continued run passes and gives none of the missing tests a result.
+
+A continued run in which every test skipped itself is no failure, although the worker
+fails a command that ran no test.
 
 A continued run that finished more tests counts as progress and not as one of the tries,
 up to 5 such runs at one commit (`MAX_CONTINUED_RUNS`). After that, or after two runs
@@ -1169,7 +1182,9 @@ tries; **Restart tests**, a repair and a new commit start the file again. After 
 a failing file always runs as a whole.
 
 The entry of a file that passed this way reads "Continued: 325 of 752 tests ran in a
-second run.", and the counts hold all 752. While it runs, the entry does not name its
+second run.", and the counts hold all 752. They are those of the tests that were asked
+for (`ran`) and kept: Vitest's own totals also hold what the filter left out, as skipped.
+While it runs, the entry does not name its
 command, so a version from before this reads it as waiting and not as passed.
 
 ### A command that is too long
@@ -1450,7 +1465,7 @@ commit.**
   would join results of two different projects.
 - Hash every installed file: exact, and far too slow for each scan.
 - Hash what identifies each package, with the ignored settings and the uncommitted edits
-  (chosen). An edit inside an installed package that leaves its manifest alone is not
+  and new files (chosen). An edit inside an installed package that leaves its manifest alone is not
   seen, and neither is a global tool that was replaced.
 
 **On by default, for existing projects too.** Decided by the user on

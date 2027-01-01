@@ -16,7 +16,7 @@
  * | pytest `-v` | passed (written by hand, not recorded) | its totals, unless it stopped early |
  * | Vitest | passed with `verbose` or projects (by hand) | the file's own line, its totals |
  * | Jest | passed with projects only (by hand) | the file's own line, its totals |
- * | unittest | no: it names a class and no file | a class of a later listed file |
+ * | unittest | no: it names a class and no file | a class of a later listed file, with all of its own list |
  * | Go, cargo-nextest | no: they name no file, so all run again | nothing |
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -61,6 +61,8 @@ function settled(
   outcome: Partial<ReviewValidationResult> = STOPPED,
   /** How the scan found that the project runs its test files. */
   command?: string,
+  /** The tests each file holds, for a runner that is asked. */
+  tests?: Record<string, string[]>,
 ) {
   const scan = scanOf({}, files);
   if (command)
@@ -72,6 +74,13 @@ function settled(
     scan,
     () => outcome,
     () => collected(output, outcome),
+    tests &&
+      ((asked) => {
+        const names = files.flatMap((file) => (asked.endsWith(` ${file}`) ? tests[file]! : []));
+        const lines = names.map((name) => `orkestrator-test ${name}\n`);
+        const stdout = `${lines.join("")}orkestrator-tests ${names.length} 0\n`;
+        return { exitCode: 0, stdout, file: null };
+      }),
   );
   const statuses = files.map((file) => entry(state, file).status);
   requeueUnfinished(state);
@@ -111,15 +120,26 @@ describe("a command stopped in the middle of its second file", () => {
   });
 
   test("unittest: a class belongs to its file, and a later file's class shows that one is done", () => {
-    const run = (name: string, files = UNITTEST) =>
-      settled(files, recorded(name), STOPPED, "python3 -m unittest {files}").statuses;
+    const three = (name: string) => [1, 2, 3].map((index) => `tests.test_${name}.test_${index}`);
+    const run = (name: string, files = UNITTEST, first = three("a.Ta")) =>
+      settled(files, recorded(name), STOPPED, "python3 -m unittest {files}", {
+        [files[0]!]: first,
+      }).statuses;
     expect(run("unittest-stopped")).toEqual(["passed", "unfinished", "unfinished"]);
+    // It holds a class of the later file and one behind that, so it was not done.
+    const more = [...three("a.Ta"), ...three("b.Tb"), "tests.test_a.Z.test_1"];
+    expect(run("unittest-stopped", UNITTEST, more)).toEqual(UNITTEST.map(() => "unfinished"));
+    // Only a class that another one follows is done, whatever its tests say.
+    expect(run("unittest-stopped", UNITTEST, more.slice(0, 6))[0]).toBe("unfinished");
     // What a test prints stands between its name and its verdict.
     const loud = ["tests/test_loud.py", "tests/test_slow.py"];
-    expect(run("unittest-loud-stopped", loud)).toEqual(["passed", "unfinished"]);
+    expect(run("unittest-loud-stopped", loud, three("loud.Loud"))).toEqual([
+      "passed",
+      "unfinished",
+    ]);
     // The classes of a run inside a test end no file.
     const nested = ["tests/test_outer.py", "tests/test_c.py", "tests/test_slow.py"];
-    expect(run("unittest-nested-stopped", nested)).not.toContain("passed");
+    expect(run("unittest-nested-stopped", nested, three("outer.Outer"))).not.toContain("passed");
   });
 
   test.each([

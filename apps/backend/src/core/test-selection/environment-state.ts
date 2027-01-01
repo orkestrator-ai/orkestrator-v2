@@ -1,7 +1,7 @@
 /**
  * One value for everything beside the commit that decides what a test gives:
  * the packages that are installed, the settings Git does not hold and what was
- * edited and not committed. Results from before and after a change of any of them
+ * edited or added and not committed. Results from before and after a change of any of them
  * are never joined (`partial-runs.ts`).
  *
  * {@link readEnvironmentState} runs inside the environment, in the scan
@@ -18,6 +18,9 @@ export function readEnvironmentState(
   const fs = req("node:fs");
   const path = req("node:path");
   const MAX_FILE_BYTES = 32 * 1024 * 1024;
+  /** For the files Git does not know, which a project may have any number of. */
+  const MAX_NEW_FILES = 5_000;
+  const MAX_NEW_BYTES = 256 * 1024 * 1024;
   const hash = req("node:crypto").createHash("sha256");
   const note = (...parts: unknown[]): void => void hash.update(`${JSON.stringify(parts)}\n`);
   const git = (args: string[]): string => {
@@ -40,6 +43,34 @@ export function readEnvironmentState(
       note("file", path.relative(root, file), fs.readFileSync(file, "base64"));
     } catch (error) {
       if (!absent(error)) throw error;
+    }
+  };
+  // What Git neither holds nor ignores, such as a new `conftest.py`. A run leaves its
+  // own files behind: those of this app and the caches of Python are no edits.
+  const newFiles = (): void => {
+    const files = git(["ls-files", "--others", "--exclude-standard", "-z"])
+      .split("\0")
+      .filter(
+        (file) =>
+          file &&
+          !file.startsWith(".orkestrator/") &&
+          !/(?:^|\/)(?:__pycache__|\.pytest_cache)\/|\.pyc$/.test(file),
+      )
+      .sort();
+    if (files.length > MAX_NEW_FILES) throw new Error("too many new files");
+    let bytes = 0;
+    for (const file of files) {
+      const found = path.join(root, file);
+      const info = fs.lstatSync(found);
+      if (info.isSymbolicLink()) {
+        note("link", file, fs.readlinkSync(found));
+        continue;
+      }
+      // Such as another repository, whose files Git does not name.
+      if (!info.isFile()) throw new Error("not a file");
+      bytes += info.size;
+      if (bytes > MAX_NEW_BYTES) throw new Error("too large");
+      contents(found);
     }
   };
   const list = (directory: string): string[] => {
@@ -86,6 +117,7 @@ export function readEnvironmentState(
   };
   try {
     note("edits", git(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD"]));
+    newFiles();
     contents(path.resolve(root, git(["rev-parse", "--git-path", installedFile]).trim()));
     const manifest =
       /(?:^|\/)(?:package\.json|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|[\w-]*requirements[\w-]*\.txt|Cargo\.toml)$/;
@@ -94,9 +126,15 @@ export function readEnvironmentState(
       if (manifest.test(file)) directories.add(path.posix.dirname(file));
     for (const relative of [...directories].sort()) {
       const directory = path.join(root, relative);
-      // A lock file may be one Git ignores, and then only its content says what it pins.
+      // Git may ignore a lock file or a runner's settings, and then only their content
+      // says what they are.
       for (const name of list(directory))
-        if (/^\.env(?:\.|$)|^[\w.-]*[.-]lock(?:b|\.json|\.yaml)?$/.test(name))
+        if (
+          /^\.env(?:\.|$)|^[\w.-]*[.-]lock(?:b|\.json|\.yaml)?$/.test(name) ||
+          /^(?:\.?pytest\.ini|tox\.ini|conftest\.py|bunfig\.toml|vite(?:st)?\.config\.\w+)$/.test(
+            name,
+          )
+        )
           contents(path.join(directory, name));
       nodePackages(path.join(directory, "node_modules"));
       for (const name of [".venv", "venv"]) pythonPackages(path.join(directory, name));

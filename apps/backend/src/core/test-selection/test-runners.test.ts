@@ -93,7 +93,7 @@ describe("the list of a file and the results of a run name the same tests", () =
       file: read("bun-list-names.xml"),
     })!;
     expect(ids(adapter, recorded("bun-names"))).toEqual(all.map((one) => one.id).sort());
-    const { contents } = adapter.running(BUN, "./names.test.ts", all, "list");
+    const { contents } = adapter.running(BUN, ["./names.test.ts"], all, "list");
     for (const one of all) {
       expect(new RegExp(contents).test(one.name)).toBe(true);
       expect(new RegExp(contents).test(`${one.name} too`)).toBe(false);
@@ -130,7 +130,7 @@ describe("the list of a file and the results of a run name the same tests", () =
     )!;
     const printed = " ✓ b.test.ts > orders > keeps 1ms\n ✓ b.test.ts > opens 1ms\n";
     expect(ids(adapter, { stdout: printed })).toEqual(all.map((one) => one.id).sort());
-    const { contents } = adapter.running(VITEST, "b.test.ts", all, "list");
+    const { contents } = adapter.running(VITEST, ["b.test.ts"], all, "list");
     // The list joins groups with an arrow; the filter sees a space.
     expect(new RegExp(contents).test("orders keeps")).toBe(true);
     expect(new RegExp(contents).test("orders keeps more")).toBe(false);
@@ -149,6 +149,8 @@ describe("a list that is not certain", () => {
     ["Bun wrote no report", BUN, { stdout: "", exitCode: 1, file: null }],
     ["a report was cut", BUN, { ...bun("one"), file: bun("one").file.slice(0, -30) }],
     ["two tests of one name", BUN, bun("one", "one")],
+    ["a character past the last one", BUN, bun("one", "two &#1114112;")],
+    ["the same, in hexadecimal", BUN, bun("one", "two &#x110000;")],
     ["a test without a name", BUN, bun("one", " ")],
     ["a name that a result would cut", BUN, bun("one", "x".repeat(501))],
     ["no test", BUN, bun()],
@@ -187,14 +189,14 @@ describe("the commands", () => {
     const naming = adapter.naming(template);
     expect(naming.replace("{files}", "./a")).toBe(all);
     expect(adapter.naming(naming)).toBe(naming);
-    const { command } = adapter.running(naming, "./a", one, "list.txt");
+    const { command } = adapter.running(naming, ["./a"], one, "list.txt");
     expect(command).toContain(some);
     expect(command).toContain("$(cat list.txt)");
   });
 
   test("cargo runs the examples together, because it cannot name one", () => {
     const tests = [...one, { id: "d", name: "src/lib.rs - one (line 1)", group: true as const }];
-    const { command, contents } = adapterOf(CARGO).running(CARGO, "", tests, "list.txt");
+    const { command, contents } = adapterOf(CARGO).running(CARGO, [], tests, "list.txt");
     expect(command).toBe(
       "cargo test -p shelf -- --exact $(cat list.txt) && cargo test -p shelf --doc",
     );
@@ -233,14 +235,12 @@ describe("the commands", () => {
   });
 });
 
-test("unittest: no class counts for a file when two of them may hold it", () => {
-  const files = ["a", "b", "c"].map((name) => ({ target: `t/${name}.py`, file: `t/${name}.py` }));
+test("unittest: no file seems done when two of them may hold a class", () => {
+  const files = ["t/a.py", "t/b.py", "t/c.py"];
   const of = (name: string, next?: string) =>
     row({ file: `t.${name}`, ...(next ? { fileComplete: true, nextFile: `t.${next}` } : {}) });
   const done = (...rows: ReviewValidationTestCase[]) =>
-    adapterOf(UNITTEST).byFile!(rows, files)
-      .map((one) => one.file)
-      .filter((file) => file!.endsWith(".py"));
+    adapterOf(UNITTEST).doneFiles!(rows, files).map((at) => files[at]!);
   expect(done(of("a.A", "b.B"), of("b.B", "c.C"), of("c.C"))).toEqual(["t/a.py", "t/b.py"]);
   // `b` imports a class of `c`, and the other classes of `c` have not run.
   expect(done(of("c.C", "b.B"), of("b.B", "a.A"))).toEqual([]);
@@ -277,12 +277,12 @@ test.skip("left out", () => {});
       });
       return { stdout: ran.stdout.toString(), stderr: ran.stderr.toString(), code: ran.exitCode };
     };
-    shell(adapter.listing(BUN, "./odd.test.ts"));
+    shell(adapter.listing(BUN, ["./odd.test.ts"]));
     const file = require("node:fs").readFileSync(path.join(root, "list.xml"), "utf8") as string;
     const all = adapter.readListing({ stdout: "", exitCode: 1, file })!;
     expect(all).toHaveLength(5);
     const asked = all.filter((one) => /a\|b|1\.5|left/.test(one.name));
-    const { command, contents } = adapter.running(BUN, "./odd.test.ts", asked, "names.txt");
+    const { command, contents } = adapter.running(BUN, ["./odd.test.ts"], asked, "names.txt");
     writeFileSync(path.join(root, "names.txt"), contents);
     const ran = shell(command);
     expect(ran.code).toBe(0);

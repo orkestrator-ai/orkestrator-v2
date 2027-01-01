@@ -64,6 +64,7 @@ import {
   LOST_WORKER,
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
+  neededAfterRun,
   requeueUnfinished,
   settleTestRun,
   SILENT_WORKER,
@@ -321,7 +322,7 @@ async function startRun(
   const continued =
     units.length === 0
       ? []
-      : continueUnits(units, await listTests(subject, io, listRequests(units)));
+      : continueUnits(state, units, await listTests(subject, io, listRequests(units)));
   const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
   const planned = planTestRun({
     state,
@@ -451,9 +452,18 @@ async function advanceRun(
     return { kind: "waiting" };
   }
   const reports = await testReports(subject, io, run);
-  const continued = state.partial?.some((partial) => partial.run?.runId === run.id) === true;
-  const now = continued ? await listTests(subject, io, []) : undefined;
-  settleTestRun(state, run, reports, now?.environment);
+  const asked = neededAfterRun(state, run, reports);
+  const now =
+    asked &&
+    (await listTests(
+      subject,
+      io,
+      asked.map(({ request }) => request),
+    ));
+  settleTestRun(state, run, reports, {
+    environment: now?.environment,
+    lists: new Map(asked?.map(({ item }, index) => [item, now?.lists[index] ?? null] as const)),
+  });
   // A stop or a pause is not the tests' doing.
   if (run.status === "cancelled" && !endedEarly(state, run))
     state.attempts = Math.max(0, state.attempts - 1);

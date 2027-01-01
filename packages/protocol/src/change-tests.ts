@@ -389,7 +389,9 @@ export interface ChangeTestItem {
   unstarted?: { runs: number; reason: string; cause?: ChangeTestStopCause };
   /**
    * It was stopped partway, and later runs held only its tests without a result
-   * ({@link PartialTestRun}). `kept` counts the tests the last run did not repeat.
+   * ({@link PartialTestRun}). `kept` counts the tests the last run did not repeat, and
+   * `ran` those it was asked for. Its own totals may hold others, because some runners
+   * report what a filter left out as skipped.
    */
   continued?: {
     runs: number;
@@ -397,6 +399,7 @@ export interface ChangeTestItem {
     rest: number;
     total: number;
     kept: { passed: number; skipped: number };
+    ran?: { passed: number; skipped: number };
   };
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
@@ -468,6 +471,8 @@ export interface PartialTestRun {
   /** Tests the first continued run was asked for, and all there are, once they were listed. */
   rest?: number;
   total?: number;
+  /** A hash of the names in that list. Another list is one of another file. */
+  listed?: string;
   durationMs: number;
   /** Runs that continued it, without those a person stopped. */
   runs: number;
@@ -696,6 +701,9 @@ const isStopCause = (value: unknown): boolean =>
 const names = (value: unknown, limit: number = CHANGE_TEST_LIMITS.partialTests): boolean =>
   Array.isArray(value) && value.length <= limit && value.every((name) => filled(name, 8_192));
 
+const isTestSplit = (value: unknown): boolean =>
+  record(value) && uint(value.passed) && uint(value.skipped);
+
 function isPartialTestRun(value: unknown): value is PartialTestRun {
   const limits = CHANGE_TEST_LIMITS;
   return (
@@ -710,6 +718,7 @@ function isPartialTestRun(value: unknown): value is PartialTestRun {
     names(value.skipped) &&
     optional(value.rest, uint) &&
     optional(value.total, uint) &&
+    optional(value.listed, (hash) => filled(hash, 200)) &&
     uint(value.durationMs) &&
     uint(value.runs) &&
     optional(
@@ -769,9 +778,8 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
       (entry) =>
         record(entry) &&
         [entry.runs, entry.rest, entry.total].every(uint) &&
-        record(entry.kept) &&
-        uint(entry.kept.passed) &&
-        uint(entry.kept.skipped),
+        isTestSplit(entry.kept) &&
+        optional(entry.ran, isTestSplit),
     ) &&
     optional(
       value.timedOut,

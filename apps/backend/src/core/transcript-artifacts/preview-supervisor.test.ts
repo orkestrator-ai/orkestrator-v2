@@ -54,6 +54,22 @@ for (const source of ["split-utf8", "malformed", "output-limit"]) {
   }, 10000);
 }
 
+test("a worker ended by its whole limit during the probes is reported with the step it was on", async () => {
+  const worker = superviseWorker(
+    { isolation: "process", command: process.execPath, args: FAKE_WORKER_ARGS },
+    { job: { kind: "mermaid", source: "probe-hang", theme: "light" } } as Parameters<
+      typeof superviseWorker
+    >[1],
+    { workerWallMs: 4_000, readinessHardMs: 3_000, mermaidRenderMs: 3_000, cleanupGraceMs: 100 },
+  );
+  try {
+    expect(await worker.outcome).toEqual({ type: "timeout", phase: "wall", probeIndex: 2 });
+  } finally {
+    worker.cancel();
+    expect((await worker.exited).verified).toBe(true);
+  }
+}, 20_000);
+
 test("a process worker's scratch is named for its backend and removed after a verified exit", async () => {
   const worker = superviseWorker(
     {

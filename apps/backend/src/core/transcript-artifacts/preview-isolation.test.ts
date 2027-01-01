@@ -471,6 +471,54 @@ describe("closing the runner", () => {
   });
 });
 
+describe("an interactive preview ended by its whole time limit", () => {
+  const ended = async (probeIndex?: number) => {
+    const target = create({
+      allowProcessInteractive: true,
+      supervise: (): SupervisedJob => ({
+        outcome: Promise.resolve({
+          type: "timeout",
+          phase: "wall",
+          ...(probeIndex === undefined ? {} : { probeIndex }),
+        }),
+        exited: Promise.resolve({ verified: true, pids: [], browserPid: null }),
+        cancel: () => undefined,
+        browserPid: () => null,
+        workerPid: () => null,
+        scratchDir: () => null,
+        reap: async () => true,
+      }),
+    });
+    const result = await target.run(
+      {
+        kind: "html-interactive",
+        preparedDocument: "<!doctype html><p>x</p>",
+        contentSecurityPolicy: "default-src 'none'; sandbox allow-scripts",
+        profile: DEFAULT_PREVIEW_PROFILE,
+        probes: [
+          { op: "wait-visible", target: "total" },
+          { op: "set-number", target: "minutes", value: 0 },
+        ],
+      },
+      scope(),
+      new AbortController().signal,
+    );
+    if (result.ok) throw new Error("the preview passed");
+    expect(result.error).toMatchObject({ code: "render_timeout", resource: "wall" });
+    return result.error.message;
+  };
+
+  test("names the probe step it was on", async () => {
+    expect(await ended(1)).toBe(
+      'The preview worker exceeded 30000 ms during probe 1 (set-number on "minutes") and was terminated',
+    );
+  });
+
+  test("names no step before the probes began", async () => {
+    expect(await ended()).toBe("The preview worker exceeded 30000 ms and was terminated");
+  });
+});
+
 describe("Mermaid math labels", () => {
   test("detects $$…$$ outside comments", () => {
     expect(detectMermaidMathLabels('flowchart LR\n  A["$$x^2$$"] --> B')).toEqual({

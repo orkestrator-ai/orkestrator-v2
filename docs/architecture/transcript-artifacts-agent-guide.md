@@ -398,10 +398,12 @@ cost) in separate charts.
 
 Probes target unique `data-artifact-test` identifiers only
 (`[A-Za-z][A-Za-z0-9_-]{0,63}`), at most 20 steps, each bounded to two
-seconds. Operations: `click`, `set-number`, `fill`, `expect-text`,
+seconds in which the page could run. Operations: `click`, `set-number`, `fill`, `expect-text`,
 `expect-number` (with optional `tolerance`), `wait-visible`. Every declared
 probe must pass for a receipt; a failing probe returns the exact step and
-observed value plus a diagnostic capture. Use `addEventListener`, not
+observed value plus a diagnostic capture. `probe_out_of_time` is different: the
+preview's whole time limit came before the step could finish, which usually
+means a busy machine, so preview again before changing the page. Use `addEventListener`, not
 inline `on…=` attributes (the policy forbids inline handlers). Reference
 supplied assets as `artifact-asset:<name>`.
 

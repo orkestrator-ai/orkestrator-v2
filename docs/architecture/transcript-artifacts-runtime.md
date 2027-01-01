@@ -521,9 +521,30 @@ own asset.
 
 Declarative only: `click`, `set-number`, `fill`, `expect-text`,
 `expect-number`, `wait-visible` against one unique
-`[data-artifact-test="<id>"]`, at most 20 steps of 2 s each, run by
+`[data-artifact-test="<id>"]`, at most 20 steps, run by
 application-owned Playwright code. The first failure stops the run with the
 step index and observed value.
+
+Each step may use 2 s (`wait-visible`: the probe's `timeoutMs`, 1 s by
+default), counted in time the page could use rather than on the wall clock
+(`preview-step-clock.ts`). The worker asks the page for a beat every 50 ms and
+charges 50 ms per answer, however long it took. While a beat is unanswered it
+charges the processor time of the page's renderer, as Chromium's
+`SystemInfo.getProcessInfo` reports it. A busy machine therefore slows the
+count down with the page. The preview's 30 s whole limit, less about 3 s to
+close the browser and answer, stays the hard stop, and the result says which
+limit ended the step:
+
+| Diagnostic | Meaning | Error |
+| --- | --- | --- |
+| `probe_action_failed`, `probe_not_visible` | The page answered for the whole limit, yet the control could not be used or never showed. The message says whether it is hidden, disabled or read-only. | `validation_failed` |
+| `probe_step_timeout` | The page's own script kept the processor and never answered. | `render_timeout` if it still hangs afterwards, else `validation_failed` |
+| `probe_out_of_time` | The whole limit came first. Nothing was found wrong with the page, so the operation's `semantics` is `not-assessed`. | `render_timeout`, resource `probes` |
+
+A page that neither answers nor computes cannot be told from a starved one, so it
+holds its slot until the whole limit. If the supervisor has to end the worker
+during the probes, its message names the step too (the worker reports each step
+as it starts).
 
 ### PDF output of HTML artifacts
 

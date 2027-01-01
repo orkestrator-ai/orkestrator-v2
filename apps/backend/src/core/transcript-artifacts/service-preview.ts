@@ -688,7 +688,13 @@ export class ArtifactPreviews {
           omittedDiagnostics: persisted.omitted,
           ...(captures.length > 0 ? { diagnosticCaptures: captures } : {}),
           ...(failed.probeResults
-            ? { probeResults: failed.probeResults, semantics: "probes-failed" as const }
+            ? {
+                probeResults: failed.probeResults,
+                // A step the time limit cut short found nothing wrong with the page.
+                semantics: failed.probeResults.some((probe) => probe.errorCode === "out_of_time")
+                  ? ("not-assessed" as const)
+                  : ("probes-failed" as const),
+              }
             : {}),
         };
       }

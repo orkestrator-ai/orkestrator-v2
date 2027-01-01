@@ -2,6 +2,7 @@
  * Test double for the preview worker process, used to exercise admission,
  * fairness and deadlines without Chromium. A mermaid job's source selects the
  * behaviour: `sleep:<ms>` answers after a delay, `hang` never answers,
+ * `probe-hang` reports that its third probe step started and then never answers,
  * `spawn-child` starts a grandchild that ignores SIGTERM and then hangs,
  * `env-report` answers with its environment, cwd, and the contents of
  * `$HOME/canary.txt` if readable (the supervisor's scrubbing is observed
@@ -105,6 +106,9 @@ if (source === "split-utf8") {
     edges: 0,
   };
   process.stdout.write(`${JSON.stringify({ t: "result", result })}\n`, () => process.exit(0));
+} else if (source === "probe-hang") {
+  process.stdout.write(`${JSON.stringify({ t: "phase", phase: "probe", index: 2 })}\n`);
+  setInterval(() => undefined, 1_000);
 } else if (source === "hang" || source === "spawn-child") {
   setInterval(() => undefined, 1_000);
 } else {

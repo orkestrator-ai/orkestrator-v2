@@ -31,7 +31,7 @@ import {
 import { staticHtmlDocumentText } from "@orkestrator/protocol/static-html-document-text";
 import type { ArtifactDiagnostic } from "@orkestrator/protocol/transcript-artifacts";
 
-import { runProbes } from "./preview-probes.js";
+import { describeProbe, runProbes } from "./preview-probes.js";
 import {
   JobFailure,
   PREVIEW_DOCUMENT_URL,
@@ -77,6 +77,9 @@ export const NETWORK_DENIAL_ARGS = [
 
 /** Port 9 is "discard"; nothing should listen on it, and the proxy fails closed. */
 export const DEAD_PROXY = { server: "http://127.0.0.1:9", bypass: "<-loopback>" };
+
+/** Kept back from the probe steps: closing the browser and answering, within the whole time limit. */
+const PROBE_ANSWER_RESERVE_MS = 2_500;
 
 /** Distinct console and page errors returned to the author per preview. */
 const MAX_REPORTED_ERRORS = 5;
@@ -154,9 +157,13 @@ async function closeQuietly(launched: LaunchedBrowser | undefined): Promise<void
   await deadline(launched.server.kill(), 1_000, () => new Error("kill")).catch(() => undefined);
 }
 
-export async function runWorkerJob(pkg: WorkerJobPackage, emit: Emit): Promise<WorkerResult> {
+/** `started`: when the whole time limit began, which for a worker process is before it could run this. */
+export async function runWorkerJob(
+  pkg: WorkerJobPackage,
+  emit: Emit,
+  started = Date.now(),
+): Promise<WorkerResult> {
   const { job } = pkg;
-  const started = Date.now();
   const remaining = () => Math.max(1, pkg.limits.workerWallMs - (Date.now() - started) - 500);
   let launched: LaunchedBrowser | undefined;
   const result = emptyResult(job.kind, "unknown");
@@ -468,8 +475,8 @@ async function runInteractivePage(
     () => new JobFailure("render_timeout", "The page stopped responding", "runtime"),
   );
 
-  const checkDom = async (when: string) => {
-    const count = await elementCount(page, Math.min(2_000, remaining()));
+  const checkDom = async (when: string, timeoutMs = Math.min(2_000, remaining())) => {
+    const count = await elementCount(page, timeoutMs);
     result.elementCount = Math.max(result.elementCount ?? 0, count);
     if (count > INTERACTIVE_HTML_POLICY.maxRuntimeElements) {
       result.diagnostics.push({
@@ -493,11 +500,23 @@ async function runInteractivePage(
   if (job.probes.length) {
     const outcome = await runProbes(page, job.probes, {
       stepMs: Math.min(pkg.limits.probeStepMs, INTERACTIVE_HTML_POLICY.maxProbeStepMs),
-      onStep: () => checkDom("during probes"),
+      remainingMs: () => remaining() - PROBE_ANSWER_RESERVE_MS,
+      onStart: (index) => void emit({ t: "phase", phase: "probe", index }),
+      // The step's own limits end this check too.
+      onStep: () => checkDom("during probes", remaining()),
     });
     result.probeResults = outcome.results;
     result.diagnostics.push(...outcome.diagnostics);
     probesPassed = outcome.passed;
+    if (outcome.outOfTime) {
+      // No time is left for a diagnostic capture, and the page did nothing wrong that was seen.
+      const step = outcome.results.find((entry) => entry.status === "failed")!;
+      throw new JobFailure(
+        "render_timeout",
+        `The preview ran out of time during probe ${step.index} (${describeProbe(step)}); the page was not found to be at fault`,
+        "probes",
+      );
+    }
     await deadline(
       page.evaluate(settleAssets, 500),
       2_000,

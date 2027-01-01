@@ -45,7 +45,12 @@ export function registerStandingInstructionTool(
               "save: one line.",
             ),
           ),
-          endsAt: Schema.optionalKey(describe(str({ max: 40 }), "save: end time, ISO.")),
+          endsAt: Schema.optionalKey(
+            describe(
+              str({ max: 40 }),
+              "save: end time, ISO; without an offset, the user's local time.",
+            ),
+          ),
           endsWhen: Schema.optionalKey(
             describe(
               str({ max: STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars }),

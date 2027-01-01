@@ -1,5 +1,8 @@
+import { standingInstructionEndTold } from "@orkestrator/protocol/coordinator-standing-instruction";
+import { coordinatorStandingContext, withStandingNotice } from "./coordinator-standing-context.js";
 import {
   admittedMergeRequests,
+  readStandingInstructionNotice,
   turnMayRequestMerge,
   turnMergeRequest,
 } from "../coordinator/index.js";
@@ -2111,6 +2114,12 @@ export class NativeAgentPromptDispatch {
         // What admission wrote to a coordinator conversation, and what it
         // replaced, so a proven pre-send withdrawal can put it back.
         let coordinatorTurnWrite: CoordinatorTurnWrite | undefined;
+        // The user can clear the standing instruction while this prompt is
+        // prepared: admission reads it again, and the send says what it found.
+        const standing = coordinatorStandingContext(input);
+        let standingNotice = standing?.notice ?? null;
+        /** The ended instruction whose end the sent prompt carried. */
+        let toldStandingEnd: string | undefined;
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
@@ -2161,10 +2170,14 @@ export class NativeAgentPromptDispatch {
               }
               // A prompt replaced during preparation (a startup with files)
               // was built from the text without the notes.
-              const preparedText =
+              const preparedText = withStandingNotice(
                 preparation.prompt === undefined
                   ? input.prompt
-                  : (notes.place?.(preparation.prompt) ?? preparation.prompt);
+                  : (notes.place?.(preparation.prompt) ?? preparation.prompt),
+                standing,
+                standing?.notice ?? null,
+                standingNotice,
+              );
               let carrier: ReturnType<typeof prepareGoalCarrier> | undefined;
               if (goalCarrier && goalText !== undefined && preparedText.endsWith(queuedText)) {
                 try {
@@ -2313,9 +2326,18 @@ export class NativeAgentPromptDispatch {
                 });
               }
               settleChangeTurn("accepted");
-              this.host.signInResends.remember(durable, input, providerPrompt, {
-                literalPrompt: commandPlan.command === undefined && !mailInject && !recovery,
-              });
+              // A provider command may leave the block out, so it tells nothing.
+              if (standingNotice?.kind === "ended" && commandPlan.command === undefined)
+                toldStandingEnd = standingNotice.id;
+              this.host.signInResends.remember(
+                durable,
+                input,
+                // Sent again later behind a fresh block, which has the line of that time.
+                withStandingNotice(providerPrompt, standing, standingNotice, null),
+                {
+                  literalPrompt: commandPlan.command === undefined && !mailInject && !recovery,
+                },
+              );
               return {
                 dispatched: true as const,
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
@@ -2371,6 +2393,13 @@ export class NativeAgentPromptDispatch {
             ? {
                 ...this.persistedPendingDispatch({
                   ...input,
+                  // A replay puts a fresh block in front, which has the line of that time.
+                  prompt: withStandingNotice(
+                    input.prompt,
+                    standing,
+                    standing?.notice ?? null,
+                    null,
+                  ),
                   command: commandPlan.persistedIntent,
                 }),
                 ...(pendingHandoff ? { agentHandoffId: pendingHandoff.id } : {}),
@@ -2463,6 +2492,8 @@ export class NativeAgentPromptDispatch {
                   if (!workspace || workspace.id !== owner.coordinatorId || !current) {
                     throw new PromptRejectedError("The coordinator conversation is unavailable");
                   }
+                  if (standing)
+                    standingNotice = readStandingInstructionNotice(current, this.host.now());
                   coordinatorTurnWrite = {
                     projectId: owner.projectId,
                     coordinatorId: owner.coordinatorId,
@@ -2574,6 +2605,16 @@ export class NativeAgentPromptDispatch {
                                       conversation.repositoryContextRevisionAcknowledged ?? 0,
                                       coordinatorContextRevision,
                                     ),
+                                  }
+                                : {}),
+                              ...(toldStandingEnd
+                                ? {
+                                    standingInstruction:
+                                      standingInstructionEndTold(
+                                        conversation.standingInstruction,
+                                        toldStandingEnd,
+                                        new Date(this.host.now()).toISOString(),
+                                      ) ?? conversation.standingInstruction,
                                   }
                                 : {}),
                             }

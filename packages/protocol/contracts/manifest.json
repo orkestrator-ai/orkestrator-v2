@@ -1527,7 +1527,7 @@
       "access": "workspace",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:76e52e8acb69ca97d72bac91b227241a35ab90def4f06242aaf6d0b11f978000",
+      "argsDigest": "sha256:ec6797c331879d00d2e70517d9645c725e32f72a7a1eb1b1e8f9fe394b716a88",
       "resultDigest": "sha256:748f8da1ac840368ffbdf1cc3b939c38b2041764bf8d63308bb57a171a220b5f"
     },
     "clear_coordinator_worker_goal": {
@@ -9299,7 +9299,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
-      "resultDigest": "sha256:2fe79b17fc3078b1b5f2753c65f26b486526a41d34c62ea9e7ba0f11744a1a3f"
+      "resultDigest": "sha256:a2222b971714d4e9d5f7bd290654865f98608995fd812702f032bc1250f5a182"
     },
     "set_coordinator_worker_goal": {
       "domain": "coordinator",

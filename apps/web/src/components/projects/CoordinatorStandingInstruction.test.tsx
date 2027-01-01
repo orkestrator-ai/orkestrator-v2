@@ -1,11 +1,15 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, jest, mock, test } from "bun:test";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { CoordinatorStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
 import { CoordinatorStandingInstructionStrip } from "./CoordinatorStandingInstruction";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  jest.useRealTimers();
+});
 
 const instruction: CoordinatorStandingInstruction = {
+  id: "instruction-1",
   text: "Build all the tickets in the backlog tonight, merge nothing yourself.",
   summary: "Work through the backlog overnight",
   savedAt: "2027-01-01T00:10:00.000Z",
@@ -72,6 +76,45 @@ describe("CoordinatorStandingInstructionStrip", () => {
         "expired",
       ),
     );
+  });
+
+  const stateShown = () =>
+    screen.getByRole("region").getAttribute("data-coordinator-standing-instruction");
+  const advance = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+  const strip = (fields: Partial<CoordinatorStandingInstruction>) => (
+    <CoordinatorStandingInstructionStrip
+      instruction={{ ...instruction, ...fields }}
+      busy={false}
+      onClear={() => {}}
+    />
+  );
+
+  test("shows one that had already ended when it arrived as ended", async () => {
+    jest.useFakeTimers();
+    const { rerender } = render(strip({}));
+    await advance(60_000);
+    // Between the time the strip appeared and now.
+    rerender(strip({ endsAt: new Date(Date.now() - 30_000).toISOString() }));
+    await advance(1);
+    expect(stateShown()).toBe("expired");
+  });
+
+  test("waits for an end further away than one timer can", async () => {
+    jest.useFakeTimers();
+    const day = 86_400_000;
+    render(strip({ endsAt: new Date(Date.now() + 30 * day).toISOString() }));
+    await advance(1);
+    await advance(29 * day);
+    expect(stateShown()).toBe("active");
+    await advance(day + 1_000);
+    expect(stateShown()).toBe("expired");
+  });
+
+  test("shows nothing for one dismissed after its time passed", () => {
+    const { container } = render(
+      strip({ endsAt: "2020-01-01T00:00:00.000Z", dismissedAt: "2020-01-01T01:00:00.000Z" }),
+    );
+    expect(container.innerHTML).toBe("");
   });
 
   test("shows a finished one as finished, and nothing for one the user cleared", () => {

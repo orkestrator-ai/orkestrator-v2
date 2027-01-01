@@ -29,6 +29,11 @@ export const STANDING_INSTRUCTION_LIMITS = {
 export type StandingInstructionEnder = "user" | "coordinator";
 
 export interface CoordinatorStandingInstruction {
+  /**
+   * New with every save, also one that replaces an instruction still standing:
+   * what the user clears and what a turn was told are matched by it.
+   */
+  id: string;
   /** The user's own words. */
   text: string;
   /** One line. */
@@ -46,6 +51,13 @@ export interface CoordinatorStandingInstruction {
   /** Set once the user cleared it or the coordinator finished it. */
   endedAt?: string;
   endedBy?: StandingInstructionEnder;
+  /**
+   * When a turn that reached the provider carried its end (the user's clear or
+   * the passed time). Until then every turn says it again.
+   */
+  endToldAt?: string;
+  /** The user dismissed it after its time passed. Display only: it ended by the clock. */
+  dismissedAt?: string;
 }
 
 export type StandingInstructionState = "active" | "expired" | "finished" | "cleared";
@@ -66,25 +78,38 @@ function time(value: unknown): string | undefined {
 
 /**
  * Reads what a store or a peer holds. Anything malformed is no instruction, so
- * a damaged record never reaches a coordinator's prompt.
+ * a damaged record never reaches a coordinator's prompt. That includes an end
+ * that cannot be read (who ended it, its time, its condition): dropping only
+ * that field would set stopped work going again.
  */
 export function parseStandingInstruction(
   value: unknown,
 ): CoordinatorStandingInstruction | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
+  const id = text(record.id, 100);
   const words = text(record.text, STANDING_INSTRUCTION_LIMITS.textMaxChars);
   const summary = text(record.summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars);
   const savedAt = time(record.savedAt);
   const sourceTurnStartedAt = time(record.sourceTurnStartedAt);
-  if (!words || !summary || !savedAt || !sourceTurnStartedAt) return undefined;
+  if (!id || !words || !summary || !savedAt || !sourceTurnStartedAt) return undefined;
   const endsAt = time(record.endsAt);
   const endsWhen = text(record.endsWhen, STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars);
   const changedAt = time(record.changedAt);
   const endedAt = time(record.endedAt);
   const endedBy =
     record.endedBy === "user" || record.endedBy === "coordinator" ? record.endedBy : undefined;
+  if (
+    (record.endsAt !== undefined && !endsAt) ||
+    (record.endsWhen !== undefined && !endsWhen) ||
+    ((record.endedAt !== undefined || record.endedBy !== undefined) && !(endedAt && endedBy))
+  ) {
+    return undefined;
+  }
+  const endToldAt = time(record.endToldAt);
+  const dismissedAt = time(record.dismissedAt);
   return {
+    id,
     text: words,
     summary,
     ...(endsAt ? { endsAt } : {}),
@@ -93,6 +118,8 @@ export function parseStandingInstruction(
     sourceTurnStartedAt,
     ...(changedAt ? { changedAt } : {}),
     ...(endedAt && endedBy ? { endedAt, endedBy } : {}),
+    ...(endToldAt ? { endToldAt } : {}),
+    ...(dismissedAt ? { dismissedAt } : {}),
   };
 }
 
@@ -128,28 +155,47 @@ export function activeStandingInstruction(
 
 /** What the coordinator's next turn is told about an instruction that stopped counting. */
 export interface CoordinatorStandingInstructionEnd {
+  /** The instruction it is about ({@link standingInstructionEndTold}). */
+  id: string;
   by: "user" | "time";
   summary: string;
 }
 
 /**
- * The instruction that stopped counting after the turn before this one began
- * and that the coordinator did not end itself: its next turn says so once.
+ * An instruction that stopped counting, that the coordinator did not end
+ * itself, and that no turn has told it about yet. Whether it was told is
+ * recorded (`endToldAt`), not worked out from turn times: an end can land while
+ * a prompt is being prepared, and a prompt can fail to reach the provider.
  */
 export function standingInstructionEndNotice(
   value: unknown,
   now: number,
-  previousTurnStartedAt: string | undefined,
 ): CoordinatorStandingInstructionEnd | undefined {
   const instruction = parseStandingInstruction(value);
-  if (!instruction || !previousTurnStartedAt) return undefined;
+  if (!instruction || instruction.endToldAt) return undefined;
   const state = standingInstructionState(instruction, now);
   if (state !== "cleared" && state !== "expired") return undefined;
-  const endedAt = standingInstructionEndedAt(instruction, now);
-  if (!endedAt || Date.parse(endedAt) <= Date.parse(previousTurnStartedAt)) return undefined;
-  return { by: state === "cleared" ? "user" : "time", summary: instruction.summary };
+  return {
+    id: instruction.id,
+    by: state === "cleared" ? "user" : "time",
+    summary: instruction.summary,
+  };
+}
+
+/** The record once a turn carried its end; undefined when it is no longer that instruction. */
+export function standingInstructionEndTold(
+  value: unknown,
+  id: string,
+  toldAt: string,
+): CoordinatorStandingInstruction | undefined {
+  const instruction = parseStandingInstruction(value);
+  return instruction?.id === id ? { ...instruction, endToldAt: toldAt } : undefined;
 }
 
 /** The refusal a turn the user did not start gets. */
 export const STANDING_INSTRUCTION_USER_TURN_REFUSAL =
   "Not saved: a standing instruction can be saved or changed only in a turn the user started with their own message. Mail, status messages and timers cannot. Ask the user, or wait for their message. You may still finish one.";
+
+/** The refusal of a save in the turn during which the user cleared the instruction. */
+export const STANDING_INSTRUCTION_CLEARED_REFUSAL =
+  "Not saved: the user cleared the standing instruction during this turn. Stop working through it. It can be saved again only in a later turn, if the user asks for it in a new message.";

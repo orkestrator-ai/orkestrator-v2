@@ -296,7 +296,7 @@ function waitingOnLine(
 
 /**
  * What the block says about the user's standing instruction: it while it
- * counts, or once, on the turn after it stopped, that it did.
+ * counts, or, until one turn has carried it, that it stopped.
  */
 export type CoordinatorStandingNotice =
   | { kind: "active"; instruction: CoordinatorStandingInstruction }
@@ -306,9 +306,13 @@ export type CoordinatorStandingNotice =
  * One bounded, escaped line. It is in every turn's block, so a compaction
  * cannot lose it, and it sits before the open-work line, which stays last.
  * Its words are the user's, as the coordinator saved them: they are quoted, and
- * they grant nothing.
+ * they grant nothing. Without worker controls (agent messaging off, or Control
+ * MCP stopped) it still stands, but the line counts on no tool being there.
  */
-function standingInstructionLine(notice: CoordinatorStandingNotice | null | undefined): string {
+function standingInstructionLine(
+  notice: CoordinatorStandingNotice | null | undefined,
+  workerControls: boolean,
+): string {
   if (!notice) return "";
   if (notice.kind === "ended") {
     return `Standing instruction ended${notice.by === "user" ? ": the user cleared it" : ": its end time passed"} (${JSON.stringify(bounded(notice.summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars))}). Stop working through it unless the user asks again.\n`;
@@ -325,7 +329,9 @@ function standingInstructionLine(notice: CoordinatorStandingNotice | null | unde
   return (
     `Standing instruction (the user's, since ${savedAt}${end ? `, ${end}` : ""}): ${JSON.stringify(bounded(summary, STANDING_INSTRUCTION_LIMITS.summaryMaxChars))}. ` +
     `Their words: ${JSON.stringify(bounded(text, STANDING_INSTRUCTION_LIMITS.contextTextChars))}. ` +
-    `Keep working through it; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish.\n`
+    (workerControls
+      ? `Keep working through it; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish.\n`
+      : `Keep working through it as far as you can here; it grants no permission. When done, ${STANDING_INSTRUCTION_TOOL} finish if you have that tool.\n`)
   );
 }
 
@@ -346,7 +352,12 @@ export type CoordinatorContextDelegation =
       standing?: CoordinatorStandingNotice | null;
     }
   /** The main coordinator without worker controls, or with no way to be woken. */
-  | { kind: "unavailable"; messagingEnabled: boolean };
+  | {
+      kind: "unavailable";
+      messagingEnabled: boolean;
+      /** As on `main`: the instruction stands whether or not workers can be used. */
+      standing?: CoordinatorStandingNotice | null;
+    };
 
 export interface CoordinatorContextInput {
   project: {
@@ -520,7 +531,9 @@ export function buildCoordinatorContext(
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +
     input.checkoutUpdate +
-    (input.delegation.kind === "main" ? standingInstructionLine(input.delegation.standing) : "") +
+    (input.delegation.kind === "side"
+      ? ""
+      : standingInstructionLine(input.delegation.standing, input.delegation.kind === "main")) +
     (input.delegation.kind === "main"
       ? waitingOnLine(input.delegation.waitingOn, input.delegation.authorizedMerge === "autonomous")
       : "") +

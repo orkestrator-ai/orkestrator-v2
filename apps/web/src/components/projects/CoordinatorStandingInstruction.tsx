@@ -14,14 +14,23 @@ function when(iso: string): string {
   return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** The clock, moved on when the instruction's end time passes, so the view says so at once. */
+/**
+ * The clock, moved on when the instruction's end time passes, so the view says
+ * so at once. It looks again whenever the end time changes (the new one may
+ * have passed already) and after each timer that could not reach the end.
+ */
 function useNow(endsAt: string | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!endsAt) return;
-    const remaining = Date.parse(endsAt) - Date.now();
-    if (!Number.isFinite(remaining) || remaining <= 0) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(remaining + 50, MAX_TIMER_MS));
+    const end = Date.parse(endsAt ?? "");
+    if (!Number.isFinite(end)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current < end) timer = setTimeout(look, Math.min(end - current + 50, MAX_TIMER_MS));
+    };
+    timer = setTimeout(look, 0);
     return () => clearTimeout(timer);
   }, [endsAt]);
   return now;
@@ -45,8 +54,8 @@ export function CoordinatorStandingInstructionStrip({
 }) {
   const now = useNow(instruction.endsAt);
   const state = standingInstructionState(instruction, now);
-  // The user's own clear is the user's act; nothing is left to show.
-  if (state === "cleared") return null;
+  // The user's own clear or dismissal is the user's act; nothing is left to show.
+  if (state === "cleared" || (state === "expired" && instruction.dismissedAt)) return null;
   const active = state === "active";
   const heading = active
     ? "Standing instruction"

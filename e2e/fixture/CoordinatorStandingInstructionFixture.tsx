@@ -12,6 +12,7 @@ const savedAt = "2027-01-01T00:10:00.000Z";
 
 function fixtureInstruction(params: URLSearchParams): CoordinatorStandingInstruction {
   const base: CoordinatorStandingInstruction = {
+    id: "instruction-1",
     text: "Build all the tickets in the backlog tonight. Get as much done as you can, and leave the merges to me.",
     summary: "Work through the backlog overnight",
     savedAt,

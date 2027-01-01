@@ -74,7 +74,7 @@ interface CoordinatorConversationPaneProps {
   onRetryConversation: (conversationId: string) => void;
   onCloseConversation: (conversationId: string) => void;
   /** The user clears (or dismisses) this conversation's standing instruction. */
-  onClearStandingInstruction: (conversationId: string) => void;
+  onClearStandingInstruction: (conversationId: string, instructionId: string) => void;
 }
 
 /** Why a conversation cannot send, or undefined when it can. */
@@ -249,7 +249,7 @@ export function CoordinatorConversationPane({
           key={conversation.id}
           instruction={standing}
           busy={conversationBusy}
-          onClear={() => onClearStandingInstruction(conversation.id)}
+          onClear={() => onClearStandingInstruction(conversation.id, standing.id)}
         />
       ) : null}
       {/* Conversation notices stay inside this pane, including when it is hidden.

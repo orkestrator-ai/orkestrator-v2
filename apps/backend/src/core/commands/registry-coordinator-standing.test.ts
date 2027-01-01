@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { coordinatorMainConversation } from "@orkestrator/protocol/coordinator";
-import { parseStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
+import {
+  parseStandingInstruction,
+  standingInstructionEndTold,
+} from "@orkestrator/protocol/coordinator-standing-instruction";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import { readStandingInstructionNotice } from "../coordinator/context-reads.js";
 import type { CommandContext, CommandHandler } from "./context.js";
@@ -18,7 +21,8 @@ registerCoordinatorStandingInstructionCommands(
 const run = async <T>(name: string, args: Record<string, unknown>) =>
   (await commands.get(name)!(args, context)) as T;
 
-const USER_TURN_AT = "2027-01-01T00:10:00.000Z";
+/** The user's running turn began a minute ago. */
+const USER_TURN_AT = new Date(Date.now() - 60_000).toISOString();
 
 async function main() {
   const workspace = await world.storage.coordinators.getCoordinatorWorkspace(world.projectId);
@@ -53,7 +57,7 @@ beforeEach(async () => {
 afterEach(() => world.close());
 
 const save = (input: Record<string, unknown> = {}) =>
-  run<{ outcome: string; summary?: string; endsAt?: string }>(
+  run<{ outcome: string; summary?: string; endsAt?: string; timeZoneUsed?: string }>(
     "set_coordinator_standing_instruction",
     {
       scope,
@@ -71,6 +75,35 @@ const finish = () =>
     input: { action: "finish" },
   });
 const stored = async () => parseStandingInstruction((await main()).standingInstruction);
+/** The user clears the instruction they see: the stored one, unless named. */
+const clear = async (instructionId?: string) =>
+  run<{ workspace: { conversations: Array<{ standingInstruction?: unknown }> } }>(
+    "clear_coordinator_standing_instruction",
+    {
+      projectId: world.projectId,
+      conversationId: scope.conversationId,
+      instructionId: instructionId ?? (await stored())?.id ?? "none",
+    },
+  );
+/** A dispatched turn carried the end, as prompt dispatch records it. */
+const tell = async () => {
+  const conversation = await main();
+  await mainConversation({
+    standingInstruction: standingInstructionEndTold(
+      conversation.standingInstruction,
+      conversation.standingInstruction!.id,
+      new Date().toISOString(),
+    ),
+  });
+};
+/** Ends the stored instruction by the clock. */
+const expire = async () =>
+  mainConversation({
+    standingInstruction: {
+      ...(await stored())!,
+      endsAt: new Date(Date.now() - 1_000).toISOString(),
+    },
+  });
 
 describe("saving", () => {
   test("stores what the user asked for, since when, and from which of their turns", async () => {
@@ -101,6 +134,50 @@ describe("saving", () => {
     });
     expect(second?.savedAt).toBe(first?.savedAt);
     expect(second?.changedAt).toBeTruthy();
+    expect(second?.id).not.toBe(first?.id);
+  });
+
+  test("an end time without an offset is the user's local time, and the answer names the zone", async () => {
+    // UTC+14, which no test machine runs in.
+    await world.storage.coordinators.mutateCoordinatorWorkspace(world.projectId, (workspace) => ({
+      ...workspace!,
+      userTimeZone: "Pacific/Kiritimati",
+    }));
+    const day = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const endsAt = new Date(`${day}T06:00:00+14:00`).toISOString();
+    const saved = await save({ endsAt: `${day}T06:00` });
+    expect(saved).toMatchObject({ outcome: "saved", endsAt });
+    expect(saved.timeZoneUsed).toContain("Pacific/Kiritimati");
+    expect((await stored())?.endsAt).toBe(endsAt);
+  });
+
+  test("an end time with an offset is taken as given", async () => {
+    await world.storage.coordinators.mutateCoordinatorWorkspace(world.projectId, (workspace) => ({
+      ...workspace!,
+      userTimeZone: "Pacific/Kiritimati",
+    }));
+    const day = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const saved = await save({ endsAt: `${day}T06:00:00+02:00` });
+    expect(saved.endsAt).toBe(`${day}T04:00:00.000Z`);
+    expect(saved.timeZoneUsed).toBeUndefined();
+  });
+
+  test("with no known user zone, the answer says this machine's was used", async () => {
+    const day = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    expect((await save({ endsAt: `${day}T06:00` })).timeZoneUsed).toContain("not known yet");
+  });
+
+  test("a save in the turn the user cleared it in is refused; a later user turn may save again", async () => {
+    await save();
+    await clear();
+    const cleared = await stored();
+    await expect(save()).rejects.toThrow(/user cleared the standing instruction during this turn/);
+    expect(await stored()).toEqual(cleared);
+    expect(readStandingInstructionNotice(await main(), Date.now())).toMatchObject({ by: "user" });
+
+    await mainConversation({ lastTurnStartedAt: new Date(Date.now() + 1_000).toISOString() });
+    expect(await save()).toMatchObject({ outcome: "saved" });
+    expect(await stored()).not.toHaveProperty("endedBy");
   });
 
   test.each<[string, () => Promise<unknown>]>([
@@ -161,36 +238,24 @@ describe("finishing and clearing", () => {
     expect(await finish()).toEqual({ outcome: "none" });
   });
 
-  test("the user's clear takes effect at once, and the next turn is told once", async () => {
+  test("the user's clear takes effect at once, and is told until a turn carried it", async () => {
     await save();
-    const snapshot = await run<{
-      workspace: { conversations: Array<{ standingInstruction?: unknown }> };
-    }>("clear_coordinator_standing_instruction", {
-      projectId: world.projectId,
-      conversationId: scope.conversationId,
-    });
+    const snapshot = await clear();
     expect(
       parseStandingInstruction(snapshot.workspace.conversations[0]?.standingInstruction),
     ).toMatchObject({
       endedBy: "user",
     });
-    // The turn before the next one began when it was saved, so it is told.
-    expect(readStandingInstructionNotice(await main(), Date.now())).toMatchObject({
-      kind: "ended",
-      by: "user",
-      summary: "Build the backlog overnight",
-    });
-    // Once a turn has started after the clear, it is not told again.
+    const notice = { kind: "ended", by: "user", summary: "Build the backlog overnight" };
+    expect(readStandingInstructionNotice(await main(), Date.now())).toMatchObject(notice);
+    // A turn that started since, but never carried it, changes nothing.
     await mainConversation({ lastTurnStartedAt: new Date(Date.now() + 5_000).toISOString() });
-    expect(readStandingInstructionNotice(await main(), Date.now() + 10_000)).toBeNull();
+    expect(readStandingInstructionNotice(await main(), Date.now())).toMatchObject(notice);
+    await tell();
+    expect(readStandingInstructionNotice(await main(), Date.now())).toBeNull();
   });
 
   test("clearing twice, or with nothing saved, changes nothing", async () => {
-    const clear = () =>
-      run("clear_coordinator_standing_instruction", {
-        projectId: world.projectId,
-        conversationId: scope.conversationId,
-      });
     await clear();
     expect(await stored()).toBeUndefined();
     await save();
@@ -203,11 +268,53 @@ describe("finishing and clearing", () => {
   test("a finished one is dismissed by clearing it", async () => {
     await save();
     await finish();
-    await run("clear_coordinator_standing_instruction", {
-      projectId: world.projectId,
-      conversationId: scope.conversationId,
-    });
+    await clear();
     expect((await main()).standingInstruction).toBeUndefined();
+  });
+
+  test("dismissing one that was replaced leaves the new one active and shows it", async () => {
+    await save();
+    await finish();
+    const seen = (await stored())!.id;
+    await save({ summary: "Build the next backlog" });
+    const replacement = await stored();
+    const snapshot = await clear(seen);
+    expect(await stored()).toEqual(replacement);
+    expect(snapshot.workspace.conversations[0]?.standingInstruction).toMatchObject({
+      summary: "Build the next backlog",
+    });
+    expect(readStandingInstructionNotice(await main(), Date.now())?.kind).toBe("active");
+  });
+
+  test("clearing one that was changed in place leaves the changed one", async () => {
+    await save();
+    const seen = (await stored())!.id;
+    await save({ summary: "Backlog and docs" });
+    await clear(seen);
+    expect(readStandingInstructionNotice(await main(), Date.now())?.kind).toBe("active");
+  });
+
+  test("dismissing one whose time passed only hides it: its next turn hears of the time, once", async () => {
+    await save({ endsAt: new Date(Date.now() + 60_000).toISOString() });
+    await expire();
+    await clear();
+    expect((await stored())?.dismissedAt).toBeTruthy();
+    expect((await stored())?.endedBy).toBeUndefined();
+    expect(readStandingInstructionNotice(await main(), Date.now())).toMatchObject({
+      kind: "ended",
+      by: "time",
+    });
+    await tell();
+    expect(readStandingInstructionNotice(await main(), Date.now())).toBeNull();
+  });
+
+  test("dismissing one whose time passed after the coordinator heard of it says nothing more", async () => {
+    await save({ endsAt: new Date(Date.now() + 60_000).toISOString() });
+    await expire();
+    await tell();
+    await clear();
+    expect((await main()).standingInstruction).toBeUndefined();
+    expect(readStandingInstructionNotice(await main(), Date.now())).toBeNull();
   });
 });
 

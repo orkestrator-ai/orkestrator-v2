@@ -98,7 +98,7 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2027-01-01: 109 tools and 114,534 bytes with standing_instruction (the stored
 // keep-going instruction, docs/architecture/coordinator.md, "Standing work").
 // list_linear_board_options became list_linear_issues with `options: true` to
-// make room for it.
+// make room for it. Saying whose time an end without an offset is adds 42.
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

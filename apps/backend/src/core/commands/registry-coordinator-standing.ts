@@ -7,6 +7,7 @@
  * and a timer cannot, because their text is untrusted. Any turn may finish it.
  * Nothing here grants a permission, and nothing logs the user's words.
  */
+import { randomUUID } from "node:crypto";
 import {
   clearCoordinatorStandingInstructionCommand,
   setCoordinatorStandingInstructionCommand,
@@ -20,12 +21,19 @@ import {
 import {
   activeStandingInstruction,
   parseStandingInstruction,
+  STANDING_INSTRUCTION_CLEARED_REFUSAL,
   STANDING_INSTRUCTION_LIMITS,
   STANDING_INSTRUCTION_USER_TURN_REFUSAL,
   standingInstructionState,
   type CoordinatorStandingInstruction,
 } from "@orkestrator/protocol/coordinator-standing-instruction";
 import { createLogger } from "@orkestrator/protocol/logger";
+import {
+  hostTimeZone,
+  isValidTimeZone,
+  resolveOneShotTime,
+  ScheduleTimeError,
+} from "@orkestrator/protocol/schedule-time";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { userTurnActive } from "./registry-home-delegation.js";
@@ -96,15 +104,42 @@ function boundedText(value: unknown, field: string, max: number): string {
   return value.trim();
 }
 
-function endsAtOf(value: unknown, now: number): string | undefined {
+/**
+ * The end time, read as `create_schedule` reads one: a time without an offset
+ * is the user's own (the zone their device last sent), not this machine's.
+ */
+function endsAtOf(
+  value: unknown,
+  userTimeZone: unknown,
+  now: number,
+): { endsAt: string; timeZoneUsed?: string } | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
-  if (!Number.isFinite(at)) {
-    throw new Error("Not saved: endsAt must be a time such as 2026-12-31T06:00:00Z.");
+  const given = typeof value === "string" ? value.trim() : "";
+  const known = isValidTimeZone(userTimeZone);
+  const zone = known ? userTimeZone : hostTimeZone();
+  let at: number;
+  try {
+    at = resolveOneShotTime(given, zone, now);
+  } catch (error) {
+    if (!(error instanceof ScheduleTimeError)) throw error;
+    throw new Error(
+      "Not saved: endsAt must be a time such as 2026-12-31T06:00 (the user's local time) or 2026-12-31T06:00:00Z.",
+      { cause: error },
+    );
   }
   if (at <= now) throw new Error("Not saved: endsAt is in the past.");
   if (at - now > MAX_END_AHEAD_MS) throw new Error("Not saved: endsAt is more than a year away.");
-  return new Date(at).toISOString();
+  const absolute = given.startsWith("+") || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(given);
+  return {
+    endsAt: new Date(at).toISOString(),
+    ...(absolute
+      ? {}
+      : {
+          timeZoneUsed: known
+            ? `${zone} (the user's local time zone)`
+            : `${zone} (the user's local time zone is not known yet, so this machine's)`,
+        }),
+  };
 }
 
 type StandingChange = { next: CoordinatorStandingInstruction | undefined } | null;
@@ -174,18 +209,28 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
       "summary",
       STANDING_INSTRUCTION_LIMITS.summaryMaxChars,
     );
-    const endsAt = endsAtOf(args.endsAt, now);
+    const end = endsAtOf(args.endsAt, workspace.userTimeZone, now);
+    const endsAt = end?.endsAt;
     const endsWhen =
       args.endsWhen === undefined || args.endsWhen === null || args.endsWhen === ""
         ? undefined
         : boundedText(args.endsWhen, "endsWhen", STANDING_INSTRUCTION_LIMITS.endsWhenMaxChars);
     const sourceTurnStartedAt = main.lastTurnStartedAt;
+    let clearedThisTurn = false;
     const saved = await changeInstruction(context, caller, (conversation) => {
       // Re-checked against the record as it is now, inside the write.
       if (conversation.lastTurnStartedAt !== sourceTurnStartedAt) return null;
+      // The user's clear is newer than the message this turn acts on, so a
+      // retried or later save in the same turn must not undo it.
+      const stored = parseStandingInstruction(conversation.standingInstruction);
+      clearedThisTurn =
+        stored?.endedBy === "user" &&
+        Date.parse(stored.endedAt!) >= Date.parse(sourceTurnStartedAt);
+      if (clearedThisTurn) return null;
       const earlier = activeStandingInstruction(conversation.standingInstruction, Date.now());
       return {
         next: {
+          id: randomUUID(),
           text,
           summary,
           ...(endsAt ? { endsAt } : {}),
@@ -197,7 +242,13 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
         },
       };
     });
-    if (!saved) throw new Error(STANDING_INSTRUCTION_USER_TURN_REFUSAL);
+    if (!saved) {
+      throw new Error(
+        clearedThisTurn
+          ? STANDING_INSTRUCTION_CLEARED_REFUSAL
+          : STANDING_INSTRUCTION_USER_TURN_REFUSAL,
+      );
+    }
     log.info("standing-instruction.saved", {
       ...caller,
       chars: text.length,
@@ -206,17 +257,18 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
     return {
       outcome: "saved" as const,
       summary,
-      ...(endsAt ? { endsAt } : {}),
+      ...end,
       ...(endsWhen ? { endsWhen } : {}),
     };
   });
 
   register(
     clearCoordinatorStandingInstructionCommand,
-    async ({ projectId, conversationId }, context) => {
+    async ({ projectId, conversationId, instructionId }, context) => {
       if (!context.coordinators) throw new Error("Coordinator service is unavailable");
       const id = asNonBlankString(projectId, "projectId");
       const conversation = asNonBlankString(conversationId, "conversationId");
+      const seen = asNonBlankString(instructionId, "instructionId");
       const current = await context.coordinators.get(id);
       if (!current) throw new Error("Coordinator workspace was not found");
       const caller = {
@@ -227,12 +279,22 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
       const cleared = await changeInstruction(context, caller, (item) => {
         const stored = parseStandingInstruction(item.standingInstruction);
         if (!stored) return item.standingInstruction === undefined ? null : { next: undefined };
-        const state = standingInstructionState(stored, Date.now());
+        // The user acts on the one they see. Another saved since stays, and the
+        // answer shows it.
+        if (stored.id !== seen) return null;
+        const at = new Date().toISOString();
+        const state = standingInstructionState(stored, Date.parse(at));
         // An ended one the coordinator finished is only dismissed. One the user
         // cleared stays until the coordinator has been told.
         if (state === "finished") return { next: undefined };
         if (state === "cleared") return null;
-        return { next: { ...stored, endedAt: new Date().toISOString(), endedBy: "user" } };
+        // One whose time passed ended then, not now: dismissing it only hides
+        // it, and the coordinator still hears once that its time passed.
+        if (state === "expired") {
+          if (stored.endToldAt) return { next: undefined };
+          return stored.dismissedAt ? null : { next: { ...stored, dismissedAt: at } };
+        }
+        return { next: { ...stored, endedAt: at, endedBy: "user" } };
       });
       if (cleared) log.info("standing-instruction.cleared", { ...caller });
       // Read again, so the answer shows the change.

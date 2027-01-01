@@ -3,6 +3,7 @@ import {
   activeStandingInstruction,
   parseStandingInstruction,
   standingInstructionEndNotice,
+  standingInstructionEndTold,
   standingInstructionEndedAt,
   standingInstructionState,
   type CoordinatorStandingInstruction,
@@ -10,6 +11,7 @@ import {
 
 const SAVED = "2027-01-01T00:10:00.000Z";
 const base: CoordinatorStandingInstruction = {
+  id: "instruction-1",
   text: "Build all the tickets.",
   summary: "Build the backlog",
   savedAt: SAVED,
@@ -40,8 +42,9 @@ describe("standingInstructionState", () => {
 });
 
 describe("parseStandingInstruction", () => {
-  test("keeps what is well formed and drops what is not", () => {
-    expect(parseStandingInstruction({ ...base, extra: "x", endsAt: "soon" })).toEqual(base);
+  test("keeps what is well formed and drops what it does not know", () => {
+    expect(parseStandingInstruction({ ...base, extra: "x", changedAt: "later" })).toEqual(base);
+    expect(parseStandingInstruction({ ...base, id: "" })).toBeUndefined();
     expect(parseStandingInstruction({ ...base, text: 4 })).toBeUndefined();
     expect(parseStandingInstruction({ ...base, summary: "   " })).toBeUndefined();
     expect(parseStandingInstruction({ ...base, savedAt: "yesterday" })).toBeUndefined();
@@ -49,10 +52,17 @@ describe("parseStandingInstruction", () => {
     expect(parseStandingInstruction([base])).toBeUndefined();
   });
 
-  test("an end without who ended it is not an end", () => {
-    expect(parseStandingInstruction({ ...base, endedAt: "2027-01-01T02:00:00.000Z" })).toEqual(
-      base,
-    );
+  test.each<[string, Record<string, unknown>]>([
+    ["an end without who ended it", { endedAt: "2027-01-01T02:00:00.000Z" }],
+    ["an unknown ender", { endedAt: "2027-01-01T02:00:00.000Z", endedBy: "timer" }],
+    ["an ender without a time", { endedBy: "user" }],
+    ["an end at no time", { endedAt: "earlier", endedBy: "user" }],
+    ["an end time that is none", { endsAt: "soon" }],
+    ["an end condition that is no text", { endsWhen: 7 }],
+  ])("%s never leaves an active instruction", (_name, fields) => {
+    const record = { ...base, ...fields };
+    expect(parseStandingInstruction(record)).toBeUndefined();
+    expect(activeStandingInstruction(record, at("2027-01-01T01:00:00Z"))).toBeUndefined();
   });
 
   test("bounds the words", () => {
@@ -82,34 +92,36 @@ describe("activeStandingInstruction", () => {
 
 describe("standingInstructionEndNotice", () => {
   const cleared = { ...base, endedAt: "2027-01-01T02:00:00.000Z", endedBy: "user" };
+  const now = at("2027-01-01T07:00:00Z");
 
-  test("tells the turn after the clear, once", () => {
-    const now = at("2027-01-01T03:00:00Z");
-    expect(standingInstructionEndNotice(cleared, now, "2027-01-01T01:00:00.000Z")).toEqual({
-      by: "user",
-      summary: "Build the backlog",
-    });
-    expect(standingInstructionEndNotice(cleared, now, "2027-01-01T02:30:00.000Z")).toBeUndefined();
+  test("says the user cleared it until a turn was told", () => {
+    const notice = { id: base.id, by: "user" as const, summary: "Build the backlog" };
+    expect(standingInstructionEndNotice(cleared, now)).toEqual(notice);
+    expect(standingInstructionEndNotice(cleared, now)).toEqual(notice);
+    const told = standingInstructionEndTold(cleared, base.id, "2027-01-01T03:00:00.000Z");
+    expect(told).toMatchObject({ endedBy: "user", endToldAt: "2027-01-01T03:00:00.000Z" });
+    expect(standingInstructionEndNotice(told, now)).toBeUndefined();
   });
 
-  test("tells that the time passed", () => {
+  test("says the time passed, also of one the user has dismissed", () => {
     const timed = { ...base, endsAt: "2027-01-01T06:00:00.000Z" };
+    const notice = { id: base.id, by: "time" as const, summary: "Build the backlog" };
+    expect(standingInstructionEndNotice(timed, now)).toEqual(notice);
     expect(
-      standingInstructionEndNotice(timed, at("2027-01-01T07:00:00Z"), "2027-01-01T05:00:00.000Z"),
-    ).toEqual({ by: "time", summary: "Build the backlog" });
+      standingInstructionEndNotice({ ...timed, dismissedAt: "2027-01-01T06:30:00.000Z" }, now),
+    ).toEqual(notice);
   });
 
   test("says nothing of what the coordinator finished itself, or of one still counting", () => {
     expect(
-      standingInstructionEndNotice(
-        { ...base, endedAt: "2027-01-01T02:00:00.000Z", endedBy: "coordinator" },
-        at("2027-01-01T03:00:00Z"),
-        "2027-01-01T01:00:00.000Z",
-      ),
+      standingInstructionEndNotice({ ...cleared, endedBy: "coordinator" }, now),
     ).toBeUndefined();
-    expect(standingInstructionEndNotice(base, at("2027-01-01T03:00:00Z"), SAVED)).toBeUndefined();
+    expect(standingInstructionEndNotice(base, now)).toBeUndefined();
+  });
+
+  test("a turn told of one instruction says nothing about the one that replaced it", () => {
     expect(
-      standingInstructionEndNotice(cleared, at("2027-01-01T03:00:00Z"), undefined),
+      standingInstructionEndTold({ ...cleared, id: "instruction-2" }, base.id, SAVED),
     ).toBeUndefined();
   });
 });

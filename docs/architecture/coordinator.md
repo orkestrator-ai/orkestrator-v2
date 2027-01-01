@@ -3679,18 +3679,35 @@ optional, so no migration is needed and an older backend ignores it.
   turn is refused with the reason, because its text is untrusted
   (`set_coordinator_standing_instruction` checks `lastTurnOrigin`, the status
   flag, the scheduler's `turnOrigin` and `userTurnActive`). Any turn may mark it
-  `finish`.
+  `finish`. A save in the turn during which the user cleared it is refused too:
+  the clear is newer than the message that turn acts on. A later user turn may
+  save again.
 - `endsAt` (a future time within a year) ends it by the clock: after it, the
-  record reads `expired` and is no longer active. `endsWhen` is a condition in
-  words that the coordinator judges.
+  record reads `expired` and is no longer active. A time without an offset is
+  read in the user's zone (`CoordinatorWorkspace.userTimeZone`, else this
+  machine's), as `create_schedule` does, and the answer names it in
+  `timeZoneUsed`. `endsWhen` is a condition in words that the coordinator judges.
+- A record whose end cannot be read (an `endedAt` without a known `endedBy`, an
+  invalid `endsAt`) is no instruction: dropping only that field would set stopped
+  work going again.
 - The context block shows it on every turn, also after a compaction, as one
-  bounded, JSON-quoted line before the pending-work line. A clear or an expiry
-  is announced once, on the next turn (`standingInstructionEndNotice`); a
-  coordinator's own finish is not. Side agents and Orkestrator's main
-  conversation do not get the line or the tool.
+  bounded, JSON-quoted line before the pending-work line, also while worker
+  controls are unavailable (agent messaging off). A clear or an expiry is told
+  on every turn until one that carried it reached the provider, which is recorded
+  as `endToldAt` (`standingInstructionEndNotice`); a coordinator's own finish is
+  not told. Side agents and Orkestrator's main conversation do not get the line
+  or the tool.
+- The block is built before the turn is admitted, so admission reads the record
+  again in the write that records the turn, and the send carries what it found
+  (`native-agent/coordinator-standing-context.ts`). A clear after that is told on
+  the next turn.
 - The coordinator's view shows the text with a Clear button
   (`CoordinatorStandingInstructionStrip`). `clear_coordinator_standing_instruction`
-  takes effect at once; an ended record stays until dismissed or replaced.
+  takes effect at once; an ended record stays until dismissed or replaced. It
+  names the instruction the user sees by its `id`, which every save renews: when
+  another has replaced it, nothing changes and the view shows that one and says
+  so. Dismissing one whose time passed only hides it (`dismissedAt`), so the
+  coordinator is still told that the time passed, never that the user cleared it.
 - It grants no permission: Authorized merge, deletions, releases and account
   switches work as before. A new main after Change agent does not inherit it.
 

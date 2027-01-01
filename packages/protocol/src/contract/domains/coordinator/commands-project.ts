@@ -1342,14 +1342,17 @@ export const setCoordinatorStandingInstructionCommand = defineCommand({
     summary: Schema.optionalKey(Schema.String),
     endsAt: Schema.optionalKey(Schema.String),
     endsWhen: Schema.optionalKey(Schema.String),
+    /** The zone an end time without an offset was read in. */
+    timeZoneUsed: Schema.optionalKey(Schema.String),
   }),
   critical: [],
 });
 
 /**
- * The user clears the conversation's standing instruction. It stops counting
- * at once and the coordinator is told on its next turn. One that already
- * ended is dismissed.
+ * The user clears the standing instruction they see (`instructionId`). It
+ * stops counting at once and the coordinator is told on its next turn. One that
+ * already ended is dismissed. When another one has replaced it, nothing
+ * changes and the answer shows the one that stands.
  */
 export const clearCoordinatorStandingInstructionCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1360,6 +1363,7 @@ export const clearCoordinatorStandingInstructionCommand = defineCommand({
   args: Schema.Struct({
     projectId: Schema.String,
     conversationId: Schema.String,
+    instructionId: Schema.String,
   }),
   result: CoordinatorSnapshotSchema,
   critical: [],

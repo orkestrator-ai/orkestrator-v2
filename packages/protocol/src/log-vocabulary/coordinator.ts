@@ -14,7 +14,7 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "standing-instruction.finished":
         "The main coordinator marked the standing instruction finished.",
       "standing-instruction.cleared":
-        "The user cleared the standing instruction, or dismissed one that had ended.",
+        "The user cleared the standing instruction they saw, or dismissed one that had ended.",
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
       "pr.merge-request-kept":
         "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",

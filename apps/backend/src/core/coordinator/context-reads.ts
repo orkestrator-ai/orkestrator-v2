@@ -109,21 +109,16 @@ async function waitingMergeUrls(
 /**
  * What the next turn is told about the user's standing instruction: it while
  * it counts (also after a compaction or a restart, because the record is
- * stored), or once that it ended, when the user cleared it or its time passed.
- * `lastTurnStartedAt` is still the turn before this one, so a turn that ended
- * it before now was already told.
+ * stored), or that it ended, when the user cleared it or its time passed, until
+ * a dispatched turn has carried that (`standingInstructionEndTold`).
  */
 export function readStandingInstructionNotice(
-  conversation: Pick<CoordinatorConversation, "standingInstruction" | "lastTurnStartedAt">,
+  conversation: Pick<CoordinatorConversation, "standingInstruction">,
   now: number,
 ): CoordinatorStandingNotice | null {
   const instruction = activeStandingInstruction(conversation.standingInstruction, now);
   if (instruction) return { kind: "active", instruction };
-  const ended = standingInstructionEndNotice(
-    conversation.standingInstruction,
-    now,
-    conversation.lastTurnStartedAt,
-  );
+  const ended = standingInstructionEndNotice(conversation.standingInstruction, now);
   return ended ? { kind: "ended", ...ended } : null;
 }
 

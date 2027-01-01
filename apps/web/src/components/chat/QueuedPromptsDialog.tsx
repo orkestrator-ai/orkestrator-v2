@@ -21,19 +21,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   INTERRUPT_AND_SEND_LABEL,
   INTERRUPT_AND_SEND_TITLE,
+  QueuedPromptQuotes,
 } from "@/components/chat/QueuedPromptStack";
-import { queuedPromptDisplay } from "@/lib/chat/queued-prompt-text";
+import { queuedPromptDisplay, queuedPromptPreview } from "@/lib/chat/queued-prompt-text";
 import { describePromptQueueActionError } from "@/lib/prompt-queue-errors";
-
-/**
- * The prompt text a row shows: without the attachment path-reference block,
- * which the transcript hides too. The files it names stand in for an
- * attachment-only prompt.
- */
-function displayText(text: string): string {
-  const display = queuedPromptDisplay(text);
-  return display.text || display.attachments.map((attachment) => attachment.name).join(", ");
-}
 
 export const WEB_ANNOTATION_QUEUE_REMOVE_WARNING =
   "Removing this item cancels the web annotation request.";
@@ -210,6 +201,10 @@ export function QueuedPromptsDialog<TQueued extends { id: string; text: string }
             <div className="space-y-2">
               {messages.map((message, index) => {
                 const annotationOrigin = webAnnotationQueueOrigin(message);
+                const display = queuedPromptDisplay(message.text, undefined, {
+                  webAnnotation: annotationOrigin !== null,
+                });
+                const preview = queuedPromptPreview(display);
                 const confirmingRemove =
                   annotationOrigin !== null && confirmingRemoveId === message.id;
                 // An annotation request is a frozen brief with its own
@@ -258,7 +253,7 @@ export function QueuedPromptsDialog<TQueued extends { id: string; text: string }
                               title="Web annotation requests can't be edited here"
                               className="line-clamp-4 text-sm break-words whitespace-pre-wrap text-muted-foreground"
                             >
-                              {displayText(message.text)}
+                              {preview}
                             </p>
                           </>
                         ) : (
@@ -272,11 +267,12 @@ export function QueuedPromptsDialog<TQueued extends { id: string; text: string }
                             title="Click to edit this message"
                             className="-mx-1 line-clamp-4 w-full cursor-pointer rounded px-1 text-left text-sm break-words whitespace-pre-wrap transition-colors hover:bg-muted/50 disabled:cursor-wait disabled:opacity-60"
                           >
-                            {displayText(message.text)}
+                            {preview}
                           </button>
                         )}
-                        {renderMeta || steerable ? (
+                        {renderMeta || steerable || display.quotes.length > 0 ? (
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                            <QueuedPromptQuotes quotes={display.quotes} />
                             {renderMeta?.(message)}
                             {steerable ? (
                               <button

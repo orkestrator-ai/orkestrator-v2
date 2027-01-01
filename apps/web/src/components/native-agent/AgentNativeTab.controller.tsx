@@ -280,6 +280,7 @@ import {
   sendableTranscriptAnnotations,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
+import { transferredComposerDraft } from "@/lib/chat/transferred-draft";
 import { toast } from "sonner";
 import { getNativeAgentAdapter, type AgentNativeTabProps } from "./adapter";
 import {
@@ -2875,7 +2876,7 @@ export function SharedNativeAgentController({
         : preparedPrompt
           ? text.trim()
           : buildInitialPromptWithAttachmentReferences(
-              serializeForLLM(text, draft.mentions).trim(),
+              serializeForLLM(text, draft.mentions).trim() + (draft.guidance?.after ?? ""),
               submittedAttachments.map(({ name, path }) => ({ name, path })),
             );
       if (
@@ -2887,7 +2888,8 @@ export function SharedNativeAgentController({
       const userPrompt =
         rawCommand || preparedPrompt
           ? basePrompt
-          : buildNativeComposerPrompt(basePrompt, tabId, draft.annotations);
+          : (draft.guidance?.before ?? "") +
+            buildNativeComposerPrompt(basePrompt, tabId, draft.annotations);
       if (!userPrompt.trim()) return false;
       if (
         !rawCommand &&
@@ -5400,17 +5402,18 @@ export function SharedNativeAgentController({
             latest.submissionPending
           )
             return false;
+          const { text, annotations, metadata } = transferredComposerDraft(value, tabId);
           editComposerDraft(sessionKey, {
-            text: value.text,
+            text,
             mentions: [],
             attachments: value.attachments,
-            annotations: [],
+            annotations,
           });
           nativeComposePersistence(composeDrafts)
             .getState()
-            .setDraftMetadata?.(sessionKey, value.metadata);
-          inputRef.current?.focusAtEnd(value.text);
-          return true;
+            .setDraftMetadata?.(sessionKey, metadata);
+          inputRef.current?.focusAtEnd(text);
+          return { text };
         },
         async () => {
           // Keep the queued item recoverable if restoring its settings fails.
@@ -5990,6 +5993,7 @@ export function SharedNativeAgentController({
                         id: message.id,
                         text: message.text,
                         ...(attachments.length > 0 ? { attachments } : {}),
+                        ...(inline ? {} : { webAnnotation: true }),
                         ...(note ? { note } : {}),
                         ...(editState ? { editState } : {}),
                         onSteer:

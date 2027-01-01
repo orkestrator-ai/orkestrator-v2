@@ -262,12 +262,16 @@ export function recordAdoptedDraftTransfer(
 ): void {
   composeDraftWrites(scope).adoptedTransfers.set(key, { operationId, text });
 }
-/** Only adopt the revision if the matching value actually entered the composer. */
+/**
+ * Only adopt the revision if the matching value actually entered the composer.
+ * `apply` answers with the text it put there when that is not the saved text, so
+ * the composer's autosave still recognises the transfer it holds.
+ */
 export function adoptTransferredDraft<T extends { operationId?: string }>(
   key: string,
   scope: NodeScope,
   operationId: string,
-  apply: (value: T) => boolean,
+  apply: (value: T) => boolean | { text: string },
 ) {
   const writes = composeDraftWrites(scope);
   return enqueue(writes, key, async () => {
@@ -278,12 +282,13 @@ export function adoptTransferredDraft<T extends { operationId?: string }>(
       draft.value?.operationId !== operationId ||
       writes.closing.has(key) ||
       writes.closeConflicts.has(key) ||
-      state.conflictRevision !== null ||
-      !apply(draft.value)
+      state.conflictRevision !== null
     )
       return false;
+    const applied = apply(draft.value);
+    if (!applied) return false;
     state.revision = draft.revision;
-    const text = (draft.value as { text?: unknown }).text;
+    const { text } = applied === true ? (draft.value as { text?: unknown }) : applied;
     writes.adoptedTransfers.set(key, { operationId, text: typeof text === "string" ? text : "" });
     return true;
   });

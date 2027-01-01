@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { AlertCircle, ImageIcon, Paperclip, X } from "lucide-react";
+import { AlertCircle, ImageIcon, Paperclip, Quote, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceFilePickerDialog, type NativeAttachmentFileSearch } from "./NativeAttachmentMenu";
 import {
@@ -8,6 +8,12 @@ import {
   type PromptQueueEditConflict,
   type QueuedPromptStoredAttachment,
 } from "@/lib/prompt-queue-edit";
+import {
+  queuedPromptQuote,
+  queuedPromptQuoteDescription,
+  queuedPromptQuoteLines,
+} from "@/lib/chat/queued-prompt-text";
+import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
 import { cn } from "@/lib/utils";
 import type { FileCandidate } from "@/types";
 
@@ -17,10 +23,13 @@ export interface QueuedPromptEditorProps {
   length: number;
   text: string;
   attachments: readonly QueuedPromptStoredAttachment[];
+  /** The quotes sent with the prompt: fixed here, but each can be removed. */
+  quotes?: readonly TranscriptAnnotation[];
   conflict?: PromptQueueEditConflict;
   busy: boolean;
   onTextChange: (text: string) => void;
   onRemoveAttachment: (path: string) => void;
+  onRemoveQuote?: (id: string) => void;
   filePicker?: {
     search: NativeAttachmentFileSearch;
     select: (file: FileCandidate) => void;
@@ -47,10 +56,12 @@ export function QueuedPromptEditor({
   length,
   text,
   attachments,
+  quotes = [],
   conflict,
   busy,
   onTextChange,
   onRemoveAttachment,
+  onRemoveQuote,
   filePicker,
   onSave,
   onCancel,
@@ -108,6 +119,39 @@ export function QueuedPromptEditor({
         readOnly={busy}
         className="w-full resize-none rounded border border-border/60 bg-background/60 px-2 py-1 text-xs leading-relaxed text-foreground outline-none focus-hairline"
       />
+      {quotes.length > 0 ? (
+        <ul aria-label="Quotes" className="flex max-h-28 flex-col gap-1 overflow-y-auto">
+          {quotes.map((annotation, index) => {
+            const quote = queuedPromptQuote(annotation);
+            const { passage, note } = queuedPromptQuoteLines(quote);
+            return (
+              <li
+                key={annotation.id}
+                data-testid="compose-queue-editor-quote"
+                className="flex shrink-0 items-start gap-1.5 rounded border border-border/60 bg-muted/40 py-1 pr-0.5 pl-1.5 text-[11px] text-muted-foreground"
+                title={queuedPromptQuoteDescription(quote)}
+              >
+                <Quote className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{passage}</span>
+                  {note ? <span className="truncate text-foreground">{note}</span> : null}
+                </span>
+                {onRemoveQuote ? (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveQuote(annotation.id)}
+                    disabled={busy || Boolean(conflict)}
+                    aria-label={`Remove quote ${index + 1} of ${quotes.length}: ${passage}`}
+                    className="flex shrink-0 items-center justify-center rounded p-0.5 outline-none hover:text-failure focus-hairline disabled:opacity-50 pointer-coarse:-my-1 pointer-coarse:size-10"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {attachments.length > 0 ? (
         <ul aria-label="Attachments" className="flex flex-wrap gap-1">
           {attachments.map((attachment) => {

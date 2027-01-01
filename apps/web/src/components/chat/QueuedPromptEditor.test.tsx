@@ -36,6 +36,25 @@ describe("QueuedPromptEditor", () => {
     expect(props.onRemoveAttachment).toHaveBeenCalledWith(image.path);
   });
 
+  test("shows the quotes as fixed references that can be removed", () => {
+    const onRemoveQuote = mock(() => {});
+    renderEditor({
+      text: "",
+      quotes: [
+        { id: "quote-1", text: "The cache is never cleared", comment: "Is this true?" },
+        { id: "quote-2", text: "Save", comment: "page note", source: "browser" },
+      ],
+      onRemoveQuote,
+    });
+    const quotes = screen.getAllByTestId("compose-queue-editor-quote");
+    expect(quotes.map((quote) => quote.textContent)).toEqual([
+      "“The cache is never cleared”Your comment: Is this true?",
+      "“Save”Note from the page: “page note”",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /^Remove quote 2 of 2/ }));
+    expect(onRemoveQuote).toHaveBeenCalledWith("quote-2");
+  });
+
   test("Mod+Enter saves and Escape cancels without reaching the tab", () => {
     // Shortcuts the tab also listens for; a plain Enter is just a new line.
     const tabKeys = mock((event: KeyboardEvent) => {

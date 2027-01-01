@@ -23,7 +23,7 @@ describe("graphRunHeaderSummary", () => {
         total: 5,
         now: START + 90_000,
       }),
-    ).toBe("2 of 5 nodes · 1m 30s of 1h 0m 0s · 2.5k of 50k tokens");
+    ).toBe("2 of 5 nodes · 1m 30s of 1h 0m · 2.5k of 50k tokens");
   });
 
   test("a mock run shows no token limit (it is never metered)", () => {

@@ -155,13 +155,13 @@ test("a slow remote delete says how long it has run and which step it is on", as
   page,
 }, testInfo) => {
   await page.goto("/remote-environment-rows?delete-slow");
-  await expect(page.getByText("Still deleting after 5 min", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Still deleting after 5m \d+s$/)).toBeVisible();
   await page.screenshot({
     path: `output/visual-previews/remote-delete-slow-before-${testInfo.project.name}.png`,
   });
   await page.goto("/remote-environment-rows?delete-slow=worktree");
   await expect(
-    page.getByText("Still deleting after 5 min: removing the worktree", { exact: true }),
+    page.getByText(/^Still deleting after 5m \d+s: removing the worktree$/),
   ).toBeVisible();
   await page.screenshot({
     path: `output/visual-previews/remote-delete-slow-step-${testInfo.project.name}.png`,

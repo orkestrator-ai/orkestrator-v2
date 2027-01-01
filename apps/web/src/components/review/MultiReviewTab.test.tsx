@@ -4775,6 +4775,12 @@ describe("MultiReviewTab pipeline step cards", () => {
         now,
       ),
     ).toBe("30s");
+    expect(
+      addressFindingsSessionRuntimeSummary(
+        { ...session, completedAt: "2026-08-14T01:10:00.000Z" },
+        now,
+      ),
+    ).toMatch(/^1h \d+m$/);
     const { completedAt: _completedAt, ...unfinished } = session;
     expect(addressFindingsSessionRuntimeSummary(unfinished, now)).toBeNull();
   });

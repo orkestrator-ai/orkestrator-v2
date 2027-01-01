@@ -17,6 +17,7 @@ import {
   command,
   control,
   fixture,
+  nearLimitWorker,
   observeUntil,
 } from "./validation-worker-test-support.js";
 
@@ -41,11 +42,14 @@ test("Docker's login shell and detached Bun worker take a large four-check start
 
   // Also exceed Linux's limit with the worker alone. Check the child's argv
   // even on systems whose exec permits arguments this large.
-  const worker = `
+  const worker = nearLimitWorker(
+    { ...input, root },
+    `
     if ([...process.execArgv, ...process.argv].some(arg => Buffer.byteLength(arg) >= 4096)) process.exit(1);
     require("node:fs").appendFileSync(input.root + "/.orkestrator/launches", "1");
-    /*${"x".repeat(128 * 1024)}*/
-    ${REVIEW_VALIDATION_WORKER}`;
+    ${REVIEW_VALIDATION_WORKER}`,
+  );
+  expect(Buffer.byteLength(worker)).toBeGreaterThan(128 * 1024);
   const { args, stdin, redactValues } = validationControlRequest({ ...input, root }, worker);
   const docker = dockerValidationControlArgs("fixture", args, false);
   expect(docker.slice(0, 7)).toEqual(["exec", "-i", "--workdir", "/", "fixture", "bash", "-lc"]);
@@ -91,7 +95,7 @@ test("a large running worker accepts command stop and cancellation across fresh 
     command("first", "sleep 60", { timeoutMs: 60000 }),
     command("second", "sleep 59", { timeoutMs: 60000 }),
   ]);
-  const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(128 * 1024) + "*/";
+  const worker = nearLimitWorker({ root, run, action: "start" });
   await control(root, run, "start", {}, undefined, worker);
   await observeUntil(root, run, (next) => next.results[0]?.status === "running", 10000);
   const stopped = await control(root, run, "stop-command", {}, "first");
@@ -171,7 +175,7 @@ test("a detached launch whose process dies before reading its request settles as
      if (fs.existsSync(marker)) process.exit(3);
      fs.writeFileSync(marker, "");`,
   );
-  const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(256 * 1024) + "*/";
+  const worker = nearLimitWorker({ root, run, action: "start" });
   const failed = await control(
     root,
     run,
@@ -257,7 +261,7 @@ test("a detached child that never reads a near-limit request cannot stall the co
   // with a request far larger than a pipe buffer: the control must neither
   // block on it nor settle the launch it cannot confirm.
   const env = await processPreload(root, "pause(16000); process.exit(4);");
-  const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(700 * 1024) + "*/";
+  const worker = nearLimitWorker({ root, run, action: "start" });
   expect(
     Buffer.byteLength(validationControlRequest({ root, run, action: "start" }, worker).stdin),
   ).toBeGreaterThan(800 * 1024);

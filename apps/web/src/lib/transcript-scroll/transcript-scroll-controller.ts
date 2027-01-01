@@ -10,6 +10,8 @@ import {
   type ScrollIntentState,
   type ViewportMode,
 } from "./scroll-intent";
+import { FrameSettle } from "./frame-settle";
+import { cssEscape, findPart, toolGroupFolding } from "./transcript-dom";
 import { classifyKey, classifyWheel, TouchGesture, type ScrollDirection } from "./scroll-input";
 import {
   readScrollMetrics,
@@ -93,16 +95,6 @@ const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2
 
 function prefersReducedMotion(): boolean {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-/** The parts of a tool group whose layout height animates while it folds or opens (`index.css`). */
-const FOLD_ANIMATION_SELECTOR = ".tool-group-fold-content, .tool-group-head-enter";
-
-/** Whether a tool group in `el` is folding or opening right now. */
-function toolGroupFolding(el: HTMLElement): boolean {
-  return Array.from(el.querySelectorAll<HTMLElement>(FOLD_ANIMATION_SELECTOR)).some((element) =>
-    element.getAnimations?.().some((animation) => animation.playState === "running"),
-  );
 }
 
 /** Re-issue index navigation for a target still not rendered after this many frames. */
@@ -244,6 +236,10 @@ type Glide =
       ease: (t: number) => number;
     };
 
+/** An operation's own frame, a layout delivery, or the end of a frame (`FrameSettle`). */
+type ReconcilePhase = "frame" | "layout" | "settle";
+const PHASE_SLOT: Record<ReconcilePhase, number> = { frame: 0, layout: 1, settle: 2 };
+
 interface Operation {
   generation: number;
   owner: NavigationOwner;
@@ -311,21 +307,6 @@ export interface TranscriptScrollControllerOptions {
   budget?: OperationBudget;
 }
 
-function cssEscape(value: string): string {
-  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(value)
-    : value.replace(/["\\]/g, "\\$&");
-}
-
-function findPart(row: Element, partId: string): HTMLElement | null {
-  for (const element of Array.from(
-    row.querySelectorAll<HTMLElement>("[data-transcript-part-id]"),
-  )) {
-    if (element.dataset.transcriptPartId === partId) return element;
-  }
-  return null;
-}
-
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /**
@@ -349,6 +330,7 @@ export class TranscriptScrollController {
   private readonly budget: OperationBudget;
   private scroller: HTMLElement | null = null;
   private detachScroller: (() => void) | null = null;
+  private frameSettle: FrameSettle | null = null;
   private op: Operation | null = null;
   private frameId = 0;
   /** Geometry only: whether the viewport is within a pixel of the true end. */
@@ -1116,10 +1098,13 @@ export class TranscriptScrollController {
         return;
       }
       if (this.op !== op) return;
+      // One that only waits for the end of this frame to confirm it has converged.
+      const confirming = op.stableFrames === CONVERGED_FRAMES;
       if (
-        op.frames >= op.budget.maxFrames ||
-        (op.frames >= Math.min(MIN_FRAMES_BEFORE_DEADLINE, op.budget.maxFrames) &&
-          now() - op.startedAt >= op.budget.maxMs)
+        !confirming &&
+        (op.frames >= op.budget.maxFrames ||
+          (op.frames >= Math.min(MIN_FRAMES_BEFORE_DEADLINE, op.budget.maxFrames) &&
+            now() - op.startedAt >= op.budget.maxMs))
       ) {
         this.finish(
           op,
@@ -1130,6 +1115,11 @@ export class TranscriptScrollController {
         return;
       }
       this.schedule(op);
+      // The library may still move the list in this frame, after this callback:
+      // hold the place once more before paint. A curve has taken its step, and
+      // a follower's end is pinned by growth, so neither needs it.
+      if (this.scroller && !op.glide && op.target.kind !== "latest")
+        this.frameSettle?.request(this.scroller);
     });
   }
 
@@ -1311,7 +1301,7 @@ export class TranscriptScrollController {
    * on (tracking, or settling once the glide has finished); false when this
    * step has done everything for this delivery.
    */
-  private advanceGlide(op: Operation, el: HTMLElement, phase: "frame" | "layout"): boolean {
+  private advanceGlide(op: Operation, el: HTMLElement, phase: ReconcilePhase): boolean {
     const glide = op.glide!;
     if (glide.phase === "track") {
       if (now() - glide.startedAt >= glide.durationMs) op.glide = null;
@@ -1374,7 +1364,7 @@ export class TranscriptScrollController {
     return glide.fromOffset + (reachable - glide.fromOffset) * glide.ease(progress);
   }
 
-  private reconcile(op: Operation, phase: "frame" | "layout"): void {
+  private reconcile(op: Operation, phase: ReconcilePhase): void {
     if (!this.isCurrent(op)) {
       this.counters.staleCallbacksRefused += 1;
       return;
@@ -1401,6 +1391,7 @@ export class TranscriptScrollController {
       }
     }
     if (!rectOf) {
+      op.stableFrames = 0;
       if (phase === "frame") op.unmountedFrames += 1;
       // The target left the rendered window (estimates moved it): navigate by
       // index at once — pre-paint when this is a layout delivery. A box
@@ -1457,26 +1448,33 @@ export class TranscriptScrollController {
       if (phase === "frame") {
         op.stableFrames = heightStable && !op.measuredSinceFrame ? op.stableFrames + 1 : 0;
         op.measuredSinceFrame = false;
-        if (op.stableFrames >= CONVERGED_FRAMES) {
-          this.finish(op, Math.abs(error) > CONVERGENCE_TOLERANCE_PX ? "clamped" : "converged");
-        }
-      }
+      } else if (!heightStable) op.stableFrames = 0;
+      // The end of the frame confirms it: the library may still move the list
+      // after this callback. Undelivered (no box), one more stable frame does.
+      const needed = CONVERGED_FRAMES + (phase !== "settle" && this.frameSettle ? 1 : 0);
+      if (op.stableFrames >= needed)
+        this.finish(op, Math.abs(error) > CONVERGENCE_TOLERANCE_PX ? "clamped" : "converged");
       return;
     }
     op.stableFrames = 0;
     // At most one correction per phase per frame: the frame tick's, and the
     // resize delivery's, which reads the layout this frame will paint (rows
     // the frame's own correction brought in included) and so is the one that
-    // keeps a displaced anchor off screen.
-    const slot = phase === "frame" ? this.frameId * 2 : this.frameId * 2 + 1;
+    // keeps a displaced anchor off screen. The end of the frame has its own.
+    const slot = this.correctionSlot(phase);
     if (op.correctedFrame === slot) return;
     op.correctedFrame = slot;
     this.counters.operationCorrections += 1;
     this.adapter.writeScrollTop(nextTop);
   }
 
+  /** Names one phase of the current frame, for the one correction each may write. */
+  private correctionSlot(phase: ReconcilePhase): number {
+    return this.frameId * 3 + PHASE_SLOT[phase];
+  }
+
   /** One inner-viewport correction toward `inner`; true when it wrote. */
-  private reconcileInner(op: Operation, inner: InnerAnchor, phase: "frame" | "layout"): boolean {
+  private reconcileInner(op: Operation, inner: InnerAnchor, phase: ReconcilePhase): boolean {
     const el = this.scroller;
     const frame = op.target.kind === "row" && op.target.partId ? this.resolve(op.target) : null;
     if (!el || !frame) return false;
@@ -1510,7 +1508,7 @@ export class TranscriptScrollController {
     const max = Math.max(0, innerScroller.scrollHeight - innerScroller.clientHeight);
     const next = Math.min(Math.max(innerScroller.scrollTop + error, 0), max);
     if (Math.abs(next - innerScroller.scrollTop) <= CONVERGENCE_TOLERANCE_PX) return false;
-    const slot = (phase === "frame" ? this.frameId * 2 : this.frameId * 2 + 1) + 0.5;
+    const slot = this.correctionSlot(phase) + 0.5;
     if (op.correctedFrame === slot) return true;
     op.correctedFrame = slot;
     this.counters.operationCorrections += 1;
@@ -1518,7 +1516,7 @@ export class TranscriptScrollController {
     return true;
   }
 
-  private reconcileLatest(op: Operation, el: HTMLElement, phase: "frame" | "layout"): void {
+  private reconcileLatest(op: Operation, el: HTMLElement, phase: ReconcilePhase): void {
     const metrics = readScrollMetrics(el);
     if (phase === "frame" && op.frames === 1) {
       // The journey's first frame scrolls into the footer through the handle,
@@ -1551,7 +1549,7 @@ export class TranscriptScrollController {
       }
       return;
     }
-    const slot = phase === "frame" ? this.frameId * 2 : this.frameId * 2 + 1;
+    const slot = this.correctionSlot(phase);
     if (op.correctedFrame === slot) return;
     op.correctedFrame = slot;
     this.adapter.writeScrollTop(metrics.maxScrollTop);
@@ -1888,6 +1886,9 @@ export class TranscriptScrollController {
     let resizeObserver: ResizeObserver | null = null;
     let mutationObserver: MutationObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
+      this.frameSettle = new FrameSettle(() => {
+        if (this.op && this.isCurrent(this.op)) this.reconcile(this.op, "settle");
+      });
       resizeObserver = new ResizeObserver((entries) => {
         // Before anything measures from the offset: a hide may have taken it.
         if (el.clientHeight === 0) this.hiddenByLayout = true;
@@ -1972,6 +1973,8 @@ export class TranscriptScrollController {
       this.cancelGrowthFrame();
       this.cancelAnchorCapture();
       resizeObserver?.disconnect();
+      this.frameSettle?.dispose();
+      this.frameSettle = null;
       mutationObserver?.disconnect();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("scroll", onScroll);

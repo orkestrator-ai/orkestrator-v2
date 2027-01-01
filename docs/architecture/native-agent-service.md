@@ -489,7 +489,9 @@ change together.
 - A browser page's quote returns to a draft with its note in `pageNote` and no
   `source`. A `source: "browser"` note would be handed to a web annotation
   thread and no longer sent; this one is sent again as the page's content, and
-  its note is never shown as the person's comment.
+  its note is never shown as the person's comment. A prompt restored by a fork or
+  a rewind brings its page quotes back the same way (`getForkPromptDraft`,
+  `reconcileForkPromptDraft`).
 - When in-place editing is unavailable the renderer checks for a safe
   composer transfer. Older nodes without it refuse the edit before removal.
 

@@ -21,7 +21,7 @@ writes the transcript's scroll position; React Virtuoso renders and measures.
 | `apps/web/src/lib/transcript-scroll/arrivals.ts` | Live arrivals: which appended rows and group calls grow in, and their entrance |
 | `apps/web/src/hooks/useVirtuosoScrollState.ts` | Hook: lifetime, persistence, activation policy, compatible return shape |
 | `apps/web/src/hooks/useHeldTranscriptPlace.ts` | History paging: semantic place, source indexes, pre-commit re-capture |
-| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames; rows measured before a browser clamp is reported; a reader who turns down right after a correction stays put |
+| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames; rows measured before a browser clamp is reported; a reader who turns down right after a correction, or before a row mounted above is measured, stays put |
 
 ## Intent and ownership
 
@@ -541,11 +541,6 @@ runner read them; nothing else does.
   per wheel gesture), so it is left to a future library patch or migration.
   The patch keeps "up" for up to two frames longer after an upward move that
   ends away from the end (below), which widens this window by those frames.
-- A reader who scrolls down after an upward scroll has mounted a row above, but
-  before that row is measured (two frames) and with no correction in the 200 ms
-  before, loses that row's compensation: the direction is then "down". The place
-  was 231 px off in a probe, with and without the patch's handling of a turn
-  after a correction (below), which does not cover this.
 - Find indexes text parts only (as before); tool entries inside a group are
   not searched, so inner virtualization cannot shift find's pairing.
 - Exact reading-line preservation inside a reflowed paragraph is block-level:
@@ -593,9 +588,10 @@ and `dist/index.d.ts`:
   one more row above, whose own compensation would then be lost (233 px). So the
   patch notes where the reader turned (`orkTurned`: the list offset of the
   viewport's bottom at that moment, with the library's own writes taken off).
-  Until the reader moves up again, or scrolls after the 200 ms, only what changes
-  above that row is compensated, and the two frames above are owed then too. An
-  upward scroll and a write of the library's own are compensated as before.
+  Until the reader moves up again, or scrolls after the 200 ms (and the two frames
+  of the next point), only what changes above that row is compensated, and the two
+  frames above are owed then too. An upward scroll and a write of the library's
+  own are compensated as before.
   A scroll down that takes back exactly the library's write repeats the offset
   last reported, so a repeated offset still counts while a write is outstanding.
   Only an offset that holds such a write gets a pixel of tolerance, for the
@@ -607,6 +603,22 @@ and `dist/index.d.ts`:
   prop or handle method reaches the direction, so neither an upgrade nor the app
   could fix it. `StreamingTranscript.spec.ts` (`after an upward correction stays
   there`) scrolls down inside the 200 ms in both engines, and
+  `virtuoso-cancellation.test.tsx` checks both builds.
+- Without such a write the direction became "down" as soon as the reader turned,
+  and a row their own scroll up had just mounted, still at its estimate, lost its
+  compensation: the place was 233 px off. So a turn is also noted for two frames
+  after an upward move that ends away from the end (`orkDue`), which is how long
+  that row waits to be measured, and a noted turn keeps the direction "up". Only
+  what changes above the noted row is compensated, as after a correction, and
+  scrolling further down does not extend the two frames. The noted row is never
+  past the last one: with only the footer at the viewport's bottom, the last
+  message's growth counted as growth above.
+  A turn that reaches the end is noted at the top of the list, so nothing is
+  compensated. The reader is at the newest message then, and a correction took
+  them 232 px off it. Within the 200 ms after a correction that happened before
+  this change too (3 of 12 runs).
+  `StreamingTranscript.spec.ts` covers the turn (`before the row mounted above is
+  measured`) and the return to the end (`at once back to the end`), and
   `virtuoso-cancellation.test.tsx` checks both builds.
 - A `scroll` event that finds the list shorter than last measured, with the
   offset at its end, measures the rows before it reports the offset

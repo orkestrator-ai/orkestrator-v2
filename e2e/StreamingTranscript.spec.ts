@@ -530,6 +530,148 @@ for (const { frames, slowFrames } of [
   }
 }
 
+/**
+ * Scrolls up until a row mounts above, then `down` px down before that row is
+ * measured. The list has not corrected its offset for longer than the hold.
+ */
+async function turnBeforeMeasurement(
+  page: Page,
+  { down, slowFrames }: { down: number; slowFrames: boolean },
+) {
+  await page.goto("/streaming-transcript?long=1");
+  await releaseStickyScroll(page);
+  const scroller = page.locator(scrollerSelector);
+  await scroller.evaluate((element) =>
+    element.scrollTo({ top: element.scrollHeight / 2, behavior: "instant" }),
+  );
+  await correctionsOver(scroller);
+  if (slowFrames) await slowEveryFrame(page);
+  return scroller.evaluate(async (element, down) => {
+    const rows = () => Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+    const index = (row: HTMLElement | undefined) => Number(row!.dataset.index);
+    const top = (row: HTMLElement) =>
+      row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+    const correct = element.scrollBy.bind(element);
+    let corrections = 0;
+    element.scrollBy = ((options: ScrollToOptions) => {
+      corrections += 1;
+      correct(options);
+    }) as typeof element.scrollBy;
+    const firstAtRest = index(rows()[0]);
+    // Added after Virtuoso's own listener, so its event has mounted the row.
+    const scrolled = () =>
+      new Promise<void>((resolve) =>
+        element.addEventListener("scroll", () => resolve(), { once: true }),
+      );
+    // Read before the scroll up: the new row stands in the list at its real
+    // height at once, so the rows below it are out of place until Virtuoso has
+    // measured it and corrected the offset.
+    const read = rows().find((row) => top(row) > element.clientHeight / 4)!;
+    const readTop = top(read);
+    const from = element.scrollTop;
+    const up = scrolled();
+    element.scrollTop += top(rows()[0]!) - 320 + 80 + 400;
+    const movedUp = from - element.scrollTop;
+    await up;
+    const mounted = rows()[0]!;
+    const mountedAbove = firstAtRest - index(mounted);
+    const knownSize = Number(mounted.dataset.knownSize);
+    const lost = knownSize - mounted.getBoundingClientRect().height;
+    const turnedAt = element.scrollTop;
+    const turned = scrolled();
+    element.scrollTop += down;
+    const moved = element.scrollTop - turnedAt;
+    await turned;
+    return {
+      readIndex: index(read),
+      expectedTop: readTop + movedUp - moved,
+      movedUp,
+      moved,
+      mountedAbove,
+      lost,
+      // Both are as they were when the event of the downward scroll arrived.
+      correctionsBefore: corrections,
+      measuredBefore: Number(mounted.dataset.knownSize) !== knownSize,
+    };
+  }, down);
+}
+
+// The same turn with no correction before it: the row the reader's own scroll up
+// has just mounted is still at its estimate when they turn. Virtuoso took the
+// direction to be "down" from then on and dropped that row's correction. Going
+// down 900 px takes that row out of the list again and mounts others below: no
+// correction is owed for either.
+for (const { frames, slowFrames } of [
+  { frames: "normal frames", slowFrames: false },
+  { frames: "slow frames", slowFrames: true },
+]) {
+  for (const down of [1, 60, 900]) {
+    test(`a reader who scrolls ${down} px down before the row mounted above is measured stays there, in ${frames}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1024, height: 900 });
+      const turn = await turnBeforeMeasurement(page, { down, slowFrames });
+      // Not vacuous: one row mounted above, far from its estimate, and the turn
+      // came before its measurement and before any correction.
+      expect(turn.mountedAbove).toBe(1);
+      expect(Math.abs(turn.lost)).toBeGreaterThan(100);
+      expect(turn.measuredBefore).toBe(false);
+      expect(turn.correctionsBefore).toBe(0);
+      expect(turn.movedUp).toBeGreaterThan(100);
+      expect(turn.moved).toBe(down);
+      const scroller = page.locator(scrollerSelector);
+      await correctionsOver(scroller);
+      const restTop = await scroller.evaluate((element, readIndex) => {
+        const read = element.querySelector<HTMLElement>(`[data-index="${readIndex}"]`);
+        return read ? read.getBoundingClientRect().top - element.getBoundingClientRect().top : null;
+      }, turn.readIndex);
+      expect(restTop, "the row read before the turn is still mounted").not.toBeNull();
+      // WebKit's whole-pixel offsets round each correction.
+      expect(Math.abs(restTop! - turn.expectedTop)).toBeLessThan(2);
+    });
+  }
+}
+
+// The same turn back to the newest message: its correction may not hold the
+// reader above the end, and the view follows what arrives next.
+test("a reader who scrolls up and at once back to the end follows new messages", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.goto("/streaming-transcript?long=1");
+  const scroller = page.locator(scrollerSelector);
+  await expect(scroller).toBeVisible();
+  await tailSettled(scroller);
+  const mountedAbove = await scroller.evaluate(async (element) => {
+    const first = () => Number(element.querySelector<HTMLElement>("[data-index]")!.dataset.index);
+    const before = first();
+    element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const up = new Promise<void>((resolve) =>
+      element.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    element.scrollTop -= 300;
+    await up;
+    const mounted = before - first();
+    const back = new Promise<void>((resolve) =>
+      element.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    element.scrollTop = element.scrollHeight;
+    await back;
+    window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    return mounted;
+  });
+  expect(mountedAbove).toBeGreaterThan(0);
+  await waitForFrames(page, 12);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+  const height = await scroller.evaluate((element) => element.scrollHeight);
+  await page.getByRole("button", { name: "Append turn" }).click();
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollHeight))
+    .toBeGreaterThan(height);
+  await waitForFrames(page, 12);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+});
+
 test("a follower stays at the latest row through a reflow", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.goto("/streaming-transcript?long=1");

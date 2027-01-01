@@ -461,6 +461,128 @@ async function elapsePastEveryDeadline(ms: number) {
   expect(pageTimers!.describePending()).toEqual([]);
 }
 
+const LOST = 20;
+
+interface Turn {
+  /** Whether the library corrected its offset just before the reader's moves. */
+  corrected: boolean;
+  /** The offset the reader scrolls up from, and the space below the last row. */
+  from?: number;
+  footer?: number;
+  moves: readonly number[];
+  /** Time that passes before the moves, and after each of them. */
+  pause?: number;
+  gap?: number;
+  /** Rows prepended after the moves. */
+  added?: number;
+  resized: readonly number[];
+  lost?: number;
+  owed: number;
+}
+
+/** Scrolls up, so that rows mount above, then makes the reader's moves. */
+async function expectOwedAfterTurn(
+  List: typeof Virtuoso,
+  {
+    corrected,
+    from = 600,
+    footer = 0,
+    moves,
+    pause,
+    gap = 0,
+    added = 0,
+    resized,
+    lost = LOST,
+    owed,
+  }: Turn,
+) {
+  installFakeClock();
+  const observer = installManualResizeObserver();
+  let height = 80 * ITEM + footer;
+  const corrections: number[] = [];
+  // Stable across renders: a new ref callback would reset the scroller.
+  const scrollerRef = (element: HTMLElement | Window | null) => {
+    if (!(element instanceof HTMLElement)) return;
+    instrument(element, () => height / ITEM, { tops: [] });
+    // As in a browser: the list moves at once, its event comes later.
+    element.scrollBy = ((options: ScrollToOptions) => {
+      corrections.push(options.top!);
+      element.scrollTop += options.top!;
+    }) as typeof element.scrollBy;
+  };
+  const itemSize = (item: HTMLElement) => Number(item.dataset.measuredSize ?? ITEM);
+  const transcript = (prepended: number) => (
+    <List
+      firstItemIndex={100 - prepended}
+      totalCount={80 + prepended}
+      defaultItemHeight={ITEM}
+      increaseViewportBy={VIEWPORT}
+      itemContent={(index) => <div>row {index}</div>}
+      itemSize={itemSize}
+      skipAnimationFrameInResizeObserver
+      scrollerRef={scrollerRef}
+    />
+  );
+  const view = render(transcript(0));
+  try {
+    const scroller = view.getByTestId("virtuoso-scroller");
+    const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
+    Object.defineProperty(viewport, "offsetParent", { value: scroller });
+    viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
+    act(() => observer.deliver.get(viewport)!());
+    await elapseFakeTime(100);
+    const list = view.getByTestId("virtuoso-item-list");
+    Object.defineProperty(list, "offsetParent", { value: scroller });
+    list.style.rowGap = "0px";
+    const move = (by: number) =>
+      act(() => {
+        scroller.scrollTop += by;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+    const resize = (indices: readonly number[], by: number) => {
+      for (const index of indices) {
+        const row = list.querySelector<HTMLElement>(`[data-index="${index}"]`);
+        expect(row, `row ${index} is mounted`).not.toBeNull();
+        row!.dataset.measuredSize = String(ITEM - by);
+        height -= by;
+      }
+      act(() => observer.deliver.get(list)!());
+    };
+    move(from);
+    await elapseFakeTime(300);
+    // An upward scroll mounts rows above; one of them measures shorter.
+    move(-100);
+    if (corrected) {
+      resize([Math.ceil((from - 100 - VIEWPORT) / ITEM)], LOST);
+      expect(corrections.splice(0)).toEqual([-LOST]);
+    }
+
+    if (pause !== undefined) {
+      move(0);
+      await elapseFakeTime(pause);
+    }
+    for (const by of moves) {
+      move(by);
+      if (gap > 0) await elapseFakeTime(gap);
+    }
+    if (added > 0) {
+      height += added * ITEM;
+      view.rerender(transcript(added));
+      await elapseFakeTime(10);
+      // The library moves the list by the new rows itself, and that
+      // write's event starts another 200 ms.
+      expect(corrections.splice(0)).toEqual([added * ITEM]);
+      move(0);
+      await elapseFakeTime(10);
+    }
+    resize(resized, lost);
+    expect(corrections).toEqual(owed === 0 ? [] : [owed]);
+  } finally {
+    view.unmount();
+    observer.restore();
+  }
+}
+
 // For 200 ms after a `scrollBy` of its own Virtuoso keeps the direction it had,
 // so a reader who scrolls down in that time is still "up" to it. What changes
 // below where they turned is not theirs to be moved by; a row their upward
@@ -468,7 +590,6 @@ async function elapsePastEveryDeadline(ms: number) {
 describe.each(builds)(
   "patched Virtuoso after a correction of its own, %s build",
   (_build, List) => {
-    const LOST = 20;
     test.each([
       { what: "a row below measures shorter", moves: [60], resized: [34], owed: 0 },
       { what: "a row below measures taller", moves: [60], resized: [34], lost: -LOST, owed: 0 },
@@ -510,94 +631,79 @@ describe.each(builds)(
         resized: [54],
         owed: 0,
       },
+      // Back at the end they are at the newest row, with no place above to keep.
+      {
+        what: "a row above measures shorter, at the end",
+        from: 80 * ITEM - VIEWPORT,
+        moves: [60, 40],
+        resized: [60],
+        owed: 0,
+      },
       // Compensated, or not, as without the turn.
       { what: "a row above does, all upward", moves: [-30], resized: [8], owed: -LOST },
       { what: "a row above does, up again", moves: [60, -20], resized: [9], owed: -LOST },
       { what: "a row above does, unmoved", moves: [0], resized: [9], owed: -LOST },
       { what: "a row above does, after the hold", moves: [60], pause: 250, resized: [9], owed: 0 },
-    ])(
-      "a reader who then moves by $moves px is moved $owed px when $what",
-      async ({ moves, pause, added = 0, resized, lost = LOST, owed }) => {
-        installFakeClock();
-        const observer = installManualResizeObserver();
-        let height = 80 * ITEM;
-        const corrections: number[] = [];
-        // Stable across renders: a new ref callback would reset the scroller.
-        const scrollerRef = (element: HTMLElement | Window | null) => {
-          if (!(element instanceof HTMLElement)) return;
-          instrument(element, () => height / ITEM, { tops: [] });
-          // As in a browser: the list moves at once, its event comes later.
-          element.scrollBy = ((options: ScrollToOptions) => {
-            corrections.push(options.top!);
-            element.scrollTop += options.top!;
-          }) as typeof element.scrollBy;
-        };
-        const itemSize = (item: HTMLElement) => Number(item.dataset.measuredSize ?? ITEM);
-        const transcript = (prepended: number) => (
-          <List
-            firstItemIndex={100 - prepended}
-            totalCount={80 + prepended}
-            defaultItemHeight={ITEM}
-            increaseViewportBy={VIEWPORT}
-            itemContent={(index) => <div>row {index}</div>}
-            itemSize={itemSize}
-            skipAnimationFrameInResizeObserver
-            scrollerRef={scrollerRef}
-          />
-        );
-        const view = render(transcript(0));
-        try {
-          const scroller = view.getByTestId("virtuoso-scroller");
-          const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
-          Object.defineProperty(viewport, "offsetParent", { value: scroller });
-          viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
-          act(() => observer.deliver.get(viewport)!());
-          await elapseFakeTime(100);
-          const list = view.getByTestId("virtuoso-item-list");
-          Object.defineProperty(list, "offsetParent", { value: scroller });
-          list.style.rowGap = "0px";
-          const move = (by: number) =>
-            act(() => {
-              scroller.scrollTop += by;
-              scroller.dispatchEvent(new Event("scroll"));
-            });
-          const resize = (indices: readonly number[], by: number) => {
-            for (const index of indices) {
-              const row = list.querySelector<HTMLElement>(`[data-index="${index}"]`);
-              expect(row, `row ${index} is mounted`).not.toBeNull();
-              row!.dataset.measuredSize = String(ITEM - by);
-              height -= by;
-            }
-            act(() => observer.deliver.get(list)!());
-          };
-          move(600);
-          await elapseFakeTime(300);
-          // An upward scroll mounts rows above; one of them measures shorter.
-          move(-100);
-          resize([7], LOST);
-          expect(corrections.splice(0)).toEqual([-LOST]);
+    ])("a reader who then moves by $moves px is moved $owed px when $what", async (turn) => {
+      await expectOwedAfterTurn(List, { ...turn, corrected: true });
+    });
+  },
+);
 
-          if (pause !== undefined) {
-            move(0);
-            await elapseFakeTime(pause);
-          }
-          for (const by of moves) move(by);
-          if (added > 0) {
-            height += added * ITEM;
-            view.rerender(transcript(added));
-            await elapseFakeTime(10);
-            // The library moves the list by the new rows itself, and that
-            // write's event starts another 200 ms.
-            expect(corrections.splice(0)).toEqual([added * ITEM]);
-            move(0);
-            await elapseFakeTime(10);
-          }
-          resize(resized, lost);
-          expect(corrections).toEqual(owed === 0 ? [] : [owed]);
-        } finally {
-          view.unmount();
-          observer.restore();
-        }
+// With no correction in those 200 ms the direction was "down" as soon as the
+// reader turned, and the row their own scroll up had just mounted, still at its
+// estimate, was not compensated. It is owed that until two frames have run.
+describe.each(builds)(
+  "patched Virtuoso before a row mounted above is measured, %s build",
+  (_build, List) => {
+    test.each([
+      { what: "the row above measures shorter", moves: [60], resized: [9], owed: -LOST },
+      { what: "the row above measures taller", moves: [60], resized: [9], lost: -LOST, owed: LOST },
+      { what: "the row above measures shorter", moves: [1], resized: [9], owed: -LOST },
+      { what: "a row below measures shorter", moves: [60], resized: [34], owed: 0 },
+      { what: "rows above and below measure shorter", moves: [60], resized: [9, 34], owed: -LOST },
+      { what: "the rows they jumped to do", moves: [450], resized: [32, 33], owed: 0 },
+      { what: "the row above does, up again", moves: [60, -20], resized: [9], owed: -LOST },
+      {
+        what: "the row above measures shorter, after a prepend",
+        moves: [60],
+        added: 20,
+        resized: [30],
+        owed: -LOST,
+      },
+      // 20 px above the end, with only the space below the last row at the bottom
+      // edge: the last message streams, which is growth below them.
+      {
+        what: "the last row grows",
+        from: 80 * ITEM + 200 - VIEWPORT,
+        footer: 200,
+        moves: [80],
+        resized: [79],
+        lost: -LOST,
+        owed: 0,
+      },
+      // Back at the end they are at the newest row, with no place above to keep.
+      {
+        what: "the row above measures shorter, at the end",
+        from: 80 * ITEM - VIEWPORT,
+        moves: [60, 40],
+        resized: [60],
+        owed: 0,
+      },
+      // The two frames are over: what changes now was measured before.
+      { what: "a row above does, later", moves: [60], pause: 250, resized: [9], owed: 0 },
+      // Scrolling on does not extend them.
+      {
+        what: "a row above does, still on the way down",
+        moves: [30, 30, 30, 30],
+        gap: 20,
+        resized: [12],
+        owed: 0,
+      },
+    ])(
+      "a reader who scrolls up, then moves by $moves px is moved $owed px when $what",
+      async (turn) => {
+        await expectOwedAfterTurn(List, { ...turn, corrected: false });
       },
     );
   },

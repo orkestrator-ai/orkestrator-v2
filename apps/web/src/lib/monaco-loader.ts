@@ -1,4 +1,4 @@
-import { loader } from "@monaco-editor/react";
+import { loader, type Monaco } from "@monaco-editor/react";
 
 export type MonacoWorkerFactory = new () => Worker;
 
@@ -102,4 +102,10 @@ export function isMonacoConfigured(): boolean {
 
 export function ensureMonacoConfigured(): Promise<void> {
   return monacoConfigurator.ensureConfigured();
+}
+
+/** The app's Monaco, configured, for code that drives it without the React wrapper. */
+export async function loadConfiguredMonaco(): Promise<Monaco> {
+  await ensureMonacoConfigured();
+  return loader.init();
 }

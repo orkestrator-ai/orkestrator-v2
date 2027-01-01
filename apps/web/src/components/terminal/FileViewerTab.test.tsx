@@ -109,7 +109,7 @@ mock.module("./MonacoFileEditor", () => ({
   ),
 }));
 
-// Monaco's diff editor does not run under happy-dom; the stub shows both sides.
+// The stub shows both sides; `TextComparisonEditor.test.tsx` runs the real one.
 mock.module("./FileConflictDiff", () => ({
   FileConflictDiff: ({
     disk,

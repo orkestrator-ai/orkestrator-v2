@@ -1,5 +1,7 @@
 import { brotliCompressSync } from "node:zlib";
 import { createImportTracer } from "../import-tracing.js";
+import { INSTALLED_PACKAGES_FILE } from "../review/index.js";
+import { readEnvironmentState } from "./environment-state.js";
 import { createPythonTracer, type TestFileRun } from "./python-tracing.js";
 import { createRustTracer } from "./rust-tracing.js";
 import { createSettingsReader } from "./settings-change.js";
@@ -170,6 +172,8 @@ export interface ChangeTestScan {
   baseConfig?: { rules: string | null; scheduler: string | null };
   /** Set when the scan stopped at its time limit, so tests may be missing. */
   incomplete: boolean;
+  /** What is installed and set up (`environment-state.ts`); absent when it could not be read. */
+  environment?: string;
 }
 
 export function scanChangeTests(
@@ -181,6 +185,8 @@ export function scanChangeTests(
   settingsReader = createSettingsReader,
   sourceSearch = createSourceSearch,
   testKinds = createTestKinds,
+  environmentState = (root: string, require: unknown): string | undefined =>
+    readEnvironmentState(root, require, INSTALLED_PACKAGES_FILE),
 ): ChangeTestScan {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -1069,6 +1075,7 @@ export function scanChangeTests(
   const indirect = settingsChanges
     .filter((change) => change.indirect.length > 0)
     .map((change) => ({ file: change.file, names: change.indirect }));
+  const environment = environmentState(root, req);
   return {
     head,
     mergeBase,
@@ -1097,6 +1104,7 @@ export function scanChangeTests(
     config,
     ...(baseConfig ? { baseConfig } : {}),
     incomplete,
+    ...(environment === undefined ? {} : { environment }),
   };
 }
 
@@ -1109,7 +1117,9 @@ const scanSource = `(input, req) => (${scanChangeTests.toString()})(input, req, 
   createTestKinds,
 ]
   .map((part) => `(${part.toString()})`)
-  .join(", ")})`;
+  .join(
+    ", ",
+  )}, (root, req) => (${readEnvironmentState.toString()})(root, req, ${JSON.stringify(INSTALLED_PACKAGES_FILE)}))`;
 
 /**
  * `bun -e` source: reads the compressed base64 JSON input in argv[1] and prints

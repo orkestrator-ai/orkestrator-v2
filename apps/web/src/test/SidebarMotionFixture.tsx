@@ -14,6 +14,7 @@ const COMPACT_RENDERING = {
   bound: {
     renderEnvironment: () => null,
     selectedEnvironmentId: null,
+    workingIds: new Set<string>(),
     onDragEnd: () => {},
     onCreate: () => {},
   },

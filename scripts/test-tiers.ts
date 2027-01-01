@@ -192,6 +192,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     ...LIVE_PATTERNS,
     "scripts/dev/isolated-browser.test.ts",
     "tests/backend-process.test.ts",
+    // The real message script in a real shell, which polls and waits on the clock.
+    "tests/mac-install-notice.test.ts",
     // Real children whose slow migrations outlast shortened startup limits.
     "tests/startup-deadline.test.ts",
   ],

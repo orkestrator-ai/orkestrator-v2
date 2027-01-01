@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1244,
-    "defined": 1244,
+    "commands": 1245,
+    "defined": 1245,
     "untyped": 0,
     "events": 51
   },
@@ -6279,6 +6279,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:2b9173257902937cf4302e5a041617147d52948cc19805ab26becd161ca55b8b"
+    },
+    "list_change_tests": {
+      "domain": "multi-review",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:dd37dc774b3e05ff057fbb12fafd02df0395cbe7c77b7514013f33459c66f439",
+      "resultDigest": "sha256:27b1a9649fb7092355e4111577d52440e02b75ec2f064286a28aaaec19ad88eb"
     },
     "list_controller_worker_commands": {
       "domain": "coordinator",

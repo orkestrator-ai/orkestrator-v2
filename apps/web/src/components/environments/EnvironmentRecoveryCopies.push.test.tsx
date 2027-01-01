@@ -70,7 +70,9 @@ function setup() {
     { client },
   );
   const checks = () => client.calls("get_container_lifecycle_snapshot").length;
-  const lists = () => client.calls("list_recovery_copies").length;
+  // Reads of the list itself; a list with copies is followed by one for their sizes.
+  const lists = () =>
+    client.calls("list_recovery_copies").filter((call) => call.args?.measureSize !== true).length;
   const connect = async (offer: unknown) => {
     await waitFor(() => expect(client.listenerCount(PUSH_STREAM_STATE_EVENT)).toBeGreaterThan(0));
     await act(async () => {

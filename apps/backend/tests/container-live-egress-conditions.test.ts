@@ -20,7 +20,7 @@
  * Every resource is labelled with this run's private owner namespace and
  * removed by that label afterwards.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +28,8 @@ import { runCommand } from "../src/core/shell";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership";
 import { waitForContainerBoot } from "../src/core/containers/readiness";
 import { networkOwnerContainer } from "../src/core/containers/network-owner";
-import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { stopRuntimeContainer } from "../src/core/egress-gateway";
+import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
@@ -69,12 +70,17 @@ beforeAll(async () => {
 /**
  * Container processes recorded before a rootless live-restore daemon restart
  * that the restart case has not reaped yet. The new daemon does not know them,
- * so removing the labelled resources would leave them running; afterAll reaps
+ * so removing the labelled resources would leave them running; the cleanup reaps
  * them first when the case failed between the restart and its own reap.
  */
 const unreapedOrphans: ContainerProcess[][] = [];
 
-afterAll(async () => {
+/**
+ * Removes what this run created. After every case, because each case has a
+ * network of its own and Docker has address ranges for about thirty in all:
+ * kept until the end, they left none for another suite on the same daemon.
+ */
+async function removeRunResources(): Promise<void> {
   if (!ENABLED) return;
   // A reap failure is reported after the resources are removed, so it neither
   // skips that cleanup nor replaces the case's own failure.
@@ -85,9 +91,15 @@ afterAll(async () => {
     });
   }
   const leftovers = await removeLabelledResources(docker, [`label=orkestrator-owner=${owner}`]);
-  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
   expect(leftovers).toEqual([]);
   if (reapError) throw reapError;
+}
+
+afterEach(removeRunResources, 180_000);
+
+afterAll(async () => {
+  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+  await removeRunResources();
 }, 180_000);
 
 function conditionsContext(environments: Environment[]) {
@@ -150,7 +162,7 @@ async function booted(containerId: string): Promise<void> {
 
 /** The backend's start path: the gateway, its firewall, then the runtime. */
 async function startRuntime(containerId: string): Promise<void> {
-  await prepareEgressGatewayForStart(containerId);
+  await prepareGateway(containerId);
   await docker(["start", containerId]);
   await booted(containerId);
 }
@@ -841,7 +853,7 @@ describe("Docker daemon restart", () => {
         await assertEnforced(containerId, gateway);
         await inGateway(gateway, "/usr/local/bin/update-firewall.sh", "--refresh");
         await assertEnforced(containerId, gateway);
-        expect(await prepareEgressGatewayForStart(containerId)).toBe("ready");
+        expect(await prepareGateway(containerId)).toBe("ready");
       } else {
         // No restart policy: Docker started neither again.
         expect(await running(gateway)).toBe(false);

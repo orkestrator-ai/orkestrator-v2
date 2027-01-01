@@ -61,6 +61,7 @@ test("rehydrates machine-qualified local and remote recents and preserves search
           environmentType: "local",
           worktreeName: null,
           order: 0,
+          working: false,
         },
       ],
     };

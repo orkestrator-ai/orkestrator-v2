@@ -48,7 +48,7 @@ import { ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES } from "../src/core/commands/error
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
-import { restartRuntime } from "./container-live-start";
+import { prepareGateway, restartRuntime } from "./container-live-start";
 import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
@@ -1201,8 +1201,7 @@ describe("C22 live host-service reply", () => {
       });
       // As the backend starts it: the egress gateway (whose firewall holds the
       // host-service rule) first. Docker refuses the runtime before that.
-      const { prepareEgressGatewayForStart } = await import("../src/core/egress-gateway");
-      await prepareEgressGatewayForStart(containerId);
+      await prepareGateway(containerId);
       await docker(["start", containerId]);
       try {
         await waitForContainerBoot(containerId);

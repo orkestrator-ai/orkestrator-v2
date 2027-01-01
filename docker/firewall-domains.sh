@@ -54,6 +54,8 @@ ORK_RESOLV_CONF=/etc/resolv.conf
 if [ -d "$ORK_POLICY_DIR/trusted-network" ]; then
     ORK_RESOLV_CONF="$ORK_POLICY_DIR/trusted-network/resolv.conf"
 fi
+# The resolvers ORK_RESOLV_CONF names, one per line.
+ork_resolvers() { awk '$1 == "nameserver" { print $2 }' "$ORK_RESOLV_CONF"; }
 ork_dig() {
     if [ "$ORK_RESOLV_CONF" = /etc/resolv.conf ]; then
         dig "$@"
@@ -66,7 +68,7 @@ ork_dig() {
             printf '%s\n' "$answer"
             return 0
         fi
-    done < <(awk '$1 == "nameserver" { print $2 }' "$ORK_RESOLV_CONF")
+    done < <(ork_resolvers)
     return 1
 }
 # Name checks (orkestrator-egress-filter): an egress gateway on network

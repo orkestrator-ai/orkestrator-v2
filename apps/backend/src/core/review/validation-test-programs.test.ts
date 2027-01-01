@@ -94,6 +94,112 @@ describe("recorded output", () => {
     ]);
   });
 
+  test("a stopped unittest run shows which classes were done, by the next one starting", () => {
+    const shown = (name: string) =>
+      scanRecorded(name).cases.map((entry) =>
+        [entry.file?.split(".").at(-1), entry.name, entry.fileComplete, entry.nextFile].join(" "),
+      );
+    expect(shown("unittest-stopped")).toEqual([
+      "Ta test_1 true tests.test_b.Tb",
+      "Ta test_2 true tests.test_b.Tb",
+      "Ta test_3 true tests.test_b.Tb",
+      "Tb test_1 false ",
+      "Tb test_2 false ",
+      "Tb test_3 false ",
+    ]);
+    // A warning behind a test's name puts its verdict on a line of its own.
+    expect(shown("unittest-loud-stopped")).toEqual([
+      "Loud test_1 true tests.test_slow.Slow",
+      "Loud test_2 true tests.test_slow.Slow",
+      "Loud test_3 true tests.test_slow.Slow",
+    ]);
+    // `test_2` of Outer runs Tc, whose first verdict stands behind its name.
+    expect(shown("unittest-nested-stopped")).toEqual([
+      "Outer test_1 false ",
+      "Tc test_2 true tests.test_slow.Slow",
+      "Tc test_3 true tests.test_slow.Slow",
+    ]);
+  });
+
+  test("a unittest class that did not run as it should is not done", () => {
+    const shown = (...lines: string[]) =>
+      scan({ stream: 1, text: lines.join("\n") }).cases.map(
+        ({ name, status, fileComplete }) => `${name} ${status} ${fileComplete}`,
+      );
+    const next = "test_1 (m.B.test_1) ... ok";
+    expect(shown("test_1 (m.A.test_1) ... ok", next)).toEqual([
+      "test_1 passed true",
+      "test_1 passed false",
+    ]);
+    // Its own verdict is another one, or cannot be told from what it printed.
+    expect(shown("test_1 (m.A.test_1) ... ok", "test_2 (m.A.test_2) ... made up", next)[0]).toBe(
+      "test_1 passed false",
+    );
+    expect(
+      shown(
+        "test_1 (m.A.test_1) ... ok",
+        "tearDownClass (m.A) ... ERROR",
+        "test_1 (m.B.test_1) ... ok",
+      )[0],
+    ).toBe("test_1 passed false");
+    // The last test before the totals, which printed something too.
+    expect(
+      shown(
+        "test_1 (m.A.test_1) ... made up",
+        "ok",
+        "",
+        "-".repeat(70),
+        "Ran 1 test in 0.0s",
+        "",
+        "OK",
+      ),
+    ).toEqual(["test_1 passed true"]);
+  });
+
+  test("unittest: the first verdict of a run counts, whatever it is", () => {
+    const shown = (...lines: string[]) =>
+      scan({ stream: 1, text: lines.join("\n") }).cases.map(({ name, status }) => [name, status]);
+    const stopped = "test_2 (m.A.test_2) ... ";
+    expect(shown("test_1 (m.A.test_1) ... skipped 'later'", stopped)).toEqual([
+      ["test_1", "skipped"],
+    ]);
+    expect(shown("test_1 (m.A.test_1) ... FAIL", stopped)).toEqual([["test_1", "failed"]]);
+    expect(shown("test_1 (m.A.test_1) ... ok")).toEqual([["test_1", "passed"]]);
+  });
+
+  test("unittest: the reason of a skip is no run inside the test", () => {
+    const next = "test_1 (m.B.test_1) ... ok";
+    for (const reason of ["requires numpy (1.20)", "see helper (m.A.helper) ... later"]) {
+      const line = `test_1 (m.A.test_1) ... skipped '${reason}'`;
+      for (const before of [[], ["test_0 (m.A.test_0) ... ok"]]) {
+        const { cases } = scan({ stream: 1, text: [...before, line, next].join("\n") });
+        expect(cases.find((one) => one.file === "m.A" && one.name === "test_1")).toMatchObject({
+          status: "skipped",
+          fileComplete: true,
+          nextFile: "m.B",
+        });
+      }
+    }
+  });
+
+  test("pytest: only the next test of a process shows that one was cleaned up after", () => {
+    const open = (...lines: string[]) =>
+      scan({ text: ["=== test session starts ===", ...lines, ""].join("\n") })
+        .cases.filter((one) => one.cleanupOpen)
+        .map((one) => one.name);
+    const passed = (index: number) => `tests/test_a.py::test_${index} PASSED   [ 10%]`;
+    expect(open("collected 3 items", passed(1), passed(2))).toEqual(["test_2"]);
+    const worker = (name: string, index: number) =>
+      `[${name}] [ 10%] PASSED tests/test_a.py::test_${index}`;
+    const workers = [worker("gw0", 1), worker("gw1", 2), worker("gw0", 3)];
+    expect(open("2 workers [9 items]", ...workers)).toEqual(["test_2", "test_3"]);
+    // Its totals come after the last clean-up, unless it was interrupted there.
+    const totals = "=== 2 passed in 0.01s ===";
+    expect(open("collected 2 items", passed(1), passed(2), totals)).toEqual([]);
+    const interrupted = ["!!!!!! KeyboardInterrupt !!!!!!", totals];
+    expect(open("collected 2 items", passed(1), passed(2), ...interrupted)).toEqual(["test_2"]);
+  });
+
   test("unittest keeps the exception, not the source lines around it", () => {
     const { cases } = scanRecorded("unittest-failed");
     expect(cases.find((entry) => entry.name === "test_late")?.message).toBe(

@@ -10,6 +10,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { firewallFailureReason } from "../../apps/backend/src/core/containers/index.js";
 import {
   fixtureScript,
   gatewayPolicy,
@@ -28,16 +29,35 @@ const NO_GNU_DATE = missingGnuTools("date");
 // SHELL_FIXTURE_TEST_TIMEOUT_MS.
 setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS);
 
+/** What dig 9.20 prints, and its exit status, when there is no status to read. */
+const DIG_RESULTS = {
+  unreadable: [";; Got bad packet: bad label type", 0],
+  discarded: [
+    ";; ;; Question section mismatch: got foo/A/IN\\n;; communications error to 127.0.0.11#53: timed out\\n;; no servers could be reached",
+    9,
+  ],
+  broken: ["dig: isc_loopmgr_create failed: out of memory", 10],
+} as const;
+
 /**
  * Stubs for one init-firewall.sh boot on policy 3; `daemon` decides the filter,
- * `githubFailures` how many requests to github.com time out first, and `record`
- * whether the gateway was created with the checks.
+ * `githubFailures` how many requests to github.com time out first, `record`
+ * whether the gateway was created with the checks, and `answers` what DNS says
+ * to each question for a name off the allowlist (the last one repeats): a
+ * status, why there is no answer, or one of DIG_RESULTS. `sniAccepted` lets
+ * such a name through at an allowed address, and `resolvers` are the
+ * nameservers of the gateway's trusted snapshot.
  */
 function bootFixture(
   dir: string,
   daemon: "ready" | "never",
   githubFailures = 0,
   record: "on" | "off" = "on",
+  {
+    answers = ["REFUSED"],
+    sniAccepted = false,
+    resolvers,
+  }: { answers?: readonly string[]; sniAccepted?: boolean; resolvers?: readonly string[] } = {},
 ) {
   const script = fixtureScript(dir, "init-firewall.sh");
   const filter = join(dir, "egress-filter-stub");
@@ -67,6 +87,12 @@ function bootFixture(
   );
   gatewayPolicy(dir, { record });
   const policy = join(dir, "policy");
+  if (resolvers) {
+    writeFileSync(
+      join(policy, "trusted-network", "resolv.conf"),
+      resolvers.map((resolver) => `nameserver ${resolver}\n`).join(""),
+    );
+  }
   const bin = join(dir, "bin");
   mkdirSync(bin);
   // Whether the daemon's quiet marker was held when a lookup or request ran.
@@ -78,6 +104,8 @@ function bootFixture(
   writeStub(bin, "iptables", 'printf "iptables %s\\n" "$*" >> "$CALL_LOG"');
   writeStub(bin, "ip6tables", "exit 0");
   writeStub(bin, "iptables-save", "exit 0");
+  // As conntrack does when it finds no flow to delete.
+  writeStub(bin, "conntrack", 'printf "conntrack %s\\n" "$*" >> "$CALL_LOG"; exit 1');
   writeStub(bin, "setsid", 'exec "$@"');
   writeStub(
     bin,
@@ -90,7 +118,17 @@ function bootFixture(
     [
       quietLog,
       'case "$*" in',
-      "  *orkestrator-dns-probe.invalid*) echo ';; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 1' ;;",
+      "  *orkestrator-dns-probe.invalid*)",
+      `    set -- ${answers.map((answer) => `'${answer}'`).join(" ")}`,
+      '    asked=$(grep -c orkestrator-dns-probe.invalid "$CALL_LOG")',
+      '    [ "$asked" -gt $# ] && asked=$#',
+      '    case "${!asked}" in',
+      ...Object.entries(DIG_RESULTS).map(
+        ([name, [text, code]]) => `      ${name}) printf '%b\\n' '${text}'; exit ${code} ;;`,
+      ),
+      `      *' '*) echo ";; communications error to 127.0.0.11#53: \${!asked}"; echo ';; no servers could be reached'; exit 9 ;;`,
+      `      *) echo ";; ->>HEADER<<- opcode: QUERY, status: \${!asked}, id: 1" ;;`,
+      "    esac ;;",
       "  *+short*) echo 192.0.2.10 ;;",
       '  *) echo "${@: -1}. 60 IN A 192.0.2.11" ;;',
       "esac",
@@ -99,10 +137,10 @@ function bootFixture(
   writeStub(
     bin,
     "curl",
-    `${quietLog}\ncase "$*" in *api.github.com/meta*) printf '{}\\n' ;; *orkestrator-sni-probe.invalid*) exit 35 ;; *example.com*) exit 22 ;; *https://github.com/*) [ "$(grep -c 'https://github.com/' "$CALL_LOG")" -gt ${githubFailures} ] || exit 28 ;; *) exit 0 ;; esac`,
+    `${quietLog}\ncase "$*" in *api.github.com/meta*) printf '{}\\n' ;; *orkestrator-sni-probe.invalid*) exit ${sniAccepted ? 0 : 35} ;; *example.com*) exit 22 ;; *https://github.com/*) [ "$(grep -c 'https://github.com/' "$CALL_LOG")" -gt ${githubFailures} ] || exit 28 ;; *) exit 0 ;; esac`,
   );
-  // The pause before a retry; the daemon's readiness loop keeps its real one.
-  writeStub(bin, "sleep", '[ "$1" = 2 ] || exec /bin/sleep "$@"');
+  // The pauses before a retry; the daemon's readiness loop keeps its real one.
+  writeStub(bin, "sleep", '[ "$1" = 1 ] || [ "$1" = 2 ] || exec /bin/sleep "$@"');
   writeStub(
     bin,
     "jq",
@@ -170,6 +208,13 @@ describe("init-firewall.sh with name checks", () => {
         expect(calls.indexOf(embeddedGuard)).toBeLessThan(
           calls.indexOf("iptables -A OUTPUT -o lo -j ACCEPT"),
         );
+        // A query sent from the port of a daemon query is tracked as a part of
+        // that flow, so it must be rejected before established flows pass.
+        const sharedFlowGuard = `iptables -A OUTPUT -p udp ! -d 127.0.0.0/8 ! --sport 31453 --dport 53 -m mark ! --mark ${mark} -j REJECT`;
+        expect(calls).toContain(sharedFlowGuard);
+        expect(calls.indexOf(sharedFlowGuard)).toBeLessThan(
+          calls.indexOf("iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT"),
+        );
         for (const protocol of ["udp", "tcp"]) {
           expect(calls).toContain(
             `iptables -t nat -I OUTPUT 1 -p ${protocol} --dport 53 ! -d 127.0.0.0/8 -m mark ! --mark ${mark} -j DNAT --to-destination 172.20.0.2:31453`,
@@ -181,6 +226,10 @@ describe("init-firewall.sh with name checks", () => {
             `iptables -A OUTPUT -p ${protocol} -d 172.20.0.2 --dport 31453 -j ACCEPT`,
           );
         }
+        // Flows tracked before the redirects are forgotten, once those are in.
+        expect(calls.indexOf("conntrack -D -p udp --orig-port-dst 53")).toBeGreaterThan(
+          calls.lastIndexOf("--dport 53 -d 127.0.0.11"),
+        );
         // Only the daemon's marked sockets reach a resolver or an allowed TCP
         // tuple; UDP entries carry no name to check.
         expect(calls).toContain(
@@ -288,6 +337,138 @@ describe("init-firewall.sh with name checks", () => {
           );
           // Never reported applied; the gateway entrypoint reports `failed`.
           expect(() => readFileSync(statusFile(dir), "utf8")).toThrow();
+        }
+      });
+    },
+  );
+
+  const REJECTED = "connection refused";
+  const TIMED_OUT = "timed out";
+  test.skipIf(Boolean(NO_GNU_DATE)).each([
+    { answers: [REJECTED, "REFUSED"], questions: 2 },
+    { answers: [TIMED_OUT, REJECTED, "REFUSED"], questions: 3 },
+  ])(
+    titleWithSkip("DNS that answers only question $questions still passes the check", NO_GNU_DATE),
+    ({ answers, questions }) => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 0, "on", { answers });
+        const calls = readFileSync(join(dir, "calls"), "utf8").split("\n");
+        expect(result.exitCode).toBe(0);
+        expect(calls.filter((line) => line.includes("orkestrator-dns-probe"))).toHaveLength(
+          questions,
+        );
+        expect(calls.filter((line) => line.includes("orkestrator-sni-probe"))).toHaveLength(1);
+        expect(result.stdout.toString()).toContain(`asking again (attempt ${questions} of 3)`);
+        expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("applied");
+      });
+    },
+  );
+
+  const NOT_REFUSED = "a name off the allowlist was not refused by DNS";
+  test.skipIf(Boolean(NO_GNU_DATE)).each([
+    {
+      name: "DNS that never answers",
+      answers: [REJECTED, REJECTED, TIMED_OUT],
+      questions: 3,
+      line: "the name checks gave no answer to 3 DNS questions (the last: no reply within 3 seconds)",
+      says: "did not answer",
+    },
+    {
+      name: "DNS that rejects every question",
+      answers: [REJECTED],
+      questions: 3,
+      line: "the name checks gave no answer to 3 DNS questions (the last: the question was rejected)",
+      says: "did not answer",
+    },
+    {
+      name: "a reply that cannot be read",
+      answers: ["unreadable", "REFUSED"],
+      questions: 1,
+      line: "the DNS check gave no result (the reply could not be read)",
+      says: "did not finish",
+    },
+    {
+      name: "a reply dig discarded before it timed out",
+      answers: ["discarded", "REFUSED"],
+      questions: 1,
+      line: "the DNS check gave no result (the reply could not be read)",
+      says: "did not finish",
+    },
+    {
+      name: "a lookup that fails to run, after no answer",
+      answers: [REJECTED, "broken", "REFUSED"],
+      questions: 2,
+      line: "the DNS check gave no result (dig failed with status 10)",
+      says: "did not finish",
+    },
+    {
+      name: "DNS that resolves a name off the allowlist",
+      answers: ["NOERROR", "REFUSED"],
+      questions: 1,
+      line: `${NOT_REFUSED} (it answered NOERROR)`,
+      says: "not blocking",
+    },
+    {
+      name: "a wrong answer after none",
+      answers: [REJECTED, "NXDOMAIN", "REFUSED"],
+      questions: 2,
+      line: `${NOT_REFUSED} (it answered NXDOMAIN)`,
+      says: "not blocking",
+    },
+    {
+      name: "an allowed address that accepts a name off the allowlist",
+      answers: ["REFUSED"],
+      sniAccepted: true,
+      questions: 1,
+      line: "an allowed address accepted a name off the allowlist",
+      says: "not blocking",
+    },
+  ])(
+    titleWithSkip("$name fails the start, and the log and the message say so", NO_GNU_DATE),
+    ({ answers, sniAccepted, questions, line, says }) => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 0, "on", { answers, sniAccepted });
+        const calls = readFileSync(join(dir, "calls"), "utf8").split("\n");
+        const stdout = result.stdout.toString();
+        expect(result.exitCode).toBe(1);
+        expect(calls.filter((call) => call.includes("orkestrator-dns-probe"))).toHaveLength(
+          questions,
+        );
+        expect(stdout.trimEnd().split("\n").at(-1)).toBe(
+          `ERROR: Firewall verification failed - ${line}`,
+        );
+        const reason = firewallFailureReason(stdout, result.stderr.toString());
+        expect(reason).toContain(says);
+        if (says !== "not blocking") expect(reason).not.toContain("not blocking");
+        // Never reported applied; the gateway entrypoint reports `failed`.
+        expect(() => readFileSync(statusFile(dir), "utf8")).toThrow();
+      });
+    },
+  );
+
+  test.skipIf(Boolean(NO_GNU_DATE)).each([
+    { answers: [REJECTED, REJECTED, TIMED_OUT], exitCode: 1, asked: ["51", "52", "51"] },
+    { answers: [TIMED_OUT, "REFUSED"], exitCode: 0, asked: ["51", "52"] },
+  ])(
+    titleWithSkip(
+      "several resolvers take turns within the same three questions (exit $exitCode)",
+      NO_GNU_DATE,
+    ),
+    ({ answers, exitCode, asked }) => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 0, "on", {
+          answers,
+          resolvers: ["192.0.2.51", "192.0.2.52"],
+        });
+        expect(result.exitCode).toBe(exitCode);
+        const questions = readFileSync(join(dir, "calls"), "utf8")
+          .split("\n")
+          .filter((call) => call.includes("orkestrator-dns-probe"));
+        expect(questions.map((call) => /@192\.0\.2\.(\d+) /.exec(call)?.[1])).toEqual([...asked]);
+        if (exitCode !== 0) {
+          expect(result.stdout.toString()).toContain(
+            "gave no answer to 3 DNS questions (the last: no reply within 3 seconds)",
+          );
         }
       });
     },

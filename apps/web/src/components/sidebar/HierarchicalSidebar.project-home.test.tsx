@@ -130,7 +130,7 @@ test("a repository heading stays highlighted while its home is shown, on the com
     const localRow = await screen.findByRole("button", { name: /^Open acme\/local-app on / });
     expect(screen.getByTestId("federated-repository-list")).toBeTruthy();
     const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
-    expect(await within(orkestrator).findByText("2 machines · 2 environments")).toBeTruthy();
+    expect(await within(orkestrator).findByText("2 machines · 0/2 environments")).toBeTruthy();
     const highlighted = () => ({
       local: localRow.getAttribute("aria-current") === "page",
       leaf: leafRow.getAttribute("aria-current") === "page",
@@ -173,7 +173,9 @@ test("a repository heading stays highlighted while its home is shown, on the com
     expect(highlighted()).toEqual({ local: true, leaf: false });
     act(() => useMachineViewStore.getState().setMachineFilter(["bk_leaf"]));
     expect(screen.queryByRole("button", { name: /^Open acme\/local-app on / }) === null).toBe(true);
-    expect(orkestrator.getAttribute("aria-description")).toBe("2 machines · 2 environments");
+    expect(orkestrator.getAttribute("aria-description")).toBe(
+      "2 machines, 0 of 2 environments active",
+    );
   } finally {
     stopSync();
   }
@@ -396,7 +398,7 @@ test("Orkestrator withholds fleet totals until the machine roster is read", asyn
       rejectFirstRead(new Error("node summaries unavailable"));
       await firstRead.catch(() => undefined);
     });
-    expect(await within(orkestrator).findByText("1+ environments")).toBeTruthy();
+    expect(await within(orkestrator).findByText("0/1+ environments")).toBeTruthy();
     expect(portalStore.store.getState()).toMatchObject({ loaded: true, rosterKnown: false });
     expect(within(orkestrator).queryByText(/machine/) === null).toBe(true);
 
@@ -405,8 +407,10 @@ test("Orkestrator withholds fleet totals until the machine roster is read", asyn
     await act(async () => {
       await portalStore.refresh();
     });
-    expect(await within(orkestrator).findByText("2 machines · 2 environments")).toBeTruthy();
-    expect(orkestrator.getAttribute("aria-description")).toBe("2 machines · 2 environments");
+    expect(await within(orkestrator).findByText("2 machines · 0/2 environments")).toBeTruthy();
+    expect(orkestrator.getAttribute("aria-description")).toBe(
+      "2 machines, 0 of 2 environments active",
+    );
   } finally {
     rejectFirstRead(new Error("test ended"));
   }
@@ -428,6 +432,6 @@ test("Orkestrator counts only this machine when the backend has no portal", asyn
     </FederationProvider>,
   );
   const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
-  expect(await within(orkestrator).findByText("1 machine · 1 environment")).toBeTruthy();
+  expect(await within(orkestrator).findByText("1 machine · 0/1 environment")).toBeTruthy();
   expect(portalStore.store.getState()).toMatchObject({ unsupported: true });
 });

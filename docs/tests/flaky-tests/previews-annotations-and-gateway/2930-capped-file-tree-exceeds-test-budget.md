@@ -365,6 +365,23 @@ this case loads, the branch still changes none.
 - **Not known:** why those reads are slow or fail after the last reload. The case was
   not rerun alone.
 
+## Seventh recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `a5d1ed3e8`, branch `recovery-copies-error-86b4fff9609b-r1` at
+`23c55d280`, which changes the recovery copies section of Environment settings,
+its tests and the container rebuild spec, but no file-tree, files-panel or
+gateway code. The recurrence check says open. The Test step ran
+`mise run test:agent:browser:isolated` once (three shards, one worker each).
+The case failed after 57.4 s at the same line as above
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`): `cap-source.ts` was not
+visible within 30 s in the phone layout after the final reload.
+
+- **Seen in the failure snapshot:** the same page as in the first recurrence of
+  this date. `src` was expanded with an empty list, and `build` and `.turbo` listed
+  `fresh.o` and `inactive.o`.
+- **Not known at the time:** the cause; the next section has it. The trace again
+  exceeded the 64 MiB sanitizer limit, and the case was not rerun alone.
+
 ## Recurrence and resolution (2026-12-31), `src` open but out of view
 
 - **Answers the recurrences of this date above:** same assertion, same layout, and

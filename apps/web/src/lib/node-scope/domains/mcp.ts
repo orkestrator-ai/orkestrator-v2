@@ -11,16 +11,22 @@
  * client's own node keep the arguments object `machineInvoke` always sent
  * (`withArgumentsObject`). See `./domain-api.ts`.
  */
-import { mcpClient, type McpApi } from "@orkestrator/protocol/contract/domains/mcp";
+import type { McpApi } from "@orkestrator/protocol/contract/domains/mcp";
 import type { AccountMachine, BackendClient } from "@/lib/backend/client";
 import { machineBackendClient, withArgumentsObject } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 
 export type { McpApi } from "@orkestrator/protocol/contract/domains/mcp";
 
+// Only Settings and the graph designer call it, so the contract loads with the first call.
+const loadClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/mcp")).mcpClient;
+
 /** The `mcp` API on `machine`, through `client`. The own-node client is made once. */
 export function mcpOn(client: BackendClient): (machine?: AccountMachine) => McpApi {
-  const own = () => domainApi(withArgumentsObject(client), mcpClient);
+  const own = () => lazyDomainApi(withArgumentsObject(client), loadClient);
   return (machine) =>
-    machine === undefined ? own() : domainApi(machineBackendClient(client, machine), mcpClient);
+    machine === undefined
+      ? own()
+      : lazyDomainApi(machineBackendClient(client, machine), loadClient);
 }

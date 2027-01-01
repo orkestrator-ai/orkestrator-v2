@@ -9,6 +9,7 @@ import { invoke } from "@/lib/native/backend";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { machineInvoke } from "@/components/settings/machines/machine-access";
 import { GRAPHS_COMMANDS } from "@orkestrator/protocol/contract/domains/graphs";
+import { MCP_COMMANDS } from "@orkestrator/protocol/contract/domains/mcp";
 import { WEB_ANNOTATIONS_COMMANDS } from "@orkestrator/protocol/contract/domains/web-annotations";
 import {
   hydratedMachineScope,
@@ -126,15 +127,27 @@ describe("machineInvoke per tier (plan item 5004)", () => {
     expect(routedCommands()).toEqual(["update_backend_profile", "not_a_defined_command"]);
   });
 
-  // Plan item 2003: the graphs and web-annotations definitions load with the
-  // first call that needs them, so a command outside their prefixes must be
-  // answerable without them, and every command of theirs must match one.
-  test("every lazily loaded machine domain's commands carry its prefix", () => {
-    const [graphs, webAnnotations] = LAZY_MACHINE_DOMAINS;
-    expect(GRAPHS_COMMANDS.filter(({ name }) => !name.startsWith(graphs.prefix))).toEqual([]);
-    expect(
-      WEB_ANNOTATIONS_COMMANDS.filter(({ name }) => !name.startsWith(webAnnotations.prefix)),
-    ).toEqual([]);
+  // Plan item 2003: the graphs, web-annotations and MCP definitions load with
+  // the first call that needs them, so a command outside their patterns must be
+  // answerable without them, and every command of theirs must match its own.
+  test("every lazily loaded machine domain's commands match its pattern", () => {
+    const [graphs, webAnnotations, mcp] = LAZY_MACHINE_DOMAINS;
+    expect(GRAPHS_COMMANDS.filter(({ name }) => !graphs.names.test(name))).toEqual([]);
+    expect(WEB_ANNOTATIONS_COMMANDS.filter(({ name }) => !webAnnotations.names.test(name))).toEqual(
+      [],
+    );
+    expect(MCP_COMMANDS.filter(({ name }) => !mcp.names.test(name))).toEqual([]);
+  });
+
+  test("another domain's MCP command is answered without loading the MCP definitions", () => {
+    for (const command of [
+      "get_control_mcp_settings",
+      "rotate_control_mcp_token",
+      "create_control_mcp_credential",
+      "perform_native_agent_mcp_action",
+    ]) {
+      expect(isWorkspaceGrantCommand(command)).toBe(false);
+    }
   });
 
   test("a lazy domain's workspace command reaches the scope once its definitions load", async () => {
@@ -148,10 +161,10 @@ describe("machineInvoke per tier (plan item 5004)", () => {
     expect(client.calls("graph_runs_list")).toHaveLength(1);
   });
 
-  test.each([0, 1] as const)(
+  test.each([0, 1, 2] as const)(
     "routing one lazy domain survives a failed loader for domain %i",
     async (failingIndex) => {
-      const commands = [GRAPHS_COMMANDS, WEB_ANNOTATIONS_COMMANDS] as const;
+      const commands = [GRAPHS_COMMANDS, WEB_ANNOTATIONS_COMMANDS, MCP_COMMANDS] as const;
       const failingDomain = LAZY_MACHINE_DOMAINS[failingIndex];
       const otherIndex = failingIndex === 0 ? 1 : 0;
       const otherDomain = LAZY_MACHINE_DOMAINS[otherIndex];

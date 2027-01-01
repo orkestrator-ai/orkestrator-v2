@@ -132,6 +132,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
+  "../../../packages/protocol/src/contract/domains/mcp/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
@@ -337,6 +338,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * artifact host's store (87 KB in five modules with its wrapper), which only
  * an opened artifact uses, with the window's observers just after first paint
  * left 797 modules and 6,865,386 bytes, under the unchanged budget.
+ * The machine link repair branch measured 804 modules and 6,950,992 bytes,
+ * over the bytes: its command joins the nodes domain, which the portal reads
+ * from the start. Loading the MCP management contract domain (17 KB), which
+ * only Settings and the graph designer call, with its first call left 799
+ * modules and 6,934,333 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

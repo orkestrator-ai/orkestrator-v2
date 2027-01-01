@@ -11,6 +11,7 @@ import {
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
   OPENCODE2_READ_ONLY_RULES,
+  OPENCODE2_RESULT_MCP_PREFIX,
   isOrkestratorOpenCode2McpServer,
   openCode2CreateRules,
   openCode2McpNamespace,
@@ -71,16 +72,21 @@ describe("toOpenCode2Rules", () => {
   });
 });
 
+const resultServer = (sessionId: string) =>
+  openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId);
+
 describe("session isolation", () => {
   const own = openCode2TabMcpServer("ses_a");
   const other = openCode2TabMcpServer("ses_b");
 
-  test("each session reaches only its own tab server, never the broker", () => {
+  test("each session reaches only its own tab server, and no result server between result turns", () => {
     const rules = openCode2SteadyRules(toOpenCode2Rules([]), "ses_a");
     expect(own).not.toBe(other);
     expect(own).toMatch(/^orkestrator_tab_[0-9a-f]{12}$/);
     expect(effect(rules, `${own}_send_message`)).toBe("allow");
     expect(effect(rules, `${other}_send_message`)).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_a")}_submit_review_report`)).toBe("deny");
+    // The environment-wide server of earlier releases.
     expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
     // Everything else is the agent's own decision.
     expect(effect(rules, "edit")).toBe("ask");
@@ -89,7 +95,7 @@ describe("session isolation", () => {
   test("a new session denies every Orkestrator server until its first turn", () => {
     const rules = openCode2CreateRules([]);
     expect(effect(rules, `${own}_send_message`)).toBe("deny");
-    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_a")}_submit_review_report`)).toBe("deny");
     for (const prefix of [OPENCODE2_DESIGN_MCP_PREFIX, OPENCODE2_ARTIFACTS_MCP_PREFIX] as const) {
       expect(effect(rules, `${openCode2SessionMcpServer(prefix, "ses_a")}_x`)).toBe("deny");
     }
@@ -160,11 +166,12 @@ describe("turn rules", () => {
       readOnly: true,
       workflowResultTool: "submit_review_report",
     });
-    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("allow");
-    expect(effect(rules, "orkestrator_workflow_result_validate_workflow_result")).toBe("allow");
-    expect(effect(rules, "orkestrator_workflow_result_submit_address_findings_result")).toBe(
-      "deny",
-    );
+    const mine = resultServer("ses_a");
+    expect(effect(rules, `${mine}_submit_review_report`)).toBe("allow");
+    expect(effect(rules, `${mine}_validate_workflow_result`)).toBe("allow");
+    expect(effect(rules, `${mine}_submit_address_findings_result`)).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_b")}_submit_review_report`)).toBe("deny");
+    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
     expect(effect(rules, `${openCode2TabMcpServer("ses_a")}_ask_agents`)).toBe("deny");
     expect(effect(rules, "edit")).toBe("deny");
   });

@@ -86,11 +86,9 @@ describe("the read-only guard", () => {
       (agent: AgentPlatform): FakeAgentScript =>
       async (turn, tools) => {
         if (agent !== "grok") return answering()(agent)(turn, tools, undefined as never);
-        const capability = turn.options.agentMcp?.workflowResultCapability;
         const submit = () =>
           tools.call("submit_subork_answer", {
             resultKey: turn.options.workflowResultKey,
-            ...(capability ? { capability } : {}),
             result: { answer: "grok rates it 7" },
           });
         state.snapshot = { status: "dirty", head: HEAD, paths: ["scratch.txt"] };

@@ -329,8 +329,7 @@ class GoalVerifierBranchHost implements AgentBranchHost<AgentBranchRecord> {
     requestId: string,
     agentMcp: AgentToolConnection | undefined,
   ): string {
-    const capability = agentMcp?.workflowResultCapability;
-    return workflowResultInstruction(VERDICT_KIND, requestId, capability ? { capability } : {});
+    return workflowResultInstruction(VERDICT_KIND, requestId, { keyless: agentMcp?.sessionBound });
   }
 
   resultTurn(_branch: AgentBranchRecord, requestId: string): AgentBranchResultTurn {
@@ -432,7 +431,7 @@ class GoalVerifierBranchHost implements AgentBranchHost<AgentBranchRecord> {
   }
 
   commitNudgeText(_branch: AgentBranchRecord, requestId: string, digest: string): string {
-    return `Your verdict already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again.`;
+    return `Your verdict already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again.`;
   }
 
   async branchPrompt(): Promise<string> {

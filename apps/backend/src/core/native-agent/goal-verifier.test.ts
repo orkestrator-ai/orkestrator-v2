@@ -55,11 +55,9 @@ function submit(
   tools: Parameters<FakeAgentScript>[1],
   result: unknown,
 ): Promise<Record<string, unknown>> {
-  const capability = turn.options.agentMcp?.workflowResultCapability;
   return tools
     .call("submit_verification_result", {
       resultKey: turn.options.workflowResultKey,
-      ...(capability ? { capability } : {}),
       result,
     })
     .then(toolContent);

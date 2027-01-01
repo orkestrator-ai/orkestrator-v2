@@ -568,7 +568,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     const releaseCapabilityTurn = await beginCapabilityTurn(branch.agent);
     try {
       try {
-        // Attach after the connection is resolved so broker registration happens
+        // Attach after the connection is resolved so MCP registration happens
         // outside the at-most-once window.
         await attachAgentBeforeDispatch(
           provider,

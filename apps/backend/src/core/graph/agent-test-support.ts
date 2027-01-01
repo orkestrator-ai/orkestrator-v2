@@ -36,6 +36,7 @@ import { GraphRunService, type GraphRunServiceOptions } from "./run-service.js";
 import { graphEnvironmentFixture } from "./run-test-support.js";
 import { StorageService } from "../storage/service.js";
 import { WorkflowResultService } from "../workflows/result-service.js";
+import { openCodeRpc } from "../workflows/result-session-test-support.js";
 
 export const AGENT_TEST_COMMIT = "c".repeat(40);
 export const AGENT_TEST_BASE_COMMIT = "b".repeat(40);
@@ -118,7 +119,23 @@ async function rpc(
 }
 
 /** An MCP client for a turn's `agentMcp` connection. */
-export function fakeAgentTools(connection: { url: string; token: string }): FakeAgentTools {
+export function fakeAgentTools(connection: {
+  url: string;
+  token: string;
+  sessionBound?: boolean;
+}): FakeAgentTools {
+  if (connection.sessionBound) {
+    // OpenCode's provider names the session; its server names the caller.
+    return {
+      list: async () =>
+        ((await openCodeRpc(connection, "tools/list")).result?.tools ?? []).map(
+          (tool) => tool.name,
+        ),
+      call: async (name, args) =>
+        ((await openCodeRpc(connection, "tools/call", { name, arguments: args })).result ??
+          {}) as Record<string, unknown>,
+    };
+  }
   return {
     list: async () =>
       ((await rpc(connection.url, connection.token, "tools/list")).result?.tools ?? []).map(

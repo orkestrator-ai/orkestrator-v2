@@ -24,7 +24,6 @@ import {
   WORKFLOW_RESULT_ARGUMENT_GUIDANCE,
   WORKFLOW_RESULT_INSTRUCTION_PREAMBLE,
   WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE,
-  workflowResultCapabilityArgument,
   workflowResultSlotInstruction,
 } from "../workflow-results.js";
 import {
@@ -53,24 +52,6 @@ export const GRAPH_REPORT_PROGRESS_TOOL = "report_progress";
 export const graphSubmitToolName = (port: string) => `submit_${port}`;
 export const graphValidateToolName = (port: string) => `validate_${port}`;
 
-/**
- * Which result tools the agent's connection lists: its own per-port tools,
- * or (OpenCode's persistent broker, whose tool list is fixed) the generic
- * `submit_graph_output` and `validate_workflow_result`, each call naming the
- * port's result key and the capability (item 204).
- */
-export type GraphResultTools = "port" | "broker";
-export const GRAPH_BROKER_SUBMIT_TOOL = "submit_graph_output";
-export const GRAPH_BROKER_VALIDATE_TOOL = "validate_workflow_result";
-
-function submitToolFor(port: string, tools: GraphResultTools | undefined): string {
-  return tools === "broker" ? GRAPH_BROKER_SUBMIT_TOOL : graphSubmitToolName(port);
-}
-
-function validateToolFor(port: string, tools: GraphResultTools | undefined): string {
-  return tools === "broker" ? GRAPH_BROKER_VALIDATE_TOOL : graphValidateToolName(port);
-}
-
 /** One output port's result slot, as the contract names it. */
 export interface GraphResultSlot {
   port: string;
@@ -82,19 +63,27 @@ export interface GraphResultSlot {
   progressPath?: string;
 }
 
+/** Said to a step whose connection already identifies it. */
+const WORKFLOW_RESULT_KEYLESS_OUTPUTS_GUIDANCE =
+  " Your connection to these tools already belongs to this step, so there is no key to copy.";
+
 function slotNoun(type: string): string {
   return parseGraphTypeRef(type)?.name.replaceAll("-", " ") ?? "result";
 }
 
-function progressSentence(slots: readonly GraphResultSlot[], capabilityArgument: string): string {
+function progressSentence(slots: readonly GraphResultSlot[], keyless = false): string {
   const progress = slots.filter((slot) => slot.progressPath !== undefined);
   if (progress.length === 0) return "";
   const lists =
     slots.length === 1
       ? `the result's \`${progress[0]!.progressPath}\``
       : `its list (${progress.map((slot) => `\`${slot.port}\`: \`${slot.progressPath}\``).join(", ")})`;
-  const key = slots.length === 1 ? "the same resultKey" : "an output's resultKey";
-  return ` While you work, you may call \`${GRAPH_REPORT_PROGRESS_TOOL}\` with ${key}${capabilityArgument} and one finished entry of ${lists} in \`item\`, as soon as you are confident in it. The user sees these entries as provisional progress. Report each entry once, and carry on if a call is refused. They never replace the result: the result you submit must still list every entry, and only that result counts.`;
+  const withKey = keyless
+    ? slots.length === 1
+      ? "with"
+      : "with the output's name as `resultKey` and"
+    : `with ${slots.length === 1 ? "the same resultKey" : "an output's resultKey"} and`;
+  return ` While you work, you may call \`${GRAPH_REPORT_PROGRESS_TOOL}\` ${withKey} one finished entry of ${lists} in \`item\`, as soon as you are confident in it. The user sees these entries as provisional progress. Report each entry once, and carry on if a call is refused. They never replace the result: the result you submit must still list every entry, and only that result counts.`;
 }
 
 /**
@@ -104,32 +93,36 @@ function progressSentence(slots: readonly GraphResultSlot[], capabilityArgument:
  */
 export function graphOutputResultInstruction(input: {
   slots: readonly GraphResultSlot[];
-  capability?: string;
-  tools?: GraphResultTools;
+  /**
+   * The connection belongs to this activation and its session alone
+   * (OpenCode), so no result key is given: an output's own tools name it, and
+   * a tool the outputs share takes the output's name.
+   */
+  keyless?: boolean;
 }): string {
   const { slots } = input;
-  const capabilityArgument = workflowResultCapabilityArgument(input.capability);
   if (slots.length === 1 && slots[0]!.required) {
     const slot = slots[0]!;
     return workflowResultSlotInstruction({
       noun: slotNoun(slot.type),
-      submitTool: submitToolFor(slot.port, input.tools),
-      validateTool: validateToolFor(slot.port, input.tools),
+      submitTool: graphSubmitToolName(slot.port),
+      validateTool: graphValidateToolName(slot.port),
       statusTool: GRAPH_RESULT_STATUS_TOOL,
       resultKey: slot.resultKey,
-      ...(input.capability ? { capability: input.capability } : {}),
-      progress: progressSentence(slots, capabilityArgument),
+      ...(input.keyless ? { keyless: true } : {}),
+      progress: progressSentence(slots, input.keyless),
     });
   }
   const lines = slots.map(
     (slot) =>
-      `- \`${slot.port}\` (${slotNoun(slot.type)}, ${slot.required ? "required" : "optional"}): check it with \`${validateToolFor(slot.port, input.tools)}\` and submit it with \`${submitToolFor(slot.port, input.tools)}\`, resultKey ${JSON.stringify(slot.resultKey)}.`,
+      `- \`${slot.port}\` (${slotNoun(slot.type)}, ${slot.required ? "required" : "optional"}): check it with \`${graphValidateToolName(slot.port)}\` and submit it with \`${graphSubmitToolName(slot.port)}\`${input.keyless ? "" : `, resultKey ${JSON.stringify(slot.resultKey)}`}.`,
   );
+  const ownKey = input.keyless ? "" : "its resultKey and ";
   const outputs = slots.length === 1 ? "one output" : `${slots.length} outputs`;
   return wrapSystemInstructions(
-    `${WORKFLOW_RESULT_INSTRUCTION_PREAMBLE} This step has ${outputs}, each with its own tools and result key:
+    `${WORKFLOW_RESULT_INSTRUCTION_PREAMBLE} This step has ${outputs}, each with its own ${input.keyless ? "tools" : "tools and result key"}:
 ${lines.join("\n")}
-Submit every required output; leave an optional output out when you have nothing for it. Never call a submission tool with a probe, placeholder, partial draft, or transport test: the first accepted payload for an output is final and cannot be replaced. If you need to check a completed payload before committing it, call that output's validation tool with its resultKey${capabilityArgument} and the complete payload in \`result\`; validation is read-only. When validation accepts the payload it returns a \`validatedDigest\`: submit that exact payload by calling the output's submission tool with the same resultKey${capabilityArgument} and \`validatedDigest\` instead of \`result\`, so the large object is sent only once. Otherwise, when your work on an output is complete, call its submission tool with its resultKey${capabilityArgument} and the complete result. ${WORKFLOW_RESULT_ARGUMENT_GUIDANCE} ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} If a submission tool rejects the result, correct only the reported contract problems and call it again. Only retry an accepted submission with the exact same payload. If delivery is uncertain, call \`${GRAPH_RESULT_STATUS_TOOL}\` with the output's resultKey${capabilityArgument} before resubmitting.${progressSentence(slots, capabilityArgument)} After the tools accept every required output, finish with a concise prose response. Do not print the results as JSON in your final response. The backend decides when the workflow advances.`,
+Submit every required output; leave an optional output out when you have nothing for it. Never call a submission tool with a probe, placeholder, partial draft, or transport test: the first accepted payload for an output is final and cannot be replaced. If you need to check a completed payload before committing it, call that output's validation tool with ${ownKey}the complete payload in \`result\`; validation is read-only. When validation accepts the payload it returns a \`validatedDigest\`: submit that exact payload by calling the output's submission tool with ${input.keyless ? "" : "the same resultKey and "}\`validatedDigest\` instead of \`result\`, so the large object is sent only once. Otherwise, when your work on an output is complete, call its submission tool with ${ownKey}the complete result. ${WORKFLOW_RESULT_ARGUMENT_GUIDANCE} ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} If a submission tool rejects the result, correct only the reported contract problems and call it again. Only retry an accepted submission with the exact same payload. If delivery is uncertain, call \`${GRAPH_RESULT_STATUS_TOOL}\` with the output's ${input.keyless ? "name as `resultKey`" : "resultKey"} before resubmitting.${progressSentence(slots, input.keyless)}${input.keyless ? WORKFLOW_RESULT_KEYLESS_OUTPUTS_GUIDANCE : ""} After the tools accept every required output, finish with a concise prose response. Do not print the results as JSON in your final response. The backend decides when the workflow advances.`,
   );
 }
 
@@ -140,9 +133,8 @@ export interface GraphSystemContractInput {
   enforcement?: Pick<AgentEnforcementJudgement, "tier">;
   /** One per output port, in port order. */
   slots: readonly GraphResultSlot[];
-  capability?: string;
-  /** Default `port`. */
-  resultTools?: GraphResultTools;
+  /** See {@link graphOutputResultInstruction}. */
+  keyless?: boolean;
   /** An isolated branch's worktree (item 403). */
   worktree?: GraphBranchWorktreeFrame;
 }
@@ -177,8 +169,7 @@ export function graphSystemContract(input: GraphSystemContractInput): string {
     parts.push(
       graphOutputResultInstruction({
         slots: input.slots,
-        ...(input.capability ? { capability: input.capability } : {}),
-        ...(input.resultTools ? { tools: input.resultTools } : {}),
+        ...(input.keyless ? { keyless: true } : {}),
       }),
     );
   }

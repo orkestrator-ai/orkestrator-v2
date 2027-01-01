@@ -15,9 +15,12 @@
  * - **A tab's own connection** (`orkestrator_tab_<id>`, one per session). Its
  *   token rotates; a changed token re-registers the server. Other sessions'
  *   rules deny it, so the credential reaches only its own session.
- * - **The workflow-result broker** (`orkestrator_workflow_result`), the
- *   environment-wide broker credential 1.x uses too. Every session's rules
- *   deny its tools; a result turn is granted its own for the turn only.
+ * - **A session's workflow-result server** (`orkestrator_wr_<id>`), with one
+ *   attempt's credential, for a result turn. Every session's rules deny its
+ *   tools; the turn is granted its own. A sub-agent inherits that grant, so
+ *   the registration also names its session in a header and Orkestrator
+ *   refuses a call OpenCode attributes to any other
+ *   (`workflows/result-session.ts`).
  * - **A session's design server** (`orkestrator_design_<id>`, `/design-mcp`
  *   with the tab's credential) when the environment has design canvases, and
  *   **its artifact-only server** (`orkestrator_artifacts_<id>`,
@@ -32,7 +35,6 @@
  * `opencode2-mcp.live.test.ts` guard them on every bump.
  */
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { WORKFLOW_RESULT_MCP_SERVER_NAME } from "@orkestrator/protocol/workflow-results";
 import {
   nativeAgentRestrictsUserMcp,
   type NativeAgentExecutionPolicy,
@@ -42,6 +44,7 @@ import {
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { ORKESTRATOR_ARTIFACT_MCP_PATH } from "@orkestrator/protocol/transcript-artifacts";
 import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "../linear/index.js";
+import { WORKFLOW_RESULT_SESSION_HEADER } from "../workflows/index.js";
 import { ProviderDispatchPreparationError } from "../agent-provider-contract.js";
 import { MAX_OPENCODE_CONFIGURED_MCP_SERVERS } from "./policy-rules.js";
 import type { OpenCode2Client } from "./client.js";
@@ -50,6 +53,7 @@ import {
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
   OPENCODE2_SESSION_MCP_PREFIXES,
   OPENCODE2_TAB_MCP_PREFIX,
   openCode2SessionMcpServer,
@@ -74,6 +78,8 @@ export interface OpenCode2McpConnection {
   url: string;
   /** Absent for a credential-free server (a coordinator's research servers). */
   token?: string;
+  /** The session this connection is registered for, named on every request. */
+  boundSession?: string;
 }
 
 export interface OpenCode2McpDependencies {
@@ -133,9 +139,13 @@ export class OpenCode2McpServers {
     return this.ensure(name, connection);
   }
 
-  /** Register the environment's workflow-result broker connection. */
-  ensureWorkflowBroker(connection: OpenCode2McpConnection): Promise<void> {
-    return this.ensure(WORKFLOW_RESULT_MCP_SERVER_NAME, connection);
+  /** Register one session's workflow-result server for this turn's attempt. */
+  ensureResult(sessionId: string, connection: OpenCode2McpConnection): Promise<void> {
+    return this.ensure(openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId), {
+      url: connection.url,
+      token: connection.token,
+      boundSession: sessionId,
+    });
   }
 
   ensureLinearFiles(sessionId: string, origin: string, capability: string): Promise<void> {
@@ -198,7 +208,7 @@ export class OpenCode2McpServers {
   }
 
   private ensure(name: string, connection: OpenCode2McpConnection): Promise<void> {
-    const key = `${connection.url}\0${connection.token ?? ""}`;
+    const key = [connection.url, connection.token ?? "", connection.boundSession ?? ""].join("\0");
     const pending = this.pending.get(name);
     if (pending?.key === key) return pending.promise;
     const promise = (async () => {
@@ -219,10 +229,16 @@ export class OpenCode2McpServers {
         return;
       }
       this.registered.delete(name);
+      const headers = {
+        ...(connection.token ? { Authorization: `Bearer ${connection.token}` } : {}),
+        ...(connection.boundSession
+          ? { [WORKFLOW_RESULT_SESSION_HEADER]: connection.boundSession }
+          : {}),
+      };
       await this.client.putMcpServer(name, {
         type: "remote",
         url: connection.url,
-        ...(connection.token ? { headers: { Authorization: `Bearer ${connection.token}` } } : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
         oauth: false,
         codemode: false,
         // Orkestrator's endpoint is on this host; never wait OpenCode's default.
@@ -265,7 +281,7 @@ export class OpenCode2McpServers {
     return servers.find((server) => server.name === name)?.status.status;
   }
 
-  /** Per-session servers of sessions long gone: bounded per kind, never the broker. */
+  /** Per-session servers of sessions long gone: bounded per kind. */
   private evictOldTabs(): void {
     for (const prefix of OPENCODE2_SESSION_MCP_PREFIXES) {
       const names = [...this.registered.keys()].filter((name) => name.startsWith(prefix));

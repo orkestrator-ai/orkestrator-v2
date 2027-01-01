@@ -371,7 +371,7 @@ rendering are bounded and never throw.
   frame, the isolated-branch worktree frame when the node is isolated, and the
   result instruction for the node's output ports (`submit_<port>` and
   `validate_<port>`, the status tool `get_workflow_result_status`,
-  `report_progress`; `submit_graph_output` on the OpenCode broker).
+  `report_progress`; an OpenCode agent names outputs by port, never by key).
 - **Rendering.** `renderGraphNodePrompt` returns `{system, user, prompt,
   bytes, diagnostics}`; the executor and the designer preview call the same
   function.
@@ -965,8 +965,7 @@ environment checks (`workspace-commit`, `file-list-paths`). A refused
 submission returns correctable errors in the same turn; a slot that spends its
 rejection budget becomes a repair turn, bounded by the runner. Providers on
 structured output get one combined schema per activation
-(`graphOutputCombinedSchema`), split back by port. On OpenCode, whose broker
-has a fixed tool list, results go through the generic `submit_graph_output`.
+(`graphOutputCombinedSchema`), split back by port.
 Bridges learn per-port tool names per turn ([agent-engines.md](agent-engines.md)).
 
 The activation's credential (`graph/agent-tools.ts`) reaches only its own

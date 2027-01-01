@@ -343,23 +343,18 @@ describe("Describe a graph", () => {
     expect(done?.error).toContain("session failed");
   });
 
-  test("OpenCode submits through the broker with the attempt's capability", async () => {
+  test("OpenCode submits over its own connection, with no key in the prompt", async () => {
     const world = await describeWorld(async (turn, tools) => {
-      const capability = turn.options.agentMcp?.workflowResultCapability;
-      expect(capability).toBeTruthy();
-      expect(turn.prompt).toContain(capability!);
+      expect(turn.options.agentMcp?.sessionBound).toBe(true);
+      expect(turn.prompt).not.toContain(turn.options.workflowResultKey!);
       const refused = toolContent(
         await tools.call("submit_graph_template", {
-          resultKey: turn.options.workflowResultKey,
-          capability,
           result: brokenDraft(),
         }),
       );
       expect(JSON.stringify(refused)).toContain("unknown-port");
       const accepted = toolContent(
         await tools.call("submit_graph_template", {
-          resultKey: turn.options.workflowResultKey,
-          capability,
           result: draft(),
         }),
       );

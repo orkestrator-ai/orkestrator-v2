@@ -84,9 +84,14 @@ interface DeliveryCounters {
   refusedCalls?: number;
   /** Why the newest refused call was refused, bounded and without an excerpt. */
   lastRefusal?: string;
+  /** Calls in a row that named a wrong result key, per tool group ({@link WrongKeyTool}). */
+  wrongKeys?: Partial<Record<WrongKeyTool, number>>;
   /** Diagnostics from earlier slots in the same session. Status remains slot-local. */
   priorDelivery?: WorkflowResultRefusals;
 }
+
+/** The result tools and `report_finding` count their wrong keys apart. */
+export type WrongKeyTool = "result" | "finding";
 
 /** Bound on the remembered reason of the newest refused call. */
 const MAX_REFUSAL_REASON_CHARS = 600;
@@ -556,6 +561,25 @@ export class WorkflowResultService {
     this.metrics.recordRefusedCall(entry.kind);
   }
 
+  /**
+   * Counts a call that named another result key than the one its connection
+   * serves. True while the agent may be asked to correct it; false once it has
+   * sent a wrong key {@link WORKFLOW_RESULT_MAX_REJECTIONS} times in a row
+   * before this call. The right key is still accepted afterwards.
+   */
+  mayCorrectResultKey(resultKey: string, tool: WrongKeyTool): boolean {
+    const counters = this.counters(resultKey);
+    const count = Math.min((counters.wrongKeys?.[tool] ?? 0) + 1, Number.MAX_SAFE_INTEGER);
+    counters.wrongKeys = { ...counters.wrongKeys, [tool]: count };
+    return count <= WORKFLOW_RESULT_MAX_REJECTIONS;
+  }
+
+  /** The agent named the right key: an earlier slip no longer counts against it. */
+  acceptResultKey(resultKey: string, tool: WrongKeyTool): void {
+    const wrongKeys = this.deliveryCounters.get(resultKey)?.wrongKeys;
+    if (wrongKeys) delete wrongKeys[tool];
+  }
+
   /** The refused calls of this slot and any it replaced in the same session. */
   refusals(resultKey: string): WorkflowResultRefusals | undefined {
     const summary = this.deliverySummary(resultKey);
@@ -836,25 +860,6 @@ export class WorkflowResultService {
     } finally {
       this.pendingAuthentications -= 1;
     }
-  }
-
-  /** Verify a signed attempt capability presented through a persistent broker. */
-  async authorizeCapability(
-    scope: WorkflowResultCallerScope,
-    resultKey: string,
-    capability: string,
-    expectedProvider?: StructuredOutputProvider,
-  ): Promise<boolean> {
-    const authorized = await this.authenticateCapability(capability);
-    if (
-      authorized?.environmentId === scope.environmentId &&
-      authorized.projectId === scope.projectId &&
-      authorized.workflowResultKey === resultKey
-    ) {
-      if (!expectedProvider) return true;
-      return (await this.binding(scope, resultKey))?.provider === expectedProvider;
-    }
-    return false;
   }
 
   async prepare(input: WorkflowResultSlotInput): Promise<void> {

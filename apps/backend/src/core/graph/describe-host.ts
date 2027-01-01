@@ -241,12 +241,9 @@ export class GraphDescribeBranchHost implements AgentBranchHost<AgentBranchRecor
     requestId: string,
     agentMcp: AgentToolConnection | undefined,
   ): string {
-    const capability = agentMcp?.workflowResultCapability;
-    return workflowResultInstruction(
-      GRAPH_TEMPLATE_RESULT_KIND,
-      requestId,
-      capability ? { capability } : {},
-    );
+    return workflowResultInstruction(GRAPH_TEMPLATE_RESULT_KIND, requestId, {
+      keyless: agentMcp?.sessionBound,
+    });
   }
 
   resultTurn(_branch: AgentBranchRecord, requestId: string): AgentBranchResultTurn {
@@ -356,7 +353,7 @@ export class GraphDescribeBranchHost implements AgentBranchHost<AgentBranchRecor
   }
 
   commitNudgeText(_branch: AgentBranchRecord, requestId: string, digest: string): string {
-    return `Your graph template already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the template.`;
+    return `Your graph template already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the template.`;
   }
 
   // ------------------------------------------------------------ prompt

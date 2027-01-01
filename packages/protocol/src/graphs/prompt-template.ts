@@ -56,7 +56,6 @@ export const GRAPH_PROMPT_DIAGNOSTIC_CODES = [
   "prompt-file-ref-invalid",
   "prompt-artifact-ref-invalid",
   "prompt-result-key-invalid",
-  "prompt-capability-invalid",
   "prompt-built-in-preview",
   // Lint (prompt-lint.ts).
   "prompt-unbound-variable",

@@ -869,7 +869,7 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
     resultSchema: () => STRUCTURED_REVIEW_REPORT_JSON_SCHEMA as JsonSchema,
     resultInstruction: (_reviewer, requestId, agentMcp) =>
       workflowResultInstruction("review-report", requestId, {
-        capability: agentMcp?.workflowResultCapability,
+        keyless: agentMcp?.sessionBound,
         provisionalFindings: host.takeProvisionalFindings !== undefined,
       }),
     resultTurn: (_reviewer, requestId) => ({
@@ -890,7 +890,7 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
       dropProvisionalFindings(reviewer);
     },
     commitNudgeText: (_reviewer, requestId, digest) =>
-      `Your structured report already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${toolName}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the report.`,
+      `Your structured report already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${toolName}\` with resultKey ${JSON.stringify(requestId)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the report.`,
     clearAdmission: (reviewer) => {
       clearReviewerAdmission(reviewer);
     },

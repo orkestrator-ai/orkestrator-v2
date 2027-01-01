@@ -265,12 +265,9 @@ export class SuborkBranchHost implements AgentBranchHost<PersistedSuborkBranch> 
     requestId: string,
     agentMcp: AgentToolConnection | undefined,
   ): string {
-    const capability = agentMcp?.workflowResultCapability;
-    return workflowResultInstruction(
-      SUBORK_RESULT_KIND,
-      requestId,
-      capability ? { capability } : {},
-    );
+    return workflowResultInstruction(SUBORK_RESULT_KIND, requestId, {
+      keyless: agentMcp?.sessionBound,
+    });
   }
 
   resultTurn(_branch: PersistedSuborkBranch, requestId: string): AgentBranchResultTurn {
@@ -411,7 +408,7 @@ export class SuborkBranchHost implements AgentBranchHost<PersistedSuborkBranch> 
   }
 
   commitNudgeText(_branch: PersistedSuborkBranch, requestId: string, digest: string): string {
-    return `Your answer already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so it is not sent again.`;
+    return `Your answer already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so it is not sent again.`;
   }
 
   /** The whole of what a subork is told, and the only place its prompt comes from. */

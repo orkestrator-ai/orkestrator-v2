@@ -3139,7 +3139,7 @@ test("a consolidation that pastes its report instead of submitting it says so", 
   );
 });
 
-test("MultiReviewService sends OpenCode the stable broker capability and exact turn tool", async () => {
+test("MultiReviewService sends OpenCode its own attempt's connection and a prompt without a key", async () => {
   const provider = new Provider(false);
   await withService(
     "env-opencode-tool-results",
@@ -3154,14 +3154,15 @@ test("MultiReviewService sends OpenCode the stable broker capability and exact t
       const reviewer = (await snapshot(started.id))!.reviewers[0]!;
       expect(reviewer.resultTransport).toBe("tool-v1");
       const dispatch = provider.sends.get(reviewer.requestId!);
-      expect(dispatch?.prompt).toContain('capability "signed-attempt-capability"');
+      expect(dispatch?.prompt).toContain("leave `resultKey` out");
+      expect(dispatch?.prompt).not.toContain(reviewer.requestId!);
       expect(dispatch?.options).toMatchObject({
         schema: undefined,
         workflowResultTool: "submit_review_report",
         agentMcp: {
           url: "http://127.0.0.1:1234/mcp",
-          token: "broker-token",
-          workflowResultCapability: "signed-attempt-capability",
+          token: "attempt-token",
+          sessionBound: true,
         },
       });
     },

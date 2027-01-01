@@ -26,10 +26,7 @@ import {
   type GraphModelBinding,
   type NodeActivation,
 } from "@orkestrator/protocol/graphs/run";
-import {
-  graphOutputResultInstruction,
-  type GraphResultTools,
-} from "@orkestrator/protocol/graphs/prompts";
+import { graphOutputResultInstruction } from "@orkestrator/protocol/graphs/prompts";
 import { graphPlanScopeParams } from "@orkestrator/protocol/graphs/subgraphs";
 import { GraphTypeLibrary, type GraphErrorCause } from "@orkestrator/protocol/graphs/types";
 import {
@@ -315,7 +312,8 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     await this.slots();
   }
 
-  private get broker(): boolean {
+  /** OpenCode's result connection belongs to this step's session, so its prompt needs no key. */
+  private get keyless(): boolean {
     return this.input.binding.platform === "opencode";
   }
 
@@ -548,18 +546,6 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     await results.prepare(requestId, branch.agent);
   };
 
-  private capability(keys: readonly string[]): string | undefined {
-    const service = this.dependencies.workflowResults;
-    if (!this.broker || !service || keys.length === 0) return undefined;
-    const scope = {
-      environmentId: this.context.environmentId,
-      projectId: this.context.run.projectId,
-    };
-    return keys.length === 1
-      ? service.capabilityToken(scope, keys[0]!)
-      : service.activationCapabilityToken(scope, keys);
-  }
-
   async assertAgentToolsReachable(branch: AgentBranchRecord): Promise<void> {
     if (
       branch.agent !== "claude" ||
@@ -588,24 +574,15 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     const target = local ? "host" : "container";
     const { environmentId } = this.context;
     const projectId = this.context.run.projectId;
-    if (this.broker) {
-      const connection = tools.workflowResultConnection(
-        environmentId,
-        projectId,
-        target,
-        keys[0]!,
-        branch.agent,
-      );
-      const capability = this.capability(keys);
-      return capability ? { ...connection, workflowResultCapability: capability } : connection;
-    }
     return keys.length === 1
-      ? tools.workflowResultConnection(environmentId, projectId, target, keys[0]!)
-      : tools.workflowResultActivationConnection(environmentId, projectId, target, keys);
-  }
-
-  private resultTools(): GraphResultTools {
-    return this.broker ? "broker" : "port";
+      ? tools.workflowResultConnection(environmentId, projectId, target, keys[0]!, branch.agent)
+      : tools.workflowResultActivationConnection(
+          environmentId,
+          projectId,
+          target,
+          keys,
+          branch.agent,
+        );
   }
 
   private extraTools(): string[] {
@@ -621,14 +598,12 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     const results = this.results;
     const keys = results ? results.keys(requestId) : this.input.state.resultKeys;
     const slots = (results?.slots ?? []).map((slot) => ({
-      tool: this.broker ? "submit_graph_output" : `submit_${slot.port.name}`,
+      tool: `submit_${slot.port.name}`,
       resultKey: keys[slot.port.name]!,
     }));
     const first = slots[0];
     const extra = this.extraTools();
-    const toolName = this.broker
-      ? "submit_graph_output"
-      : (results?.missingTool(requestId) ?? "the result tools");
+    const toolName = results?.missingTool(requestId) ?? "the result tools";
     if (!first) return { toolName, prepare: { workflowResultTool: toolName }, send: {} };
     return {
       toolName,
@@ -656,7 +631,7 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
   resultInstruction(
     branch: AgentBranchRecord,
     requestId: string,
-    agentMcp: AgentToolConnection | undefined,
+    _agentMcp: AgentToolConnection | undefined,
   ): string {
     // The original prompt's system contract already carries the instruction
     // for its request; follow-up turns (repair, reminder, continuation, an
@@ -666,7 +641,6 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     const results = this.results;
     if (!results || results.slots.length === 0) return "";
     const keys = results.keys(requestId);
-    const capability = agentMcp?.workflowResultCapability ?? this.capability(Object.values(keys));
     return graphOutputResultInstruction({
       slots: results.slots.map((slot) => ({
         port: slot.port.name,
@@ -674,8 +648,7 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
         required: slot.required,
         resultKey: keys[slot.port.name]!,
       })),
-      ...(capability ? { capability } : {}),
-      tools: this.resultTools(),
+      ...(this.keyless ? { keyless: true } : {}),
     });
   }
 
@@ -929,10 +902,10 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
   commitNudgeText(_branch: AgentBranchRecord, requestId: string, digest: string): string {
     const held = this.results?.held(requestId);
     const port = held?.port ?? this.results?.slots[0]?.port.name ?? "result";
-    const submit = this.broker ? "submit_graph_output" : `submit_${port}`;
-    const validate = this.broker ? "validate_workflow_result" : `validate_${port}`;
+    const submit = `submit_${port}`;
+    const validate = `validate_${port}`;
     const key = held?.key ?? "";
-    return `Your \`${port}\` result already passed \`${validate}\`. If it is final, commit it now by calling \`${submit}\` with resultKey ${JSON.stringify(key)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the result.`;
+    return `Your \`${port}\` result already passed \`${validate}\`. If it is final, commit it now by calling \`${submit}\` with resultKey ${JSON.stringify(key)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the result.`;
   }
 
   // ------------------------------------------------------------ prompt
@@ -942,7 +915,6 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     const results = await this.slots();
     const requestId = branch.requestId!;
     const keys = results.keys(requestId);
-    const capability = this.capability(Object.values(keys));
     const environment = this.input.environment;
     return renderGraphAgentPrompt({
       run: this.context.run,
@@ -953,8 +925,7 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
       actions: this.input.node.grantedActions,
       enforcement: this.input.facts.enforcement,
       resultKeys: keys,
-      ...(capability ? { capability } : {}),
-      resultTools: this.resultTools(),
+      ...(this.keyless ? { keyless: true } : {}),
       validationPlan: (await this.light()).reviewed?.plan,
       ...(this.input.facts.addressFindingsPreExistingFailures
         ? { addressFindingsPreExisting: this.input.facts.addressFindingsPreExistingFailures }

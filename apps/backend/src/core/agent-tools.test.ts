@@ -31,6 +31,7 @@ import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear/files-authorization.js";
 import { StorageService } from "./storage/service.js";
 import { seedUnreadableStore } from "./storage/test-support.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
+import { openCodeRpc } from "./workflows/result-session-test-support.js";
 import { WorkerTabCloseAdmission } from "./worker-tab-close-admission.js";
 
 type RpcResponse = {
@@ -564,211 +565,6 @@ describe("agent Kanban tools", () => {
     });
   });
 
-  test("exposes a stable OpenCode broker while requiring a signed capability per attempt", async () => {
-    await server.stop();
-    const workflowResults = workflowResultService();
-    server = new AgentToolsServer(storage, "127.0.0.1", workflowResults);
-    await server.start();
-    const firstKey = crypto.randomUUID();
-    const secondKey = crypto.randomUUID();
-    for (const resultKey of [firstKey, secondKey]) {
-      await workflowResults.prepare({
-        resultKey,
-        kind: "feature-plan-state",
-        environmentId: "env-1",
-        projectId: "project-1",
-        provider: "opencode",
-      });
-    }
-    const first = server.workflowResultConnection(
-      "env-1",
-      "project-1",
-      "host",
-      firstKey,
-      "opencode",
-    );
-    const second = server.workflowResultConnection(
-      "env-1",
-      "project-1",
-      "host",
-      secondKey,
-      "opencode",
-    );
-    expect(second.token).toBe(first.token);
-    expect(second.workflowResultCapability).not.toBe(first.workflowResultCapability);
-
-    const listed = await rpc(first.url, first.token, "tools/list");
-    expect(listed.body.result?.tools?.map((tool) => tool.name)).toEqual([
-      ...WORKFLOW_RESULT_KINDS.map(workflowResultToolName),
-      "validate_workflow_result",
-      "get_workflow_result_status",
-      ...AGENT_MAIL_TOOL_NAMES,
-    ]);
-    expect(listed.body.result?.tools?.[0]?.inputSchema).toMatchObject({
-      required: ["resultKey", "capability"],
-      properties: { result: expect.any(Object), validatedDigest: { type: "string" } },
-    });
-
-    const unauthorizedMail = await rpc(first.url, first.token, "tools/call", {
-      name: "check_inbox",
-      arguments: { resultKey: firstKey, capability: first.workflowResultCapability },
-    });
-    expect(unauthorizedMail.body.result?.isError).toBe(true);
-
-    const crossed = await rpc(first.url, first.token, "tools/call", {
-      name: "submit_feature_plan_state",
-      arguments: {
-        resultKey: firstKey,
-        capability: second.workflowResultCapability,
-        result: { phase: "collecting", title: "Tools", summary: "" },
-      },
-    });
-    expect(crossed.body.result).toMatchObject({
-      isError: true,
-      structuredContent: {
-        ok: false,
-        error: {
-          code: "invalid_result",
-          nextAction: "correct",
-          message: expect.stringContaining(secondKey),
-        },
-      },
-    });
-    expect(JSON.stringify(crossed.body.result)).not.toContain(firstKey);
-
-    const validation = await rpc(first.url, first.token, "tools/call", {
-      name: "validate_workflow_result",
-      arguments: {
-        resultKey: firstKey,
-        capability: first.workflowResultCapability,
-        result: { phase: "collecting", title: "Tools", summary: "" },
-      },
-    });
-    expect(validation.body.result?.structuredContent).toMatchObject({ ok: true, valid: true });
-    const validatedDigest = validation.body.result?.structuredContent?.validatedDigest;
-    expect(validatedDigest).toEqual(expect.stringMatching(/^[a-f0-9]{64}$/));
-    const digestKeyCorrection = await rpc(first.url, first.token, "tools/call", {
-      name: "submit_feature_plan_state",
-      arguments: {
-        resultKey: firstKey,
-        capability: second.workflowResultCapability,
-        validatedDigest,
-      },
-    });
-    expect(digestKeyCorrection.body.result).toMatchObject({
-      isError: true,
-      structuredContent: {
-        ok: false,
-        error: {
-          code: "invalid_result",
-          nextAction: "correct",
-          message: expect.stringContaining(secondKey),
-        },
-      },
-    });
-    expect(JSON.stringify(digestKeyCorrection.body.result)).not.toContain(firstKey);
-
-    const accepted = await rpc(first.url, first.token, "tools/call", {
-      name: "submit_feature_plan_state",
-      arguments: {
-        resultKey: firstKey,
-        capability: first.workflowResultCapability,
-        validatedDigest,
-      },
-    });
-    expect(accepted.body.result?.structuredContent).toMatchObject({
-      ok: true,
-      lifecycle: "accepted",
-    });
-
-    const replay = await rpc(first.url, first.token, "tools/call", {
-      name: "submit_feature_plan_state",
-      arguments: {
-        resultKey: firstKey,
-        capability: first.workflowResultCapability,
-        validatedDigest,
-      },
-    });
-    expect(replay.body.result?.structuredContent).toEqual({
-      ...accepted.body.result?.structuredContent,
-      duplicate: true,
-    });
-
-    const statusKeyCorrection = await rpc(first.url, first.token, "tools/call", {
-      name: "get_workflow_result_status",
-      arguments: {
-        resultKey: firstKey,
-        capability: second.workflowResultCapability,
-      },
-    });
-    expect(statusKeyCorrection.body.result).toMatchObject({
-      isError: true,
-      structuredContent: {
-        ok: false,
-        error: {
-          code: "invalid_result",
-          nextAction: "correct",
-          message: expect.stringContaining(secondKey),
-        },
-      },
-    });
-    expect(JSON.stringify(statusKeyCorrection.body.result)).not.toContain(firstKey);
-
-    const kindMismatch = await rpc(first.url, first.token, "tools/call", {
-      name: "submit_address_findings_result",
-      arguments: {
-        resultKey: firstKey,
-        capability: first.workflowResultCapability,
-        result: {
-          complete: true,
-          summary: "Wrong tool.",
-          filesChanged: [],
-          commandsRun: [],
-          notes: [],
-          limitations: [],
-        },
-      },
-    });
-    expect(kindMismatch.body.result).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "capability_denied" } },
-    });
-  });
-
-  test("reports storage failure from the OpenCode broker status tool", async () => {
-    await server.stop();
-    const workflowResults = workflowResultService();
-    server = new AgentToolsServer(storage, "127.0.0.1", workflowResults);
-    await server.start();
-    const resultKey = crypto.randomUUID();
-    await workflowResults.prepare({
-      resultKey,
-      kind: "feature-plan-state",
-      environmentId: "env-1",
-      projectId: "project-1",
-      provider: "opencode",
-    });
-    const connection = server.workflowResultConnection(
-      "env-1",
-      "project-1",
-      "host",
-      resultKey,
-      "opencode",
-    );
-    seedUnreadableStore(dataDir, "workflow-results.json", "{not-json");
-    const failed = await rpc(connection.url, connection.token, "tools/call", {
-      name: "get_workflow_result_status",
-      arguments: {
-        resultKey,
-        capability: connection.workflowResultCapability,
-      },
-    });
-    expect(failed.body.result).toMatchObject({
-      isError: true,
-      structuredContent: { ok: false, error: { code: "storage_unavailable" } },
-    });
-  });
-
   test("starts ordinary tools after regenerating a truncated workflow capability identity", async () => {
     await server.stop();
     seedUnreadableStore(dataDir, "workflow-result-tools.json", "");
@@ -861,32 +657,30 @@ describe("agent Kanban tools", () => {
       projectId: "project-1",
       provider: "opencode",
     });
-    const broker = server.workflowResultConnection(
+    const attempt = server.workflowResultConnection(
       "env-1",
       "project-1",
       "host",
       resultKey,
       "opencode",
     );
-    const capability = workflowResults.capabilityToken(
-      { environmentId: "env-1", projectId: "project-1" },
-      resultKey,
-    );
-    const accepted = await rpc(broker.url, broker.token, "tools/call", {
+    const accepted = await openCodeRpc(attempt, "tools/call", {
       name: "update_key_information",
-      arguments: { continueReview: true, capability },
+      arguments: { continueReview: true },
     });
-    expect(accepted.body.result?.isError).not.toBe(true);
+    expect(accepted.result?.isError).not.toBe(true);
     expect(seen.at(-1)).toEqual({
       environmentId: "env-1",
       projectId: "project-1",
       workflowResultKey: resultKey,
     });
-    const forged = await rpc(broker.url, broker.token, "tools/call", {
-      name: "update_key_information",
-      arguments: { continueReview: true, capability: "forged" },
-    });
-    expect(forged.body.result?.isError).toBe(true);
+    const subagent = await openCodeRpc(
+      attempt,
+      "tools/call",
+      { name: "update_key_information", arguments: { continueReview: true } },
+      { caller: "ses_child" },
+    );
+    expect(subagent.result?.isError).toBe(true);
     expect(seen).toHaveLength(2);
   });
 
@@ -941,37 +735,25 @@ describe("agent Kanban tools", () => {
         resultKey,
         provider,
       );
+      const call = (method: string, params?: Record<string, unknown>) =>
+        provider === "opencode"
+          ? openCodeRpc(connection, method, params)
+          : rpc(connection.url, connection.token, method, params).then(({ body, rawText }) => ({
+              ...body,
+              text: rawText,
+            }));
+      const names = (await call("tools/list")).result?.tools?.map(({ name }) => name);
       if (kind !== "verification-result") {
-        expect(await listed(connection)).not.toContain("get_long_checks");
-        expect(await listed(connection)).not.toContain("start_long_check");
+        expect(names).not.toContain("get_long_checks");
+        expect(names).not.toContain("start_long_check");
         continue;
       }
-      expect(await listed(connection)).toContain("start_long_check");
+      expect(names).toContain("start_long_check");
       expect(
-        (
-          await rpc(connection.url, connection.token, "tools/call", {
-            name: "get_long_checks",
-            arguments: {},
-          })
-        ).body.result?.structuredContent,
+        (await call("tools/call", { name: "get_long_checks", arguments: {} })).result
+          ?.structuredContent,
       ).toEqual({ pipelineId: "pipeline", checks: [] });
-      if (provider === "opencode") {
-        expect(
-          (await rpc(connection.url, connection.token, "tools/call", request)).body.result?.isError,
-        ).toBe(true);
-      }
-      const capability = results.capabilityToken(
-        { environmentId: "env-1", projectId: "project-1" },
-        resultKey,
-      );
-      expect(
-        (
-          await rpc(connection.url, connection.token, "tools/call", {
-            ...request,
-            arguments: { ...request.arguments, capability },
-          })
-        ).rawText,
-      ).toContain("execution policy refused");
+      expect((await call("tools/call", request)).text).toContain("execution policy refused");
       expect(admissions.at(-1)).toEqual({
         environmentId: "env-1",
         projectId: "project-1",
@@ -1000,10 +782,10 @@ describe("agent Kanban tools", () => {
     const name = "download_linear_files";
     const listed = async ({ url, token }: { url: string; token: string }) =>
       (await rpc(url, token, "tools/list")).body.result?.tools?.map((tool) => tool.name) ?? [];
-    const call = (connection: { url: string; token: string }, capability?: string) =>
+    const call = (connection: { url: string; token: string }) =>
       rpc(connection.url, connection.token, "tools/call", {
         name,
-        arguments: { issueId: "ENG-1", ...(capability ? { capability } : {}) },
+        arguments: { issueId: "ENG-1" },
       });
     const refused = (answer: RpcCall) => Boolean(answer.body.error || answer.body.result?.isError);
     const provision = async (
@@ -1033,13 +815,14 @@ describe("agent Kanban tools", () => {
     expect(refused(await call(buildConnection))).toBe(true);
 
     const openCodeBuild = await provision("review-preparation", "opencode");
-    const broker = connect(openCodeBuild, "opencode");
-    const brokerCapability = broker.workflowResultCapability!;
-    const downloadUrl = new URL(LINEAR_FILE_WORKFLOW_MCP_PATH, broker.url).href;
+    const attempt = connect(openCodeBuild, "opencode");
+    const downloadUrl = new URL(LINEAR_FILE_WORKFLOW_MCP_PATH, attempt.url).href;
     const scoped = (token: string) => ({ url: downloadUrl, token });
-    expect(await listed(broker)).not.toContain(name);
-    expect(refused(await call(broker, brokerCapability))).toBe(true);
-    expect((await call(scoped(broker.token))).response.status).toBe(403);
+    // Without its session named, the attempt's general endpoint offers nothing.
+    expect(await listed(attempt)).toEqual([]);
+    expect(refused(await call(attempt))).toBe(true);
+    const tab = server.connection(scope.environmentId, scope.projectId, "host", "a-tab");
+    expect((await call(scoped(tab.token))).response.status).toBe(403);
     expect((await call(scoped("invalid"))).response.status).toBe(401);
     for (const kind of [
       "review-report",
@@ -1055,9 +838,9 @@ describe("agent Kanban tools", () => {
       expect(await listed(workflow)).not.toContain(name);
       expect(refused(await call(workflow))).toBe(true);
     }
-    const openCodeConnection = scoped(brokerCapability);
+    const openCodeConnection = scoped(attempt.token);
     eligibleProject = false;
-    expect((await rpc(downloadUrl, brokerCapability, "tools/list")).body.result?.tools).toEqual([]);
+    expect((await rpc(downloadUrl, attempt.token, "tools/list")).body.result?.tools).toEqual([]);
     expect(refused(await call(openCodeConnection))).toBe(true);
     eligibleProject = true;
     expect(await listed(openCodeConnection)).toEqual([name]);
@@ -1220,7 +1003,6 @@ describe("agent Kanban tools", () => {
     server = new AgentToolsServer(storage, "127.0.0.1", results);
     server.setGraphActivationToolHost({
       resolve: async () => ({ groups: ["mail", "schedules"], register: () => {} }),
-      registerBroker: () => {},
     });
     const owners: unknown[] = [];
     server.setScheduledJobs({

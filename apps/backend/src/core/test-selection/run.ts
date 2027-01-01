@@ -45,7 +45,7 @@ import {
   stopForCapacity,
 } from "./capacity.js";
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
-import { parseChangeTestConfig } from "./config.js";
+import { changeTestConfigFor } from "./config.js";
 import { claimConcerns, claimedNames, judgeClaims } from "./failing-tests.js";
 import type { EnvironmentTestLists, TestListRequest } from "./list-tests.js";
 import {
@@ -293,7 +293,7 @@ async function startRun(
   const continues =
     current.status === "running" && current.headRef === scan.head && !current.handovers?.length;
   let state = current;
-  let config = parseChangeTestConfig(scan.config);
+  let config = changeTestConfigFor(scan);
   if (!continues) {
     const checked = checkTestList({
       state: current,

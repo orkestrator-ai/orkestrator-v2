@@ -131,6 +131,9 @@ export const PrPipelineResultSchema = Schema.Struct({
   held: Schema.optional(Schema.Boolean),
   checkId: optionalString,
   reason: optionalString,
+  since: optionalString,
+  tests: Schema.optional(Schema.Struct({ done: Schema.Finite, total: Schema.Finite })),
+  retryAt: optionalString,
 });
 
 export const GitHubPullRequestMergeabilitySchema = Schema.Literals([

@@ -77,6 +77,8 @@ export interface TestResultSummary {
   /** Why the change goes on without any test. */
   noTestsReason?: string;
   ranMoreThanOnce: string[];
+  /** Commands that run the same suite as an entry, whose one result counts for them too. */
+  alsoCounted?: string[];
   passed: string[];
   /** Suites that did not pass: files failed in them, and one of those is still without a pass. */
   suitesWithFailedFiles?: string[];
@@ -150,6 +152,13 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
   );
   if (split.length > 0) {
     summary.suitesWithFailedFiles = list(split, (item) => `${where(item)}: ${item.detail}`);
+  }
+  const forms = state.items.filter((item) => item.otherForms?.length);
+  if (forms.length > 0) {
+    summary.alsoCounted = list(
+      forms,
+      (item) => `${item.otherForms!.join(" and ")}: same suite as ${where(item)}`,
+    );
   }
   const gaps = testGapGroups(state).flatMap(({ reason, targets }) =>
     targets.length > 0 ? targets.map((target) => `${target}: ${reason}`) : [reason],

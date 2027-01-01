@@ -289,6 +289,17 @@ describe("the pipeline's result", () => {
       source: "merge-check",
       reason: value.reason,
     });
+    const progress = {
+      ...value,
+      since: "2026-12-26T10:00:00.000Z",
+      tests: { done: 3, total: 12 },
+      retryAt: "2026-12-26T10:05:00.000Z",
+    };
+    expect(parsePrPipelineResult(progress)).toEqual(progress as never);
+    for (const tests of [{ done: 3 }, { done: 13, total: 12 }, { done: -1, total: 2 }, "3 of 12"])
+      expect(parsePrPipelineResult({ ...value, tests, since: "a while ago", retryAt: 5 })).toEqual(
+        value as never,
+      );
     for (const broken of [
       null,
       "passed",

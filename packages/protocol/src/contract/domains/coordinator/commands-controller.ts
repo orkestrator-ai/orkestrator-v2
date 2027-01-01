@@ -284,6 +284,11 @@ export const prepareControllerMergeCommand = defineCommand({
     prUrl: arg,
     headSha: arg,
     baseRef: arg,
+    /**
+     * Names the merge request on the asking machine. One request brings the
+     * target branch in at most once; without a name that is not limited.
+     */
+    request: arg,
   }),
   result: Schema.Struct({
     kind: Schema.Literals(["checks-required", "ready", "testing", "refused"]),

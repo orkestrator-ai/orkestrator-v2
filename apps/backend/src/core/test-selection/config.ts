@@ -9,6 +9,8 @@
  * the list's notes, never silently ignored.
  */
 import { REVIEW_VALIDATION_MAX_TIMEOUT_MS } from "@orkestrator/protocol/review-workflow";
+import type { ChangeTestScan } from "./scanner.js";
+import { checkWrappers, unwrapped } from "./wrappers.js";
 
 export const CHANGE_TEST_RULES_FILE = ".orkestrator-change-tests.json";
 export const SCHEDULER_RULES_FILE = ".orkestrator-test-scheduler.json";
@@ -59,8 +61,15 @@ export interface ChangeTestConfig {
   /** The whole suite, and which test files a run of it includes. */
   fullSuite?: { command: string; covers: string[]; except: string[] };
   timeLimits: ChangeTestTimeLimit[];
-  /** On-demand suites from `commandProfiles`, already reduced to one command each. */
+  /** Commands that change nothing about the one they run (`wrappers.ts`). */
+  wrappers: string[];
+  /** On-demand suites from `commandProfiles`, without a second form that adds nothing. */
   onDemand: ChangeTestSuiteRule[];
+  /**
+   * Every command the worker skips or replaces when none of these files changed,
+   * unless it was asked for by name.
+   */
+  restricted: ChangeTestSuiteRule[];
   /** Whether the project states any rule of its own in its rules file. */
   declared: boolean;
   problem?: string;
@@ -72,7 +81,9 @@ const EMPTY: ChangeTestConfig = {
   checks: [],
   suites: [],
   timeLimits: [],
+  wrappers: [],
   onDemand: [],
+  restricted: [],
   declared: false,
 };
 
@@ -94,40 +105,97 @@ function section(value: unknown, name: string): Record<string, unknown> {
   return value;
 }
 
-/** Suites whose `onDemand.when` rule may match, without wrappers and duplicates. */
-function onDemandSuites(profiles: unknown): ChangeTestSuiteRule[] {
-  if (!record(profiles)) return [];
-  const rules: ChangeTestSuiteRule[] = [];
+/** Suites whose `onDemand.when` rule may match, and every command with such a rule. */
+function onDemandSuites(profiles: unknown): Pick<ChangeTestConfig, "onDemand" | "restricted"> {
+  const onDemand: ChangeTestSuiteRule[] = [];
+  const restricted: ChangeTestSuiteRule[] = [];
+  if (!record(profiles)) return { onDemand, restricted };
   for (const [command, profile] of Object.entries(profiles)) {
     if (!record(profile) || !record(profile.onDemand)) continue;
-    // With `instead` the rule only permits a broader run of a suite the
-    // project otherwise runs normally, so a match does not ask for it.
-    if (profile.onDemand.instead !== undefined) continue;
     const when = profile.onDemand.when;
     if (!Array.isArray(when) || !when.every((entry) => word(entry))) continue;
-    rules.push({ command, when: when as string[] });
+    const rule = { command, when: when as string[] };
+    restricted.push(rule);
+    // With `instead` the rule only permits a broader run of a suite the
+    // project otherwise runs normally, so a match does not ask for it.
+    if (profile.onDemand.instead === undefined) onDemand.push(rule);
   }
-  // `test:logged -- … -- <command>` runs the same suite as `<command>`.
+  return { onDemand, restricted };
+}
+
+/** Leaves out a wrapped suite whose own command has a rule for all the same files. */
+function withoutWrapped(
+  rules: ChangeTestSuiteRule[],
+  wrappers: readonly string[],
+): ChangeTestSuiteRule[] {
   return rules.filter(
     (rule) =>
-      !rules.some((other) => other !== rule && rule.command.endsWith(` -- ${other.command}`)),
+      !rules.some(
+        (other) =>
+          other !== rule &&
+          other.command === unwrapped(rule.command, wrappers) &&
+          rule.when.every((pattern) => other.when.includes(pattern)),
+      ),
   );
 }
 
 const unread = (file: string, error: unknown): string =>
   `The project's test rules in ${file} could not be read (${error instanceof Error ? error.message : String(error)}), so they were not applied.`;
 
-export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeTestConfig {
-  let onDemand: ChangeTestSuiteRule[] = [];
+/**
+ * Reads the project's rules. `base` are those of the merge base, for a change
+ * that edits them: a wrapper counts only where both declare it. One the change
+ * adds could otherwise name a command that runs nothing as the same suite as a
+ * required test, and take its place.
+ */
+export function parseChangeTestConfig(
+  sources: ChangeTestConfigSources,
+  base?: ChangeTestConfigSources,
+): ChangeTestConfig {
+  const config = readRules(sources);
+  const before = base && readRules(base).wrappers;
+  const wrappers = before
+    ? config.wrappers.filter((wrapper) => before.includes(wrapper))
+    : config.wrappers;
+  return { ...config, wrappers, onDemand: withoutWrapped(config.onDemand, wrappers) };
+}
+
+/** The rules in force for a scanned change. */
+export function changeTestConfigFor(
+  scan: Pick<ChangeTestScan, "changedFiles" | "config" | "baseConfig">,
+): ChangeTestConfig {
+  return parseChangeTestConfig(
+    scan.config,
+    editedRuleFiles(scan).length > 0
+      ? (scan.baseConfig ?? { rules: null, scheduler: null })
+      : undefined,
+  );
+}
+
+/** The project's rule files this change edits. */
+export function editedRuleFiles({ changedFiles }: Pick<ChangeTestScan, "changedFiles">): string[] {
+  return changedFiles
+    .map((file) => file.path)
+    .filter((file) => file === CHANGE_TEST_RULES_FILE || file === SCHEDULER_RULES_FILE);
+}
+
+function readRules(sources: ChangeTestConfigSources): ChangeTestConfig {
+  let scheduled = onDemandSuites(undefined);
   let schedulerProblem: string | undefined;
   try {
     if (sources.scheduler !== null) {
-      onDemand = onDemandSuites(section(JSON.parse(sources.scheduler), "the file").commandProfiles);
+      scheduled = onDemandSuites(
+        section(JSON.parse(sources.scheduler), "the file").commandProfiles,
+      );
     }
   } catch (error) {
     schedulerProblem = unread(SCHEDULER_RULES_FILE, error);
   }
-  const base = { ...EMPTY, onDemand, ...(schedulerProblem ? { problem: schedulerProblem } : {}) };
+  const base = {
+    ...EMPTY,
+    ...scheduled,
+    ...(schedulerProblem ? { problem: schedulerProblem } : {}),
+  };
   if (sources.rules === null) return base;
   try {
     const rules = section(JSON.parse(sources.rules), "the file");
@@ -197,6 +265,7 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
       tests,
       suites,
       timeLimits,
+      wrappers: checkWrappers(words(rules.wrappers, "wrappers", 20)),
       checks: words(rules.checks, "checks", 12),
       ...(documentation
         ? {
@@ -240,10 +309,16 @@ export function commandRunnerFor(
   );
 }
 
-/** The project's own time limit for a command, in milliseconds. */
+/**
+ * The project's own time limit for a command, in milliseconds: the one that
+ * names it as it is, else the one for the same suite.
+ */
 export function timeLimitFor(command: string, config: ChangeTestConfig): number | undefined {
   const key = (value: string): string => value.replace(/\s+/g, " ").trim();
-  const rule = config.timeLimits.find((entry) => key(entry.command) === key(command));
+  const suite = (value: string): string => key(unwrapped(value, config.wrappers));
+  const rule =
+    config.timeLimits.find((entry) => key(entry.command) === key(command)) ??
+    config.timeLimits.find((entry) => suite(entry.command) === suite(command));
   return rule && rule.minutes * 60_000;
 }
 

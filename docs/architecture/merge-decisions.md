@@ -8,7 +8,7 @@ One setting decides, per machine: Settings → Version control → Auto-merge �
 | Setting | What has to be true |
 | --- | --- |
 | On (default) | GitHub's checks pass, and [no further one appears](#after-the-last-finished-check) for a short while after the last one finished. Nothing else on this page runs |
-| Off | The environment's own build pipeline or Multi Review passed, for the commit that merges. GitHub's checks do not hold the merge |
+| Off | The environment's own build pipeline or Multi Review passed, for the commit that merges. GitHub's checks never hold the merge, whether they fail, are missing or still run. Once all of them passed they can [spare a run of the affected tests](#when-githubs-checks-spare-a-run) |
 
 It covers every automatic merge and every "ready to merge" answer: a
 coordinator's own merge, its `pr-ready` notice, an environment's Auto-merge
@@ -92,17 +92,19 @@ It reads, in this order:
      report names it. A Multi Review from before the rules for required checks
      that ended `blocked` only because entries gave no result passes the same
      way. A failure, a list that could not run or entries still queued do not.
-2. **Whether the results are for this commit.** Otherwise a merge check runs
-   the tests the newer commits affect. A check belongs to the results it
+2. **Whether the results are for this commit.** Otherwise GitHub's passed checks
+   [can stand in](#when-githubs-checks-spare-a-run), and when they do not, a merge
+   check runs the tests the newer commits affect. A check belongs to the results it
    continued (`fingerprint`: their commit and run), so when the same workflow
    tests again, its newer results decide and the old check is ignored.
 3. **Whether a failure is left** that nothing explains. Otherwise a merge check
    settles it.
 4. **Whether the target branch changed something relevant**
-   (`target-changes.ts`). Otherwise it merges at once.
+   (`target-changes.ts`). Otherwise it merges at once. This is asked
+   [once for each request](#one-round-with-the-target-branch).
 
 **Relevant** means direct use: the target branch changed a file this change also
-changes, a file its changed files import, a file its tests (or their helpers)
+changes ([documentation](#documentation-both-sides-changed) aside), a file its changed files import, a file its tests (or their helpers)
 import, a shared setting or dependency file, or a path that the
 [project's rules](test-step.md#project-rules) tie to a suite the pipeline ran.
 Use through another file does not count: following imports to any distance
@@ -114,6 +116,92 @@ The comparison reads the pull request's commit, never whatever the workspace
 holds. It uses the checkout only while that is clean and on the commit, and a
 temporary copy of the commit otherwise.
 
+### Documentation both sides changed
+
+Documentation that both sides changed is not relevant as long as Git merges the
+two without a conflict, which `git merge-tree` tries without touching the
+checkout. Nothing that runs uses it, so testing again would find nothing.
+What is documentation is the Test step's own rule (`isDocumentationFile`): the
+project's `documentation` patterns in
+[its rules](test-step.md#project-rules) where it has them, the built-in ones
+otherwise. A pull request that changes those rules is judged by the ones from
+before its change, so it cannot turn code into documentation for its own merge. When
+Git finds a conflict, or is older than 2.38 and cannot tell, the file counts as
+relevant.
+
+### When GitHub's checks spare a run
+
+The setting off means that GitHub's checks never hold a merge. Passed ones are
+still worth something: running the affected tests again for a commit that GitHub
+already tested only costs time. So they count as the test of the newer commits
+when all of this holds (`github-checks.ts`, `readGitHubChecks`):
+
+- The pull request's own pipeline or Multi Review passed, for an earlier commit
+  that its record names, and left no failure that nothing explained. Without a
+  known commit, GitHub's checks have no pass to add to. The merge check
+  that starts stores whether this holds (`checksCanSpare`); one from a version
+  that did not store it runs its tests.
+- GitHub reports every check of exactly this commit as finished and passed.
+  Skipped and neutral ones count as passed, as GitHub counts them.
+- At least one of them is a CI job that ran and succeeded: a job of a GitHub
+  Actions workflow which, by its name, does not only deploy, publish or keep
+  house. The job's own name decides first, so the `deploy` job of a workflow
+  called `CI` is none; the workflow's name counts only where the job's says
+  neither. A commit status or another app's check can stand for anything, so it does not
+  count as one, but it still has to pass.
+- The last one finished at least [45 seconds](#after-the-last-finished-check)
+  ago. Until then no test starts, and the check says what it waits for.
+
+Anything else spares nothing: a failed, cancelled or pending check, an answer
+that cannot be read, no checks at all. The affected tests then run as they
+would without GitHub.
+
+It works before a merge check starts and while one runs or is on hold. A running check
+asks GitHub once a minute, and every 15 seconds while the PR monitor saw them all
+pass; the monitor's reading also wakes a check that is on hold. The check then
+cancels its run with every process that run started, and ends `passed` with
+`spared`. If the run cannot be stopped for certain, the check goes on following it.
+
+GitHub's checks never end a check that exists for something they do not answer:
+
+| Reason for the check | Why they do not help |
+| --- | --- |
+| The target branch has to be merged in | They ran on a commit without it. Once the merge is pushed, they can spare the tests of that commit |
+| A failure the earlier results left unexplained, or a test that had failed in a check they ended before | The check has to settle that failure |
+| Results for a commit nobody knows | Nothing shows that an earlier commit passed |
+| A merge check that already ended `failed` for this commit | The failure was shown to be from the change, or nothing showed otherwise |
+
+Every merge attempt asks GitHub anew, also for a spared commit, because a check can be
+started again there. Only a running check's own passes reuse an answer for a
+moment, and an answer that comes in after the one to a later question is dropped.
+The merge report says that the tests did not run again here. It also names what
+had failed when the check ended (`unexplained`): a failed command of the run that
+was stopped, and a test that waited to run again alone or did so.
+
+### One round with the target branch
+
+One merge request brings the target branch in and tests it at most once
+(`target-rounds.ts`). Without that limit, a busy target branch starts another
+round each time one has passed. Once the round passed, a later
+change to the target branch is not compared again: the pull request merges, and the report says
+that the target branch moved on after the tests. Only a conflict that GitHub
+reports still stops it, and [Resolve](github-pull-requests.md#auto-merge) takes that.
+
+| What asked | One request is |
+| --- | --- |
+| The Auto-merge switch | One time it was switched on |
+| A coordinator, On request | One message of the user that asked for the merge |
+| A coordinator, Autonomous | The standing permission, for this pull request |
+| A coordinator on another machine | The same two, by the name it sends (`request`) |
+
+A round is for one target branch: a pull request that merges into another one
+now, as a stacked one does once its parent merged, is compared with that one and
+can get a round with it. A round counts only while the pull request still contains the merge it made, and
+only once the target branch came in: one whose merge was taken back is none. A
+request that joins while the tests of a round run has had that round too. Later commits
+of the pull request are tested as always, without bringing the target
+branch in again. A machine with an older version sends no name, so nothing limits its rounds.
+
 ## The merge check
 
 One per environment, on its own stored record (`storage/merge-checks.ts`), so it
@@ -121,7 +209,7 @@ goes on across a restart and with no window open. It starts by itself, never
 starts a build, a review or an agent, and changes nothing in the workflow's
 record.
 
-1. It waits while an agent or a workflow uses the workspace.
+1. It waits while an agent or a workflow uses the workspace, and says so.
 2. It brings the workspace to the pull request's commit (`workspace.ts`), which
    needs the pull request's branch checked out and nothing uncommitted but
    [what setup copied](#files-that-setup-copied). With a
@@ -159,6 +247,8 @@ lone run and go on after it. The check passes only once they ran. A lone run tha
 could not start, or whose runner was lost, says nothing about the test and is asked
 for again ([when the machine is full](test-step.md#when-the-machine-is-full)).
 
+At each step [GitHub's passed checks](#when-githubs-checks-spare-a-run) can end it.
+
 A check that ended `failed` stays so until the pull request gets a new commit
 or its workflow new results.
 
@@ -176,6 +266,27 @@ hour, also across a restart. A machine without room is asked again at the time i
 stop names, 10 minutes later, however often that happened. Nobody is told that the pull request is ready
 meanwhile. After three holds in a row it reads as `failed` with the reason, so a
 person or a coordinator hears of it, and it keeps trying. A new commit ends it.
+
+### What a person sees
+
+A pull request with a green tick looks finished, so the running check has its
+own line on the screen, without a hover: under the action bar, in the phone's
+tools menu and in the ticket view's pull request bar (`MergeCheckNote.tsx`, words
+from `describeMergeCheck`). It shows only while the setting is off and the pull request
+is open.
+
+| State | The line says |
+| --- | --- |
+| The tests run | That tests run before the merge, how many of how many are done, and since when |
+| They wait to start | The same start time, and what they wait for: an agent at work, a full machine, GitHub's last check |
+| On hold | The reason and the time of the next try |
+
+The counts (`progress.ts`) are what this check itself runs, by the runs it started
+(`runIds`). Results it took over from the workflow are not in them, and a
+file that runs with its suite is not counted twice. A lone run after a failure can raise the
+total. The stored result carries them as `tests`, `since` and `retryAt`. The same words
+are in the Auto-merge switch's tooltip, and a coordinator that asks for the
+merge gets the reason and the counts in its answer.
 
 ### Files that setup copied
 
@@ -271,7 +382,9 @@ machine, knows that commit as Orkestrator's own.
 ## The merge report
 
 What the merge leaves open: test gaps, unreliable tests, failures the target
-branch has too, and GitHub checks that failed. It is
+branch has too, and GitHub checks that failed. It also says when GitHub's checks
+[spared the tests](#when-githubs-checks-spare-a-run), and when the target branch
+[moved on after the tests](#one-round-with-the-target-branch) or could not be read again. It is
 in a coordinator's merge answer and `pr-merged` notice, and on the merged pull
 request's button in the action bar (`prMergeReport`). None of it holds a merge.
 
@@ -317,9 +430,15 @@ woken when the pull request can merge. A merge attempt names them too.
   `running`, `failed` or `untested`. `untested` can merge: the merge runs the
   affected tests first.
 - Summaries and `get_environment_pr_health` relay `prRequireChecks` and that
-  result, without its reason.
+  result, without its reason, times or counts. Counts change every few seconds,
+  and each change would be sent to every window.
 - A coordinator asks the environment's machine for the decision
-  (`prepare_controller_merge`), which also starts the check there.
+  (`prepare_controller_merge`), which also starts the check there. That machine
+  reads GitHub's checks and keeps the rounds itself, so the answer is the one its own
+  Auto-merge gets. The coordinator sends which request it asks for (`request`).
+- A coordinator's machine from before that argument sends none, so its rounds are
+  not limited, and a worker's machine from before it ignores the name. Neither
+  merges anything that it would not have merged before.
 - GitHub's checks decide for a machine that predates this, which relays neither
   and does not know the command. A lost or failed answer is asked again twice,
   then the merge waits: it never falls back to the checks.
@@ -334,6 +453,11 @@ woken when the pull request can merge. A merge attempt names them too.
 | --- | --- | --- |
 | The existing setting decides | A second setting | The user decided it (2026-12-25): one switch, with its stored value kept |
 | The wait after the last finished check is one short, fixed time | Read the workflow files to know which jobs follow; wait as long as after opening a pull request (two minutes) | The files do not say which jobs a run skips or which other apps report. Two minutes would delay every merge for a moment that takes GitHub seconds |
+| With the setting off, GitHub's passed checks can spare a run, and nothing else about them counts | Ignore them; wait for them; let them stand in for a failed pipeline too | Ignoring them held a green pull request for over an hour while the same tests ran again. Waiting for them is what the setting turns off. A failed pipeline found something that they may not test |
+| At least one passed check has to be a GitHub Actions job that tests, told by its name | Any passed check; a list in the settings | A lone deployment or status says nothing about the code. The user wants no new setting. A CI that reports in another way spares nothing, and the tests run as before |
+| One request brings the target branch in once | Again for every relevant change; never | Each round gives the target branch time to move again, so a busy one kept a pull request open without end. The report names what was not tested together, and the target branch's own checks cover it |
+| Shared documentation that merges cleanly is not relevant | Every file both sides changed | An index or changelog is changed by nearly every pull request, and no test reads it. A project whose tests do read some says so in its rules |
+| The running check has its own line on the screen | The tooltip alone; a toast | With every check green, nobody looks for a tooltip. A toast is gone before the tests are |
 | Test gaps do not hold a merge | Ask the user | The user wants no added approval; the report names them |
 | Only direct use makes a target change relevant | Any import distance; always update | Any distance reruns tests for nearly every commit on the target. A break through a longer chain can slip through, which the target branch's own checks show |
 | A repeated new failure without evidence from the target branch holds the merge | Merge and report it as a gap | Nothing shows that the change is innocent, and no Fix looked at it. One the workflow already recorded as a gap had its Fix |

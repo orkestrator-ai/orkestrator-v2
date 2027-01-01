@@ -79,7 +79,7 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
       "merge-check.started":
         "The tests a pull request needs before it merges started (`checkId`), after merging the target branch in when `updateTarget` is set.",
       "merge-check.finished":
-        "The tests before a merge ended (`outcome`: passed, failed, conflict or blocked).",
+        "The tests before a merge ended (`outcome`: passed, failed, conflict or blocked; `spared` when GitHub's passed checks took their place).",
       "merge-check.held":
         "The tests before a merge cannot go on (a busy or changed workspace, GitHub or the test runner); they are tried again later (`holds` in a row).",
       "merge-check.pass-failed":

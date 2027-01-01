@@ -64,7 +64,7 @@ const SCRIPT_RUNNERS = words("bun composer just make mise npm pnpm rake task tur
 const SAFE_WORD = /^[\w.,:/*@+=-]+$/;
 
 /** A path or pattern inside the repository, or a plain name. */
-function insideRepository(word: string): boolean {
+export function insideRepository(word: string): boolean {
   return (
     /^[\w.*][\w.,:/*@+-]*$/.test(word) &&
     !/(?:^|\/)\.\.(?:\/|$)/.test(word) &&

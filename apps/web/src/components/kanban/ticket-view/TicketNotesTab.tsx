@@ -9,13 +9,14 @@ import {
   PipelineNotesLead,
 } from "@/components/build-pipeline/PipelineRecordedTests";
 import { AutoMergeToggleButton } from "@/components/layout/AutoMergeToggleButton";
+import { MergeCheckNote } from "@/components/layout/MergeCheckNote";
 import { MergePrDialog } from "@/components/layout/MergePrDialog";
 import { armAutoMergeCleanup } from "@/components/layout/auto-merge-cleanup";
 import { useAutoMergeToggle } from "@/components/layout/useAutoMergeToggle";
 import { Button } from "@/components/ui/button";
 import { useAutoMergeHold, useShimmerRequiresChecks } from "@/hooks/useEnvironmentNameSignal";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
-import { localEnvironmentPrMergeReadiness } from "@/lib/pr-merge-readiness";
+import { describeMergeCheck, localEnvironmentPrMergeReadiness } from "@/lib/pr-merge-readiness";
 import { openPullRequestUrl, usePullRequestOpener } from "@/lib/pull-request-opener";
 import { cn } from "@/lib/utils";
 import { useConfigStore, useEnvironmentStore } from "@/stores";
@@ -121,6 +122,8 @@ function PullRequestBar({ environmentId }: { environmentId: string }) {
     checkSummary: monitor?.checkSummary ?? null,
     holdMessage: hold?.message,
   });
+  // Its note below says the same in full.
+  const mergeCheck = !requireChecks && describeMergeCheck(environment?.prPipelineResult);
   const checks =
     environment?.prState === "open" ? ticketChecksLabel(monitor?.checkSummary ?? null) : null;
   const prNumber = environment?.prUrl?.match(/\/pull\/(\d+)/)?.[1];
@@ -210,11 +213,12 @@ function PullRequestBar({ environmentId }: { environmentId: string }) {
             {prNumber ? `#${prNumber}` : "Open pull request"}
           </button>
         ) : null}
-        {pr.detail && !pr.mergeable ? (
+        {pr.detail && !pr.mergeable && !mergeCheck ? (
           <span className="hidden min-w-0 truncate text-xs text-muted-foreground @2xl:inline">
             {pr.detail}
           </span>
         ) : null}
+        <MergeCheckNote environment={environment} className="basis-full" />
       </div>
       <span className="inline-flex shrink-0" title={optionsDisabledReason ?? "Merge options"}>
         <Button

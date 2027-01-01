@@ -1,6 +1,7 @@
 /**
  * Decides whether a pull request may merge while "Require checks to pass" is
- * off: the pipeline's own results decide, and GitHub's checks never block
+ * off: the pipeline's own results decide. GitHub's checks never block, but
+ * once they all passed they can spare a run
  * (`docs/architecture/merge-decisions.md`).
  *
  * A merge attempt asks {@link MergeDecisionService.decide} about one commit.
@@ -23,16 +24,20 @@ import {
   needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
-  silentTestRunner,
 } from "@orkestrator/protocol/change-tests";
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
+  MERGE_CHECK_RUNNING_REASON,
   PR_PIPELINE_REASON_MAX,
   type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
-import type { ReviewValidationTestReport } from "@orkestrator/protocol/review-workflow";
+import {
+  isReviewValidationRun,
+  type ReviewValidationRun,
+  type ReviewValidationTestReport,
+} from "@orkestrator/protocol/review-workflow";
 import type { Environment } from "../models.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import type { StorageService } from "../storage/index.js";
@@ -40,6 +45,7 @@ import {
   advanceChangeTests,
   type ChangeTestRunIo,
   type ChangeTestSubject,
+  forgetChangeTestRun,
 } from "../test-selection/run.js";
 import {
   nameItems,
@@ -50,7 +56,9 @@ import {
 import { withdrawnRequest } from "./authorization.js";
 import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { errorLine, gitErrorLine } from "./git-error.js";
+import { type GitHubChecksSource, GitHubChecks, SPARED_REPORT } from "./github-checks.js";
 import { MergeLanes } from "./lane.js";
+import { checkProgress, runningReason } from "./progress.js";
 import {
   MERGE_CHECK_VERSION,
   type MergeCheckOutcome,
@@ -59,6 +67,13 @@ import {
 } from "./record.js";
 import { hasReport, MergeReports } from "./reports.js";
 import { relevantTargetChange, type TargetChanges } from "./target-changes.js";
+import {
+  mergeRounds,
+  noteRound,
+  roundFor,
+  TARGET_MOVED_REPORT,
+  TARGET_UNREAD_REPORT,
+} from "./target-rounds.js";
 import { MergeWorkspaceError, type MergeWorkspace } from "./workspace.js";
 
 const log = createLogger("pull-request");
@@ -158,6 +173,10 @@ export interface MergeDecisionDependencies {
   workspaceBusy(environmentId: string): Promise<boolean>;
   /** Asks GitHub about the pull request, past every cache; null when it gave no answer. */
   readPullRequest(environment: Environment): Promise<PullRequestReading | null>;
+  /** What GitHub's checks say about exactly this commit, asked now. */
+  readChecks: GitHubChecksSource["readChecks"];
+  /** Whether every check of this commit passed in the monitor's last reading. */
+  monitoredChecksPassed: GitHubChecksSource["monitoredChecksPassed"];
   /** The pull request's commit in the monitor's last reading, or null. */
   monitoredHead(environmentId: string): string | null;
   onMonitorChange(listener: (environmentId: string) => void): () => void;
@@ -208,6 +227,9 @@ export class MergeDecisionService {
   private readonly again = new Set<string>();
   /** The monitored commit each environment's stored result was computed for. */
   private readonly heads = new Map<string, string | null>();
+  /** What each running check showed last, so only news is stored. */
+  private readonly shown = new Map<string, string>();
+  private readonly checks: GitHubChecks;
   private readonly changed = new Map<string, ResourceChange>();
   private changeTimer: unknown;
   private readonly unsubscribe: Array<() => void> = [];
@@ -219,6 +241,12 @@ export class MergeDecisionService {
   constructor(private readonly deps: MergeDecisionDependencies) {
     this.reports = new MergeReports(deps.storage);
     this.now = deps.now ?? Date.now;
+    this.checks = new GitHubChecks({
+      readChecks: (environment, headSha) => deps.readChecks(environment, headSha),
+      monitoredChecksPassed: (environmentId, headSha) =>
+        deps.monitoredChecksPassed(environmentId, headSha),
+      now: this.now,
+    });
     this.schedule =
       deps.schedule ??
       ((callback, delayMs) => {
@@ -235,6 +263,7 @@ export class MergeDecisionService {
     this.unsubscribe.push(
       this.deps.storage.addResourceChangeListener((change) => this.noteChange(change)),
       this.deps.onMonitorChange((environmentId) => {
+        this.noteChecks(environmentId);
         const head = this.deps.monitoredHead(environmentId);
         if (this.heads.has(environmentId) && this.heads.get(environmentId) === head) return;
         void this.refresh(environmentId);
@@ -302,13 +331,21 @@ export class MergeDecisionService {
       if (check.hold && !itsCommit)
         return begin("The pull request has commits the pipeline did not test.");
       this.adopt(check, input.origin);
-      return check.hold
-        ? {
-            kind: "refused",
-            reason: `${check.hold.reason} It is tried again by itself.`,
-            cause: "held",
-          }
-        : { kind: "testing", reason: "The affected tests are running." };
+      if (check.headSha === input.headSha && canBeSpared(check)) {
+        const { state } = await this.checks.read(environment, input.headSha);
+        if (state === "passed") {
+          await this.pass(environment.id, true);
+          check = this.checkFor(environment, evidence);
+        }
+      }
+      if (check?.status === "running")
+        return check.hold
+          ? {
+              kind: "refused",
+              reason: `${check.hold.reason} It is tried again by itself.`,
+              cause: "held",
+            }
+          : { kind: "testing", reason: runningReason(check) };
     }
     if (check?.mergedFrom === input.headSha && check.headSha !== input.headSha) {
       let tip: string;
@@ -330,6 +367,8 @@ export class MergeDecisionService {
     if (check && check.headSha !== input.headSha && evidence.headSha === input.headSha)
       check = undefined;
     const checked = check?.headSha === input.headSha ? check : undefined;
+    /** Why this commit still needs a test, unless GitHub's checks stand in for it. */
+    let owed: string | undefined;
     if (checked && checked.outcome !== "passed") {
       const reason = checked.reason ?? "The affected tests did not pass.";
       const since = this.now() - Date.parse(checked.finishedAt ?? "");
@@ -337,28 +376,46 @@ export class MergeDecisionService {
         checked.outcome === "blocked"
           ? since >= BLOCKED_PAUSE_MS || !sameRequest(checked.origin, input.origin)
           : checked.outcome === "conflict" && since >= MERGE_CHECK_RESTART_MS;
-      return retry
-        ? begin(
-            "The affected tests start again.",
-            checked.updateTarget || checked.outcome === "conflict",
-          )
-        : {
-            kind: "refused",
-            reason,
-            ...(checked.outcome === "failed" ? { cause: "failed" as const } : {}),
-          };
-    }
-    if (!checked) {
-      if ((check?.headSha ?? evidence.headSha) !== input.headSha)
-        return begin("The pull request has commits the pipeline did not test.");
-      if (evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
-        return begin("A failed test runs again on its own, to see whether the change causes it.");
+      if (!retry)
+        return {
+          kind: "refused",
+          reason,
+          ...(checked.outcome === "failed" ? { cause: "failed" as const } : {}),
+        };
+      owed = "The affected tests start again.";
+      if (checked.updateTarget || checked.outcome === "conflict") return begin(owed, true);
+    } else if (checked?.spared || (check?.headSha ?? evidence.headSha) !== input.headSha) {
+      owed = "The pull request has commits the pipeline did not test.";
+    } else if (!checked && evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
+      return begin("A failed test runs again on its own, to see whether the change causes it.");
+    if (owed) {
+      // Asked again each time: a check can have started anew since the last answer.
+      const spared =
+        (checked?.spared || checksCanSpare(check, evidence)) &&
+        (await this.checks.read(environment, input.headSha)).state === "passed";
+      if (!spared) return begin(owed);
     }
 
-    const tests = checked?.tests ?? evidence.tests;
-    const report = boundedReport(mergeReport(tests, checked));
+    const tests = check?.tests ?? evidence.tests;
+    const ready = (...first: string[]): MergeDecision => ({
+      kind: "ready",
+      report: boundedReport([
+        ...first,
+        ...(owed ? [SPARED_REPORT] : []),
+        ...mergeReport(tests, checked),
+      ]),
+    });
     if (isProjectHomeEnvironment(environment) || environment.branch === targetBranch)
-      return { kind: "ready", report };
+      return ready();
+    /** This request already had this target branch brought in and tested. */
+    const hadRound = async (): Promise<boolean> => {
+      const round = roundFor(this.roundsOf(environment), input.origin, targetBranch);
+      return (
+        round !== undefined &&
+        (round.headSha === input.headSha ||
+          (await this.deps.workspace.contains(environment, input.headSha, round.headSha)))
+      );
+    };
     // Only a finished comparison lets it merge as it is. Otherwise the target
     // branch is merged in, which answers the same question by testing.
     let changes: TargetChanges;
@@ -366,8 +423,8 @@ export class MergeDecisionService {
       const { workspace } = this.deps;
       await workspace.ensureCommit(environment, input.headSha);
       const targetRef = await workspace.fetch(environment, targetBranch);
-      if (await workspace.contains(environment, input.headSha, targetRef))
-        return { kind: "ready", report };
+      if (await workspace.contains(environment, input.headSha, targetRef)) return ready();
+      if (await hadRound()) return ready(TARGET_MOVED_REPORT);
       changes = await this.deps.targetChanges(environment, {
         headRef: input.headSha,
         targetRef,
@@ -375,6 +432,7 @@ export class MergeDecisionService {
       });
     } catch (error) {
       this.logCompareFailure(environment.id, error);
+      if (await hadRound()) return ready(TARGET_UNREAD_REPORT);
       return begin(
         "The latest target branch could not be compared with this change. It is merged in and the affected tests run again.",
         true,
@@ -382,7 +440,9 @@ export class MergeDecisionService {
     }
     const relevant = relevantTargetChange(
       changes,
-      (tests?.items ?? []).filter((item) => item.kind === "command").map((item) => item.target),
+      (tests?.items ?? [])
+        .filter((item) => item.kind === "command")
+        .flatMap((item) => [item.target, ...(item.otherForms ?? [])]),
     );
     if (relevant)
       return begin(`${relevant} It is merged in and the affected tests run again.`, true);
@@ -391,7 +451,13 @@ export class MergeDecisionService {
         "The comparison with the target branch did not finish. It is merged in and the affected tests run again.",
         true,
       );
-    return { kind: "ready", report };
+    return ready();
+  }
+
+  /** The rounds with the target branch this pull request had, whichever results they followed. */
+  private roundsOf(environment: Environment): MergeCheckRecord["targetRounds"] {
+    const check = this.deps.storage.mergeChecks.getMergeCheck(environment.id);
+    return check?.prUrl === environment.prUrl ? check?.targetRounds : undefined;
   }
 
   private logCompareFailure(environmentId: string, error: unknown): void {
@@ -401,8 +467,17 @@ export class MergeDecisionService {
   /** The newest merge attempt is the one a running check works for. */
   private adopt(check: MergeCheckRecord, origin: MergeOrigin): void {
     if (isDeepStrictEqual(check.origin, origin)) return;
+    const adopted = { ...check, origin };
+    // It joins while the target branch already came in, so this is its round too.
+    if (
+      !check.updateTarget &&
+      check.targetRounds?.some(
+        (round) => round.headSha === check.headSha && round.targetBranch === check.targetBranch,
+      )
+    )
+      noteRound(adopted, origin, check.headSha);
     // Not `save`: a wait counts from the check's own last step.
-    this.deps.storage.mergeChecks.saveMergeCheck({ ...check, origin });
+    this.deps.storage.mergeChecks.saveMergeCheck(adopted);
   }
 
   /** The newest check, while it continues this evidence for this pull request. */
@@ -442,6 +517,7 @@ export class MergeDecisionService {
     // The Fix an entry had was about what it still lacks, not about a new result.
     for (const item of tests.items) if (!item.gap) forgetFixAsked(item);
     const at = new Date(this.now()).toISOString();
+    const targetRounds = this.roundsOf(environment);
     const record: MergeCheckRecord = {
       version: MERGE_CHECK_VERSION,
       id: randomUUID(),
@@ -455,6 +531,8 @@ export class MergeDecisionService {
       status: "running",
       headSha: input.headSha,
       updateTarget: input.updateTarget,
+      ...(targetRounds ? { targetRounds } : {}),
+      ...(checksCanSpare(previous, evidence) ? { checksCanSpare: true as const } : {}),
       round: (previous?.round ?? 0) + 1,
       tests,
       withoutList: evidence.withoutList,
@@ -479,7 +557,7 @@ export class MergeDecisionService {
 
   // --- The running check -----------------------------------------------------
 
-  private plan(environmentId: string, delayMs: number): void {
+  private plan(environmentId: string, delayMs: number, checksOnly = false): void {
     if (this.stopped) return;
     const known = this.timers.get(environmentId);
     if (known !== undefined) this.cancel(known);
@@ -487,13 +565,16 @@ export class MergeDecisionService {
       environmentId,
       this.schedule(() => {
         this.timers.delete(environmentId);
-        void this.pass(environmentId);
+        void this.pass(environmentId, checksOnly);
       }, delayMs),
     );
   }
 
-  /** One pass of an environment's check. Never rejects. */
-  async pass(environmentId: string): Promise<void> {
+  /**
+   * One pass of an environment's check. Never rejects. With `checksOnly` it
+   * only looks whether GitHub's checks end it, and moves nothing else on.
+   */
+  async pass(environmentId: string, checksOnly = false): Promise<void> {
     if (this.stopped) return;
     if (this.passes.has(environmentId)) {
       this.again.add(environmentId);
@@ -505,7 +586,7 @@ export class MergeDecisionService {
     try {
       const record = this.deps.storage.mergeChecks.getMergeCheck(environmentId);
       id = record?.id;
-      if (record?.status === "running") next = await this.advance(record);
+      if (record?.status === "running") next = await this.advance(record, checksOnly);
     } catch (error) {
       log.warn("merge-check.pass-failed", { environmentId, error: formatLogError(error) });
       next = MERGE_CHECK_RETRY_MS;
@@ -530,7 +611,7 @@ export class MergeDecisionService {
   }
 
   /** Moves a check on. Resolves to the delay before its next pass, or null once it ended. */
-  private async advance(record: MergeCheckRecord): Promise<number | null> {
+  private async advance(record: MergeCheckRecord, checksOnly = false): Promise<number | null> {
     // Until the workspace is at the commit to test, no failure is about a test.
     let preparing = false;
     try {
@@ -541,18 +622,42 @@ export class MergeDecisionService {
       }
       if (environment.prUrl !== record.prUrl || environment.prState !== "open")
         throw new MergeRequestEnded("The pull request is no longer open.");
+      if (canBeSpared(record)) {
+        const reading = await this.checks.follow(environment, record.headSha);
+        if (reading.state === "passed" && (await this.stopRun(record))) {
+          record.spared = true;
+          return await this.finish(record, "passed");
+        }
+        if (reading.state === "unsettled" && !runInProgress(record) && !record.hold) {
+          await this.waitFor(
+            record,
+            "GitHub's checks passed only just now, and another one may still follow. The affected tests run only if one does.",
+          );
+          return reading.waitMs;
+        }
+      }
+      if (checksOnly)
+        return record.hold
+          ? Math.max(0, Date.parse(record.hold.until) - this.now())
+          : MERGE_CHECK_POLL_MS;
       const wasRunning = runInProgress(record);
       if (!wasRunning) {
         preparing = true;
         if (record.hold) await this.requireWantedAfterHold(record, environment);
         if (await this.deps.workspaceBusy(environment.id)) {
-          if (!record.hold && this.now() - Date.parse(record.updatedAt) < MERGE_CHECK_MAX_WAIT_MS)
+          if (!record.hold && this.now() - Date.parse(record.updatedAt) < MERGE_CHECK_MAX_WAIT_MS) {
+            await this.waitFor(
+              record,
+              "An agent is working in the environment. The affected tests start once it is done.",
+            );
             return MERGE_CHECK_RETRY_MS;
+          }
           return await this.hold(
             record,
             "The pull request could not be prepared for merging, because an agent kept working in the environment. Wait until it is done, or stop it.",
           );
         }
+        delete record.waitsFor;
         if (!record.updateTarget) {
           await this.deps.workspace.checkoutHead(environment, record.headSha);
         } else if (!(await this.integrateTarget(record, environment))) {
@@ -564,10 +669,10 @@ export class MergeDecisionService {
         }
         preparing = false;
       }
-      const silentBefore = silentTestRunner(record.tests);
       const advanced = await advanceChangeTests(this.subject(record), this.io(record));
       if ((wasRunning || advanced.kind === "settled") && !runInProgress(record))
         await this.confirmResults(record, environment);
+      if (runInProgress(record)) noteRun(record);
       record.errors = 0;
       if (wasRunning && !runInProgress(record)) {
         const produced = gaveResults(record);
@@ -581,12 +686,10 @@ export class MergeDecisionService {
             `The affected tests could not run: ${errorLine(record.validationRun?.error ?? "the test runner stopped")}`,
           );
       }
-      const held = record.hold !== undefined;
       delete record.hold;
       if (advanced.kind === "waiting") {
         this.save(record);
-        if (held || silentTestRunner(record.tests) !== silentBefore)
-          await this.refresh(environment.id);
+        if (this.shown.get(environment.id) !== shownBy(record)) await this.refresh(environment.id);
         return MERGE_CHECK_POLL_MS;
       }
       if (advanced.kind === "list-problem")
@@ -664,16 +767,76 @@ export class MergeDecisionService {
     }
     delete record.createdMerge;
     record.updateTarget = false;
+    // The newest attempt may have taken the check over while Git worked.
+    noteRound(record, this.originOf(record), record.headSha);
     this.save(record);
     return true;
   }
 
+  /** The newest attempt's, which may have taken the check over meanwhile. */
+  private originOf(record: MergeCheckRecord): MergeOrigin {
+    const stored = this.deps.storage.mergeChecks.getMergeCheck(record.environmentId);
+    return stored?.id === record.id ? stored.origin : record.origin;
+  }
+
+  /**
+   * Ends the run GitHub's checks made needless, with every process it started,
+   * and keeps what had failed until then for the merge report. False while the
+   * end is not certain: the check then follows its run as before.
+   */
+  private async stopRun(record: MergeCheckRecord): Promise<boolean> {
+    if (!runInProgress(record)) {
+      noteUnexplained(record);
+      return true;
+    }
+    try {
+      const run = await this.deps.invoke<unknown>("cancel_review_validation", {
+        environmentId: record.environmentId,
+        run: record.validationRun,
+      });
+      if (!isReviewValidationRun(run) || run.status === "planned" || run.status === "running")
+        return false;
+      noteUnexplained(record, run);
+      forgetChangeTestRun(this.subject(record), run);
+      return true;
+    } catch (error) {
+      log.warn("merge-check.pass-failed", {
+        environmentId: record.environmentId,
+        checkId: record.id,
+        error: formatLogError(error),
+      });
+      return false;
+    }
+  }
+
+  /** The monitor saw every check pass: a check that waits hears it now, not at its next try. */
+  private noteChecks(environmentId: string): void {
+    const record = this.stored(environmentId);
+    if (
+      record?.status === "running" &&
+      canBeSpared(record) &&
+      this.deps.monitoredChecksPassed(environmentId, record.headSha)
+    )
+      this.plan(environmentId, 0, true);
+  }
+
+  /** Says what the check waits for, without counting it as a step of its own. */
+  private async waitFor(record: MergeCheckRecord, reason: string): Promise<void> {
+    if (record.waitsFor === reason) return;
+    record.waitsFor = reason;
+    // Not `save`: a wait counts from the check's own last step.
+    this.takeOverJoined(record);
+    this.deps.storage.mergeChecks.saveMergeCheck(record);
+    await this.refresh(record.environmentId);
+  }
+
   private async requireWanted(record: MergeCheckRecord, environment: Environment): Promise<void> {
-    const { storage } = this.deps;
-    // The stored one: a later attempt may have taken the check over meanwhile.
-    const stored = storage.mergeChecks.getMergeCheck(record.environmentId);
-    const origin = stored?.id === record.id ? stored.origin : record.origin;
-    const withdrawn = await withdrawnRequest(storage, origin, environment, this.now());
+    const withdrawn = await withdrawnRequest(
+      this.deps.storage,
+      this.originOf(record),
+      environment,
+      this.now(),
+    );
     if (withdrawn) throw new MergeRequestEnded(withdrawn);
   }
 
@@ -735,6 +898,7 @@ export class MergeDecisionService {
       until: new Date(this.now() + delay).toISOString(),
     };
     record.errors = 0;
+    delete record.waitsFor;
     if (!this.save(record)) return null;
     log.info("merge-check.held", {
       environmentId: record.environmentId,
@@ -819,6 +983,7 @@ export class MergeDecisionService {
     if (record.tests) record.tests.status = "finished";
     record.finishedAt = new Date(this.now()).toISOString();
     delete record.hold;
+    delete record.waitsFor;
     const { createdMerge } = record;
     delete record.createdMerge;
     const saved = this.save(record);
@@ -828,6 +993,7 @@ export class MergeDecisionService {
       environmentId: record.environmentId,
       checkId: record.id,
       outcome,
+      spared: record.spared === true,
     });
     await this.refresh(record.environmentId);
     this.deps.onCheckEnded?.(record.environmentId);
@@ -848,11 +1014,22 @@ export class MergeDecisionService {
     }
   }
 
+  /**
+   * Takes over what a merge attempt that joined meanwhile stored on the check.
+   * Every write of a pass's own copy needs it, or that request is lost.
+   */
+  private takeOverJoined(record: MergeCheckRecord): void {
+    const stored = this.deps.storage.mergeChecks.getMergeCheck(record.environmentId);
+    if (stored?.id !== record.id) return;
+    record.origin = stored.origin;
+    if (stored.targetRounds)
+      record.targetRounds = mergeRounds(stored.targetRounds, record.targetRounds);
+  }
+
   /** False when another check replaced this one, or its environment is gone. */
   private save(record: MergeCheckRecord): boolean {
     record.updatedAt = new Date(this.now()).toISOString();
-    const stored = this.deps.storage.mergeChecks.getMergeCheck(record.environmentId);
-    if (stored?.id === record.id) record.origin = stored.origin;
+    this.takeOverJoined(record);
     return this.deps.storage.mergeChecks.saveMergeCheck(record);
   }
 
@@ -971,9 +1148,10 @@ export class MergeDecisionService {
           this.plan(environmentId, 0);
       }
       const evidence = await readPipelineEvidence(this.deps.storage, environment);
-      const result = evidence
-        ? pipelineResult(prUrl, evidence, this.checkFor(environment, evidence), head)
-        : null;
+      const check = evidence ? this.checkFor(environment, evidence) : undefined;
+      const result = evidence ? pipelineResult(prUrl, evidence, check, head) : null;
+      if (check?.status === "running") this.shown.set(environmentId, shownBy(check));
+      else this.shown.delete(environmentId);
       if (isDeepStrictEqual(environment.prPipelineResult ?? null, result)) return;
       await this.deps.storage.updateEnvironment(
         environmentId,
@@ -993,9 +1171,78 @@ const movedOn = (record: MergeCheckRecord, head: string | null): boolean =>
   head !== record.mergedFrom &&
   head !== record.createdMerge;
 
-/** The same request asked again; a remote one names only when it asked. */
+/** The same request asked again; a remote one also says when it asked. */
 const sameRequest = (left: MergeOrigin, right: MergeOrigin): boolean =>
-  left.kind === "remote-coordinator" ? right.kind === left.kind : isDeepStrictEqual(left, right);
+  left.kind === "remote-coordinator"
+    ? right.kind === left.kind && right.request === left.request
+    : isDeepStrictEqual(left, right);
+
+/**
+ * Whether GitHub's passed checks can end this check. Not while it is there for
+ * the target branch's changes or for a failure, which those checks say nothing about.
+ */
+const canBeSpared = (record: MergeCheckRecord): boolean =>
+  !record.updateTarget && record.checksCanSpare === true;
+
+/**
+ * Whether GitHub's passed checks can stand in for the tests of commits newer than
+ * these results. They add to a pass for a known earlier commit. Without one, or
+ * with a failure nobody explained, only the tests themselves answer.
+ */
+function checksCanSpare(
+  previous: MergeCheckRecord | undefined,
+  evidence: PipelineEvidence,
+): boolean {
+  const tests = previous?.tests ?? evidence.tests;
+  if (tests && blockingChangeTestFailures(tests).length > 0) return false;
+  if (!previous) return evidence.headSha !== undefined;
+  if (previous.outcome === "passed") return previous.unexplained === undefined;
+  // It did not get to settle the failure it ran again alone.
+  return previous.checksCanSpare === true && previous.aloneId === undefined;
+}
+
+/**
+ * Keeps what failed in a check that GitHub's checks end. An entry gets its result
+ * only when its run ends, and one that runs again alone waits for a new one, so
+ * neither says that it failed. A command can run several files, and which of
+ * them failed is not known yet.
+ */
+function noteUnexplained(record: MergeCheckRecord, run?: ReviewValidationRun): void {
+  const items = record.tests?.items ?? [];
+  const results = run?.results ?? [];
+  const mine = run ? items.filter((item) => item.runId === run.id && !item.coveredBy) : [];
+  const groups: string[][] = [];
+  const alone = items.find((item) => item.id === record.aloneId);
+  const again = mine.find((item) => item.id === record.aloneId)?.commandId;
+  if (alone) {
+    if (results.some((result) => result.id === again && result.status === "passed"))
+      record.settled.push({ target: alone.target, result: "unreliable" });
+    else groups.push([alone.target]);
+  }
+  for (const result of results) {
+    if (result.status !== "failed" || result.id === again) continue;
+    const targets = mine.filter((item) => item.commandId === result.id).map((item) => item.target);
+    groups.push(targets.length > 0 ? targets : [result.command]);
+  }
+  delete record.aloneId;
+  if (groups.length > 0) record.unexplained = groups;
+}
+
+/** One failed command's targets, short enough to leave room for what is said of them. */
+function nameTargets(targets: readonly string[]): string {
+  const names = targets.slice(0, 3).map((target) => `\`${target}\``);
+  const rest = targets.length - names.length;
+  return `${targets.length > 1 ? "At least one of " : ""}${names.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+}
+
+/** Remembers the run in progress as one of this check's own. */
+function noteRun(record: MergeCheckRecord): void {
+  const { id } = record.validationRun!;
+  if (!record.runIds?.includes(id)) record.runIds = [...(record.runIds ?? []), id];
+}
+
+/** What a running check shows, as one comparable value. */
+const shownBy = (record: MergeCheckRecord): string => JSON.stringify(runningResult(record));
 
 const runInProgress = (record: MergeCheckRecord): boolean => {
   const run = record.validationRun;
@@ -1068,7 +1315,7 @@ function notePassOnTarget(record: MergeCheckRecord, answer: unknown): void {
 /** What the merge leaves open: gaps, unreliable tests and failures the target branch has too. */
 export function mergeReport(
   tests: ChangeTestState | undefined,
-  check: Pick<MergeCheckRecord, "settled"> | undefined,
+  check: Pick<MergeCheckRecord, "settled" | "spared" | "unexplained"> | undefined,
 ): string[] {
   const unreliable = (check?.settled ?? []).filter((entry) => entry.result === "unreliable");
   // One that is a gap as well is named with the gaps.
@@ -1076,7 +1323,18 @@ export function mergeReport(
     (item) => !item.gap && isPreExistingChangeTestFailure(item),
   );
   const gaps = mergeGapLine(tests, MERGE_REPORT_LIMITS.line);
+  // The check ended before anyone could look at these again.
+  const unexplained = check?.spared
+    ? [
+        ...(tests ? blockingChangeTestFailures(tests).map((item) => [item.target]) : []),
+        ...(check.unexplained ?? []),
+      ]
+    : [];
   return [
+    ...unexplained.map(
+      (targets) =>
+        `${nameTargets(targets)} failed here before GitHub's checks passed, and did not run again.`,
+    ),
     ...unreliable.map(
       ({ target }) => `Unreliable test: \`${target}\` failed, then passed when it ran alone.`,
     ),
@@ -1117,23 +1375,7 @@ export function pipelineResult(
     ...(check.mergedFrom ? { mergedFrom: check.mergedFrom } : {}),
     checkId: check.id,
   };
-  if (check.status === "running") {
-    const { hold } = check;
-    if (!hold) {
-      const wait = changeTestHoldWords(check.tests);
-      const reason = wait
-        ? `The affected tests have not run: ${wait.because}. They are queued again by themselves.`
-        : "The affected tests are running.";
-      return { ...base, status: "running", reason };
-    }
-    // Never `untested`, which reads as ready to merge: it would only hold again.
-    return {
-      ...base,
-      status: hold.count >= MERGE_CHECK_SHOWN_HOLDS ? "failed" : "running",
-      held: true,
-      reason: hold.reason,
-    };
-  }
+  if (check.status === "running") return { ...base, ...runningResult(check) };
   const current = head === null || head === check.headSha || head === check.mergedFrom;
   // Nobody wanted that check any more, so it says nothing about the change:
   // the next merge attempt starts another.
@@ -1141,4 +1383,27 @@ export function pipelineResult(
   return check.outcome === "passed"
     ? { ...base, status: "passed" }
     : { ...base, status: "failed", ...(check.reason ? { reason: check.reason } : {}) };
+}
+
+function runningResult(
+  check: MergeCheckRecord,
+): Pick<PrPipelineResult, "status" | "held" | "reason" | "since" | "retryAt" | "tests"> {
+  const { hold } = check;
+  const tests = checkProgress(check);
+  const progress = { since: check.startedAt, ...(tests ? { tests } : {}) };
+  if (!hold) {
+    const wait = changeTestHoldWords(check.tests);
+    const reason = wait
+      ? `The affected tests have not run: ${wait.because}. They are queued again by themselves.`
+      : (check.waitsFor ?? MERGE_CHECK_RUNNING_REASON);
+    return { status: "running", reason, ...progress };
+  }
+  // Never `untested`, which reads as ready to merge: it would only hold again.
+  return {
+    status: hold.count >= MERGE_CHECK_SHOWN_HOLDS ? "failed" : "running",
+    held: true,
+    reason: hold.reason,
+    retryAt: hold.until,
+    ...progress,
+  };
 }

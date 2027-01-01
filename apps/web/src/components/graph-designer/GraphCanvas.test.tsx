@@ -204,19 +204,79 @@ describe("GraphCanvas, editable (item 212)", () => {
       command: mock(() => {}),
     } satisfies GraphCanvasEditor;
     const onSelect = mock((_selection: GraphDesignerSelection) => {});
-    const view = render(
+    const canvas = (isActive: boolean) => (
       <div style={{ width: 1200, height: 800 }}>
         <GraphCanvas
           model={model}
           editor={editor}
           selection={selection}
           focusRequest={0}
-          isActive
+          isActive={isActive}
           onSelect={onSelect}
         />
-      </div>,
+      </div>
     );
-    return { ...view, editor, onSelect, model };
+    const view = render(canvas(true));
+    return { ...view, editor, onSelect, model, hide: () => view.rerender(canvas(false)) };
+  }
+
+  /** Holds animation frames until `runFrames`, and records what gets observed. */
+  function holdFrames() {
+    const Observer = globalThis.ResizeObserver;
+    const request = globalThis.requestAnimationFrame;
+    const cancel = globalThis.cancelAnimationFrame;
+    const observed: Element[] = [];
+    const frames = new Map<number, FrameRequestCallback>();
+    let lastFrame = 0;
+    globalThis.ResizeObserver = class extends Observer {
+      override observe(target: Element) {
+        observed.push(target);
+        super.observe(target);
+      }
+    };
+    globalThis.requestAnimationFrame = (callback) => {
+      lastFrame += 1;
+      frames.set(lastFrame, callback);
+      return lastFrame;
+    };
+    globalThis.cancelAnimationFrame = (id) => void frames.delete(id);
+    return {
+      observed,
+      frames,
+      runFrames: () =>
+        act(() => {
+          for (const id of Array.from(frames.keys())) {
+            // An earlier frame of this batch may have cancelled this one.
+            const frame = frames.get(id);
+            frames.delete(id);
+            frame?.(performance.now());
+          }
+        }),
+      restore: () => {
+        // Unmount first, so the canvas cancels its held frames, not real ones.
+        cleanup();
+        globalThis.ResizeObserver = Observer;
+        globalThis.requestAnimationFrame = request;
+        globalThis.cancelAnimationFrame = cancel;
+      },
+    };
+  }
+
+  /** A measured draft small enough (up to six steps) to refit to its width. */
+  async function measuredCompactDraft() {
+    const template = pipeline();
+    const kept = new Set(template.nodes.slice(0, 3).map((node) => node.id));
+    template.nodes = template.nodes.filter((node) => kept.has(node.id));
+    template.edges = template.edges.filter(
+      ({ from, to }) => "node" in from && kept.has(from.node) && kept.has(to.node),
+    );
+    delete template.loops;
+    const view = editableCanvas(template);
+    const root = view.container.querySelector("[data-graph-canvas]")!;
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0),
+    );
+    return { ...view, root };
   }
 
   test("handles connect and nodes drag; the I/O ends stay put and show + handles", () => {
@@ -281,43 +341,35 @@ describe("GraphCanvas, editable (item 212)", () => {
   });
 
   test("starts watching its width in a frame of its own, not in React Flow's size callback", async () => {
-    const Observer = globalThis.ResizeObserver;
-    const original = globalThis.requestAnimationFrame;
-    const observed: Element[] = [];
-    const frames: FrameRequestCallback[] = [];
-    globalThis.ResizeObserver = class extends Observer {
-      override observe(target: Element) {
-        observed.push(target);
-        super.observe(target);
-      }
-    };
-    globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+    const held = holdFrames();
     try {
-      // Only a draft of up to six steps refits to its width.
-      const template = pipeline();
-      const kept = new Set(template.nodes.slice(0, 3).map((node) => node.id));
-      template.nodes = template.nodes.filter((node) => kept.has(node.id));
-      template.edges = template.edges.filter(
-        ({ from, to }) => "node" in from && kept.has(from.node) && kept.has(to.node),
-      );
-      delete template.loops;
-      const { container } = editableCanvas(template);
-      const root = container.querySelector("[data-graph-canvas]")!;
-      await waitFor(() =>
-        expect(container.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0),
-      );
+      const { root } = await measuredCompactDraft();
       // The nodes are measured, so the effect has run; no frame has.
-      expect(frames.length).toBeGreaterThan(0);
-      expect(observed.includes(root)).toBe(false);
-      act(() => {
-        for (const frame of frames.splice(0)) frame(performance.now());
-      });
-      expect(observed.filter((element) => element === root)).toHaveLength(1);
+      expect(held.frames.size).toBeGreaterThan(0);
+      expect(held.observed.includes(root)).toBe(false);
+      held.runFrames();
+      expect(held.observed.filter((element) => element === root)).toHaveLength(1);
     } finally {
-      globalThis.ResizeObserver = Observer;
-      globalThis.requestAnimationFrame = original;
+      held.restore();
     }
   });
+
+  test.each(["hidden", "unmounted"] as const)(
+    "never watches its width when it is %s before that frame",
+    async (ending) => {
+      const held = holdFrames();
+      try {
+        const { root, hide, unmount } = await measuredCompactDraft();
+        expect(held.frames.size).toBeGreaterThan(0);
+        if (ending === "hidden") hide();
+        else unmount();
+        held.runFrames();
+        expect(held.observed.includes(root)).toBe(false);
+      } finally {
+        held.restore();
+      }
+    },
+  );
 
   test("keyboard: Delete, C, L and Shift+arrows on a focused node", () => {
     const { container, editor } = editableCanvas(pipeline());

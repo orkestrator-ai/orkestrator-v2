@@ -84,34 +84,30 @@ export function setupCommandsHash(commands: readonly string[]): string {
 
 export type GitBlobReader = (projectPath: string, ref: string) => Promise<string | null>;
 
-/** The blob at `ref:orkestrator-ai.json`, `null` when the ref or the file is absent. */
-const readConfigBlob: GitBlobReader = async (projectPath, ref) => {
-  const exists = await runCommand(
-    "git",
-    [...HARDENED_GIT, "-C", projectPath, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
-    { timeoutMs: 10_000 },
-  ).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) return null;
-  return runCommand(
-    "git",
-    [
-      ...HARDENED_GIT,
-      "-C",
-      projectPath,
-      "cat-file",
-      "blob",
-      `${ref}:${ORKESTRATOR_PROJECT_CONFIG}`,
-    ],
-    { timeoutMs: 10_000 },
-  ).then(
-    ({ stdout }) => stdout,
-    // The ref exists and has no config: the default branch runs no setup.
-    () => "",
-  );
-};
+/** Reads `ref:<file>`: `null` when there is no such ref, `""` when it has no such file. */
+export const gitFileReader =
+  (file: string): GitBlobReader =>
+  async (projectPath, ref) => {
+    const exists = await runCommand(
+      "git",
+      [...HARDENED_GIT, "-C", projectPath, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
+      { timeoutMs: 10_000 },
+    ).then(
+      () => true,
+      () => false,
+    );
+    if (!exists) return null;
+    return runCommand(
+      "git",
+      [...HARDENED_GIT, "-C", projectPath, "cat-file", "blob", `${ref}:${file}`],
+      { timeoutMs: 10_000 },
+    ).then(
+      ({ stdout }) => stdout,
+      // For `orkestrator-ai.json` that means the default branch runs no setup.
+      () => "",
+    );
+  };
+const readConfigBlob = gitFileReader(ORKESTRATOR_PROJECT_CONFIG);
 
 /**
  * The default branch's `orkestrator-ai.json` text, read from the project's

@@ -37,6 +37,7 @@ import {
   createProjectFromScratchCommand,
   getGitRemoteUrlCommand,
   getProjectCommand,
+  getProjectMachineNeedsCommand,
   getProjectSetupRequirementsCommand,
   getListCacheKeyCommand,
   getProjectsCommand,
@@ -52,6 +53,7 @@ import {
   listGitHubCloneAccounts,
   listGitHubCloneRepositories,
 } from "../git/github-clone-browser.js";
+import { readProjectMachineNeeds } from "../machine-condition/index.js";
 import { readProjectSetupRequirements } from "../project-setup-requirements.js";
 import {
   getConfigCommand,
@@ -640,6 +642,9 @@ export function registerProjectCommands(
   });
   register(getProjectSetupRequirementsCommand, ({ projectId }, context) =>
     readProjectSetupRequirements(projectId, context),
+  );
+  register(getProjectMachineNeedsCommand, ({ projectId }, context) =>
+    readProjectMachineNeeds(projectId, context),
   );
 
   register(getConfigCommand, (args, { storage }) =>

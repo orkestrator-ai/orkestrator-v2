@@ -9,6 +9,8 @@ import {
   type BridgeAuthorityKeyPair,
 } from "@orkestrator/protocol/node/bridge-authority";
 import { createLogger } from "@orkestrator/protocol/logger";
+import type { BusyProcess, MachineCondition } from "@orkestrator/protocol/contract/domains/nodes";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { emptyContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import { OrkestratorGateway } from "../../gateway.js";
 import { readNodeDiagnosticsFrom } from "../control-mcp/node-diagnostics-read.js";
@@ -449,6 +451,94 @@ test("without the link's proof, a setup read answers that part and names the res
   await expect(readNodeDiagnostics({ setup: true, lines: 0 }, context)).rejects.toMatchObject({
     code: "node-diagnostics-filters",
   });
+});
+
+const condition: MachineCondition = {
+  canRun: [{ name: "docker buildx", state: "missing" }],
+  disks: [{ holds: ["data", "environments"], sizeBytes: 100, freeBytes: 3, activity: [] }],
+  pauses: [{ window: "5m", coveredSeconds: 300, longestPauseMs: 4_200, longestWriteMs: 6_100 }],
+};
+const busy: BusyProcess = {
+  name: "node",
+  pid: fakePid(1),
+  startedAt: stamp,
+  coresUsed: 1,
+  memoryBytes: 1,
+  belongsTo: [{ kind: "environment", id: "e1", name: custom, state: "exists" }],
+};
+/** The machine part of a fixture's backend, and what was asked of it. */
+function withCondition(context: CommandContext, processes: () => Promise<BusyProcess[] | null>) {
+  const asked: unknown[] = [];
+  context.machineCondition = {
+    read: async (lookFor?: readonly string[]) => (asked.push(lookFor), condition),
+    processes: () => (asked.push("processes"), processes()),
+  } as unknown as CommandContext["machineCondition"];
+  return asked;
+}
+
+test("what the machine can run and its disks need no proof; its processes do", async () => {
+  const { file, context } = await fixture();
+  await writeFile(file, `${stamp} private line\n`);
+  const asked = withCondition(context, async () => [busy]);
+  const without = await readNodeDiagnostics({ machine: true, lookFor: ["sox"] }, context);
+  expect(without).toMatchObject({
+    machine: condition,
+    freeDiskBytes: 3,
+    logs: [],
+    withheld: { reason: "link", parts: ["logs", "failures", "busiest processes"] },
+  });
+  expect(without).not.toHaveProperty("processes");
+  // Nobody without the proof makes this machine list its processes either.
+  expect(asked).toEqual([["sox"]]);
+  expect(JSON.stringify(without)).not.toContain("private line");
+
+  const proved = await readNodeDiagnostics({ machine: true }, context, invoke);
+  expect(proved).toMatchObject({
+    machine: condition,
+    logs: [`${stamp} private line`],
+    processes: [{ name: "node", belongsTo: [{ name: "[redacted]" }] }],
+  });
+  expect(proved).not.toHaveProperty("withheld");
+  // Only who asks for it gets it.
+  expect(await readNodeDiagnostics({}, context, invoke)).not.toHaveProperty("machine");
+});
+
+test("asked only for the machine, it reads no log and no process, and says so", async () => {
+  const { file, context } = await fixture();
+  await writeFile(file, `${stamp} private line\n`);
+  const asked = withCondition(context, async () => [busy]);
+  const only = { machine: true, machineOnly: true };
+  for (const invocation of [undefined, invoke]) {
+    const answer = await readNodeDiagnostics(only, context, invocation);
+    expect(answer).toMatchObject({ machine: condition, logs: [] });
+    expect(answer.withheld?.reason).toBe("not-asked");
+    expect(answer).not.toHaveProperty("processes");
+  }
+  expect(asked).not.toContain("processes");
+});
+
+test("a link dropped while the processes are read withholds them", async () => {
+  const { context, leaf } = await fixture();
+  const held = Promise.withResolvers<BusyProcess[]>();
+  const reading = Promise.withResolvers<void>();
+  withCondition(context, () => (reading.resolve(), held.promise));
+  const answer = readNodeDiagnostics({ machine: true }, context, invoke);
+  await reading.promise;
+  await leaf.service.detachController(controllerId);
+  held.resolve([busy]);
+  expect(await answer).toMatchObject({
+    machine: condition,
+    withheld: { reason: "link", parts: ["logs", "failures", "busiest processes"] },
+  });
+  expect(await answer).not.toHaveProperty("processes");
+});
+
+test("processes that hang are unknown, and the rest still comes in time", async () => {
+  const { context } = await fixture();
+  withCondition(context, () => new Promise<never>(() => undefined));
+  const answer = await readNodeDiagnostics({ machine: true }, context, invoke, 500);
+  expect(answer).toMatchObject({ machine: condition, processes: null, failures: [] });
+  expect(answer).not.toHaveProperty("withheld");
 });
 
 test("a link dropped while the setup part is still being read withholds the rest", async () => {

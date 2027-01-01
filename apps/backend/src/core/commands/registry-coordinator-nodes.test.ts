@@ -1044,6 +1044,73 @@ describe("workflows on a node", () => {
     ]);
   });
 
+  test("a build whose checks need what the machine lacks starts, and the answer says so", async () => {
+    const ticket = {
+      title: "Build",
+      description: "## Checks\n- `docker buildx build .`",
+      acceptanceCriteria: "",
+      comments: [],
+      images: [],
+    };
+    for (const silent of [false, true]) {
+      const { tool, routed } = await setup({
+        answers: {
+          start_controller_build_pipeline: (args: Record<string, unknown>) =>
+            pipelineSnapshot("", "p-leaf", [], {
+              id: "pipeline-leaf",
+              coordinatorLaunchId: String(args.coordinatorLaunchId),
+              taskSnapshot: ticket,
+            }),
+          get_node_diagnostics: () => {
+            if (silent) throw new Error("no");
+            return {
+              capturedAt: "now",
+              version: "9",
+              buildCommit: null,
+              uptimeSeconds: 1,
+              freeDiskBytes: 1,
+              freeMemoryBytes: 1,
+              logs: [],
+              truncated: false,
+              failures: [],
+              machine: {
+                canRun: [
+                  { name: "docker", state: "present" },
+                  { name: "docker buildx", state: "missing" },
+                ],
+                disks: [],
+                pauses: [],
+              },
+            };
+          },
+        },
+      });
+      const answer = await tool("start_build_pipeline", {
+        requestId: "build-lacking",
+        nodeId: "bk_leaf",
+        taskId: "t1",
+        taskTitle: "Build",
+        taskSnapshot: { title: "Build", description: "", acceptanceCriteria: "" },
+        baseBranch: "main",
+        baseCommit: BASE,
+      });
+      expect(answer.isError).toBe(false);
+      expect(answer.structuredContent).toMatchObject({
+        workflow: { id: "pipeline-leaf" },
+        checksNeed: {
+          [silent ? "unknown" : "missing"]: expect.arrayContaining([
+            { name: "docker buildx", check: "docker buildx build ." },
+          ]),
+          note: expect.stringContaining("The build started all the same."),
+        },
+      });
+      const commands = routed.map(({ command }) => command);
+      expect(commands.indexOf("get_node_diagnostics")).toBeGreaterThan(
+        commands.indexOf("start_controller_build_pipeline"),
+      );
+    }
+  });
+
   test("a repeat that has to send its build again checks the base first", async () => {
     let contained = true;
     const { run, scope, world, context, routed, loseNext, associations } = await setup({

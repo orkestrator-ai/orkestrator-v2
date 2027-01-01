@@ -667,8 +667,9 @@ it. It calls OpenCode 2's integration and credential routes
 (`opencode2/provider-login.ts`, `opencode2/credentials.ts`):
 
 - **List:** `GET /api/integration` and `GET /api/provider`, read field by
-  field (provider rows carry their settings, API keys included, so only id,
-  name and activation are read). `storedLogin` means OpenCode reports a stored
+  field. Provider rows carry their settings, API keys included, so only id, name
+  and activation are passed on, and a key is only compared with OpenCode's
+  shared free-access one. `storedLogin` means OpenCode reports a stored
   credential connection for the provider; a provider enabled only by the
   user's own configuration cannot be signed out here. OpenCode's own provider
   is enabled without any login for its free models (with the shared key
@@ -679,9 +680,9 @@ it. It calls OpenCode 2's integration and credential routes
 - **Loading:** a server answers before its providers have loaded, with an empty
   or partial list, so `withOpenCode2HostDatabaseServer` hands it over only once
   they have (sign-out, which reads stored credentials only, does not wait).
-  When that takes longer than 50 seconds the pane says so and offers to try
-  again. That is below the 60 seconds a command to a connected machine may
-  take.
+  When that takes longer than 50 seconds, waiting for other OpenCode starts
+  included, the pane says so and offers to try again. That is below the 60
+  seconds a command to a connected machine may take.
 - **API key:** `POST /api/integration/:id/connect/key`. The key goes straight
   through; nothing in Orkestrator stores, returns or logs it.
 - **OAuth:** `POST /api/integration/:id/connect/oauth` returns the link and

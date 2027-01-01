@@ -394,6 +394,25 @@ describe("OpenCodeProvidersSection", () => {
     });
     await screen.findByText("Signed out of OpenCode Go.");
   });
+
+  test("a sign-out that finishes after the section closed reports no list", async () => {
+    const onSnapshot = mock((_snapshot: OpenCodeProviderAuthSnapshot | null) => undefined);
+    await act(async () => {
+      render(<OpenCodeProvidersSection onSnapshot={onSnapshot} />);
+    });
+    expect(onSnapshot).toHaveBeenLastCalledWith(snapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out of OpenCode Go" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    cleanup();
+    await waitFor(() =>
+      expect(calls.filter((call) => call.command === "list_opencode_provider_auth")).toHaveLength(
+        2,
+      ),
+    );
+    await act(async () => undefined);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    expect(onSnapshot).toHaveBeenLastCalledWith(null);
+  });
 });
 
 describe("OpenCode's own providers", () => {
@@ -437,6 +456,13 @@ describe("OpenCode's own providers", () => {
     await open();
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
     expect(screen.getByText("No provider is signed in yet.")).toBeTruthy();
+    // The search does not offer it either, since choosing it would open nothing.
+    fireEvent.change(screen.getByLabelText("Find a provider to sign in to"), {
+      target: { value: "open" },
+    });
+    const matches = screen.getByRole("list", { name: "Matching providers" });
+    expect(within(matches).getAllByRole("button")).toHaveLength(1);
+    expect(within(matches).getByText("OpenAI")).toBeTruthy();
   });
 
   test("an older backend's connected OpenCode without a login still offers Sign in", async () => {

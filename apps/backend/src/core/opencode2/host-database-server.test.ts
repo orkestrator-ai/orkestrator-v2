@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
@@ -433,6 +433,27 @@ describe("a server whose providers load late", () => {
     expect(fake.credentials).toEqual([]);
   });
 
+  test("signing out through a running environment's server does not wait either", async () => {
+    const fake = fakeServer();
+    fake.credentials.push({
+      id: "cred_go",
+      integrationID: "opencode-go",
+      label: "x",
+      active: true,
+      value: { type: "key", key: STORE_KEY },
+    });
+    loadLate(fake, Number.POSITIVE_INFINITY);
+    onSpawn({ args: ["--port", "0"] });
+    recordRunning("env-1", servers.at(-1)!.port!);
+    await createOpenCodeProviderLogin({ loginExportFile: () => undefined }).signOut(
+      context(),
+      "opencode-go",
+    );
+    expect(fake.credentials).toEqual([]);
+    expect(fake.calls.some((call) => call.path === "/api/plugin")).toBe(false);
+    expect(spawns).toEqual([]);
+  });
+
   test("a server that never finishes loading fails with a reason, unused and stopped", async () => {
     loadLate(fakeServer(), Number.POSITIVE_INFINITY);
     const use = mock(async () => undefined);
@@ -445,14 +466,73 @@ describe("a server whose providers load late", () => {
   });
 
   test("the caller's abort ends the wait with its own reason", async () => {
-    loadLate(fakeServer(), Number.POSITIVE_INFINITY);
+    const fake = fakeServer();
+    loadLate(fake, Number.POSITIVE_INFINITY);
     const controller = new AbortController();
     const waiting = withOpenCode2HostDatabaseServer(context(), async () => undefined, {
       private: true,
       signal: controller.signal,
     }).catch((error: unknown) => error);
+    // Past the readiness probe, so it is the wait for the providers that ends.
+    while (!fake.calls.some((call) => call.path === "/api/plugin")) await Bun.sleep(5);
     controller.abort(new Error("Sign-in cancelled."));
     expect(await waiting).toMatchObject({ message: "Sign-in cancelled." });
+    expect(children[0]!.exited).toBe(true);
     expect(runtime.localServers.processCount()).toBe(0);
+  });
+});
+
+describe("a start queued behind another", () => {
+  const gate = () => runtime.localServers.openCode2.startGate;
+
+  /** The next start gets its turn once the one ahead is done, whoever gave up in between. */
+  async function expectQueueStillMoves(releaseAhead: () => void) {
+    releaseAhead();
+    await withOpenCode2HostDatabaseServer(context(), async () => undefined);
+    expect(spawns).toHaveLength(1);
+  }
+
+  test("a request's time limit covers the queue, and it then starts nothing", async () => {
+    const releaseAhead = await gate().acquire();
+    await expect(
+      withOpenCode2HostDatabaseServer(context(), async () => undefined, { startTimeoutMs: 50 }),
+    ).rejects.toThrow(OPENCODE_LOAD_TIMEOUT_MESSAGE);
+    expect(spawns).toEqual([]);
+    await expectQueueStillMoves(releaseAhead);
+  });
+
+  test("the caller's abort ends the queueing with its own reason, and it starts nothing", async () => {
+    const releaseAhead = await gate().acquire();
+    const queued = spyOn(gate(), "acquire");
+    const controller = new AbortController();
+    const waiting = withOpenCode2HostDatabaseServer(context(), async () => undefined, {
+      private: true,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    while (queued.mock.calls.length === 0) await Bun.sleep(5);
+    controller.abort(new Error("Sign-in cancelled."));
+    expect(await waiting).toMatchObject({ message: "Sign-in cancelled." });
+    expect(spawns).toEqual([]);
+    await expectQueueStillMoves(releaseAhead);
+  });
+
+  test("giving up does not let a later start pass the one still ahead", async () => {
+    const releaseAhead = await gate().acquire();
+    await expect(gate().acquire(AbortSignal.abort(new Error("gone")))).rejects.toThrow("gone");
+    const controller = new AbortController();
+    const abandoned = gate().acquire(controller.signal);
+    controller.abort(new Error("gave up"));
+    await expect(abandoned).rejects.toThrow("gave up");
+    let started = false;
+    const next = gate()
+      .acquire()
+      .then((release) => {
+        started = true;
+        return release;
+      });
+    await Bun.sleep(5);
+    expect(started).toBe(false);
+    releaseAhead();
+    (await next)();
   });
 });

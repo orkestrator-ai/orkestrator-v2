@@ -709,7 +709,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   const [accountStatusToken, setAccountStatusToken] = useState(0);
   const accountsChanged = useCallback(() => setAccountStatusToken((token) => token + 1), []);
 
-  // Read by the sign-in section, and also used by the default-model warning below it.
+  // What the sign-in section shows right now (null while it shows no rows), for
+  // the default-model warning below it, which links to one of them.
   const [openCodeProviders, setOpenCodeProviders] = useState<OpenCodeProviderAuthSnapshot | null>(
     null,
   );

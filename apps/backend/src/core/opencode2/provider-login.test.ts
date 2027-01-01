@@ -632,6 +632,24 @@ describe("OpenCode provider login", () => {
     await harness().login.signOut(context, "openai");
   });
 
+  test("cancelling while the server is still starting ends that wait", async () => {
+    const { login } = harness({
+      // A server that never gets ready: only the caller's signal ends the wait.
+      withServer: (_context, _use, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        }),
+    });
+    const { operationId } = login.startOAuth(context, { providerId: "openai", method: 3 });
+    expect(login.cancel(context, operationId).state).toBe("pending");
+    await until(() => openCodeProviderLoginProgress(context).state === "idle");
+    expect(fake.calls).toEqual([]);
+    // The reservation went with it, so another login change can start.
+    await harness().login.signOut(context, "openai");
+  });
+
   test("reports a failed sign-in with a fixed reason, never the provider's words", async () => {
     const { login, exportLogins } = harness();
     const { output } = await captureOutput(async () => {

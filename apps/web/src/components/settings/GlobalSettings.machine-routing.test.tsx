@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import type { OpenCodeProviderAuthSnapshot } from "@orkestrator/protocol/opencode-provider-auth";
 import * as backend from "@/lib/backend";
 import { configStore } from "@/stores/configStore";
 import { AccountMachineProvider } from "./account-machine";
@@ -51,14 +52,17 @@ afterEach(() => {
   mock.restore();
   appCommandStore(configStore).setState({ config: initial });
 });
-function mount(section: GlobalSettingsSection, machine: string | null = "other") {
-  return renderInAppCommandScope(
+function settings(section: GlobalSettingsSection, machine: string | null = "other") {
+  return (
     <AccountMachineProvider value={{ machine, name: "Selected" }}>
       <MachineConfigProvider machine={machine}>
         <GlobalSettings activeSection={section} />
       </MachineConfigProvider>
-    </AccountMachineProvider>,
+    </AccountMachineProvider>
   );
+}
+function mount(section: GlobalSettingsSection, machine: string | null = "other") {
+  return renderInAppCommandScope(settings(section, machine));
 }
 // The command node itself is this window's own machine (the window's suites).
 for (const machine of ["other"]) {
@@ -138,31 +142,35 @@ test("home access defaults on, saves only to the selected machine and survives r
   expect((await screen.findByRole("switch", { name })).getAttribute("aria-checked")).toBe("true");
 });
 
-test("the default model's provider is named, led to and signed in on the selected machine", async () => {
-  selected.global.openCodeModelProviders = ["anthropic"];
+const openCodeProvider = (id: string, label: string, signedIn = false) => ({
+  id,
+  label,
+  connected: signedIn,
+  storedLogin: signedIn,
+  allowed: false,
+  methods: [{ index: 0, type: "api" as const, label: "API key", prompts: [] }],
+});
+function selectOpenCodeModel(model: string) {
   selected.global.agentSettings = {
     ...selected.global.agentSettings,
-    platforms: {
-      ...selected.global.agentSettings?.platforms,
-      opencode: { model: "opencode-go/beam" },
-    },
+    platforms: { ...selected.global.agentSettings?.platforms, opencode: { model } },
   };
-  const own = (id: string, label: string, signedIn = false) => ({
-    id,
-    label,
-    connected: signedIn,
-    storedLogin: signedIn,
-    allowed: false,
-    methods: [{ index: 0, type: "api" as const, label: "API key", prompts: [] }],
-  });
+}
+
+test("the default model's provider is named, led to and signed in on the selected machine", async () => {
+  selected.global.openCodeModelProviders = ["anthropic"];
+  selectOpenCodeModel("opencode-go/beam");
   let signedIn = false;
   const list = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async () => ({
-    providers: [own("opencode", "OpenCode"), own("opencode-go", "OpenCode Go", signedIn)],
+    providers: [
+      openCodeProvider("opencode", "OpenCode"),
+      openCodeProvider("opencode-go", "OpenCode Go", signedIn),
+    ],
   }));
   const save = spyOn(backend, "setOpenCodeProviderApiKey").mockImplementation(async () => {
     signedIn = true;
   });
-  const settings = spyOn(backend, "patchGlobalConfig");
+  const patch = spyOn(backend, "patchGlobalConfig");
   mount("opencode");
 
   const row = await screen.findByRole("listitem", { name: "OpenCode Go" });
@@ -182,7 +190,75 @@ test("the default model's provider is named, led to and signed in on the selecte
   // The reason is gone, and which providers' models are offered was not touched.
   expectDomAbsent(screen.queryByText(/needs this provider/));
   expectDomAbsent(screen.queryByRole("button", { name: "Sign in to OpenCode Go" }));
-  expect(settings).not.toHaveBeenCalled();
+  expect(patch).not.toHaveBeenCalled();
+});
+
+test("coming back to OpenCode offers no sign-in link until its row is listed again", async () => {
+  selectOpenCodeModel("opencode-go/beam");
+  const snapshot = { providers: [openCodeProvider("opencode-go", "OpenCode Go")] };
+  const reads: Array<PromiseWithResolvers<typeof snapshot>> = [];
+  spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(() => {
+    const read = Promise.withResolvers<typeof snapshot>();
+    reads.push(read);
+    return read.promise;
+  });
+  const link = () => screen.queryByRole("button", { name: "Sign in to OpenCode Go" });
+  const view = mount("opencode");
+  await waitFor(() => expect(reads).toHaveLength(1));
+  await act(async () => reads[0]!.resolve(snapshot));
+  expect(link()).toBeTruthy();
+
+  const reopen = async () => {
+    const before = reads.length;
+    view.rerender(settings("network"));
+    await screen.findByRole("button", { name: "Test DNS" });
+    view.rerender(settings("opencode"));
+    await waitFor(() => expect(reads).toHaveLength(before + 1));
+  };
+  await reopen();
+  // Still loading, then failed: the plain warning stays, without a dead link.
+  expectDomAbsent(link());
+  await act(async () => reads[1]!.reject(new Error("not ready")));
+  await screen.findByText("not ready");
+  expect(screen.getByText(/opencode-go\/beam is not in the current catalog/)).toBeTruthy();
+  expectDomAbsent(link());
+
+  await reopen();
+  await act(async () => reads[2]!.resolve(snapshot));
+  fireEvent.click(link()!);
+  const row = screen.getByRole("listitem", { name: "OpenCode Go" });
+  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "Sign in" }));
+});
+
+test("a slow provider list of the machine left behind never replaces the selected one's", async () => {
+  selectOpenCodeModel("opencode-go/beam");
+  const slow = Promise.withResolvers<OpenCodeProviderAuthSnapshot>();
+  const list = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async (machine) =>
+    machine === "slow"
+      ? slow.promise
+      : { providers: [openCodeProvider("opencode-go", "OpenCode Go")] },
+  );
+  // The Settings window remounts the whole page per machine. Here the page stays
+  // mounted, so the section itself has to keep the two machines apart.
+  const section = (machine: string) => (
+    <AccountMachineProvider value={{ machine, name: "Selected" }}>
+      <MachineConfigProvider machine={null}>
+        <GlobalSettings activeSection="opencode" />
+      </MachineConfigProvider>
+    </AccountMachineProvider>
+  );
+  appCommandStore(configStore).setState({ config: selected });
+  const view = renderInAppCommandScope(section("slow"));
+  await waitFor(() => expect(list).toHaveBeenCalledWith("slow"));
+  view.rerender(section("other"));
+  await screen.findByRole("button", { name: "Sign in to OpenCode Go" });
+  await act(async () =>
+    slow.resolve({ providers: [openCodeProvider("opencode-go", "OpenCode Go", true)] }),
+  );
+  const row = screen.getByRole("listitem", { name: "OpenCode Go" });
+  expect(row.textContent).toContain("Not signed in");
+  expect(row.textContent).toContain("The default model, opencode-go/beam, needs this provider.");
+  expect(screen.getByRole("button", { name: "Sign in to OpenCode Go" })).toBeTruthy();
 });
 
 test("remote DNS tests use the selected machine", async () => {

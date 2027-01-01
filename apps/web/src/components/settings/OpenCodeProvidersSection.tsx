@@ -7,7 +7,7 @@
  * private OpenCode server, so it is read when the pane opens and after each
  * change, never polled.
  */
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, Check, Loader2, LogOut, PlugZap, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,7 @@ import type {
 } from "@orkestrator/protocol/opencode-provider-auth";
 import {
   ALWAYS_LISTED_OPENCODE_PROVIDERS,
+  openCodeProviderCanHaveRow,
   openCodeProviderSignInButtonId,
 } from "@/lib/opencode-provider-rows";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
@@ -168,17 +169,31 @@ function ProviderRow({
   );
 }
 
-export function OpenCodeProvidersSection({
+interface OpenCodeProvidersSectionProps {
+  onChanged?: () => void;
+  /**
+   * The provider list on screen, for the default-model warning further down
+   * the page; null once its rows are gone.
+   */
+  onSnapshot?: (snapshot: OpenCodeProviderAuthSnapshot | null) => void;
+  /** The provider the default model waits for; listed with that reason. */
+  needed?: { providerId: string; modelId: string };
+}
+
+/**
+ * Each machine has its own logins, so switching machines remounts: no list,
+ * open row or late reply of the previous one carries over.
+ */
+export function OpenCodeProvidersSection(props: OpenCodeProvidersSectionProps) {
+  const { machine } = useAccountMachine();
+  return <MachineOpenCodeProviders key={machine ?? ""} {...props} />;
+}
+
+function MachineOpenCodeProviders({
   onChanged,
   onSnapshot,
   needed,
-}: {
-  onChanged?: () => void;
-  /** Each provider list read, for the default-model warning further down the page. */
-  onSnapshot?: (snapshot: OpenCodeProviderAuthSnapshot) => void;
-  /** The provider the default model waits for; listed with that reason. */
-  needed?: { providerId: string; modelId: string };
-}) {
+}: OpenCodeProvidersSectionProps) {
   const [snapshot, setSnapshot] = useState<OpenCodeProviderAuthSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -190,25 +205,31 @@ export function OpenCodeProvidersSection({
   const [query, setQuery] = useState("");
   const { machine } = useAccountMachine();
 
+  // Only the latest read settles, and none once the section is gone: a sign-out
+  // can finish, and read the list again, after the user has left it.
+  const generation = useRef(0);
+  const mounted = useRef(false);
   // State changes only once the read settles, so the mount effect never sets
   // state synchronously; `load` marks a refresh first.
-  const read = useCallback(
-    () =>
-      listOpenCodeProviderAuth(machine).then(
-        (providers) => {
-          setSnapshot(providers);
-          onSnapshot?.(providers);
-          setError(null);
-          setListError(null);
-          setLoading(false);
-        },
-        (cause: unknown) => {
-          setListError(messageOf(cause));
-          setLoading(false);
-        },
-      ),
-    [machine, onSnapshot],
-  );
+  const read = useCallback(() => {
+    const request = ++generation.current;
+    const retired = () => !mounted.current || request !== generation.current;
+    return listOpenCodeProviderAuth(machine).then(
+      (providers) => {
+        if (retired()) return;
+        setSnapshot(providers);
+        onSnapshot?.(providers);
+        setError(null);
+        setListError(null);
+        setLoading(false);
+      },
+      (cause: unknown) => {
+        if (retired()) return;
+        setListError(messageOf(cause));
+        setLoading(false);
+      },
+    );
+  }, [machine, onSnapshot]);
   const load = useCallback(async () => {
     setLoading(true);
     setListError(null);
@@ -217,8 +238,13 @@ export function OpenCodeProvidersSection({
   }, [read, onChanged]);
 
   useEffect(() => {
+    mounted.current = true;
     void read();
-  }, [read]);
+    return () => {
+      mounted.current = false;
+      onSnapshot?.(null);
+    };
+  }, [read, onSnapshot]);
 
   const login = useOpenCodeProviderLogin(undefined, () => void load());
   const pendingProviderId =
@@ -232,9 +258,7 @@ export function OpenCodeProvidersSection({
     const providers = snapshot?.providers ?? [];
     // Only what this OpenCode reports and can sign in to gets a row.
     const own = ALWAYS_LISTED_OPENCODE_PROVIDERS.flatMap((id) =>
-      providers.filter(
-        (provider) => provider.id === id && (provider.connected || provider.methods.length > 0),
-      ),
+      providers.filter((provider) => provider.id === id && openCodeProviderCanHaveRow(provider)),
     );
     return [
       ...own,
@@ -257,6 +281,7 @@ export function OpenCodeProvidersSection({
       .filter(
         (provider) =>
           !shown.has(provider.id) &&
+          openCodeProviderCanHaveRow(provider) &&
           (provider.id.toLowerCase().includes(needle) ||
             provider.label.toLowerCase().includes(needle)),
       )

@@ -440,7 +440,9 @@ export class MergeDecisionService {
     }
     const relevant = relevantTargetChange(
       changes,
-      (tests?.items ?? []).filter((item) => item.kind === "command").map((item) => item.target),
+      (tests?.items ?? [])
+        .filter((item) => item.kind === "command")
+        .flatMap((item) => [item.target, ...(item.otherForms ?? [])]),
     );
     if (relevant)
       return begin(`${relevant} It is merged in and the affected tests run again.`, true);

@@ -9,6 +9,7 @@ import {
   matchesAny,
   parseChangeTestConfig,
 } from "../../apps/backend/src/core/test-selection/config";
+import { unwrapped } from "../../apps/backend/src/core/test-selection/wrappers";
 import {
   checkoutTree,
   ignoredShardInputs,
@@ -105,6 +106,30 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     }
     // Skipped for want of a tool or a platform, not by choice: these do run.
     expect(runnerOf("apps/backend/tests/tmux-socket-owner-live.test.ts")).toContain("test:files");
+  });
+
+  test("take a suite in the logged runner for the suite itself, and no other command", () => {
+    const suite = "mise run test:slow";
+    for (const logged of [
+      `mise run test:logged -- --name slow-tier -- ${suite}`,
+      `mise run test:logged -- --name slow-tier --show-output -- ${suite}`,
+      `mise run test:logged --name slow-tier -- ${suite}`,
+      `mise run test:logged -- ${suite}`,
+    ]) {
+      expect(unwrapped(logged, config.wrappers)).toBe(suite);
+    }
+    for (const other of [
+      `mise run test:contention -- --burners 4 -- ${suite}`,
+      `bun scripts/test-under-contention.ts -- ${suite}`,
+      `${suite} --rerun-each=5`,
+      `CI=1 ${suite}`,
+    ]) {
+      expect(unwrapped(other, config.wrappers)).toBe(other);
+      const logged = `mise run test:logged -- --name repro -- ${other}`;
+      expect(unwrapped(logged, config.wrappers)).not.toBe(suite);
+    }
+    // The scheduler names the slow tier three times, for the same files.
+    expect(config.onDemand.filter(({ command }) => command.includes("test:slow"))).toHaveLength(1);
   });
 
   test("never ask for the whole suite", () => {

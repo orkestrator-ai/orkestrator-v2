@@ -167,6 +167,9 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   They import the group through its `index.ts`, which the scan does not look
   behind. `tests/unit/change-test-rules.test.ts` fails when one is missing from
   the rule.
+- `wrappers` declares `mise run test:logged`, so a suite listed with and without it
+  runs once ([One suite in two forms](../architecture/test-step.md#one-suite-in-two-forms)).
+  `test:contention` adds load and is not declared: a suite under it is another command.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the
   ticket or a step lists by name runs whatever its rule says.

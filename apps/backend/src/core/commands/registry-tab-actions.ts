@@ -1,4 +1,4 @@
-import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import { turnPreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { isRecord, paneLayoutLeaves } from "../storage/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { isTmuxModeEnabled } from "@orkestrator/protocol/agent-settings";
@@ -185,9 +185,12 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
                 model,
                 reasoningEffort,
                 fastMode,
-                preventPlanMode: interactionModePreventsPlanMode(
-                  (await command.storage.getEnvironment(environmentId))?.interactionMode,
-                ),
+                // Only the app's own tab buttons reach this: a person opens it.
+                preventPlanMode: turnPreventsPlanMode({
+                  interactionMode: (await command.storage.getEnvironment(environmentId))
+                    ?.interactionMode,
+                  byPerson: true,
+                }),
               });
       // `launchTerminalJob` leaves out project notes that make the line too long.
       const own = data && tabType !== "plain" ? withoutNotesReference(data) : data;

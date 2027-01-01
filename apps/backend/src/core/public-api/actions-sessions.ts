@@ -5,6 +5,7 @@ import {
   type AgentPlatform,
 } from "@orkestrator/protocol/agent-platforms";
 import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settings";
+import { turnPreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { PUBLIC_API_LIMITS, type PublicDispatchState } from "@orkestrator/protocol/public-api";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
@@ -594,14 +595,21 @@ export function sessionPromptMode(
     return undefined;
   }
   if (requested || !nativeAgentCapabilities(session.agent).composer.mode) return requested;
-  // Several providers persist a prompt's mode on the session.
+  // Several providers persist a prompt's mode on the session. The projected
+  // mode also follows an agent that switched itself to plan mode, which only an
+  // Interactive environment lets an automated prompt continue.
   const current =
     session.record?.controls?.mode ??
-    context.command.nativeAgents?.cachedProjectionSnapshot(
-      session.environment.id,
-      session.agent,
-      session.logicalSessionKey,
-    )?.composer?.selectedModeId;
+    (turnPreventsPlanMode({
+      interactionMode: session.environment.interactionMode,
+      byPerson: false,
+    })
+      ? undefined
+      : context.command.nativeAgents?.cachedProjectionSnapshot(
+          session.environment.id,
+          session.agent,
+          session.logicalSessionKey,
+        )?.composer?.selectedModeId);
   return current === "plan" || current === "build" ? current : "build";
 }
 

@@ -518,3 +518,26 @@ Measured with a dummy interface added and removed every 3 s inside a private out
 namespace. Without the wrapper the Home preview case failed 2 of 2 (four loads
 lost each time) and the service-tab file failed in its first case. With it both
 passed under the same changes (2 of 2 and 1 of 1).
+
+## 2027-01-01: the direct-load case's own sign-in load
+
+Observed on a Linux host (host network namespace) at `4ea4424a8`, base
+`63b5e2b42`, while other work on the host started and stopped containers.
+`mise run test:agent:browser:isolated` had one failure, "the gateway serves the
+renderer's modules to Chromium's own network stack"
+(`e2e/agent-testing/browser-gateway.spec.ts:583`): `waitForGatewayRenderer`
+timed out after 30 s with the page still on "Starting…".
+
+- The trace holds 55 requests. Two Vite dependency chunks
+  (`Exit-BP2ltgKi.js`, `Scope-BEYduu5N.js`) ended with
+  `net::ERR_NETWORK_CHANGED` at 01:20:11 UTC; every other response was 200, 303
+  (the sign-in redirect) or 101. The kernel log shows a container's veth leaving
+  a Docker bridge at 01:20:08 and another joining at 01:20:09.
+- The load that failed was the sign-in load inside `authenticatedInvoke`, which
+  runs before `runDirectLoads`. This case sets `modulesThroughChromium` for the
+  whole page, so that first load also goes through Chromium, but only the later
+  loads are repeated when a network change loses their modules. One change during
+  sign-in is therefore enough to fail it, not only heavy churn.
+- Not rerun alone and not fixed there: the branch changed no gateway, renderer
+  startup or browser test code. Signing in through the context's request client,
+  or repeating the sign-in load the same way, would close the gap.

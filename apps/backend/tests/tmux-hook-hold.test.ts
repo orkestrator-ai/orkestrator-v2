@@ -124,11 +124,16 @@ describe("tmux hook timing sidecar", () => {
   test("installs the blocking hooks with the hold protocol and a timeout above the ceiling", () => {
     const block = hooksBlock("/run/hook.sh") as Record<
       string,
-      Array<{ hooks: Array<{ type?: string; command: string; timeout?: number }> }>
+      Array<{
+        matcher?: string;
+        hooks: Array<{ type?: string; command: string; timeout?: number }>;
+      }>
     >;
     expect(HOOK_COMMAND_TIMEOUT_SECS * 1_000).toBeGreaterThan(CEILING + WINDOW);
     for (const kind of ["PreToolUse", "PermissionRequest", "Elicitation"]) {
       for (const entry of block[kind]!) {
+        // Answered by the script at once, so it never waits for a person.
+        if (entry.matcher === "EnterPlanMode") continue;
         expect(entry.hooks[0]).toEqual({
           type: "command",
           command: `bash "/run/hook.sh" ${kind} ${HOOK_HOLD_PROTOCOL}`,
@@ -136,6 +141,9 @@ describe("tmux hook timing sidecar", () => {
         });
       }
     }
+    expect(block.PreToolUse!.find((entry) => entry.matcher === "EnterPlanMode")?.hooks).toEqual([
+      { type: "command", command: 'bash "/run/hook.sh" EnterPlanMode' },
+    ]);
     expect(block.Stop![0]!.hooks[0]).toEqual({
       type: "command",
       command: 'bash "/run/hook.sh" Stop',

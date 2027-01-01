@@ -30,7 +30,6 @@ export const LINEAR_TOOL_NAMES = [
   "create_linear_issue",
   "update_linear_issue",
   "add_linear_comment",
-  "list_linear_board_options",
 ] as const;
 
 const KANBAN_FIRST =
@@ -174,7 +173,7 @@ export function registerLinearTools(server: McpServer, context: ControlMcpToolCo
     "list_linear_issues",
     {
       title: "List Linear issues",
-      description: `List the issues on one project's linked Linear board, optionally filtered. ${KANBAN_FIRST}`,
+      description: `List the issues on one project's linked Linear board, optionally filtered. options true lists the board's states, labels and members (the ids writes take) instead. ${KANBAN_FIRST}`,
       inputSchema: toolInput(
         Schema.Struct({
           projectId: projectIdField,
@@ -191,13 +190,28 @@ export function registerLinearTools(server: McpServer, context: ControlMcpToolCo
             describe(str({ trim: true, min: 1, max: 200 }), "Part of the identifier or title."),
           ),
           limit: withDefault(int({ min: 1, max: 250 }), 100),
+          options: Schema.optionalKey(Schema.Boolean),
           nodeId: nodeIdField,
         }),
       ),
       annotations: readAnnotations(),
     },
-    async ({ projectId, status, assignee, text, limit, nodeId }) => {
+    async ({ projectId, status, assignee, text, limit, options, nodeId }) => {
       const on = await target(projectId, nodeId);
+      if (options) {
+        const [board, link] = await Promise.all([
+          on.call<unknown>("get_linear_board_options", { projectId: on.projectId }),
+          on.board(),
+        ]);
+        if (!isRecord(board)) throw new Error("Linear returned no board options");
+        return toolResult({
+          board: boardOf(link),
+          states: asArray(board.states),
+          labels: asArray(board.labels),
+          members: asArray(board.members),
+          ...on.where,
+        });
+      }
       const [issues, link] = on.remote
         ? await on
             .board()
@@ -260,7 +274,7 @@ export function registerLinearTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Create a Linear issue",
       description:
-        "Create an issue on a project's linked Linear board. Ids come from list_linear_board_options. A retry with the same requestId returns the first issue.",
+        "Create an issue on a project's linked Linear board. Ids: list_linear_issues with options true. A retry with the same requestId returns the first issue.",
       inputSchema: toolInput(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),
@@ -304,7 +318,7 @@ export function registerLinearTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Update a Linear issue",
       description:
-        "Change named fields of an issue on a project's linked Linear board; null assigneeId unassigns, null estimate clears. Ids: list_linear_board_options.",
+        "Change named fields of an issue on a project's linked Linear board; null assigneeId unassigns, null estimate clears. Ids: list_linear_issues with options true.",
       inputSchema: toolInput(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),
@@ -385,32 +399,6 @@ export function registerLinearTools(server: McpServer, context: ControlMcpToolCo
       );
       if (!isRecord(comment)) throw new Error("Linear comment creation returned no comment");
       return toolResult({ comment, ...on.where });
-    },
-  );
-
-  server.registerTool(
-    "list_linear_board_options",
-    {
-      title: "List a Linear board's states, labels and members",
-      description:
-        "A project's linked Linear board: its states, labels and members, the ids issue writes take.",
-      inputSchema: toolInput(Schema.Struct({ projectId: projectIdField, nodeId: nodeIdField })),
-      annotations: readAnnotations(),
-    },
-    async ({ projectId, nodeId }) => {
-      const on = await target(projectId, nodeId);
-      const [options, link] = await Promise.all([
-        on.call<unknown>("get_linear_board_options", { projectId: on.projectId }),
-        on.board(),
-      ]);
-      if (!isRecord(options)) throw new Error("Linear returned no board options");
-      return toolResult({
-        board: boardOf(link),
-        states: asArray(options.states),
-        labels: asArray(options.labels),
-        members: asArray(options.members),
-        ...on.where,
-      });
     },
   );
 }

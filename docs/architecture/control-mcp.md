@@ -300,7 +300,8 @@ original tools remain:
   public action that deletes a ticket, so the tool is not registered for them.
 - Coordinators only: work a project's linked Linear board
   (`list_linear_issues`, `get_linear_issue`, `create_linear_issue`,
-  `update_linear_issue`, `add_linear_comment`, `list_linear_board_options`;
+  `update_linear_issue`, `add_linear_comment`; `list_linear_issues` with
+  `options: true` returns the board's states, labels and members;
   [tickets.md](tickets.md#linear)). Kanban stays the default board.
 - Coordinators only (main role): read any GitHub repository and change the
   project's own with `github_read` and `github_write`

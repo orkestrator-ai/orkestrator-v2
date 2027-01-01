@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:60773c02a5b016ddc21266df931423467af86ebc4b7d414e8abee37cb8a3f786",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "preventPlanMode": {
+          "type": "boolean"
+        },
+        "tabId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "tabId", "text"],
+      "type": "object"
+    }
+  }
+}

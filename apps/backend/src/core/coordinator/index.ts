@@ -57,6 +57,7 @@ export {
   coordinatorDelegationAvailable,
   listCoordinatorOpenWork,
   readCoordinatorWaitingOn,
+  readStandingInstructionNotice,
 } from "./context-reads.js";
 export {
   carryCoordinatorDelegationPresentation,

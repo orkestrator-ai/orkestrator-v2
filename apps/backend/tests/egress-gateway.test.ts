@@ -22,6 +22,7 @@ import {
   type EgressGatewaySpec,
 } from "../src/core/egress-gateway";
 import { tempDir, withDockerScript } from "./container-lifecycle-fixtures";
+import { prepareGateway } from "./container-live-start";
 
 const GATEWAY = "a".repeat(64);
 const OWNER = "0123456789abcdef";
@@ -87,6 +88,7 @@ case "$*" in
     else printf '%s' '${options.firewall ?? '{"state":"applied"}'}'; fi ;;
   "logs --since ${options.gatewayStartedAt ?? "2026-10-25T10:00:00Z"} --tail 200 ${GATEWAY}")
     printf '%s\\n' "${options.gatewayLog ?? ""}" ;;
+  "logs --tail 40 ${GATEWAY}") printf '%s\\n' "${options.gatewayLog ?? ""}" ;;
   "port ${GATEWAY} 4097/tcp") printf '127.0.0.1:49200\\n' ;;
   "port wl 4097/tcp") ;;
 esac
@@ -435,6 +437,33 @@ exec sh -c "$(printf '%s' "$5" | sed 's#/run/orkestrator-firewall#${dir}#g')"
       );
       expect(await log.read()).not.toContain("start ");
     });
+  });
+
+  test("the live suites' helper returns the result, and adds the failed check to a refusal", async () => {
+    const line = "ERROR: Firewall verification failed - the DNS check gave no result (dig failed)";
+    await withDockerScript(
+      await fakeDaemon({ gatewayRunning: true, firewall: '{"state":"failed"}', gatewayLog: line }),
+      async () => {
+        const error = await prepareGateway("wl", { pollMs: 1 }).then(
+          () => null,
+          (reason: unknown) => reason as Error,
+        );
+        expect(error?.message).toContain("ContainerLifecycleError:not-ready");
+        expect(error?.message).toContain(`The egress gateway's log:\n${line}`);
+      },
+    );
+    resetNetworkOwnerCache();
+    await withDockerScript(
+      await fakeDaemon({
+        gatewayRunning: true,
+        workloadRunning: true,
+        gatewayStartedAt: "2026-10-25T12:00:00Z",
+        workloadStartedAt: "2026-10-25T11:00:00Z",
+      }),
+      async () => {
+        expect(await prepareGateway("wl", { pollMs: 1 })).toBe("restarted-gateway");
+      },
+    );
   });
 
   test("a runtime left on a gateway's earlier boot is stopped so it rejoins", async () => {

@@ -47,14 +47,25 @@ describe("firewall failure reasons", () => {
     for (const line of [
       "the blocked-host probe did not record a valid status",
       "the name-check probe did not finish",
+      "the DNS check gave no result (the reply could not be read)",
+      "the DNS check gave no result (dig failed with status 10)",
     ]) {
       expect(firewallFailureReason(`${verification}${line}\n`), line).toBe(
         "The firewall's own check did not finish. Retry the start.",
       );
     }
+    expect(
+      firewallFailureReason(
+        `${verification}the name checks gave no answer to 3 DNS questions (the last: the question was rejected)\n`,
+      ),
+    ).toBe(
+      "The gateway's name checks did not answer, so the firewall could not be checked. Retry the start.",
+    );
     for (const line of [
       "was able to reach https://example.com",
+      // An image from before the answer was in the line.
       "a name off the allowlist was not refused by DNS",
+      "a name off the allowlist was not refused by DNS (it answered NXDOMAIN)",
       "an allowed address accepted a name off the allowlist",
     ]) {
       const reason = firewallFailureReason(`${verification}${line}\n`);

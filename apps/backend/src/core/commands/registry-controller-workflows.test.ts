@@ -235,6 +235,38 @@ describe("a command node's merge of a worker's pull request", () => {
     }
   });
 
+  test("the request's name reaches the decision, and an older machine sends none", async () => {
+    for (const [name, origin] of [
+      ["coordinator-1:autonomous", { request: "coordinator-1:autonomous" }],
+      ["x".repeat(300), { request: "x".repeat(200) }],
+      [undefined, {}],
+      ["  ", {}],
+      [7, {}],
+    ] as const) {
+      const asked: { origin: unknown }[] = [];
+      const lanes = new MergeLanes();
+      const { run } = harness({
+        environment,
+        mergeDecisions: {
+          lanes,
+          requiresChecks: async () => false,
+          decide: async (input: { origin: unknown }) => {
+            asked.push(input);
+            return { kind: "testing", reason: "The tests are running." };
+          },
+        },
+      });
+      await run("prepare_controller_merge", {
+        ...request,
+        ...(name === undefined ? {} : { request: name }),
+      });
+      expect(asked.map((input) => input.origin)).toEqual([
+        { kind: "remote-coordinator", at: expect.any(String), ...origin },
+      ]);
+      lanes.stop();
+    }
+  });
+
   test("an answer that merges nothing keeps no turn", async () => {
     for (const [decision, requiresChecks] of [
       [{ kind: "testing", reason: "The tests are running." }, false],

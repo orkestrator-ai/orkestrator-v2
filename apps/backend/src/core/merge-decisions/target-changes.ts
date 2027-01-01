@@ -16,6 +16,8 @@ import type { CommandContext } from "../commands/index.js";
 import { createImportTracer } from "../import-tracing.js";
 import type { Environment } from "../models.js";
 import { matchesAny, parseChangeTestConfig } from "../test-selection/config.js";
+import { isDocumentationFile } from "../test-selection/index.js";
+import { unwrapped } from "../test-selection/wrappers.js";
 import { executeInEnvironment } from "../validation-failure-triage-service.js";
 
 export interface TargetChangeInput {
@@ -30,17 +32,26 @@ export interface TargetChangeInput {
 }
 
 /** Why a target branch change matters to the pull request. */
-export type TargetChangeUse = "edited" | "imported" | "tested" | "settings";
+export type TargetChangeUse = "imported" | "tested" | "settings";
 
 export interface TargetChanges {
   targetHead: string;
   mergeBase: string;
   /** Files the target branch changed since the two parted. */
   changedFiles: string[];
+  /** Those of them the pull request changed as well. */
+  shared: string[];
+  /** Git merges the two without a conflict; false also when that cannot be told. */
+  mergesCleanly: boolean;
   /** The first of them the pull request or its tests use directly, or null. */
   used: { file: string; use: TargetChangeUse; by?: string } | null;
   /** The project's own rule files, for the suites it names. */
   config: { rules: string | null; scheduler: string | null };
+  /**
+   * The same files where the two parted, only when the pull request changed
+   * one: its own edit must not turn code into documentation.
+   */
+  baseConfig?: { rules: string | null; scheduler: string | null };
   /** Set when the scan stopped at its time limit, or the workspace changed under it. */
   incomplete: boolean;
 }
@@ -126,17 +137,32 @@ export function scanTargetChanges(
       return null; // The project has no such file.
     }
   };
+  const RULE_FILES = [
+    ".orkestrator-change-tests.json",
+    ".orkestrator-test-scheduler.json",
+  ] as const;
+  const theirs = new Set(changedFiles);
+  const ours = changedFiles.length === 0 ? [] : changedBetween(mergeBase, input.headRef);
+  const shared = ours.filter((file) => theirs.has(file));
+  const ruleAtBase = (name: string): string | null => {
+    if (git(["ls-tree", "--name-only", mergeBase, "--", name]).trim() === "") return null;
+    const content = git(["show", `${mergeBase}:${name}`]);
+    return Buffer.byteLength(content) <= 262_144 ? content : null;
+  };
+  /** Status 0 is a clean merge and 1 a conflict. Git before 2.38 cannot tell. */
+  const mergesCleanly = (): boolean =>
+    childProcess.spawnSync(
+      "git",
+      ["merge-tree", "--write-tree", "--no-messages", input.headRef, targetHead],
+      { cwd: root, stdio: "ignore", timeout: 30_000 },
+    ).status === 0;
   function firstUse(): TargetChanges["used"] {
     if (changedFiles.length === 0) return null;
-    const theirs = new Set(changedFiles);
-    const ours = changedBetween(mergeBase, input.headRef);
-    const both = ours.find((file) => theirs.has(file));
-    if (both !== undefined) return { file: both, use: "edited" };
     // Documentation is used by nothing that runs.
     if (changedFiles.every((file) => /\.(?:md|mdx|rst|adoc)$/.test(file))) return null;
     const tracer = importTracer(source, req, outOfTime);
-    const shared = changedFiles.find((file) => tracer.isGlobalChange(file));
-    if (shared !== undefined) return { file: shared, use: "settings" };
+    const global = changedFiles.find((file) => tracer.isGlobalChange(file));
+    if (global !== undefined) return { file: global, use: "settings" };
     const imports = (file: string, use: TargetChangeUse, by: string): TargetChanges["used"] => {
       const used = tracer.dependenciesOf(file).deps.find((dependency) => theirs.has(dependency));
       return used === undefined ? null : { file: used, use, by };
@@ -170,12 +196,25 @@ export function scanTargetChanges(
     // Nothing to compare needs no copy.
     if (!live && changedFiles.length > 0) source = copyOfHead();
     const config = {
-      rules: settings(".orkestrator-change-tests.json"),
-      scheduler: settings(".orkestrator-test-scheduler.json"),
+      rules: settings(RULE_FILES[0]),
+      scheduler: settings(RULE_FILES[1]),
     };
+    const baseConfig = ours.some((file) => (RULE_FILES as readonly string[]).includes(file))
+      ? { rules: ruleAtBase(RULE_FILES[0]), scheduler: ruleAtBase(RULE_FILES[1]) }
+      : undefined;
     const used = firstUse();
     if (source === root && live && !atHead()) incomplete = true;
-    return { targetHead, mergeBase, changedFiles, used, config, incomplete };
+    return {
+      targetHead,
+      mergeBase,
+      changedFiles,
+      shared,
+      mergesCleanly: shared.length === 0 || mergesCleanly(),
+      used,
+      config,
+      ...(baseConfig ? { baseConfig } : {}),
+      incomplete,
+    };
   } finally {
     if (copy !== undefined) fs.rmSync(copy, { recursive: true, force: true });
   }
@@ -196,6 +235,9 @@ function isTargetChanges(value: unknown): value is TargetChanges {
     /^[a-f0-9]{40}$/.test(String(changes.mergeBase)) &&
     Array.isArray(changes.changedFiles) &&
     changes.changedFiles.every((file) => typeof file === "string") &&
+    Array.isArray(changes.shared) &&
+    changes.shared.every((file) => typeof file === "string") &&
+    typeof changes.mergesCleanly === "boolean" &&
     (used === null || (typeof used === "object" && typeof used.file === "string")) &&
     typeof changes.config === "object" &&
     changes.config !== null
@@ -221,6 +263,18 @@ export async function readTargetChanges(
 }
 
 /**
+ * The first file both sides changed that matters. Documentation they both
+ * changed does not, as long as Git merges it: nothing that runs uses it.
+ */
+function relevantSharedFile(changes: TargetChanges): string | undefined {
+  const rules = parseChangeTestConfig(changes.baseConfig ?? changes.config);
+  return (
+    changes.shared.find((file) => !isDocumentationFile(file, rules)) ??
+    (changes.mergesCleanly ? undefined : changes.shared[0])
+  );
+}
+
+/**
  * Why the target branch has to be merged in before this pull request, or null
  * when nothing it changed matters. `commands` are the suites that cleared the
  * pull request: the project's rules say which files each covers.
@@ -229,11 +283,12 @@ export function relevantTargetChange(
   changes: TargetChanges,
   commands: readonly string[],
 ): string | null {
+  const edited = relevantSharedFile(changes);
+  if (edited !== undefined)
+    return `The target branch changed ${edited}, which this pull request also changes.`;
   const { used } = changes;
   if (used) {
     switch (used.use) {
-      case "edited":
-        return `The target branch changed ${used.file}, which this pull request also changes.`;
       case "settings":
         return `The target branch changed shared settings or dependencies (${used.file}).`;
       case "imported":
@@ -242,11 +297,14 @@ export function relevantTargetChange(
         return `The target branch changed ${used.file}, which the test ${used.by} uses.`;
     }
   }
-  const listed = new Set(commands);
   const config = parseChangeTestConfig(changes.config);
+  const suite = (command: string): string => unwrapped(command, config.wrappers);
+  const listed = new Set(commands.map(suite));
+  // What both sides changed is documentation by now.
+  const others = changes.changedFiles.filter((file) => !changes.shared.includes(file));
   for (const rule of [...config.suites, ...config.onDemand]) {
-    if (!listed.has(rule.command)) continue;
-    const file = changes.changedFiles.find((entry) => matchesAny(entry, rule.when));
+    if (!listed.has(suite(rule.command))) continue;
+    const file = others.find((entry) => matchesAny(entry, rule.when));
     if (file) return `The target branch changed ${file}, which \`${rule.command}\` covers.`;
   }
   return null;

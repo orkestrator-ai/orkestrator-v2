@@ -604,6 +604,39 @@ describe("the ticket view's tabs", () => {
     expect(toastSuccessMock).not.toHaveBeenCalled();
   });
 
+  test("the Notes tab's bar says in full what the tests before a merge wait for", () => {
+    withNotes();
+    withPullRequest(true);
+    const { config } = appCommandStore(configStore).getState();
+    appCommandStore(configStore).setState({
+      config: { ...config, global: { ...config.global, autoMergeRequireChecks: false } },
+    });
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((environment) => ({
+        ...environment,
+        prPipelineResult: {
+          status: "running" as const,
+          prUrl: PR_URL,
+          source: "merge-check" as const,
+          held: true,
+          reason: "The machine has no room for the tests.",
+        },
+      })),
+    }));
+    renderInAppCommandScope(
+      <KanbanTaskDialog
+        task={makeTask({ status: "review", environmentId: "env-1" })}
+        open
+        onOpenChange={() => {}}
+        openedFrom="review"
+      />,
+    );
+    const bar = screen.getByRole("toolbar", { name: "Pull request actions" });
+    // Once: the shortened detail beside the state steps aside.
+    expect(within(bar).getAllByText(/The machine has no room for the tests\./)).toHaveLength(1);
+    expect(within(bar).getByTestId("merge-check-note").textContent).toContain("on hold");
+  });
+
   test("Merge is enabled when the PR is ready, and merges only after the click is confirmed", async () => {
     withNotes();
     withPullRequest(true);

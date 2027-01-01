@@ -17,6 +17,7 @@ import {
   type MergeDecisionDependencies,
   type PullRequestReading,
 } from "./service.js";
+import type { GitHubChecksReading } from "./github-checks.js";
 import { runningCheckStands, type MergeCheckRecord, type MergeOrigin } from "./record.js";
 import type { TargetChanges } from "./target-changes.js";
 import { MergeWorkspaceError } from "./workspace.js";
@@ -120,6 +121,8 @@ const NO_CHANGES: TargetChanges = {
   targetHead: sha("f"),
   mergeBase: sha("f"),
   changedFiles: [],
+  shared: [],
+  mergesCleanly: true,
   used: null,
   config: { rules: null, scheduler: null },
   incomplete: false,
@@ -149,6 +152,8 @@ export class MergeHarness {
   /** The commit GitHub shows for the pull request. */
   monitored: string | null = sha("a");
   busy = false;
+  /** Runs while the check asks whether the workspace is in use. */
+  whileBusy: () => void | Promise<void> = () => {};
   /** What merging the target branch gives: a commit, or null for a conflict. */
   merged: string | null = sha("c");
   checkoutError: string | null = null;
@@ -158,6 +163,14 @@ export class MergeHarness {
   movedError: string | null = null;
   /** The pull request's commit already has the target branch's. */
   upToDate = false;
+  /** The target branch's newest commit, and which commits contain which others. */
+  target = sha("f");
+  readonly contained = new Set<string>();
+  targetError: Error | null = null;
+  /** What GitHub's checks say about a commit; the monitor can know it already. */
+  githubChecks: (headSha: string) => GitHubChecksReading | Error = () => ({ state: "other" });
+  monitoredPassed = false;
+  readonly checkReads: string[] = [];
   /** The pull request branch's newest commit on the remote. */
   branchTip = sha("a");
   /** GitHub's own answer; null when it gives none. */
@@ -244,9 +257,14 @@ export class MergeHarness {
         ensureCommit: async () => {},
         fetch: async (_environment, branch) => {
           this.calls.push(`fetch ${branch}`);
-          return branch === "main" ? sha("f") : this.branchTip;
+          if (branch === this.environment.branch) return this.branchTip;
+          if (this.targetError) throw this.targetError;
+          return this.target;
         },
-        contains: async () => this.upToDate,
+        contains: async (_environment, commit, ancestor) =>
+          (this.upToDate && ancestor === this.target) ||
+          commit === ancestor ||
+          this.contained.has(`${commit} ${ancestor}`),
         assertAt: async () => {
           if (this.movedError) throw new MergeWorkspaceError(this.movedError);
         },
@@ -265,6 +283,8 @@ export class MergeHarness {
           this.calls.push(`push ${this.merged.slice(0, 1)}`);
           this.repo.head = this.merged;
           this.branchTip = this.merged;
+          this.contained.add(`${this.merged} ${input.targetSha}`);
+          this.contained.add(`${this.merged} ${input.headSha}`);
           return this.merged;
         },
       },
@@ -272,8 +292,18 @@ export class MergeHarness {
         if (this.compareError) throw this.compareError;
         return this.changes;
       },
-      workspaceBusy: async () => this.busy,
+      workspaceBusy: async () => {
+        await this.whileBusy();
+        return this.busy;
+      },
       readPullRequest: async () => this.pull,
+      readChecks: async (_environment, headSha) => {
+        this.checkReads.push(headSha);
+        const answer = this.githubChecks(headSha);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      monitoredChecksPassed: () => this.monitoredPassed,
       monitoredHead: () => this.monitored,
       onMonitorChange: (listener) => {
         this.monitorListeners.add(listener);
@@ -308,11 +338,12 @@ export class MergeHarness {
     return this.checks.get("env-1");
   }
 
-  decide(headSha = sha("a")) {
+  decide(headSha = sha("a"), baseRef?: string) {
     return this.service.decide({
       environmentId: "env-1",
       prUrl: PR_URL,
       headSha,
+      ...(baseRef ? { baseRef } : {}),
       origin: this.origin,
     });
   }

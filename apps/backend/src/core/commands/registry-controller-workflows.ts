@@ -205,13 +205,21 @@ export function registerControllerWorkflowCommands(
     const prUrl = asNonBlankString(args.prUrl, "prUrl");
     const service = context.mergeDecisions;
     const { lanes } = service;
+    const { request } = args;
     const decide = () =>
       service.decide({
         environmentId: environment.id,
         prUrl,
         headSha,
         ...(typeof baseRef === "string" && baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
-        origin: { kind: "remote-coordinator", at: new Date().toISOString() },
+        origin: {
+          kind: "remote-coordinator",
+          at: new Date().toISOString(),
+          // Absent from a machine with an older version, which then tests again as before.
+          ...(typeof request === "string" && request.trim()
+            ? { request: request.trim().slice(0, 200) }
+            : {}),
+        },
       });
     if (await service.requiresChecks()) return decide();
     const link = parseGitHubPullRequestLink(prUrl);

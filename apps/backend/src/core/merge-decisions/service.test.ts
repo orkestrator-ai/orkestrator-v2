@@ -166,6 +166,37 @@ describe("commits the pipeline did not test", () => {
     expect(harness.pipelines[0]!.changeTests!.headRef).toBe(sha("a"));
   });
 
+  test.each(["passed", "failed"] as const)(
+    "a suite and a check an older version stored in two forms each run once: %s",
+    async (outcome) => {
+      const logged = (command: string) => `keep-log --name x -- ${command}`;
+      harness.repo.rules = JSON.stringify({ wrappers: ["keep-log --name {word} -- {command}"] });
+      harness.repo.outcomes.set("npm run e2e", outcome);
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([
+            testItem("npm run e2e", { kind: "command" }),
+            testItem(logged("npm run e2e"), { kind: "command" }),
+            testItem(logged("bun run lint"), { kind: "check" }),
+          ]),
+        }),
+      ];
+      harness.monitored = sha("b");
+      await harness.decide(sha("b"));
+      const check = await harness.finishCheck();
+      const first = new Set(harness.repo.ran.map(({ command }) => command));
+      expect([...first].toSorted()).toEqual([logged("bun run lint"), "npm run e2e"]);
+      expect(check?.tests?.items.map(({ target, otherForms }) => [target, otherForms])).toEqual([
+        ["npm run e2e", [logged("npm run e2e")]],
+        [logged("bun run lint"), ["bun run lint"]],
+      ]);
+      if (outcome === "passed") {
+        expect(harness.repo.ran).toHaveLength(2);
+        expect(check).toMatchObject({ outcome: "passed" });
+      } else expect(check?.outcome).not.toBe("passed");
+    },
+  );
+
   test("a check goes on after a restart", async () => {
     affected();
     await harness.decide(sha("b"));

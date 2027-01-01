@@ -330,6 +330,7 @@ export async function mergeCoordinatorPr(
               ...(request
                 ? {
                     request: {
+                      requestedAt: request.requestedAt,
                       keep: (place) => keepMergeRequest(context, caller, request!, place),
                       end: () => endMergeRequest(context.storage, caller, request!),
                     },

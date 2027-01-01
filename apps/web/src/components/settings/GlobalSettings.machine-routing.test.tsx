@@ -353,7 +353,15 @@ test("a provider's Install button acts on the machine Settings shows, and its se
   const read = spyOn(backend, "getHostMaintenance").mockImplementation(async () =>
     hostMaintenanceSnapshotFixture({
       tasks: task ? { "toolchain-repair": task } : {},
-      tools: [{ name: "opencode2", pinnedVersion: "2.6.6", source, installedVersion: null }],
+      tools: [
+        {
+          name: "opencode2",
+          pinnedVersion: "2.6.6",
+          source,
+          // A backend reports the version of the managed copy it now runs.
+          installedVersion: source === "managed" ? "2.6.6" : null,
+        },
+      ],
     }),
   );
   const repair = spyOn(backend, "startHostToolchainRepair").mockImplementation(async () => {
@@ -384,7 +392,9 @@ test("a provider's Install button acts on the machine Settings shows, and its se
   await act(async () => {
     await polls.at(-1)?.();
   });
-  expect(await screen.findByText(/installed and checked on Selected/)).toBeDefined();
+  expect(
+    await screen.findByText(/Version 2\.6\.6, installed and checked on Selected/),
+  ).toBeDefined();
   expect(repair).toHaveBeenCalledWith("other");
   expect(read.mock.calls.every((call) => call[1] === "other")).toBe(true);
   // Provider sign-in is read for that machine now that it can answer.

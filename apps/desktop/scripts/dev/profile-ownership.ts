@@ -51,22 +51,26 @@ export function parseProfileOwner(value: string | undefined): ProfileOwner | nul
 
 /** What a checkout has in its root; either one shows that it is still there. */
 const CHECKOUT_MARKERS = [".git", "mise.toml"];
+/** Where every agent-test suite writes, and so what one that outlives its checkout creates again. */
+const SUITE_OUTPUT = path.join("output", "agent-testing");
 
 /**
  * Whether the checkout is gone: the one rule for stopping a profile and for
- * removing its data. It is gone when its folder is, and also when the folder
- * holds files but neither {@link CHECKOUT_MARKERS marker}, because a process
- * still writing its output can create the folder again. A folder that cannot be
- * listed or is empty is not proof: an unmounted disk leaves an empty one.
+ * removing its data. It is gone when its folder does not exist, and also when
+ * the folder has {@link SUITE_OUTPUT} but neither {@link CHECKOUT_MARKERS marker},
+ * because a suite still writing its output creates the folder again. Anything
+ * else is not proof: an unmounted disk can leave a folder that is empty or holds
+ * a stray file, and a path that cannot be read may still have its checkout.
  */
 export function checkoutIsGone(root: string): boolean {
   let entries: string[];
   try {
     entries = readdirSync(root);
-  } catch {
-    return !existsSync(root);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
-  return entries.length > 0 && !CHECKOUT_MARKERS.some((marker) => entries.includes(marker));
+  if (CHECKOUT_MARKERS.some((marker) => entries.includes(marker))) return false;
+  return existsSync(path.join(root, SUITE_OUTPUT));
 }
 
 export const OWNERSHIP_POLL_MS = 2_000;

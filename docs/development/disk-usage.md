@@ -289,12 +289,13 @@ mise run dev:prune --force              # explicitly discard changes in linked w
 mise run dev:reset --profile <name>     # remove one stopped profile (--stop-first stops it)
 ```
 
-A checkout is gone when its folder does not exist, or when the folder holds
-files but neither `.git` nor `mise.toml`, as after a test run that outlived its
-environment wrote its output there again. An empty or unreadable folder does not
-count as gone. The folder itself is never deleted, so a small
-`output/agent-testing` can stay behind; remove it by hand once you have looked
-at it.
+A checkout is gone when its folder does not exist, or when the folder has
+`output/agent-testing` but neither `.git` nor `mise.toml`, as after a test run
+that outlived its environment wrote its output there again. Any other folder
+does not count as gone, such as an empty one or one with only a stray file, and
+neither does a path that cannot be read. The folder itself is never deleted, so
+a small `output/agent-testing` can stay behind; remove it by hand once you have
+looked at it.
 
 `dev:prune` never touches a running profile or a `profile.json` that
 describes another directory. Directories without a valid profile sentinel

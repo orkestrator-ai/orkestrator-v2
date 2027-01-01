@@ -85,19 +85,29 @@ describe("whether the checkout is gone", () => {
     expect(checkoutIsGone(root)).toBe(false);
   });
 
-  test("an empty folder, as an unmounted disk leaves, is not gone", async () => {
-    expect(checkoutIsGone(await temporaryDirectory())).toBe(false);
+  test("a folder an unmounted disk can leave, empty or with a stray file, is not gone", async () => {
+    const root = await temporaryDirectory();
+    expect(checkoutIsGone(root)).toBe(false);
+    await writeFile(path.join(root, ".DS_Store"), "");
+    expect(checkoutIsGone(root)).toBe(false);
+    // Some other program's output is no proof either.
+    await mkdir(path.join(root, "output"));
+    expect(checkoutIsGone(root)).toBe(false);
   });
 
   // Root reads every folder, whatever its mode.
-  test.skipIf(process.getuid?.() === 0)("a folder that cannot be read is not gone", async () => {
-    const root = await temporaryDirectory();
-    await mkdir(path.join(root, "output"));
-    await chmod(root, 0o000);
+  test.skipIf(process.getuid?.() === 0).each([
+    ["a folder that cannot be read", "."],
+    ["a folder below one that cannot be searched", "checkout"],
+  ])("%s is not gone", async (_what, checkout) => {
+    const locked = await temporaryDirectory();
+    const root = path.join(locked, checkout);
+    await mkdir(path.join(root, "output", "agent-testing"), { recursive: true });
+    await chmod(locked, 0o000);
     try {
       expect(checkoutIsGone(root)).toBe(false);
     } finally {
-      await chmod(root, 0o700);
+      await chmod(locked, 0o700);
     }
   });
 });

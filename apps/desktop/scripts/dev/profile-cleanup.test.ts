@@ -575,6 +575,62 @@ describe("pruneProfiles", () => {
     expect(await readFile(output, "utf8")).toBe("trace");
   });
 
+  test.each<[string, (folder: string) => Promise<unknown>]>([
+    [
+      "has .git and test output but no mise.toml",
+      async (folder) => {
+        await mkdir(path.join(folder, "output", "agent-testing"), { recursive: true });
+        await writeFile(path.join(folder, ".git"), "gitdir: elsewhere\n");
+      },
+    ],
+    ["is empty", async () => undefined],
+    ["holds only a stray file", (folder) => writeFile(path.join(folder, ".DS_Store"), "")],
+  ])("keeps a stopped profile whose checkout's folder %s", async (_what, fill) => {
+    const folder = path.join(root, "unproven-checkout");
+    await mkdir(folder);
+    await fill(folder);
+    const profile = await createProfile("unproven", folder);
+    await writeStatus(profile, { status: "stopped", updatedAt: new Date().toISOString() });
+    const state = path.join(profile.dataDir, "state.json");
+    await writeFile(state, "{}");
+
+    const outcomes = await pruneProfiles({ roots, run, keychainRoots: roots });
+
+    expect(outcomes).toEqual([{ id: "unproven", action: "kept", reason: "in use" }]);
+    expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+    expect(await readFile(state, "utf8")).toBe("{}");
+    expect(dockerCalls).toEqual([]);
+  });
+
+  test("a start from another checkout cannot reuse a name while its orphan is removed", async () => {
+    await createProfile("shared", (await recreated()).folder);
+    const replacement = resolveRuntimeProfile({
+      repositoryRoot: checkout,
+      requestedId: "shared",
+      roots,
+    });
+    let start: Promise<string> | undefined;
+
+    const outcomes = await pruneProfiles({
+      roots,
+      keychainRoots: roots,
+      run: (command, args) => {
+        // The removal's first Docker command: the orphan is chosen, its state still there.
+        start ??= initializeProfile(replacement).then(
+          () => "started",
+          (error: Error) => error.message,
+        );
+        return run(command, args);
+      },
+    });
+
+    expect(await start).toContain("pruning is in progress");
+    expect(actions(outcomes)).toEqual({ shared: "removed" });
+    // The removal released the lock, so a retry starts and is then kept.
+    await initializeProfile(replacement);
+    expect(actions(await pruneProfiles({ roots, run }))).toEqual({ shared: "kept" });
+  });
+
   test.each(["ready", "starting"])(
     "keeps a %s profile whose folder holds only test output",
     async (status) => {

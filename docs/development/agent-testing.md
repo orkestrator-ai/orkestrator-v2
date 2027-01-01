@@ -5304,7 +5304,10 @@ Artifacts are written below `output/agent-testing/<profile-or-run-id>/`, with
 traces and screenshots retained on failure and a JSON result summary. Browser
 artifacts are redacted after the run as a second defense for the short-lived
 session cookie. Oversized files and trees are removed rather than loaded without
-a bound or retained unredacted. Do not add gateway tokens, prompts, terminal
+a bound or retained unredacted. A trace keeps its steps, requests, page snapshots
+and screenshots, but not the modules the suite served itself: a kept
+`route.fulfill()` says `left out of the trace` and the size
+([limits](test-logs.md#other-bounded-test-artifacts)). Do not add gateway tokens, prompts, terminal
 output, or fixture contents to reports.
 
 ## Manual browser QA

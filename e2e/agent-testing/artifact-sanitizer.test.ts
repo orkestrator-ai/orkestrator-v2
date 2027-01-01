@@ -1,11 +1,27 @@
 import { writeGoalSummary } from "./goals-live-summary";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { directoryZipEntries, zipArchive } from "../../scripts/zip-archive";
-import { MAX_SANITIZABLE_FILE_BYTES, sanitizeAgentTestingArtifacts } from "./artifact-sanitizer";
+import {
+  MAX_ARTIFACT_FILES,
+  MAX_ARTIFACT_TREE_BYTES,
+  MAX_SANITIZABLE_FILE_BYTES,
+  MAX_UNPACKED_TRACE_BYTES,
+  sanitizeAgentTestingArtifacts,
+} from "./artifact-sanitizer";
 
 const temporaryDirectories: string[] = [];
 
@@ -149,6 +165,138 @@ test("a long failed-run trace larger than 16 MiB survives redaction", async () =
   expect(unpacked).toContain("orkestrator_gateway_auth=[REDACTED]");
   expect(unpacked).not.toContain("=secret");
 }, 20_000);
+
+describe("traces over the in-memory limits", () => {
+  const session = "temporary-browser-session";
+  const cookie = `orkestrator_gateway_auth=${session}`;
+  const click = { type: "before", callId: "call@1", class: "Frame", method: "click" };
+  const fulfil = (params: object) => ({
+    type: "before",
+    callId: "call@2",
+    class: "Route",
+    method: "fulfill",
+    params: { status: 200, ...params },
+  });
+  const jsonLines = (events: object[]) =>
+    Buffer.from(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+  const read = (archive: string, member: string) =>
+    spawnSync("unzip", ["-p", archive, member], { encoding: "utf8" }).stdout;
+  const makeRoot = async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ork-agent-large-trace-"));
+    temporaryDirectories.push(root);
+    return root;
+  };
+
+  test("keeps every redacted trace, without the module bodies the suite served", async () => {
+    const root = await makeRoot();
+    const body = Buffer.alloc(6 * 1024 * 1024, "m").toString("base64");
+    const log = jsonLines([
+      click,
+      ...Array.from({ length: 9 }, () => fulfil({ body, isBase64: true })),
+      fulfil({ body: '{"result":false}', isBase64: false, headers: [{ name: "cookie", cookie }] }),
+      // Base64 would hide the cookie from the text redaction.
+      fulfil({ body: Buffer.from(cookie).toString("base64"), isBase64: true }),
+    ]);
+    expect(log.byteLength).toBeGreaterThan(MAX_SANITIZABLE_FILE_BYTES);
+    const first = path.join(root, "trace.zip");
+    const entries = [
+      { name: "1-trace.trace", data: log },
+      { name: "1-trace.network", data: Buffer.from(`GET /src/main.tsx ${cookie}\n`) },
+    ];
+    await writeFile(first, zipArchive(entries, { store: true }));
+    const archives = [first];
+    for (let index = 1; index * log.byteLength <= MAX_ARTIFACT_TREE_BYTES; index += 1) {
+      const directory = path.join(root, `case-${index}`);
+      await mkdir(directory);
+      archives.push(path.join(directory, "trace.zip"));
+      await copyFile(first, archives.at(-1)!);
+    }
+
+    await sanitizeAgentTestingArtifacts(root, []);
+
+    for (const archive of archives) {
+      const events = read(archive, "1-trace.trace");
+      const calls = events
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(calls).toHaveLength(12);
+      expect(calls[0]).toEqual(click);
+      expect(calls[1]).toEqual(
+        fulfil({ body: "[left out of the trace: 6291456 bytes]", isBase64: false }),
+      );
+      expect(calls[10].params.body).toBe('{"result":false}');
+      expect(events).not.toContain(session);
+      expect(events).not.toContain(Buffer.from(cookie).toString("base64"));
+      expect(read(archive, "1-trace.network")).toBe(
+        "GET /src/main.tsx orkestrator_gateway_auth=[REDACTED]\n",
+      );
+    }
+    expect(await readdir(path.join(root, "case-1"))).toEqual(["trace.zip"]);
+  }, 30_000);
+
+  test("keeps the steps and requests when a trace has too many screenshots", async () => {
+    const root = await makeRoot();
+    const archive = path.join(root, "trace.zip");
+    const frames = Array.from({ length: MAX_ARTIFACT_FILES }, (_, index) => ({
+      name: `screencast/${index}.jpeg`,
+      data: Buffer.from([0xff, 0xd8]),
+    }));
+    await writeFile(
+      archive,
+      zipArchive([
+        ...frames,
+        { name: "resources/reply.json", data: Buffer.from("{}") },
+        { name: "1-trace.trace", data: jsonLines([click]) },
+        { name: "1-trace.network", data: Buffer.from(`${cookie}\n`) },
+      ]),
+    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await sanitizeAgentTestingArtifacts(root, []);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toContain("Left screencast/ out");
+    } finally {
+      warn.mockRestore();
+    }
+
+    const names = spawnSync("unzip", ["-Z1", archive], { encoding: "utf8" }).stdout;
+    expect(names.trim().split("\n").sort()).toEqual([
+      "1-trace.network",
+      "1-trace.trace",
+      "resources/reply.json",
+    ]);
+    expect(read(archive, "1-trace.trace")).toBe(jsonLines([click]).toString());
+    expect(read(archive, "1-trace.network")).not.toContain(session);
+  }, 30_000);
+
+  test("destroys a trace with an event too large to redact", async () => {
+    const root = await makeRoot();
+    const event = Buffer.alloc(MAX_SANITIZABLE_FILE_BYTES + 1, "x");
+    event.write(cookie);
+    await writeFile(
+      path.join(root, "trace.zip"),
+      zipArchive([{ name: "1-trace.trace", data: event }]),
+    );
+
+    await expect(sanitizeAgentTestingArtifacts(root, [])).rejects.toThrow("too large to redact");
+
+    expect(await readdir(root)).toEqual([]);
+  }, 30_000);
+
+  test("destroys a trace that would unpack past the disk limit, without unpacking it", async () => {
+    const root = await makeRoot();
+    const bytes = zipArchive([{ name: "1-trace.trace", data: Buffer.from(cookie) }]);
+    // The uncompressed size in the archive's directory, which `unzip` reads first.
+    const directory = bytes.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bytes.writeUInt32LE(MAX_UNPACKED_TRACE_BYTES + 1, directory + 24);
+    await writeFile(path.join(root, "trace.zip"), bytes);
+
+    await expect(sanitizeAgentTestingArtifacts(root, [])).rejects.toThrow("unpacks to more than");
+
+    expect(await readdir(root)).toEqual([]);
+  });
+});
 
 test("later live-goal workers retain earlier statuses and error detail", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ork-goal-summary-"));

@@ -147,10 +147,13 @@ test:all`, keeping ordinary cross-platform validation independent of Xcode.
 - Development Vite/Electron logs rotate at 4 MiB with one previous segment.
   Writes are serialized; rotation never reads the existing log into memory.
 - Agent-testing artifact sanitization rejects and removes any regular file over
-  16 MiB, or files beyond an artifact tree's 5,000-file / 256-MiB budget. Safe
-  sibling evidence is still sanitized and retained. Trace archives are checked
-  again after extraction; an unsafe trace is removed without deleting unrelated
-  run artifacts.
+  64 MiB, or files beyond an artifact tree's 5,000-file / 256-MiB budget. Safe
+  sibling evidence is still sanitized and retained. A Playwright trace may be up
+  to 512 MiB, and 2 GiB unpacked, because its event log is read line by line: the
+  bodies the suite served with `route.fulfill()` are left out first, and the
+  other limits apply to what remains. A trace still over them loses its
+  screenshots and then its saved responses, never its steps and requests. One
+  that cannot be redacted is removed without deleting unrelated run artifacts.
 - Routine renderer and Claude session-manager trace logging goes through debug
   gates and is absent from normal test output.
 

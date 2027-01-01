@@ -178,6 +178,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "send_approved_project_home_message",
   "stop_coordinator_worker_turn",
   "restart_coordinator_build_pipeline_step",
+  "resume_coordinator_multi_review",
   "list_coordinator_worker_commands",
   "run_coordinator_worker_command",
   // A coordinator's goals on its own workers: this node holds the ownership.

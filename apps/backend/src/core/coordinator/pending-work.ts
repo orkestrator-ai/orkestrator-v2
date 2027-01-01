@@ -205,7 +205,7 @@ function remoteReviewPlace(
   const addressing =
     Date.parse(association.addressingStartedAt ?? "") >
     Date.parse(association.statusNotice?.notifiedAt ?? "");
-  // Its machine reads it as no longer paused, so its user resumed it.
+  // Its machine reads it as no longer paused, so somebody resumed it.
   if (!told || told === "paused" || addressing || MOVING_REVIEW_STATES.has(told)) return running;
   // Any other state waits for a decision, as in `reviewPlace`.
   return told === "pr-started" && !handedOver ? prSessionPlace(association, running, now) : null;

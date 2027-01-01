@@ -303,6 +303,7 @@ test("remote workflow mutations reject resources from another project", async ()
     "resume_build_pipeline",
     "cancel_build_pipeline",
     "cancel_multi_review",
+    "resume_multi_review",
   ]) {
     const result = await call(name, {
       nodeId: "bk_leaf",

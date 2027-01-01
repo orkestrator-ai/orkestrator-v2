@@ -96,6 +96,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // `instructions` are stated once, on `steps`, instead of on all eight fields.
 // The bound stays, so that changes in progress at the same time fit together.
 const MAX_TOOLS = 109;
+// 2027-01-01: 109 tools and 114,332 bytes with resume_multi_review
+// (docs/architecture/coordinator.md, "Resuming a paused Multi Review").
+// clear_worker_goal became pause_worker_goal with `clear` to make room for it.
 const MAX_SCHEMA_BYTES = 115_450;
 
 const harness = useControlMcpServerHarness();

@@ -703,7 +703,8 @@ works across the nodes that node controls:
   `launch_node_environment`, `start_node_environment`, `stop_node_environment`,
   `send_prompt_to_node_tab`, `send_node_message`) were removed because they
   did less; `read_node_environment` stays, as the only way to read a file in
-  another node's environment. `RETIRED_COORDINATOR_TOOLS`
+  another node's environment. `clear_worker_goal` became `pause_worker_goal`
+  with `clear: true`. `RETIRED_COORDINATOR_TOOLS`
   (`control-mcp/tools.ts`) names each replacement: a saved schedule that names
   a retired tool is paused with it. The backend commands behind them stay, so
   older command nodes and leaves are unaffected
@@ -3508,10 +3509,11 @@ environment- or workflow-taking tool that is in no list:
   reply's destination is resolved inside the tool; replies get no exception),
   `send_prompt_to_tab`, `launch_job`, `launch_terminal`, `stop_worker_turn`,
   `run_worker_command`, `set_worker_goal`, `pause_worker_goal`,
-  `clear_worker_goal`, `fork_worker`, `start_environment`, `stop_environment`,
+  `fork_worker`, `start_environment`, `stop_environment`,
   `open_worker_browser`, `edit_worker_tab`, `create_pr`, `resolve_conflicts`,
   `launch_multi_review`, `start_build_pipeline` (`existingEnvironmentId`),
   pipeline resume, restart, pause and cancel (resolved through `pipelineId`),
+  Multi Review resume and cancel (resolved through `workflowId`),
   `launch_graph` (`environment.environmentId`), and `transfer_files` (its
   destination). Standard and custom review addressing always take the check,
   including reviews already followed by this coordinator, since addressing
@@ -4367,6 +4369,33 @@ Decisions:
   1024 entries; at capacity new requests are refused rather than evicting
   evidence of an earlier restart.
 
+#### Resuming a paused Multi Review
+
+`resume_multi_review` does what **Resume** in the review's tab does, here or with
+`nodeId` on a connected machine
+(`commands/registry-coordinator-review-resume.ts`). The coordinator names only the
+review: the paused step is on its record, and the finished reviewers and the
+running tests are kept. The status update about a pause names the tool.
+
+- **Any other state is refused**, with that state and the next step: a running
+  review needs nothing, a ready one `address_multi_review`, a failed one a restart by
+  the user in its tab, and a cancelled one stays cancelled.
+- **A user's pause is the user's to end.** It is refused unless the call says
+  `userAsked` and the running turn is one the user started. Mail, a timer, a
+  scheduled call and a turn that has ended do not count. Whether the message really
+  asked for it is the model's reading, as with a provider account switch.
+- **Who paused it** needs no field of its own (`multiReviewPausedByUser`). A review
+  pauses by itself only when its environment did not answer about the tests, and its
+  test run records that (`validationRun.unread.exhausted`). Every other pause came
+  from a person's Pause, which also clears that note. This reads records of every
+  release the same way. A new field would make an older client refuse the whole record.
+- **After a resume** the coordinator hears about the review as about a running one. A
+  review it did not follow yet is followed from then on, and a follow that had
+  ended is opened again.
+- **Another machine** runs its own `resume_multi_review_step`. One that does not know
+  the command is refused with the advice to update it. There, a Pause the user
+  presses between the read and the resume is not noticed; on this machine it is.
+
 #### Starting work on another machine answers in time
 
 An agent CLI drops a silent MCP call on its own limit: Claude Code after 60 s,
@@ -4518,7 +4547,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | interactive fix turn finished (`fix-done`, with the reason when auto-PR started no PR) or failed (`fix-failed`) | `settled` |
 | Multi Review | auto-PR: PR session started (`pr-started`), its pull request open (`pr-opened`, with the URL) or already `pr-closed`, `pr-merged` or `pr-unknown`, or the launch failed (`pr-failed`) | `settled` |
 | Multi Review | a reviewer, consolidation or Address Findings session `stalled` | `settled` |
-| Multi Review | `paused` by itself because its [environment did not answer](test-step.md#when-the-environment-does-not-answer) about the tests (a requested pause is not news). The user resumes it in the review's tab | `settled` |
+| Multi Review | `paused` by itself because its [environment did not answer](test-step.md#when-the-environment-does-not-answer) about the tests (a requested pause is not news). The coordinator resumes it with `resume_multi_review`, or the user in the review's tab | `settled` |
 | Multi Review | `completed` (fix summary, files changed), `failed` (error), `cancelled` (stopped on purpose; a cancel the coordinator did not make is the user's decision, so it does not launch it again unasked) | always |
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
@@ -4720,8 +4749,8 @@ structured `notice` (resource kind and ids, state, tone), a subject such as
 "Multi Review api-fix is ready to address", a bounded Markdown body (at most
 eight 400-character detail lines) and the calls that read more or act —
 `get_multi_review`, `address_multi_review`, `open_multi_review_address_findings`,
-`get_build_pipeline`, `resume_build_pipeline`, `restart_build_pipeline_step`,
-`get_graph_run`,
+`resume_multi_review`, `get_build_pipeline`, `resume_build_pipeline`,
+`restart_build_pipeline_step`, `get_graph_run`,
 `get_tab_state`, `get_tab_transcript`, `get_environment`,
 `resolve_conflicts` — written out with their arguments. In the transcript it
 is a mail tile toned by the notice.
@@ -5193,11 +5222,12 @@ authoritative reconciliation load referenced workflows before installing tabs.
 | `address_multi_review` / Address findings | Upgraded to the complete action above. Existing backend handoff already owns session adoption, turn idempotency, and eventual Address Findings publication; it now selects that tab when published and reports queued/partial outcomes. |
 | `start_build_pipeline` / Build | Already complete: `BuildPipelineService` owns environment provisioning, workflow persistence, Kanban/feature ownership, root-tab creation and selection, with supervisor repair. Reuse it; no duplicate wrapper added. |
 | `pause_build_pipeline`, `resume_build_pipeline`, `cancel_build_pipeline`, `cancel_multi_review` | Backend transitions already durable; these buttons have no required new pane or tab consequence. Resume refuses a pipeline that is not paused. |
+| Resume (a paused Multi Review) | Added `resume_multi_review`; see [Resuming a paused Multi Review](#resuming-a-paused-multi-review). Pausing one stays a user action. |
 | Step Restart / Restart in… | Added `restart_build_pipeline_step`; see [Restarting a failed pipeline step](#restarting-a-failed-pipeline-step). Rewind code and Skip stay user actions. |
 | `launch_environment` / New environment | Existing backend operation owns creation, startup tab/initial-prompt state, and background start. Its accepted/created/error distinction already reports partial startup. |
 | `launch_job` / Agent action | Already creates a durable native tab, binds a provider session, and dispatches an idempotent initial turn. Now requests tab activation, matching the button. Later binding/retry writes preserve focus so slow launch completion cannot steal a user's newer selection. |
 | `send_prompt_to_tab` | Existing durable intent dispatcher; targets an existing native tab and creates no additional tab. |
-| `/goal` (composer) | Added `set_worker_goal`, `get_worker_goal`, `pause_worker_goal`, `clear_worker_goal`; see [Worker goals](#worker-goals). The goal service owns the loop and its limits, and the tools add ownership, a required limit, and one wake. |
+| `/goal` (composer) | Added `set_worker_goal`, `get_worker_goal`, `pause_worker_goal`; see [Worker goals](#worker-goals). The goal service owns the loop and its limits, and the tools add ownership, a required limit, and one wake. |
 | `/subork` (composer) | Added `ask_agents`, the same tool every native tab has, on the `discovery` capability so side agents have it too. Its suborks are read-only and run in the project home (the conversation's own checkout); the answers come back as one mail to the conversation. See [suborks.md](suborks.md). |
 | Start/stop environment, ticket edits, adoption, mail | Existing backend mutations; no renderer-only workflow launch step. Mail preserves separate stored/injected/acknowledged outcomes. |
 
@@ -5530,7 +5560,7 @@ through the composer or public API. A coordinator goal ends as an unverified cla
 | `set_worker_goal` | Sets the goal from structured fields. `maxIterations` is **required**, bounded by `NATIVE_AGENT_GOAL_LIMITS.maxIterationsLimit`, with no default; `tokenBudget` is optional. Shell checks are refused; a done report ends as `claimed`. | Same `requestId` replays the receipt. The goal's ID derives from the request, so a retry after a lost receipt finds the goal instead of starting another. | `jobs` |
 | `get_worker_goal` | Status, reason, what the status means, iterations and limit, the last check's result, and recent ended goals. | Read | `environments` |
 | `pause_worker_goal` | Stops the loop. A turn already running finishes. | States an end: a goal that already stopped answers `alreadyStopped`. | `jobs` |
-| `clear_worker_goal` | Removes the goal in any status. It stays in the goal history. | States an end: no goal answers `cleared: false`. | `jobs` |
+| `pause_worker_goal` with `clear: true` | Removes the goal in any status. It stays in the goal history. | States an end: no goal answers `cleared: false`. | `jobs` |
 
 **Ownership.** Every tool refuses a tab this coordinator did not launch or prompt.
 The durable delegation record says so, the same ownership status wakes use, and

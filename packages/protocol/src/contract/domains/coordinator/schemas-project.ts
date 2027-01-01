@@ -394,6 +394,17 @@ export const PipelineStepRestartSchema = openRecord({
   ...receipt,
 });
 
+/** What `resume_coordinator_multi_review` answers. */
+export const MultiReviewResumeSchema = openRecord({
+  workflowId: Schema.String,
+  /** The step it went on from. */
+  step: Schema.String,
+  phase: optionalString,
+  nodeId: optionalString,
+  /** Whether status updates about it reach the calling conversation. */
+  followed: Schema.Boolean,
+});
+
 /** A worker tab's goal answers (`set`/`get`/`pause`/`clear_coordinator_worker_goal`). */
 export const WorkerGoalSchema = openRecord({
   environmentId: optionalString,

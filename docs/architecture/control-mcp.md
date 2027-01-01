@@ -672,7 +672,7 @@ for work it started, the main coordinator reads it in `get_tab_state` (`plan`)
 and accepts it or sends it back at once, with the same tool's `plan` field; see
 [`coordinator.md`](coordinator.md#reading-and-answering-a-workers-plan).
 It can give a tab it launched or prompted a goal (`set_worker_goal`,
-`get_worker_goal`, `pause_worker_goal`, `clear_worker_goal`); see
+`get_worker_goal`, `pause_worker_goal`); see
 [`coordinator.md`](coordinator.md#worker-goals).
 The main coordinator can propose saving durable decisions to the
 `## Orkestrator` section of the project's root `AGENTS.md`

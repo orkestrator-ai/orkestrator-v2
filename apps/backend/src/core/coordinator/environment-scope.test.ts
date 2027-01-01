@@ -542,6 +542,7 @@ function actions(environmentId: string): Record<string, Record<string, unknown>>
   const tab = { environmentId, tabId: "startup-agent" };
   return {
     cancel_multi_review: { workflowId: "review-target" },
+    resume_multi_review: { workflowId: "review-target" },
     pause_build_pipeline: { pipelineId: "pipeline-target" },
     cancel_build_pipeline: { pipelineId: "pipeline-target" },
     resume_build_pipeline: { pipelineId: "pipeline-target" },
@@ -555,7 +556,6 @@ function actions(environmentId: string): Record<string, Record<string, unknown>>
     run_worker_command: { ...request, tabId: "startup-agent", command: "/review" },
     set_worker_goal: { ...request, tabId: "startup-agent", objective: "Finish", maxIterations: 2 },
     pause_worker_goal: tab,
-    clear_worker_goal: tab,
     fork_worker: request,
     // A question on the same tool stays the user's to confirm, so only a plan is checked.
     answer_worker_question: {
@@ -793,6 +793,7 @@ test("with the setting on, each action succeeds and reaches its effect", async (
   commands.set("open_coordinator_delegation", async () => ({ opened: true }));
   const effects: Record<string, string> = {
     cancel_multi_review: "cancel_multi_review",
+    resume_multi_review: "resume_coordinator_multi_review",
     pause_build_pipeline: "pause_build_pipeline",
     cancel_build_pipeline: "cancel_build_pipeline",
     resume_build_pipeline: "resume_build_pipeline",
@@ -806,7 +807,6 @@ test("with the setting on, each action succeeds and reaches its effect", async (
     run_worker_command: "run_coordinator_worker_command",
     set_worker_goal: "set_coordinator_worker_goal",
     pause_worker_goal: "pause_coordinator_worker_goal",
-    clear_worker_goal: "clear_coordinator_worker_goal",
     fork_worker: "fork_coordinator_worker",
     answer_worker_question: "answer_coordinator_worker_plan",
     start_environment: "start_environment_background",

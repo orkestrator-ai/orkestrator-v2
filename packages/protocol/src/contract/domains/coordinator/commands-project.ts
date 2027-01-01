@@ -58,6 +58,7 @@ import {
   MultiReviewActionResultSchema,
   NullableCoordinatorEnvironmentSchema,
   NullableCoordinatorSnapshotSchema,
+  MultiReviewResumeSchema,
   PipelineStepRestartSchema,
   ProjectBaseBranchTipSchema,
   ProjectBaseContainmentSchema,
@@ -975,6 +976,21 @@ export const runControllerWorkerCommandCommand = defineCommand({
   critical: ["key", "expectedBindingRevision"],
 });
 
+/** Resumes a Multi Review that paused by itself, or one its user asks to go on. */
+export const resumeCoordinatorMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_coordinator_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: MultiReviewResumeSchema,
+  critical: [],
+});
+
 /** Restarts a step of a failed build pipeline. */
 export const restartCoordinatorBuildPipelineStepCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1379,6 +1395,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   listControllerWorkerCommandsCommand,
   runControllerWorkerCommandCommand,
   restartCoordinatorBuildPipelineStepCommand,
+  resumeCoordinatorMultiReviewCommand,
   restartControllerBuildPipelineStepCommand,
   setCoordinatorWorkerGoalCommand,
   getCoordinatorWorkerGoalCommand,

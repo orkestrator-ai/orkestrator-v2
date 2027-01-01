@@ -517,6 +517,9 @@ describe("prompt contract edge cases", () => {
       expect(codex).not.toContain("When this session refuses Git commands");
       expect(codex).toContain("This session declines `git diff`, `git show` and `git log`");
       expect(codex).toContain("an unquoted file pattern (`*.ts`)");
+      // `diff -l` starts another program, so the bridge's rules leave `diff` out.
+      expect(codex).toContain("programs such as `diff`, `sed`");
+      expect(codex.match(/^- These run: .*$/m)?.[0]).not.toContain("`diff`");
     }
   });
 

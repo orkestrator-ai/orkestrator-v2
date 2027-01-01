@@ -101,6 +101,8 @@ describe("checkReviewShell", () => {
     expect(refusal("git log --pretty=%*")).toContain("quote it");
     expect(refusal("sed 5q a.txt")).toContain("sed");
     expect(refusal("git diff --output=x")).toBe("git with --output");
+    expect(refusal("git log --help")).toBe("git log --help, which starts the manual viewer");
+    expect(refusal("git grep -n -- '--help' a.ts")).toBeNull();
     expect(refusal("rg foo *.ts")).toContain("quote it");
     expect(refusal("git log --format=%G?")).toContain("git with");
     expect(refusal("rg -z foo a.gz")).toBe("rg with -z");

@@ -2092,15 +2092,16 @@ Before the thread of such a turn starts, the bridge writes its own rules file,
 `CODEX_HOME/rules/orkestrator-read-only.rules`
 (`bridges/codex-bridge/src/codex-read-only-exec-rules.ts`), which Codex reads
 whenever a thread starts or resumes. It allows `basename`, `cat`, `cmp`,
-`comm`, `cut`, `diff`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
+`comm`, `cut`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
 `readlink`, `realpath`, `stat`, `tail` and `wc`, and `git status`,
 `git rev-parse`, `git ls-files` and `git merge-base`, also chained with pipes,
 `&&` or `;` inside `bash -lc`. A prefix rule lets any arguments follow, so
 only programs none of whose options writes a file or runs another program are
 listed: `rg` (`--pre`), `sed`, `find`, `awk`, `sort`, `xargs`, `env` and
-`git diff`/`show`/`log` (`--output=<file>`) are not. The one exception is
-`diff -l`, which starts the system's `pr` by its fixed path; `pr` only lays out
-the text it is given, and a prefix rule cannot refuse the flag. A command with a
+`git diff`/`show`/`log` (`--output=<file>`) are not, nor is `diff`, whose `-l`
+starts the system's `pr`. A second rule forbids `--help` straight after one of
+the Git subcommands, because it starts the manual viewer; `-h` prints the usage.
+It holds for every Codex session on that `CODEX_HOME`. A command with a
 redirection, a subshell, a variable or an unquoted file pattern is not split into
 plain commands, matches no rule and asks, so one pattern loses the whole command.
 The thread's developer instructions name the allowed commands and these limits,

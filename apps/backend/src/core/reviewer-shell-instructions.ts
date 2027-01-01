@@ -29,8 +29,8 @@ const CODEX_GIT_REFUSED_RULE =
 
 const CODEX_REVIEWER_SHELL_SECTION = `## Shell commands in this session
 
-- These run: \`cat\`, \`head\`, \`tail\`, \`grep\`, \`ls\`, \`nl\`, \`wc\`, \`cut\`, \`diff\`, \`stat\`, \`git status\`, \`git ls-files\`, \`git merge-base\` and \`git rev-parse\`, joined with \`|\`, \`&&\` or \`;\`.
-- One part that does not run declines the whole command. That includes an unquoted file pattern (\`*.ts\`), a redirection (also \`2>/dev/null\`), a variable, \`$(...)\`, and programs such as \`sed\`, \`rg\` and \`find\`. Name every file exactly, and read a range of lines with \`head -n 120 <file> | tail -n 40\`.
+- These run: \`cat\`, \`head\`, \`tail\`, \`grep\`, \`ls\`, \`nl\`, \`wc\`, \`cut\`, \`stat\`, \`git status\`, \`git ls-files\`, \`git merge-base\` and \`git rev-parse\`, joined with \`|\`, \`&&\` or \`;\`.
+- One part that does not run declines the whole command. That includes an unquoted file pattern (\`*.ts\`), a redirection (also \`2>/dev/null\`), a variable, \`$(...)\`, and programs such as \`diff\`, \`sed\`, \`rg\` and \`find\`. Name every file exactly, and read a range of lines with \`head -n 120 <file> | tail -n 40\`.
 - To find files use \`git ls-files <folder>\`; to search use \`grep -rn '<text>' <folder>\`.`;
 
 /** The packaged reviewer's rule for a session without Git. */

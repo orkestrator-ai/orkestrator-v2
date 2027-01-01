@@ -250,6 +250,8 @@ describe("the added programs", () => {
       "git for-each-ref --format='%(refname) %(objectname)' refs/heads",
       "git --version",
       "git version",
+      // Not straight after the subcommand, it is only text.
+      "git grep -n -- '--help' a.ts",
     ]);
     expectDecisions(false, [
       // Checks a signature, which runs the configured gpg program.
@@ -259,6 +261,11 @@ describe("the added programs", () => {
       "git --version --exec-path=x status",
       "git -c alias.version='!sh' version",
       "git update-ref refs/heads/x HEAD",
+      // Starts the manual viewer.
+      "git log --help",
+      "git -P status --help",
+      "git branch --help",
+      "git --version --help",
     ]);
     // A version needs no sandbox; anything that reads the repository does.
     for (const [command, allowed] of [

@@ -33,7 +33,7 @@ describe("read-only exec-policy rules", () => {
   // A prefix rule lets any arguments follow, so a program with any option
   // that writes a file or runs another program must never be on the list.
   test("allow no program with an option that writes a file or runs another", () => {
-    for (const program of ["rg", "sed", "find", "awk", "sort", "uniq", "tree", "file"]) {
+    for (const program of ["rg", "sed", "find", "awk", "sort", "uniq", "tree", "file", "diff"]) {
       expect(CODEX_READ_ONLY_ALLOWED_PROGRAMS).not.toContain(program);
     }
     for (const launcher of ["xargs", "env", "bash", "sh", "git", "timeout", "nice"]) {
@@ -44,14 +44,18 @@ describe("read-only exec-policy rules", () => {
     }
   });
 
-  test("are two allow rules in Codex's Starlark rule language", () => {
+  test("are two allow rules and one forbidding rule in Codex's Starlark rule language", () => {
     const rules = codexReadOnlyExecRules();
-    expect(rules.match(/prefix_rule\(/g)).toHaveLength(2);
+    expect(rules.match(/prefix_rule\(/g)).toHaveLength(3);
     expect(rules.match(/decision = "allow"/g)).toHaveLength(2);
+    expect(rules.match(/decision = "forbidden"/g)).toHaveLength(1);
     expect(rules).not.toContain('"prompt"');
     const list = (values: readonly string[]) => JSON.stringify(values).replaceAll(",", ", ");
     expect(rules).toContain(`pattern = [${list(CODEX_READ_ONLY_ALLOWED_PROGRAMS)}],`);
-    expect(rules).toContain(`pattern = ["git", ${list(CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS)}],`);
+    const git = list(CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS);
+    expect(rules).toContain(`pattern = ["git", ${git}],\n    decision = "allow"`);
+    // `git status --help` starts the manual viewer, so the stricter rule names it.
+    expect(rules).toContain(`pattern = ["git", ${git}, "--help"],\n    decision = "forbidden"`);
   });
 
   test("tell the model every allowed command", () => {
@@ -74,6 +78,8 @@ describe("read-only exec-policy rules", () => {
       ["cat a.ts && (cd src; ls)", "subshell", "write the commands"],
       ["cat {a,b}.ts", "brace list", "names out"],
       ["rm -rf build", "`rm`", "these programs run"],
+      // Starts the system's `pr`.
+      ["/bin/bash -lc 'diff -l a.ts b.ts'", "`diff`", "these programs run"],
       ["/bin/bash -lc 'cat a.ts |& wc -l'", "`|&`", "write `|`"],
       ["/bin/bash -lc 'cat a.ts &'", "background command (`&`)", "leave the `&` out"],
       ["cat a.ts & cat b.ts && pwd", "background command (`&`)", "leave the `&` out"],

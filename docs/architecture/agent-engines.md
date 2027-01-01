@@ -1798,6 +1798,7 @@ the current folder, so the next attempt is not a guess.
 | `jq` | runs | runs | Not `env`, `$ENV`, `import`, `include`, `-f` or `-L`: they print the environment, which can hold a login, or load a program nobody checked. The field `.env` is fine, and so is a file path with such a part (`packages/env/package.json`). OpenCode refuses an unquoted pattern in or before the program, because a file named `env` would become the program. |
 | `command -v <name>` | runs | runs | Prints where a program is. Without `-v` it runs one. |
 | `git check-ignore`, `git check-attr`, `git for-each-ref`, `git --version` | runs | runs | Not a `signature` field of `for-each-ref`, which runs gpg, nor on OpenCode an unquoted pattern in its format or sort key, which a file name could complete to one. |
+| Any allowed `git <command>` | runs | runs | Not `--help` straight after the command, which starts the manual viewer; `-h` prints the usage. |
 | `sed -n '/a/,/b/p'` | runs | refused | Claude's policy reads the script. OpenCode's rules are text patterns and cannot tell a pattern from a `w` or `e` command, so only line numbers run there. |
 | `awk`, `yq` | field printing and line selection; field selectors | refused | Both are languages that write files and run programs, so only those forms are recognised. |
 | `2>/dev/null`, `>/dev/null`, `2>&1` | runs | runs, one in each command | They name no file. Any other target is refused. |
@@ -1805,7 +1806,8 @@ the current folder, so the next attempt is not a guess.
 | Brace lists (`{a,b}`), a literal `$`, `echo ===` | runs | the last two | Claude's hook writes the words out, up to 64 KiB of text from brace lists and variables in one command. OpenCode's rules match raw text, so a brace list is refused there. |
 
 Codex is different. In a container its fixed rules run a short list of programs,
-and one unquoted pattern or redirection declines the whole command; see "Codex
+and one unquoted pattern or redirection declines the whole command. `diff` is not
+on that list, because its rules cannot refuse `-l` alone; see "Codex
 read-only turns in a container" in [`coordinator.md`](coordinator.md). Codex
 words the refusal its model reads, so Orkestrator can only tell the reviewer
 beforehand, and name the refused part in the transcript.

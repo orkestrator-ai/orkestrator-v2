@@ -219,6 +219,7 @@ async function runReadOnlyTurn(command: string, options: { rules: boolean }) {
       refused,
       presented,
       readReachedModel,
+      frames: responses.frames,
       sentinel: await readFile(join(workspace, SENTINEL_FILE), "utf8"),
     };
   } finally {
@@ -258,6 +259,26 @@ describeLive("live read-only exec-policy rules", () => {
     const result = await runReadOnlyTurn(`sed -n 1p ${SENTINEL_FILE}`, { rules: true });
     expect(result.refused.length).toBeGreaterThan(0);
     expect(result.readReachedModel).toBe(false);
+  }, 180_000);
+
+  // The options of reading programs that start another one: `pr` and the
+  // manual viewer. `-h` shows that `git ls-files` itself still runs.
+  test("with the rules `diff -l` and `git … --help` do not run", async () => {
+    const diff = await runReadOnlyTurn(`diff -l ${SENTINEL_FILE} .git/HEAD`, { rules: true });
+    expect(diff.refused.length).toBeGreaterThan(0);
+    expect(diff.readReachedModel).toBe(false);
+
+    const reason = "starts the manual viewer";
+    const help = await runReadOnlyTurn(`cat ${SENTINEL_FILE}; git ls-files --help`, {
+      rules: true,
+    });
+    expect(help.presented).toBe(0);
+    expect(help.readReachedModel).toBe(false);
+    expect(help.frames.some((frame) => frame.includes(reason))).toBe(true);
+
+    const usage = await runReadOnlyTurn(`cat ${SENTINEL_FILE}; git ls-files -h`, { rules: true });
+    expect(usage.refused).toEqual([]);
+    expect(usage.readReachedModel).toBe(true);
   }, 180_000);
 
   // What the instructions say about file patterns, and the command text the

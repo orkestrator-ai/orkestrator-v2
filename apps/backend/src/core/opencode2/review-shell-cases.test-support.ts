@@ -212,6 +212,10 @@ export const REVIEW_SHELL_REFUSED_BY_GUARD: readonly string[] = [
   "git log -1 --remerge-diff",
   "git log -1 --diff-merges=remerge",
   "git describe --always --dirty",
+  // Start the manual viewer.
+  "git status --help",
+  "git ls-files --'help'",
+  "git log --he*",
   // The added programs, past the text of the rules.
   "sort -ro MARK a.txt",
   'sort a.txt -"o" MARK',

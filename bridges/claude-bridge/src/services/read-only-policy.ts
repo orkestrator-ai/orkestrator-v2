@@ -1202,6 +1202,8 @@ function isReadOnlyCommandStage(
       };
     }
     const refused =
+      // Starts the manual viewer, and only straight after the subcommand.
+      (args[0] === "--help" ? args[0] : undefined) ??
       findFlag(tokens.slice(1), GIT_MUTATING_ARGUMENTS) ??
       findFlag(args, GIT_SUBCOMMAND_MUTATING_ARGUMENTS.get(subcommand) ?? new Set()) ??
       (subcommand === "for-each-ref" ? args.find(refSignatureField) : undefined) ??

@@ -21,12 +21,16 @@
  * writes a file or runs another program. That leaves out `rg` (`--pre`),
  * `sed` (`w`, `-i`), `find` (`-exec`, `-delete`), `awk` (`system`), `sort`
  * (`-o`), `xargs` and `env`, and Git's `diff`, `show` and `log`
- * (`--output=<file>`). The one exception is `diff -l`, which a prefix rule
- * cannot refuse: it starts the system's `pr` by its fixed path, which only lays
- * out the text it is given. A reviewer reads a diff from its review package with
- * `cat` instead. A command with a redirection, a subshell, a variable or an
+ * (`--output=<file>`). The `diff` program is left out too: `diff -l` starts
+ * the system's `pr`. A reviewer reads a diff from its review package with `cat`
+ * instead. A command with a redirection, a subshell, a variable or an
  * unquoted file pattern is not split into plain commands by Codex, so it
  * matches no rule and is declined as a whole.
+ *
+ * `git <subcommand> --help` starts the manual viewer. Git reads it that way
+ * only straight after the subcommand, where a second prefix rule forbids it;
+ * the strictest matching rule wins. Later among the arguments it prints the
+ * usage text, as `-h` does.
  *
  * Codex words the refusal its model reads, so a declined command cannot be
  * answered with the part that was refused. The model is told up front instead
@@ -53,7 +57,6 @@ export const CODEX_READ_ONLY_ALLOWED_PROGRAMS: readonly string[] = [
   "cmp",
   "comm",
   "cut",
-  "diff",
   "dirname",
   "echo",
   "grep",
@@ -68,7 +71,7 @@ export const CODEX_READ_ONLY_ALLOWED_PROGRAMS: readonly string[] = [
   "wc",
 ];
 
-/** `git <subcommand>` forms that run without asking, with any arguments. */
+/** `git <subcommand>` forms that run without asking, with any arguments but a leading `--help`. */
 export const CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS: readonly string[] = [
   "ls-files",
   "merge-base",
@@ -95,6 +98,11 @@ export function codexReadOnlyExecRules(): string {
     '    decision = "allow",',
     '    justification = "Git inspection subcommands with no option that writes a file.",',
     ")",
+    "prefix_rule(",
+    `    pattern = ["git", ${starlarkList(CODEX_READ_ONLY_ALLOWED_GIT_SUBCOMMANDS)}, "--help"],`,
+    '    decision = "forbidden",',
+    '    justification = "`--help` starts the manual viewer; `-h` prints the usage.",',
+    ")",
     "",
   ].join("\n");
 }
@@ -114,7 +122,7 @@ export function codexReadOnlyExecRulesInstructions(): string {
     "an unquoted file pattern (*.ts), a redirection (also 2>/dev/null), a variable, a subshell or any other program.",
     "Name files exactly, and find their names with git ls-files or ls.",
     "Read a prepared diff file first when you were given one, with cat, head, tail or grep;",
-    "git diff, git show, git log, rg, sed and find are declined.",
+    "diff, git diff, git show, git log, rg, sed and find are declined, and so is --help after a git command (use -h).",
     "For a range of lines use head -n 120 <file> | tail -n 40.",
   ].join(" ");
 }

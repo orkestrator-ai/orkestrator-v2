@@ -427,6 +427,11 @@ export function checkReviewShell(
           instead: `These Git commands run: ${policy.git.join(", ")}.`,
         };
       }
+      // Or a file of the checkout named `--help`.
+      const help = args[1];
+      if (help && (help.text === "--help" || (help.prefix && "--help".startsWith(help.prefix)))) {
+        return { refused: `git ${subcommand} --help, which starts the manual viewer`, instead };
+      }
       usesGit = true;
       const flags = policy.gitFlags[subcommand];
       const at = args[0]!.end;

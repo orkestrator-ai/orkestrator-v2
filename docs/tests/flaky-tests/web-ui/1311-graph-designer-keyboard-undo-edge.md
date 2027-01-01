@@ -229,3 +229,14 @@ suite's own module route, which is now cheaper:
 [10725](10725-graph-node-click-outside-the-canvas.md), "the suite's module route made
 every load slow". The connection missing on 2026-11-13 is a different failure, did not
 recur, and keeps this case open.
+
+## A failing run now keeps its trace (2027-01-01, stays open)
+
+The trace this record lacks was deleted for its size, as on 2026-11-13. Measured in a
+passing run of this case: 107 MiB, of which 87 MiB (279 of the 286 MiB event log before
+compression) were the bodies of 5,056 `route.fulfill()` calls. That is how the suite
+serves the app's modules, again after each reload. Saved network responses were 0.2 MiB.
+The sanitizer (`e2e/agent-testing/artifact-sanitizer.ts`) now leaves those bodies out
+and keeps the rest. With a deliberate failure at the end of the case, at a load average
+of about 29, an 18 MiB redacted trace with all steps and requests remained. The missing
+connection did not recur; its next failure should show what the dialog did.

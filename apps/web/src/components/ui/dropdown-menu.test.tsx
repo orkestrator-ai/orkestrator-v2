@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import {
   ContextMenu,
@@ -65,7 +65,7 @@ function openSubmenu(triggerName = "More"): HTMLElement {
 test.each([
   ["modal", true, false],
   ["non-modal", false, true],
-] as const)("a touch that closes a %s menu", async (_kind, modal, mayMoveFocus) => {
+] as const)("a touch that closes a %s menu", (_kind, modal, mayMoveFocus) => {
   let outside = 0;
   render(
     <DropdownMenu defaultOpen modal={modal}>
@@ -75,9 +75,8 @@ test.each([
       </DropdownMenuContent>
     </DropdownMenu>,
   );
-  // Radix starts listening for outside presses in a task after the menu opens.
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
-
+  // No wait here: a touch that lands as the menu appears must count
+  // (patches/@radix-ui%2Freact-dismissable-layer@1.2.5.patch, flake 11123).
   fireEvent(
     document.body,
     new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }),

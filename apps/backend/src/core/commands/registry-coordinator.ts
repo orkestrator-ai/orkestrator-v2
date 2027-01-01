@@ -67,6 +67,7 @@ import {
   registerCoordinatorWorkerMailCommands,
 } from "../coordinator/worker-mail.js";
 import { registerCoordinatorWorkerTurnActions } from "../coordinator/worker-turn-actions.js";
+import { registerCoordinatorReviewResume } from "./registry-coordinator-review-resume.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { observedCoordinatorActivity } from "./coordinator-activity.js";
 import type { CommandContext } from "./context.js";
@@ -166,6 +167,7 @@ export function registerCoordinatorCommands(
   registerCoordinatorSurfaceActions(register, dependencies);
   registerCoordinatorWorkerTurnActions(register, dependencies);
   registerCoordinatorPipelineStepActions(register);
+  registerCoordinatorReviewResume(register);
   registerCoordinatorGoalActions(register, dependencies);
   registerCoordinatorSuborkActions(register, dependencies);
   registerCoordinatorGraphActions(register);

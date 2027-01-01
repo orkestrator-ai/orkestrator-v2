@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import path from "node:path";
 import { reviewValidationRunOptions } from "../../tests/playwright-review-validation";
+import { browserRunOutputDir } from "../../tests/playwright-run-output";
 import { installPlaywrightRunnerSigterm } from "../../tests/playwright-runner-sigterm";
 import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 import { publicSiteDistDirectory } from "./public-site-dist";
@@ -17,8 +18,9 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const port = Number.parseInt(process.env.ORKESTRATOR_PUBLIC_E2E_PORT ?? "4423", 10);
 const baseURL = `http://127.0.0.1:${port}`;
 
-// Built outside apps/web-public/dist (public-site-dist.ts says why).
-const distDirectory = publicSiteDistDirectory;
+// A folder of this run's own, outside apps/web-public/dist (public-site-dist.ts
+// says why).
+const distDirectory = publicSiteDistDirectory();
 
 // Serve the built public entrypoint, including its real lazy-loaded chunks and
 // SPA fallback, with vercel.json's header rules and rewrites applied
@@ -38,7 +40,14 @@ export default defineConfig({
   // Review validation streams one line per test and stops the run before its
   // deadline (tests/playwright-review-validation.ts).
   ...reviewValidationRunOptions("line"),
-  outputDir: path.join(repositoryRoot, "output/playwright/public-site"),
+  // Each run writes to a folder of its own (tests/playwright-run-output.ts),
+  // which the global setup names; in review validation it is inside the second
+  // folder here.
+  globalSetup: "../../tests/playwright-run-output-setup.ts",
+  outputDir: browserRunOutputDir(
+    path.join(repositoryRoot, "output/playwright/runs/public-site"),
+    path.join(repositoryRoot, "output/playwright/public-site"),
+  ),
   webServer: {
     command: `bun check && bunx vite build --bypass-lock --outDir "${distDirectory}" --emptyOutDir && bun "${server}" --dist "${distDirectory}" --config "${vercelConfig}" --port ${port}`,
     cwd: path.join(repositoryRoot, "apps/web-public"),

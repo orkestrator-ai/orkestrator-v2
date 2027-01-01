@@ -72,6 +72,7 @@ jobs:
       - name: Install isolated Linux desktop tools
         if: runner.os == 'Linux'
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes xvfb xdotool imagemagick libgtk-3-0 libnss3 libasound2t64
       - name: Qualify native application menu
@@ -116,6 +117,7 @@ jobs:
         run: bun apps/desktop/node_modules/electron/install.js
       - name: Install Linux desktop libraries
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes libgtk-3-0 libnss3 libasound2t64
       - name: Build the packaged test app, installing nothing

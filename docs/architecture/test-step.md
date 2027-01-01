@@ -971,7 +971,8 @@ tests before the reviewers, for the merge check and for graph validation.
   and not time, because the clock also runs while the machine sleeps.
 - **At the limit** a Multi Review or a build pauses and says what could not be read.
   Nobody stops its tests. **Resume** goes on with the same run, so neither finished
-  reviewers nor tests are repeated. A coordinator that follows it is told, and told
+  reviewers nor tests are repeated. A coordinator that follows it is told, can
+  resume it itself (`resume_multi_review`, `resume_build_pipeline`), and is told
   again when it pauses once more after a Resume. A merge check holds the merge and
   tries again by itself. A graph node fails, where a retry joins the same run. When
   that ends a Multi Review on the graph engine, the review pauses like any other, and

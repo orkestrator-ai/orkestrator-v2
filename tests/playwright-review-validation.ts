@@ -72,7 +72,9 @@ export function reviewValidationRunOptions(
  * 10430). So there each command gets a folder of its own beside
  * `defaultDirectory`, named after its report folder
  * (`<run id>/validation-<nn>.reports`), which the workers inherit and so
- * resolve to the same place. A person's run keeps `defaultDirectory`.
+ * resolve to the same place. One command can also start two runs, so each run
+ * writes to a subfolder of it (`browserRunOutputDir`). A person's run keeps
+ * `defaultDirectory`.
  */
 export function reviewValidationOutputDir(
   defaultDirectory: string,

@@ -81,6 +81,7 @@ import {
   isMultiReviewTerminalPhase,
   isMultiReviewTestStep,
   multiReviewFailedAfterReport,
+  multiReviewPausedByUser,
   multiReviewStoppedUnread,
   isMultiReviewWorkflow,
   isStartMultiReviewInput,
@@ -2871,7 +2872,12 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   }
 
   /** Resume a paused step by dispatching a fresh request in its retained session. */
-  async resumeStep(workflowId: string, kind: MultiReviewStepKind): Promise<MultiReviewWorkflow> {
+  async resumeStep(
+    workflowId: string,
+    kind: MultiReviewStepKind,
+    /** Refuse one a person paused, also one paused since the caller read it. */
+    keepUserPause = false,
+  ): Promise<MultiReviewWorkflow> {
     await this.assertBespokeControl(
       workflowId,
       "resuming a step",
@@ -2889,6 +2895,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           !workflow.pausedFromPhase
         ) {
           throw new Error(`The ${stepModelLabel(kind)} step is not paused`);
+        }
+        if (keepUserPause && multiReviewPausedByUser(workflow)) {
+          throw new Error("The user paused this review. Nothing was resumed.");
         }
         // Nobody stopped its tests, so there is nothing to stop before going on.
         const errors = multiReviewStoppedUnread(workflow)

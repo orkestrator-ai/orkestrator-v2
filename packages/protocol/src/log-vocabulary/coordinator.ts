@@ -89,6 +89,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "A usage-limit notice could not be sent; it stays in the ledger for the next attempt.",
       "wake.deliver-failed":
         "A workflow status wake could not be delivered; the next pass retries.",
+      "wake.follow-not-saved":
+        "The follow of a resumed Multi Review could not be saved or released; the coordinator was told when updates may not arrive.",
       "wake.waiting-check-failed": "A waiting worker could not be checked; the next pass retries.",
       "wake.resolve-report-failed": "A finished Resolve tab could not be reported.",
       "wake.waiting-report-failed": "A waiting worker could not be reported.",

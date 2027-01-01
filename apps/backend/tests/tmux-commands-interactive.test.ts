@@ -10,6 +10,7 @@ import {
   deferred,
   harnessRuntime,
   invoke,
+  tmuxCommandsSince,
   waitFor,
   withFakeTmuxRuntime,
   warpedCommandClock,
@@ -379,7 +380,22 @@ exit 0
           effort: "",
         }),
       ).rejects.toThrow("effort level cannot be empty");
-      expect(await fs.readFile(log, "utf8")).toBe(beforeRejected);
+      // The poll loop can ask for liveness, the pane, or both at any moment; take
+      // each of those reads here, as the loop does, so that every run has all
+      // three forms between the two looks at the log.
+      const { backend, sessionHookPaths } = harnessRuntime().tmux.sessions.get(
+        environment.id,
+        tabId,
+      )!;
+      const pollRead = (liveness: boolean, pane: boolean) =>
+        backend.pollSnapshot(sessionHookPaths, undefined, {
+          tmux: { command: "tmux", session, liveness, pane },
+        });
+      expect(await pollRead(true, false)).toMatchObject({ alive: true });
+      expect(await pollRead(false, true)).toMatchObject({ pane: expect.any(String) });
+      expect(await pollRead(true, true)).toMatchObject({ alive: true, pane: expect.any(String) });
+      expect(await fs.readFile(log, "utf8")).not.toBe(beforeRejected);
+      expect(await tmuxCommandsSince(log, beforeRejected, session)).toEqual([]);
 
       const sessionRoot = path.join(runtimeRoot, "sessions", status.session_id);
       await fs.mkdir(path.join(sessionRoot, "pending"), { recursive: true });
@@ -966,7 +982,7 @@ exit 0
           context,
         ),
       ).rejects.toThrow("Expected fastMode to be a boolean");
-      expect(await fs.readFile(log, "utf8")).toBe(beforeMalformed);
+      expect(await tmuxCommandsSince(log, beforeMalformed, session)).toEqual([]);
 
       await fs.writeFile(path.join(alive, `${session}.mode`), "selection");
       await expect(

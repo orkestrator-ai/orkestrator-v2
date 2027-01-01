@@ -50,6 +50,7 @@ jobs:
         # input case, vim for the terminal input resume spec, and Electron's
         # shared libraries.
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes xvfb xdotool imagemagick vim libgtk-3-0 libnss3 libasound2t64
       # Some specs launch Electron or Chromium with its sandbox on, which needs
@@ -63,6 +64,7 @@ jobs:
       - name: Install the pinned Playwright Chromium
         timeout-minutes: 12
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           bunx playwright install --with-deps chromium

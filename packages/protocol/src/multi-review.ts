@@ -1383,6 +1383,21 @@ export function multiReviewStoppedUnread(
   return workflow.phase === "paused" && workflow.validationRun?.unread?.exhausted === true;
 }
 
+/**
+ * Whether a person paused the review. The record already tells, so it carries no
+ * mark of its own (an older reader refuses a key it does not know): the only
+ * automatic pause is {@link multiReviewStoppedUnread}, whose test run says so,
+ * and a person's Pause clears that note, also on a review that had stopped by
+ * itself. A release from before the automatic pause wrote only a person's.
+ * A new automatic pause has to be told apart here, or nobody but a person can
+ * resume it.
+ */
+export function multiReviewPausedByUser(
+  workflow: Pick<MultiReviewWorkflow, "phase" | "validationRun">,
+): boolean {
+  return workflow.phase === "paused" && !multiReviewStoppedUnread(workflow);
+}
+
 export function isMultiReviewTerminalPhase(phase: MultiReviewPhase): boolean {
   return phase === "interactive" || phase === "completed" || phase === "cancelled";
 }

@@ -60,6 +60,7 @@ jobs:
 
       - name: Install Claude sandbox dependencies
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends bubblewrap socat
 

@@ -116,9 +116,16 @@ jobs:
       # "could not start" with the namespace step in place). Install the pinned
       # build, with its libraries. Short apt timeouts move past a stalled
       # mirror, as in ci.yml.
+      #
+      # The checkout is the release tag, which can be older than the package
+      # source script, so the script comes from this workflow's own commit. It
+      # goes outside the checkout: publish-cli.ts refuses a checkout with a
+      # modified or untracked file.
       - name: Install the pinned Playwright Chromium
         timeout-minutes: 12
         run: |
+          git show "$GITHUB_SHA:scripts/ci-ubuntu-apt-sources.sh" > "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"
+          bash "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           bunx playwright install --with-deps chromium

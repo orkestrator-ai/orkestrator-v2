@@ -831,6 +831,16 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   named by that run's Turbo summaries (`scripts/ci-turbo-cache-prune.ts`). A
   failed test can still leave reusable build entries. Test tasks are
   `"cache": false`, so every test still runs.
+- A workflow step that installs Ubuntu packages on a hosted runner, `playwright
+  install --with-deps` included, first runs `scripts/ci-ubuntu-apt-sources.sh`.
+  It limits APT to Ubuntu's own sources, so an outage of a third-party source on
+  the runner image cannot stop the job. Put the call on its own line, before the
+  first `apt` or `apt-get` command and not inside a branch that command is
+  outside of. A job that checks out another ref, as `publish-npm.yml` does with
+  a release tag, takes the script from `$GITHUB_SHA` instead, because that ref
+  may not contain it. `tests/unit/ci-workflows.test.ts` fails for a step that
+  breaks either rule. It skips commands passed to `docker run` and `docker
+  exec`, which use the container's sources.
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
   Linux x64 and arm64) runs on pull requests and merges
   only when Bun, dependencies, Docker or packaging inputs change, and nightly

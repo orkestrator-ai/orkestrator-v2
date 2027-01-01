@@ -205,6 +205,10 @@ jobs:
       # Short apt timeouts with retries still move past a stalled mirror on a
       # miss, and the step has its own bound so a stall fails visibly instead
       # of starving the tests of the job's time.
+      # Every package comes from Ubuntu, so the step first drops the image's
+      # third-party sources: a 429 from Microsoft's stopped it before any test.
+      # The strict update then runs on a cache miss too, so an unavailable
+      # Ubuntu source always fails the step here.
       - name: Resolve browser and APT cache keys
         id: install-cache-keys
         shell: bash
@@ -245,6 +249,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          bash scripts/ci-ubuntu-apt-sources.sh
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\nAPT::Keep-Downloaded-Packages "true";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           apt_cache="$HOME/.cache/orkestrator-apt-archives"
@@ -252,8 +257,8 @@ jobs:
           # APT can accept a completed archive based on size alone. Stage only
           # archives that match the freshly authenticated package candidates.
           shopt -s nullglob
+          sudo apt-get -o APT::Update::Error-Mode=any update
           if compgen -G "$apt_cache/*.deb" >/dev/null; then
-            sudo apt-get -o APT::Update::Error-Mode=any update
             verified="$(mktemp -d)"
             trap 'rm -rf -- "$verified"' EXIT
             apt-cache dumpavail | bun scripts/stage-playwright-apt-archives.ts "$apt_cache" "$verified"
@@ -582,11 +587,8 @@ jobs:
         run: |
           # These tools all come from Ubuntu. A broken third-party feed on
           # the hosted image (Microsoft returned 403) must not block them.
-          sources=()
-          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
-            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          fi
-          sudo apt-get "${sources[@]}" update
+          bash scripts/ci-ubuntu-apt-sources.sh
+          sudo apt-get update
           sudo apt-get install --yes --no-install-recommends bubblewrap socat zsh fish
 
       - name: Qualify Claude under stock AppArmor policy

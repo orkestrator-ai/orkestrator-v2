@@ -88,6 +88,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install bsdtar, which packs pacman packages
         run: |
+          bash scripts/ci-ubuntu-apt-sources.sh
           sudo apt-get update
           sudo apt-get install --yes libarchive-tools
       - run: mise run download:bun

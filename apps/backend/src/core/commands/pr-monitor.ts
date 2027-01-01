@@ -650,7 +650,7 @@ const CHECKOUT_READS = 8;
  * neither is a pull request's environment by its branch.
  */
 export async function readCheckoutBranches(
-  environments: readonly Environment[],
+  environments: readonly PrMonitorEnvironment[],
 ): Promise<Map<string, string>> {
   const branches = new Map<string, string>();
   const readable = environments.filter(
@@ -955,7 +955,27 @@ export function environmentIsDeleting(
   return !!environment.deletionRequestedAt || environment.lifecycleOperation === "deleting";
 }
 
-export function environmentToPrMonitorTarget(environment: Environment): PrMonitorTarget {
+/** What a target is made from: a stored record, or the client form of one. */
+type PrMonitorEnvironment = Pick<
+  Environment,
+  | "id"
+  | "branch"
+  | "environmentType"
+  | "worktreePath"
+  | "containerId"
+  | "status"
+  | "deletionRequestedAt"
+  | "lifecycleOperation"
+  | "prUrl"
+  | "prBaseBranch"
+  | "prState"
+  | "hasMergeConflicts"
+  | "prMergeability"
+  | "projectHome"
+  | "autoMerge"
+>;
+
+export function environmentToPrMonitorTarget(environment: PrMonitorEnvironment): PrMonitorTarget {
   const kind =
     environment.environmentType === "local" ? ("local" as const) : ("container" as const);
   return {

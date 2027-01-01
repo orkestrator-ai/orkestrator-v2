@@ -892,7 +892,10 @@ and nowhere else, including when the file runs alone (flake
 The check reads linked installs, verifies exact version pins and checks each
 patched hunk at its target lines, including surrounding context. It also checks
 that files deleted by a patch are absent. The remedy is
-`mise exec -- bun install`. The focused runner (`mise run test:files`) checks
+`mise exec -- bun install`. In the guard stage it also fails when `bun.lock`
+resolves a version of a patched package that no patch covers, such as a newer
+copy that only an upgraded library depends on; recreate the patch for that
+version or remove it. The focused runner (`mise run test:files`) checks
 the selected suites' installs before launching Bun. Refresh dependencies after
 a patch change before running other test files directly with Bun.
 

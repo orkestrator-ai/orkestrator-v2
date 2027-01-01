@@ -245,11 +245,15 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
   },
   {
     id: "patched-dependencies",
-    description: "Every patched dependency is installed with the patch file the checkout holds",
+    description:
+      "Every patched dependency is installed with the patch file the checkout holds, and " +
+      "bun.lock resolves no version of it that no patch covers",
     advice:
       "Run `mise exec -- bun install` in this checkout. A patch file's content is not in " +
       "bun.lock, so merging a branch that changed one leaves the old patched copy in place " +
-      "until the next install (tests/source-guards/patched-dependencies.ts, flake 10202).",
+      "until the next install (tests/source-guards/patched-dependencies.ts, flake 10202). " +
+      "For a version in bun.lock that no patch covers, recreate or remove the patch " +
+      "(docs/development/upgrade-agents.md).",
     run: ({ root }) => checkPatchedDependencies(root),
   },
 ];

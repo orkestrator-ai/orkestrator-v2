@@ -26,7 +26,11 @@ This was a fault in the product that a person can meet, not a slow test. The
 - **Fix:** `patches/@radix-ui%2Freact-dismissable-layer@1.2.5.patch` adds the
   listener at once and skips only the event that was being handled while the
   layer was set up. `apps/web/package.json` names the exact version, so the
-  `patched-dependencies` guard fails if an upgrade leaves the patch behind.
+  `patched-dependencies` guard can check the installed copy against the patch.
+  The guard also fails when `bun.lock` resolves any other version of the
+  package, which is how a Radix upgrade would leave the patch behind: the menu,
+  select list, dialog and tooltip packages each choose their own version, and
+  the one `apps/web` names would stay where it is.
 - **Tests:** “a touch outside a dropdown menu closes it even right after the
   menu appears” (same file) holds the page's timers, so the touch always lands
   in the gap. The touch cases in `dropdown-menu.test.tsx` no longer wait before

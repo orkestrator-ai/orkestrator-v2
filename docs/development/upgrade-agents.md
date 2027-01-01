@@ -4674,10 +4674,14 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   `@radix-ui/react-dismissable-layer`. The Radix one makes a menu, select list or
   dialog notice a press outside it from the moment it opens (flake
   [11123](../tests/flaky-tests/web-ui/11123-menu-misses-touch-as-it-opens.md)).
-  `apps/web` names that package only to pin the patched version. When a Radix
-  upgrade moves it, recreate the patch with `bun patch` in both `dist/index.js`
-  and `dist/index.mjs`, unless the new version no longer adds its `pointerdown`
-  listener in a timeout, and run `e2e/FocusVisibility.spec.ts`. Root
+  `apps/web` names that package only so that the `patched-dependencies` guard
+  can check the installed copy. Each Radix package chooses its own version of
+  it, so an upgrade can bring in a newer, unpatched copy while the `apps/web`
+  pin stays; the guard fails when `bun.lock` resolves any version of a patched
+  package that no patch covers. When it does, move the pin to the new version
+  and recreate the patch with `bun patch` in both `dist/index.js` and
+  `dist/index.mjs`, or drop the pin and the patch if that version no longer adds its
+  `pointerdown` listener in a timeout, and run `e2e/FocusVisibility.spec.ts`. Root
   `overrides.dompurify` lifts the copy `monaco-editor` declares; Monaco bundles
   its own DOMPurify, so the override only affects `bun audit`.
 

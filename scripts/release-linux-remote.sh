@@ -95,17 +95,22 @@ drop_claim() {
 # in $attempts/claim: a claim left by a build that died here is taken up again,
 # which is safe because the checkout's lock is held.
 take_claim() {
-  local held new
+  local held new token
   held="$(claim_on_origin)" || die "could not ask origin whether another machine is building $version"
   if [ -n "$held" ] && [ "$held" = "$(cat "$attempts/claim" 2>/dev/null || true)" ]; then
     claim="$held"
     return 0
   fi
   if [ -z "$held" ]; then
+    # Two builders can claim in the same second, and below each knows its own
+    # claim by its commit, so the commits must differ. $RANDOM cannot promise
+    # that: scripts started together can get the same numbers from it.
+    token="$(od -An -N16 -tu4 /dev/urandom | tr -d '[:space:]')"
+    [ -n "$token" ] || die "could not read random numbers for the claim on $version"
     new="$(GIT_AUTHOR_NAME=release GIT_AUTHOR_EMAIL=release@localhost \
       GIT_COMMITTER_NAME=release GIT_COMMITTER_EMAIL=release@localhost \
       git commit-tree "$commit^{tree}" -p "$commit" \
-      -m "Linux release build since $(date -u +%Y-%m-%dT%H:%M:%SZ) ($RANDOM$RANDOM$RANDOM)")"
+      -m "Linux release build since $(date -u +%Y-%m-%dT%H:%M:%SZ) ($token)")"
     printf '%s\n' "$new" >"$attempts/claim"
     # Set before the push: one whose answer is lost may have worked.
     claim="$new"

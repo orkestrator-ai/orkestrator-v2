@@ -2668,6 +2668,11 @@ export class NativeAgentService {
     return this.sessionOperations.signOutProjectionProvider(input);
   }
 
+  /** Call before a client's message enters the queue, or its edit is saved. */
+  noteQueuedMessage(environmentId: string, message: unknown): Promise<void> {
+    return this.promptDispatch.noteQueuedMessage(environmentId, message);
+  }
+
   /** One renderer request transfers a queue item into the backend-owned receipt. */
   steerQueuedPrompt(
     input: NativeAgentProjectionInput & { messageId: string; interrupt?: boolean },
@@ -3045,8 +3050,8 @@ export class NativeAgentService {
   }
 
   /**
-   * Every turn of a settled session is over, and with it the merges its user
-   * messages asked for that do not wait. A steer can be the newest request, so
+   * Every turn of a settled session is over, and with it the merges that the
+   * user's messages in it asked for and that do not wait. A steer can be the newest request, so
    * all of the session's requests are named; a turn being admitted is not yet
    * among them.
    */
@@ -3137,6 +3142,8 @@ export class NativeAgentService {
       }
     }
     this.settleArtifactTurn(session, requestId);
+    // The newest request can be a steer; the turn goes by the prompt before it.
+    this.endMergeRequestTurns(session);
     this.signInResends.noteTurnEnded(session);
     this.settledTurnUsage.record(session, provider, observedUsage);
     const failed = status === "error" || failure !== undefined;
@@ -3314,6 +3321,7 @@ export class NativeAgentService {
         ...this.usageLimitResumes.pendingTasks(),
       ]);
     }
+    await this.promptDispatch.stopSentMerges();
     await this.providerRegistry.shutdown();
     this.observations.clear();
     this.turnRecovery.clear();

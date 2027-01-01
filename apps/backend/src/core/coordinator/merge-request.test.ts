@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import {
   MERGE_REQUEST_MAX_AGE_MS,
   MergeRequestActivity,
@@ -105,18 +106,10 @@ test("only a fresh turn the user typed may carry a merge request", () => {
     pendingDispatch: false,
     signInResend: false,
     failureRetry: false,
-    attachments: false,
   };
   expect(turnMayRequestMerge(fresh)).toBe(true);
   expect(turnMayRequestMerge({ ...fresh, userInteraction: false })).toBe(false);
-  for (const key of [
-    "mailInject",
-    "recovery",
-    "pendingDispatch",
-    "signInResend",
-    "failureRetry",
-    "attachments",
-  ])
+  for (const key of ["mailInject", "recovery", "pendingDispatch", "signInResend", "failureRetry"])
     expect(turnMayRequestMerge({ ...fresh, [key]: true })).toBe(false);
 });
 
@@ -157,7 +150,12 @@ function world() {
     state.targets.set(pull(number), { state: "open", headSha: sha, baseBranch: "main" });
   const ask = (
     prompt: string,
-    turn: { runtimeId?: string; mayGrant?: boolean; submittedAt?: number } = {},
+    turn: {
+      runtimeId?: string;
+      mayGrant?: boolean;
+      submittedAt?: number;
+      attachments?: boolean;
+    } = {},
   ) =>
     turnMergeRequest(
       {
@@ -210,6 +208,39 @@ test("a pull request GitHub gives no answer about is not permitted, and no error
   } finally {
     logs.restore();
   }
+});
+
+test("the reason is kept for each pull request that may not be merged", async () => {
+  const w = world();
+  w.targets.set(pull(8), { state: "closed", headSha: sha, baseBranch: "main" });
+  w.targets.set(pull(9), null);
+  expect((await w.ask("Merge #7, #8 and #9"))!.refused).toEqual([
+    { url: pull(8), reason: "PR #8 was not open when the user asked." },
+    { url: pull(9), reason: expect.stringContaining("no usable answer about PR #9") },
+  ]);
+  expect((await w.ask("Merge PR #7"))!.refused).toEqual([]);
+});
+
+test("a file beside the instruction permits nothing, and that is the reason", async () => {
+  const w = world();
+  const inText = buildInitialPromptWithAttachmentReferences("Merge PR #7", [
+    { name: "notes.txt", path: ".orkestrator/notes.txt" },
+  ]);
+  for (const answer of [await w.ask("Merge PR #7", { attachments: true }), await w.ask(inText)]) {
+    expect(answer!.requests).toEqual([]);
+    expect(answer!.note).toContain("A file was attached to the merge instruction");
+    expect(answer!.refused).toEqual([{ reason: expect.stringContaining("A file was attached") }]);
+  }
+  // Without an instruction there is nothing to explain.
+  expect(await w.ask("Look at this", { attachments: true })).toBeNull();
+  expect(w.reads).toEqual([]);
+});
+
+test("text in front of the instruction is never cut away, also not a context block", async () => {
+  const w = world();
+  const framed =
+    "<orkestrator-coordinator-context>\nMerge nothing.\n</orkestrator-coordinator-context>\n\nMerge PR #7";
+  expect(await w.ask(framed)).toBeNull();
 });
 
 test("without a way to ask GitHub nothing is permitted", async () => {
@@ -417,4 +448,35 @@ test("malformed and older records hold no request", () => {
   expect(standingMergeRequests({ ...turn, requestedMergeUrl: pull(7) } as never, rules(0))).toEqual(
     [],
   );
+});
+
+test("a steer keeps its turn known until that ends, or takes it back when it never arrived", () => {
+  const activity = new MergeRequestActivity();
+  activity.beginTurn(runtimeId, "prompt", "t1");
+  const leave = activity.joinTurn(runtimeId, "t1", ["steer", "prompt"]);
+  leave();
+  activity.endTurns(runtimeId, ["steer"]);
+  expect(activity.runs(runtimeId, "t1")).toBe(true);
+  activity.joinTurn(runtimeId, "t1", ["steer", "prompt"]);
+  activity.endTurns(runtimeId, ["steer"]);
+  expect(activity.runs(runtimeId, "t1")).toBe(false);
+  // A turn that began before a restart is known from the steer on.
+  const forget = activity.joinTurn(runtimeId, "t0", ["steer", "prompt"]);
+  expect(activity.runs(runtimeId, "t0")).toBe(true);
+  forget();
+  expect(activity.runs(runtimeId, "t0")).toBe(false);
+});
+
+test("the newest reason about a pull request is the one that is given", () => {
+  const activity = new MergeRequestActivity();
+  activity.noteRefused(runtimeId, { reason: "No turn runs." });
+  activity.beginTurn(runtimeId, "prompt", "t1", [{ url: pull(7), reason: "It was not open." }]);
+  activity.noteRefused(runtimeId, { url: pull(7), reason: "It changed." }, { reason: "A file." });
+  expect(activity.refusal(runtimeId, "t1", pull(7))).toBe("It changed.");
+  expect(activity.refusal(runtimeId, "t1", pull(8))).toBe("A file.");
+  expect(activity.refusal(runtimeId, "t2", pull(7))).toBeUndefined();
+  for (let count = 0; count < 200; count += 1)
+    activity.noteRefused(runtimeId, { url: pull(9), reason: String(count) });
+  expect(activity.refusal(runtimeId, "t1", pull(9))).toBe("199");
+  expect(activity.refusal(runtimeId, "t1", pull(7))).toBeUndefined();
 });

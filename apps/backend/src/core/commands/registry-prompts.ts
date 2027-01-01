@@ -88,10 +88,13 @@ export function registerPromptCommands(
         readCoordinatorMachineFilter((message as { machineFilter?: unknown }).machineFilter);
       }
       const key = asString(queueKey, "queueKey");
+      const sent = queuedFromClient(message);
+      // What a merge instruction covers is settled now, not when it is delivered.
+      await nativeAgents?.noteQueuedMessage?.(asString(environmentId, "environmentId"), sent);
       const queue = await storage.enqueuePromptQueueMessage(
         key,
         asString(environmentId, "environmentId"),
-        queuedFromClient(message),
+        sent,
       );
       // A queued prompt is a person typing into this tab, just not yet sent.
       const separator = key.indexOf("\0");
@@ -182,6 +185,18 @@ export function registerPromptCommands(
       { storage, nativeAgents },
     ) => {
       const key = asString(queueKey, "queueKey");
+      if (outcome === "commit") {
+        const edited = (await storage.getPromptQueue(key))?.messages.find(
+          (item) => (item as { id?: unknown } | null)?.id === messageId,
+        );
+        // The user sends the new text now, so that is when a merge it asks for counts.
+        if (edited && typeof edited === "object")
+          await nativeAgents?.noteQueuedMessage?.(asString(environmentId, "environmentId"), {
+            ...edited,
+            text,
+            attachments,
+          });
+      }
       const result = await storage.promptQueueEdits.finishPromptQueueMessageEdit(
         {
           queueKey: key,

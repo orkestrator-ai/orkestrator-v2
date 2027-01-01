@@ -349,8 +349,9 @@ What keeps a status question from starting work:
   into a running one and never batched with other mail. The turn is marked on
   the conversation (`statusTurn`), and until another turn starts, Control MCP
   refuses every tool that does not declare itself read-only, except
-  `answer_status_question` and `ack_message`. Coordinators are read-only
-  outside Control MCP. A scheduled fire keeps the standing of the turn that
+  `answer_status_question` and `ack_message`, and a merge or its cancel once the
+  user sent a [merge instruction](#during-a-turn-and-from-the-queue) into that
+  turn. Coordinators are read-only outside Control MCP. A scheduled fire keeps the standing of the turn that
   created it.
 - **Instructed.** The question tells the coordinator not to act on it, and its
   later turns are ordinary ones, so nothing but that instruction stops it from
@@ -3188,6 +3189,7 @@ The backend reads the user's message (`parseMergeInstruction`,
 - **The whole message is the instruction.** A condition, a negation, a quote,
   pasted text, an attachment or another task beside it permits nothing. Neither
   does a question, except “Can you merge …?” and one PR with a question mark.
+  This is the same for every way to send it.
 - **Named:** up to 20 PRs of this project by number or link, separated by commas,
   spaces, “and”, “&” or new lines.
 - **All:** “Merge all”, “Merge all three”, “Yes to all, merge please”. That is
@@ -3199,20 +3201,62 @@ The backend reads the user's message (`parseMergeInstruction`,
   no PR, because they had not been told. When the message names another count, or
   names one while GitHub gives no answer about one of them, nothing is
   permitted and the turn is told which ones are ready.
-- **Only a turn the user sent** can make a request (`turnMayRequestMerge`). Mail,
-  wakes, timers, recovery, a retry, a resend, a queued prompt and an API caller
-  cannot make one or extend it.
+- **Only a message the user typed and sent** in the main conversation can make a
+  request: one that starts a turn, one sent into a running turn (a steer), or one
+  that waited in the queue. Who started the running turn does not matter.
+  Mail, wakes, timers, recovery, a retry, a resend, the public CLI and API,
+  schedules, a steer marked `automated`, an answer to an agent's question, text
+  the backend wrote for the user, and another conversation cannot make one or
+  extend it (`turnMayRequestMerge`; `queuedOwnWords` in
+  `native-agent/queue-sender.ts`). The sender is decided where the message comes
+  in, never from its text: a tool result or a web page is not a message.
 
 Each PR is read on GitHub when the message is sent, and its request
 (`requestedMerges` on the conversation) covers that commit and base branch. One
 that is not open, or that GitHub gives no answer about, is not permitted. The
 turn's context block says what is permitted, in which order, or why nothing is.
+A merge that is refused although the user did send an instruction gives that
+reason (`MergeRequestActivity.refusal`) and does not ask for the wording again.
 Every PR is then decided and merged by itself. The first try of each has to
 follow the order of the message (`assertMergeOrder`): a call for a later PR is
 refused until every earlier one was tried. A refusal or a wait counts as a try.
 
-**How long it lasts.** A request ends with its turn. Which turns still run is
-kept in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
+##### During a turn and from the queue
+
+Such an instruction is recorded when the user sends it (`coordinator/sent-merges.ts`;
+`sentMerges` on the conversation, the newest 20). The record permits nothing until
+the message is delivered, and then makes one request however often it is delivered.
+
+- **A steer goes out at once; GitHub is read beside it.** Waiting for GitHub
+  first could make the steer miss its turn. The steer therefore carries a note
+  from what this machine knows: the PRs, their order, and that the merge call says
+  why one may not be merged. The note is a context block in front of the words,
+  which every provider passes on and transcripts leave out. A repeated send
+  carries the same note, because bridges compare the text.
+- **The merge call waits** for GitHub's answer, and for the steer to be known as
+  delivered, for up to 15 seconds. After that it says that nothing merged yet and
+  to call again; the user does not ask again. GitHub has 30 seconds to answer.
+- **It makes its request in the running turn** once the agent has the message. A
+  steer Claude accepted but has not read yet does not count. It adds to the
+  requests of the turn and ends none. One for a PR that is asked for already at
+  the same commit changes nothing.
+- **A steer that missed its turn** becomes a turn or a queued message, and the
+  request is made there, for the commits of when it was sent. One that was
+  refused or never arrived leaves nothing behind. An uncertain one counts once
+  its delivery is confirmed, if the turn still runs.
+- **A queued message** covers the commits and the ready notices of when the user
+  sent it, also when it is steered from the queue or delivered after a restart.
+  A PR whose commits changed while it waited is not merged, and the answer says
+  so. Saving an edit sends the new text at that moment. A message queued by a
+  version that kept no record permits nothing and says that.
+
+Messages from an older client work the same: the backend does all of this.
+
+##### How long it lasts
+
+A request ends with its turn, and one made by a steer
+ends with the turn it was sent into (`turnStartedAt`), whoever started that.
+Which turns still run is kept in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
 restart ends it too, and the user asks again. When Orkestrator itself
 postpones the merge because affected tests have to run, or wait to run, it is
 marked `waiting` and stands without another message. The PR is followed, its
@@ -3234,8 +3278,9 @@ woken. A waiting request ends when:
 - 24 hours have passed since the user asked;
 - the user takes it back: `github_write` with `kind: "cancel-merge"`
   (`cancel_coordinator_merge`) ends it, up to the moment the merge is sent to
-  GitHub. After that the answer is that it is too late. Nothing the coordinator
-  can call makes or extends one.
+  GitHub. After that the answer is that it is too late. It also takes the PR out
+  of a steer in this turn that has not made its request yet. Nothing the
+  coordinator can call makes or extends one.
 
 An answer about one request never changes a newer one for the same PR: each is
 told apart by its time, commit, base branch and period (`sameMergeRequest`).

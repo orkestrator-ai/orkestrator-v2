@@ -33,6 +33,7 @@ import {
   keepMergeRequest,
 } from "./merge-permissions.js";
 import { mergeWordings, projectPullUrl } from "./merge-request.js";
+import { settleSentMerges, type UnsettledSentMerge } from "./sent-merges.js";
 
 const log = createLogger("coordinator");
 
@@ -109,10 +110,19 @@ function autonomousOwnership(
   return earliest ? { kind: "publication", since: earliest } : null;
 }
 
+/** What a merge call waited for in vain. The request is on its way, so nobody has to ask again. */
+const UNSETTLED: Record<UnsettledSentMerge, string> = {
+  reading: "GitHub has not said yet which commit it had when the user asked.",
+  unconfirmed: "the user's message that may ask for it is still being delivered.",
+  unread: "a message of the user that may ask for it is waiting for you. Read it first.",
+};
+
 async function authorizeMerge(
   { storage, nodeCoordination, runtime }: CommandContext,
   caller: CoordinatorCaller,
   number: number,
+  /** Count what the user sent during this turn first, which can take a moment. */
+  { settle }: { settle: boolean },
 ) {
   const { projectId, coordinatorId, conversationId } = caller;
   const mode = (await storage.getRepositoryConfig(projectId)).authorizedMerge;
@@ -132,8 +142,12 @@ async function authorizeMerge(
   const matches = (value: unknown) =>
     typeof value === "string" && value.toLowerCase() === url.toLowerCase();
   if (mode === "on-request") {
+    const unsettled = settle ? await settleSentMerges(storage, caller, url) : undefined;
+    const current = (
+      await storage.coordinators.getCoordinatorWorkspaceById(coordinatorId)
+    )?.conversations.find((item) => item.id === conversationId);
     const rules = await mergeRequestRules(storage, caller, Date.now());
-    const request = standingMergeRequest(conversation, url, rules);
+    const request = standingMergeRequest(current, url, rules);
     if (!request) {
       // The merge ended the request. A call repeated because its answer was lost gets that answer.
       const receiptId = mergeReceiptId(url);
@@ -142,6 +156,19 @@ async function authorizeMerge(
         (await storage.coordinators.getCompletedCoordinatorActionReceipt(coordinatorId, receiptId))
       )
         return { url, mode, ownership: { kind: "merged" } as const };
+      if (unsettled)
+        throw new Error(
+          `Not merged yet: ${UNSETTLED[unsettled]} Call github_write kind merge for #${number} again in a moment. The user does not have to ask again.`,
+        );
+      const refusal = storage.coordinators.mergeActivity.refusal(
+        coordinatorRuntimeId(coordinatorId, conversationId),
+        current?.lastTurnStartedAt,
+        url,
+      );
+      if (refusal)
+        throw new Error(
+          `Not merged, although the user sent a merge instruction. ${refusal} Tell the user this reason.`,
+        );
       throw new Error(
         `On request requires a direct user message that is only the instruction: ${mergeWordings(number)}. Tell the user these wordings.`,
       );
@@ -266,7 +293,7 @@ export async function mergeCoordinatorPr(
   fetchImpl?: GitHubFetch,
   sleep?: (ms: number) => Promise<void>,
 ) {
-  const { url, mode, ownership } = await authorizeMerge(context, caller, number);
+  const { url, mode, ownership } = await authorizeMerge(context, caller, number, { settle: true });
   const ref = parseGitHubPullRequestLink(url);
   if (!ref) throw new Error("Invalid project pull request.");
   // The request this call works for. Whatever it does to the stored one applies
@@ -373,7 +400,9 @@ export async function mergeCoordinatorPr(
                     const candidate = verifyMergeCandidate(ref, latest, { requireChecks });
                     if (candidate.expectedHeadSha !== input.expectedHeadSha || !candidate.mergeable)
                       throw new Error("The PR changed or is no longer ready. Check GitHub again.");
-                    const current = await authorizeMerge(context, caller, number);
+                    const current = await authorizeMerge(context, caller, number, {
+                      settle: false,
+                    });
                     if (
                       current.url !== url ||
                       current.mode !== mode ||

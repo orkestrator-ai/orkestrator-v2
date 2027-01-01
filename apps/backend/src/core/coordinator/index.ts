@@ -180,3 +180,4 @@ export {
   turnMergeRequest,
   type ReadMergeTarget,
 } from "./merge-request.js";
+export { SentMergeInstructions, sentTextDigest, type SentMessage } from "./sent-merges.js";

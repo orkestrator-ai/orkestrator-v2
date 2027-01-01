@@ -2,7 +2,7 @@
  * How a user's merge request stands after their message: it waits while
  * Orkestrator tests first, follows Orkestrator's own update of the branch, and
  * ends when somebody else changed the pull request. Nothing here creates one;
- * only an admitted user turn does (`merge-request.ts`).
+ * only a message the user sent does (`merge-request.ts`, `sent-merges.ts`).
  */
 import {
   coordinatorRuntimeId,
@@ -21,6 +21,7 @@ import {
 import type { StorageService } from "../storage/index.js";
 import { actionHash, type CoordinatorCaller } from "./action-scope.js";
 import { prKeyTag } from "./pr-status.js";
+import { withdrawSentMerge } from "./sent-merges.js";
 
 const log = createLogger("coordinator");
 
@@ -99,8 +100,8 @@ export async function endMergeRequest(
 }
 
 /**
- * The user takes back whichever request stands for the pull request. True when
- * there was one. Refused once the merge is on its way to GitHub: saying that it
+ * The user takes back whichever request stands for the pull request, and one
+ * that a message in this turn is about to make. True when there was one. Refused once the merge is on its way to GitHub: saying that it
  * ended would be wrong.
  */
 export async function cancelMergeRequest(
@@ -108,6 +109,7 @@ export async function cancelMergeRequest(
   caller: CoordinatorCaller,
   url: string,
 ): Promise<boolean> {
+  const withdrawn = await withdrawSentMerge(storage, caller, url);
   const result = await changeMergeRequests<"none" | "sending" | "ended">(
     storage,
     caller,
@@ -122,8 +124,13 @@ export async function cancelMergeRequest(
     throw new Error(
       "Too late to take back: this merge was already sent to GitHub. Check the pull request and tell the user how it ended.",
     );
-  if (result === "ended") log.info("pr.merge-request-ended", { ...caller });
-  return result === "ended";
+  if (result !== "ended" && !withdrawn) return false;
+  storage.coordinators.mergeActivity.noteRefused(runtimeIdOf(caller), {
+    url,
+    reason: "The user took this request back.",
+  });
+  log.info("pr.merge-request-ended", { ...caller });
+  return true;
 }
 
 /**
@@ -278,6 +285,10 @@ export async function assertRequestedPull(
   const { url, headSha, baseBranch } = request;
   const ended = async (why: string): Promise<never> => {
     await endMergeRequest(context.storage, caller, request);
+    context.storage.coordinators.mergeActivity.noteRefused(runtimeIdOf(caller), {
+      url,
+      reason: why,
+    });
     throw new Error(
       `${why} The user's request ended with that. Tell them and wait for a new direct user message.`,
     );

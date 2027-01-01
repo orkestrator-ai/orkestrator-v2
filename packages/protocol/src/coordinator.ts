@@ -126,13 +126,18 @@ export interface CoordinatorProviderQualification {
 
 /**
  * One pull request the user asked to merge under Authorized merge "On request"
- * (docs/architecture/coordinator.md, "GitHub"). Only an admitted user turn
+ * (docs/architecture/coordinator.md, "GitHub"). Only a message the user sent
  * writes one; everything else can only end it.
  */
 export interface CoordinatorMergeRequest {
   url: string;
-  /** The `lastTurnStartedAt` of the turn that asked. */
+  /**
+   * The `lastTurnStartedAt` of the turn that asked, or when the user sent the
+   * message into a running turn (`turnStartedAt`). No two messages share one.
+   */
   requestedAt: string;
+  /** The `lastTurnStartedAt` of the running turn it was sent into, which it ends with. */
+  turnStartedAt?: string;
   /** The commit it covers: the one when asked, or Orkestrator's own update of it. */
   headSha: string;
   baseBranch: string;
@@ -144,6 +149,45 @@ export interface CoordinatorMergeRequest {
   epoch?: string;
   /** Orkestrator postponed the merge for affected tests, so it outlives that turn. */
   waiting?: true;
+}
+
+/** Why a message of the user does not permit a merge: of one pull request, or of any. */
+export interface CoordinatorMergeRefusal {
+  url?: string;
+  reason: string;
+}
+
+/**
+ * A merge instruction the user sent into a running turn or that waited in the
+ * queue, with what it covered when they sent it. It permits nothing by itself:
+ * delivering the message makes the request (`coordinator/sent-merges.ts`).
+ */
+export interface CoordinatorSentMerge {
+  /** Every request id the message may be delivered under. */
+  requestIds: string[];
+  /** SHA-256 of the message's own text, so an edited message is another one. */
+  textDigest: string;
+  sentAt: string;
+  /** As `CoordinatorMergeRequest.epoch`, when it was sent. */
+  epoch?: string;
+  /** The pull requests it is about, in its order. */
+  urls: string[];
+  /** What the agent is told beside the message. */
+  note: string;
+  /** It went out with a steer, and a repeated send has to be the same. */
+  offered?: true;
+  /** What it permits. Absent until GitHub answered. */
+  answer?: {
+    requests: { url: string; headSha: string; baseBranch: string }[];
+    note: string;
+    refused: CoordinatorMergeRefusal[];
+  };
+  /** The running turn it was steered into. Delivered there or not, it counts in no other. */
+  turn?: { sessionKey: string; requestId: string; runId: string; startedAt: string };
+  /** Its requests were made in that turn, which happens once. */
+  counted?: true;
+  /** Pull requests the user took back before that. */
+  withdrawn?: string[];
 }
 
 export interface CoordinatorConversation {
@@ -179,6 +223,8 @@ export interface CoordinatorConversation {
    * `standingMergeRequests`, which also says which still count.
    */
   requestedMerges?: CoordinatorMergeRequest[];
+  /** Merge instructions sent during a turn or from the queue. An older backend ignores them. */
+  sentMerges?: CoordinatorSentMerge[];
   /**
    * The user's "keep going" request, kept here so a compaction or a restart
    * cannot lose it (`coordinator-standing-instruction.ts`). Main conversations

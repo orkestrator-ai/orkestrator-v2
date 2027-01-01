@@ -2,12 +2,14 @@
  * What a user's message asks the coordinator to merge under Authorized merge
  * "On request" (docs/architecture/coordinator.md, "GitHub"). The whole message
  * has to be the instruction. Orkestrator reads it here and decides which pull
- * requests it covers; the agent never does.
+ * requests it covers; the agent never does. A message sent during a turn or
+ * from the queue is read here too, and kept by `sent-merges.ts`.
  */
 import {
   coordinatorConversationIdFromRuntimeId,
   coordinatorMainConversation,
   coordinatorRuntimeId,
+  type CoordinatorMergeRefusal,
   type CoordinatorMergeRequest,
 } from "@orkestrator/protocol/coordinator";
 import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
@@ -15,6 +17,7 @@ import {
   gitHubPullRequestUrl,
   parseGitHubPullRequestLink,
 } from "@orkestrator/protocol/github-pull-requests";
+import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { mergeRequestRules, sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
 import type { StorageService } from "../storage/index.js";
@@ -46,11 +49,11 @@ export async function projectPullUrl(
 }
 
 /**
- * Whether a turn's prompt may grant On request merge permission: only a fresh
- * turn the user typed. Mail, recovery, a replay of a parked dispatch, a retry
- * after a failure and a sign-in resend are never a new instruction, and a
- * prompt sent without user interaction (an API or automation caller) is not
- * the user's own. Attachments are content beside the instruction.
+ * Whether a turn's prompt may grant On request merge permission: only a message
+ * the user sent themselves, now or from the queue. Mail, recovery, a replay of
+ * a parked dispatch, a retry after a failure and a sign-in resend are never a
+ * new instruction, and a prompt sent without user interaction (an API or
+ * automation caller) is not the user's own.
  */
 export function turnMayRequestMerge(turn: {
   userInteraction: boolean;
@@ -59,7 +62,6 @@ export function turnMayRequestMerge(turn: {
   pendingDispatch: boolean;
   signInResend: boolean;
   failureRetry: boolean;
-  attachments: boolean;
 }): boolean {
   return (
     turn.userInteraction &&
@@ -67,8 +69,7 @@ export function turnMayRequestMerge(turn: {
     !turn.recovery &&
     !turn.pendingDispatch &&
     !turn.signInResend &&
-    !turn.failureRetry &&
-    !turn.attachments
+    !turn.failureRetry
   );
 }
 
@@ -154,6 +155,21 @@ export function parseMergeInstruction(prompt: string): MergeInstruction | null {
   return { kind: "all", ...(count === undefined ? {} : { count }) };
 }
 
+/**
+ * The instruction in a message as it was sent, or null. Files are content
+ * beside the instruction, so with any it permits nothing: the user hears that.
+ */
+export function readMergeInstruction(
+  message: string,
+  hasAttachments: boolean,
+): { instruction: MergeInstruction; attachments: boolean } | null {
+  // A long message is no instruction, and need not be searched for files.
+  if (message.length > 16 * MAX_INSTRUCTION_LENGTH) return null;
+  const { prompt, attachments } = extractMarkedAttachmentReferences(message);
+  const instruction = parseMergeInstruction(prompt);
+  return instruction && { instruction, attachments: hasAttachments || attachments.length > 0 };
+}
+
 /** GitHub's answer about one pull request; null when it gave none. */
 export type ReadMergeTarget = (
   url: string,
@@ -172,10 +188,12 @@ export type MergeRequestStorage = Pick<
 export interface TurnMergeRequest {
   requests: Omit<CoordinatorMergeRequest, "requestedAt">[];
   note: string;
+  /** Why pull requests the message asks for may not be merged. */
+  refused: CoordinatorMergeRefusal[];
 }
 
 /** The conversation a message was sent in, and when. */
-interface AskingTurn {
+export interface AskingTurn {
   projectId: string;
   runtimeId: string;
   tabId: string;
@@ -219,36 +237,74 @@ const pullName = (url: string): string => {
   const ref = parseGitHubPullRequestLink(url);
   return ref ? `PR #${ref.number}` : url;
 };
-const pullNames = (urls: string[]): string => urls.map(pullName).join(", ");
+export const pullNames = (urls: string[]): string => urls.map(pullName).join(", ");
 
 const NOTHING = "Merge permission: this message permits no merge, so merge nothing.";
+const HOW =
+  "Call github_write kind merge once for each, in that order. Go on with the next when one is refused or waits. Report one result for each.";
+const TOO_MANY = `One message can ask for at most ${MAX_MERGE_REQUESTS} pull requests.`;
 
-async function grantFor(
-  deps: { storage: MergeRequestStorage; readTarget?: ReadMergeTarget },
+/** A message that is an instruction but permits nothing, for one reason. */
+export const nothingPermitted = (reason: string): TurnMergeRequest => ({
+  requests: [],
+  note: `${NOTHING} ${reason} Tell the user.`,
+  refused: [{ reason }],
+});
+
+export const noMergeAnswer = (urls: string[]): string =>
+  `GitHub gave no usable answer about ${pullNames(urls)} when the user asked, so that needs a new request.`;
+
+/**
+ * The pull requests an instruction is about, from what this machine knows, or
+ * why it permits nothing whatever GitHub says.
+ */
+export async function mergeInstructionScope(
+  storage: MergeRequestStorage,
   turn: AskingTurn,
-  instruction: MergeInstruction,
-): Promise<TurnMergeRequest> {
-  const { storage, readTarget } = deps;
-  const refuse = (why: string): TurnMergeRequest => ({
-    requests: [],
-    note: `${NOTHING} ${why} Tell the user.`,
-  });
+  { instruction, attachments }: NonNullable<ReturnType<typeof readMergeInstruction>>,
+): Promise<{ urls: string[] } | { refused: string }> {
+  if (attachments)
+    return {
+      refused:
+        "A file was attached to the merge instruction, which has to be the whole message. The user can send it without the file.",
+    };
   // Any valid number says which repository a link has to name.
   const base = (await projectPullUrl(storage, turn.projectId, 1))?.slice(0, -1);
-  if (!base) return refuse("This project has no GitHub repository.");
-  let urls: string[];
+  if (!base) return { refused: "This project has no GitHub repository." };
   if (instruction.kind === "named") {
-    urls = instruction.numbers.map((number) => `${base}${number}`);
+    const urls = instruction.numbers.map((number) => `${base}${number}`);
     if (instruction.links.some((link) => !urls.some((url) => sameMergeUrl(link, url))))
-      return refuse("It names a pull request of another repository.");
-  } else {
-    const prefix = base.toLowerCase();
-    urls = (await reportedReady(storage, turn)).filter((url) =>
-      url.toLowerCase().startsWith(prefix),
-    );
+      return { refused: "It names a pull request of another repository." };
+    return urls.length > MAX_MERGE_REQUESTS ? { refused: TOO_MANY } : { urls };
   }
-  const tooMany = `One message can ask for at most ${MAX_MERGE_REQUESTS} pull requests.`;
-  if (instruction.kind === "named" && urls.length > MAX_MERGE_REQUESTS) return refuse(tooMany);
+  const prefix = base.toLowerCase();
+  const urls = (await reportedReady(storage, turn)).filter((url) =>
+    url.toLowerCase().startsWith(prefix),
+  );
+  return { urls };
+}
+
+/**
+ * What a steer says about merging while GitHub is still asked: waiting for that
+ * could make it miss its turn. The merge call has the answer.
+ */
+export function steeredMergeNote(instruction: MergeInstruction, urls: string[]): string {
+  const count =
+    instruction.kind === "all" && instruction.count !== undefined
+      ? ` The message says ${instruction.count}, so none may be merged unless exactly that many are open.`
+      : "";
+  return (
+    `Merge permission: the user asked to merge ${pullNames(urls)}, each at the commit it had when they sent this message and only if it was open then, and nothing else.${count} ` +
+    `${HOW} A merge call that is refused says why: tell the user that.`
+  );
+}
+
+/** What an instruction permits, from GitHub's answer about the pull requests it is about. */
+export async function readMergePermission(
+  readTarget: ReadMergeTarget | undefined,
+  instruction: MergeInstruction,
+  urls: string[],
+): Promise<TurnMergeRequest> {
   const read = await Promise.all(
     urls.map(async (url) => ({
       url,
@@ -268,11 +324,17 @@ async function grantFor(
       : [],
   );
   const granted = requests.map((request) => request.url);
-  const unread = read.filter((item) => !item.target).map((item) => item.url);
   const closed = read.filter((item) => item.target?.state === "closed").map((item) => item.url);
-  const unreadNote = unread.length
-    ? ` GitHub gave no usable answer about ${pullNames(unread)}, so that needs a new request.`
-    : "";
+  const unread = urls.filter((url) => !granted.includes(url) && !closed.includes(url));
+  const refused: CoordinatorMergeRefusal[] = [
+    ...closed.map((url) => ({ url, reason: `${pullName(url)} was not open when the user asked.` })),
+    ...unread.map((url) => ({ url, reason: noMergeAnswer([url]) })),
+  ];
+  const refuse = (why: string): TurnMergeRequest => ({
+    ...nothingPermitted(why),
+    refused: [{ reason: why }, ...refused],
+  });
+  const unreadNote = unread.length ? ` ${noMergeAnswer(unread)}` : "";
   if (instruction.kind === "all") {
     const ready = granted.length
       ? `The open pull requests that were reported ready to merge here: ${pullNames(granted)}.`
@@ -281,22 +343,30 @@ async function grantFor(
       return refuse(`It says ${instruction.count}, which does not match. ${ready}${unreadNote}`);
     // One that could not be read may be open, so the number cannot be checked.
     if (instruction.count !== undefined && unread.length > 0)
-      return refuse(
-        `It says ${instruction.count}, which cannot be checked, because GitHub gave no usable answer about ${pullNames(unread)}. ${ready}`,
-      );
+      return refuse(`It says ${instruction.count}, which cannot be checked. ${ready}${unreadNote}`);
     if (granted.length === 0)
       return refuse(`${ready}${unreadNote} The user can name them, such as “Merge PR #7 and #8”.`);
-    if (granted.length > MAX_MERGE_REQUESTS) return refuse(`${tooMany} ${ready}`);
+    if (granted.length > MAX_MERGE_REQUESTS) return refuse(`${TOO_MANY} ${ready}`);
   }
   const closedNote =
     closed.length && instruction.kind === "named" ? ` Not open: ${pullNames(closed)}.` : "";
   if (granted.length === 0) return refuse(`${closedNote}${unreadNote}`.trim());
   return {
     requests,
-    note:
-      `Merge permission: the user asked to merge ${pullNames(granted)}, each at its current commit, and nothing else.${closedNote}${unreadNote} ` +
-      "Call github_write kind merge once for each, in that order. Go on with the next when one is refused or waits. Report one result for each.",
+    note: `Merge permission: the user asked to merge ${pullNames(granted)}, each at the commit it had when they sent this message, and nothing else.${closedNote}${unreadNote} ${HOW}`,
+    refused,
   };
+}
+
+async function grantFor(
+  deps: { storage: MergeRequestStorage; readTarget?: ReadMergeTarget },
+  turn: AskingTurn,
+  read: NonNullable<ReturnType<typeof readMergeInstruction>>,
+): Promise<TurnMergeRequest> {
+  const scope = await mergeInstructionScope(deps.storage, turn, read);
+  return "refused" in scope
+    ? nothingPermitted(scope.refused)
+    : readMergePermission(deps.readTarget, read.instruction, scope.urls);
 }
 
 /**
@@ -312,8 +382,14 @@ export async function turnMergeRequest(
     runtimeId: string;
     prompt: string;
     mayGrant: boolean;
+    attachments?: boolean;
     /** When the user sent it (ms). */
     submittedAt: number;
+    /**
+     * For a message that was sent before this turn began: what it covered then.
+     * It never covers what a pull request has become since.
+     */
+    sentAnswer?: (epoch: string | undefined) => Promise<TurnMergeRequest>;
   },
 ): Promise<TurnMergeRequest | null> {
   const { storage, now } = deps;
@@ -336,13 +412,15 @@ export async function turnMergeRequest(
     now,
   );
   const waiting = standingMergeRequests(main, rules).filter((request) => request.waiting);
-  const instruction = turn.mayGrant ? parseMergeInstruction(turn.prompt) : null;
-  const granted = instruction
-    ? await grantFor(
-        deps,
-        { ...turn, tabId: main.tabId, incarnationId: main.mailboxIncarnationId },
-        instruction,
-      )
+  const read = turn.mayGrant ? readMergeInstruction(turn.prompt, turn.attachments === true) : null;
+  const granted = read
+    ? turn.sentAnswer
+      ? await turn.sentAnswer(epoch)
+      : await grantFor(
+          deps,
+          { ...turn, tabId: main.tabId, incarnationId: main.mailboxIncarnationId },
+          read,
+        )
     : null;
   if (!granted && waiting.length === 0) return null;
   const waitingNote = waiting.length
@@ -354,6 +432,7 @@ export async function turnMergeRequest(
       ...(epoch === undefined ? {} : { epoch }),
     })),
     note: [granted?.note, waitingNote].filter(Boolean).join("\n"),
+    refused: granted?.refused ?? [],
   };
 }
 

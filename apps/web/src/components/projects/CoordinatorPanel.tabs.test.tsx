@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
   coordinatorRuntimeId,
+  ORKESTRATOR_WORKSPACE_ID,
   type CoordinatorConversation,
   type CoordinatorSnapshot,
   type ProjectGitStatus,
@@ -624,6 +625,53 @@ describe("CoordinatorPanel tab strip", () => {
     expect(dialog.textContent).toContain("open delegations move to it");
     expect(dialog.textContent).not.toContain("Change agent");
   });
+
+  // Orkestrator's home keeps updates on the work it delegated to the
+  // conversation that asked, so its dialogs must not promise them to the next
+  // one. A project's coordinator hands its delegations over and says so.
+  const opening = "A new main conversation opens, where you choose its agent.";
+  const homeWork = (where: string) =>
+    `Work already given to projects carries on, but its updates will not reach ${where}. To find out how that work stands, ask the new conversation to check with each project.`;
+  for (const { owner, projectId, close, change, keep } of [
+    {
+      owner: "a project's coordinator",
+      projectId: "project-1",
+      close:
+        "Coordinator will close. The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it. To choose the agent yourself, use Change agent instead.",
+      change: `Coordinator will close. ${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`,
+      keep: `You can continue this conversation as a side agent. It keeps its history and can no longer launch workers. ${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`,
+    },
+    {
+      owner: "Orkestrator's home",
+      projectId: ORKESTRATOR_WORKSPACE_ID,
+      close: `Coordinator will close. Your next message to Orkestrator starts a new main conversation with the default agent. ${homeWork("the new conversation")} To choose the agent yourself, use Change agent instead.`,
+      change: `Coordinator will close. ${opening} ${homeWork("the new conversation")}`,
+      keep: `You can continue this conversation as a side agent. It keeps its history and can no longer give work to projects. ${opening} ${homeWork("the new conversation or this one")}`,
+    },
+  ]) {
+    test(`replacing the main of ${owner} says what happens to its delegated work`, async () => {
+      ensuredSnapshot = withWorkspace({ projectId });
+      renderInAppCommandScope(<CoordinatorPanel projectId={projectId} />);
+      const description = async () => {
+        const dialog = await screen.findByRole("alertdialog");
+        return document.getElementById(dialog.getAttribute("aria-describedby")!)!.textContent;
+      };
+
+      fireEvent.click(await screen.findByRole("button", { name: /^Close Coordinator\./ }));
+      expect(await description()).toBe(close);
+      fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+
+      fireEvent.click(screen.getByRole("button", { name: "Change agent" }));
+      expect(await description()).toBe(change);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Keep this conversation as a side agent" }),
+      );
+      expect(await description()).toBe(keep);
+      expect(closeConversation).not.toHaveBeenCalled();
+      expect(convert).not.toHaveBeenCalled();
+    });
+  }
 
   test("the keyboard menu restarts only the named side agent after confirmation", async () => {
     ensuredSnapshot = withWorkspace({ conversations: [mainConversation, sideConversation] });

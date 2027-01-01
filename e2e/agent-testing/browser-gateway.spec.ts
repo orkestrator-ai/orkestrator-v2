@@ -974,8 +974,10 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     const expandFolder = async (name: string) => {
       const folder = page.getByRole("button", { name, exact: true });
       await expect(folder).toBeVisible({ timeout: 30_000 });
+      // Focus scrolls to the folder, as a person would. The tree draws only the rows
+      // near the view, so an open folder below a long one shows no contents until then.
+      await folder.focus();
       if ((await folder.getAttribute("aria-expanded")) !== "true") {
-        await folder.focus();
         await page.keyboard.press("Enter");
       }
     };

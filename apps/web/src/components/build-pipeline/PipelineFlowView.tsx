@@ -53,7 +53,7 @@ import { useRuntimeClockNow, type RuntimeClock } from "@/lib/review/runtime-cloc
 import { usePullRequest } from "@/hooks/usePullRequest";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
 import { modelsForAgent } from "@/lib/agent-launch";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { FloatingNotice, FloatingNoticeLayer } from "@/components/ui/floating-notice";
@@ -1228,7 +1228,7 @@ function PipelineElapsed({
 }) {
   const now = useRuntimeClockNow(clock);
   const elapsed = Number.isFinite(startMs)
-    ? formatElapsedWithHours(
+    ? formatElapsed(
         Math.max(
           0,
           Math.floor(((active ? now : Number.isFinite(endMs) ? endMs : now) - startMs) / 1_000),

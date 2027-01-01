@@ -25,7 +25,7 @@ import {
   goalLimitToRaise,
   goalTokenBudgetAvailable,
 } from "@/lib/chat/goal-presentation";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { GoalElapsed } from "./GoalPill";
 
 export interface GoalPanelProps {
@@ -448,7 +448,7 @@ function checkResultText(check: NonNullable<NativeAgentGoalView["lastCheck"]>): 
       : check.exitCode === null
         ? "Failed"
         : `Failed with exit code ${check.exitCode}`;
-  return `${outcome} in ${formatElapsedWithHours(Math.round(check.durationMs / 1000))}`;
+  return `${outcome} in ${formatElapsed(Math.round(check.durationMs / 1000))}`;
 }
 
 function GoalCheckResult({

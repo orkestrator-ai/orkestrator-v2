@@ -6,11 +6,14 @@ import { TextComparisonEditor } from "@/components/terminal/TextComparisonEditor
  * editable, and the texts live only as long as this component shows them.
  */
 export function FileSyncDiffPreview({
+  path,
   targetLabel,
   sourceLabel,
   target,
   source,
 }: {
+  /** The synced file, whose name decides the language both sides are shown in. */
+  path: string;
   targetLabel: string;
   sourceLabel: string;
   target: string;
@@ -23,7 +26,7 @@ export function FileSyncDiffPreview({
         <span className="truncate border-l border-border px-4 py-1.5">{sourceLabel}</span>
       </div>
       <div className="min-h-0 flex-1">
-        <TextComparisonEditor original={target} modified={source} readOnly />
+        <TextComparisonEditor path={path} original={target} modified={source} readOnly />
       </div>
     </div>
   );

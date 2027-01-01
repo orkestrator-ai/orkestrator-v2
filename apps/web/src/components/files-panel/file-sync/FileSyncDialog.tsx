@@ -489,6 +489,7 @@ export function FileSyncDialog({
             ) : (
               <Suspense fallback={<Skeleton className="h-full w-full" />}>
                 <LazyFileSyncDiffPreview
+                  path={path}
                   targetLabel={`${nameOf(preview.nodeId)} (now)`}
                   sourceLabel={`${sourceName} (this file)`}
                   target={preview.diff.target}

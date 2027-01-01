@@ -16,7 +16,10 @@ interface TextComparisonEditorProps {
   original: string;
   /** Right side. */
   modified: string;
+  /** Left out, Monaco picks the language from the file name in `path`. */
   language?: string;
+  /** The compared file. Another path opens a new comparison. */
+  path?: string;
   readOnly: boolean;
   /** Runs once per opened view, which drops its own listeners when it closes. */
   onOpen?: (view: TextComparisonView, monaco: Monaco) => void;
@@ -26,7 +29,8 @@ interface TextComparisonEditorProps {
 export function TextComparisonEditor({
   original,
   modified,
-  language = "plaintext",
+  language,
+  path,
   readOnly,
   onOpen,
 }: TextComparisonEditorProps) {
@@ -80,7 +84,7 @@ export function TextComparisonEditor({
     const container = containerRef.current;
     if (!monaco || !container) return;
     configureMonacoFileEditor(monaco);
-    const comparison = openTextComparison(monaco, container, latestRef.current);
+    const comparison = openTextComparison(monaco, container, { ...latestRef.current, path });
     monaco.editor.setTheme("vs-dark");
     comparisonRef.current = comparison;
     latestRef.current.onOpen?.(comparison.view, monaco);
@@ -88,9 +92,11 @@ export function TextComparisonEditor({
       comparisonRef.current = null;
       comparison.close();
     };
-  }, [monaco]);
+  }, [monaco, path]);
 
-  useEffect(() => comparisonRef.current?.setLanguage(language), [language]);
+  useEffect(() => {
+    if (language !== undefined) comparisonRef.current?.setLanguage(language);
+  }, [language]);
   useEffect(() => comparisonRef.current?.setOriginal(original), [original]);
   useEffect(() => comparisonRef.current?.setModified(modified), [modified]);
   useEffect(() => comparisonRef.current?.view.updateOptions(options), [options]);

@@ -56,6 +56,8 @@ const held = () => ({
   comparisons: monaco.editor.getDiffEditors().length,
 });
 
+const languages = () => monaco.editor.getModels().map((model) => model.getLanguageId());
+
 const texts = () => monaco.editor.getModels().map((model) => model.getValue());
 
 async function opened() {
@@ -78,8 +80,9 @@ async function letLateErrorsArrive() {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
-const preview = (target: string, source: string) => (
+const preview = (target: string, source: string, path = "notes.txt") => (
   <FileSyncDiffPreview
+    path={path}
     targetLabel="Build box (now)"
     sourceLabel="Desk (this file)"
     target={target}
@@ -91,9 +94,10 @@ const conflict = (
   disk: string,
   mine: string,
   onChange: (value: string) => void = () => undefined,
+  language = "plaintext",
 ) => (
   <FileConflictDiff
-    language="plaintext"
+    language={language}
     disk={disk}
     mine={mine}
     onChange={onChange}
@@ -150,11 +154,12 @@ describe("closing a text comparison", () => {
   });
 
   test("two comparisons of one file keep their own texts", async () => {
-    const first = render(preview("first\n", "same\n"));
-    const second = render(preview("second\n", "same\n"));
+    const first = render(preview("A=first\n", "A=same\n", "app/.env"));
+    const second = render(preview("A=second\n", "A=same\n", "app/.env"));
     await waitFor(() => expect(held()).toEqual({ texts: 4, comparisons: 2 }));
     first.unmount();
-    expect(texts().sort()).toEqual(["same\n", "second\n"]);
+    expect(texts().sort()).toEqual(["A=same\n", "A=second\n"]);
+    expect(languages()).toEqual(["dotenv", "dotenv"]);
     second.unmount();
     await letLateErrorsArrive();
     expect(errors).toEqual([]);
@@ -163,6 +168,38 @@ describe("closing a text comparison", () => {
 });
 
 describe("an open text comparison", () => {
+  for (const [path, language] of [
+    [".env", "dotenv"],
+    ["apps/web/.env.local", "dotenv"],
+    ["config/#1 50%?/production.env", "dotenv"],
+    ["scripts/build.py", "python"],
+    ["LICENSE", "plaintext"],
+  ] as const) {
+    test(`a file sync preview shows ${path} as ${language}`, async () => {
+      render(preview("A=1\n", "A=2\n", path));
+      await compared();
+      expect(languages()).toEqual([language, language]);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("a file sync preview of another file takes that file's language", async () => {
+    const { rerender } = render(preview("A=1\n", "A=2\n", ".env"));
+    await compared();
+    rerender(preview("A=1\n", "A=2\n", "notes.txt"));
+    await compared();
+    expect(languages()).toEqual(["plaintext", "plaintext"]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a save conflict follows the language it is given", async () => {
+    const { rerender } = render(conflict("A=1\n", "A=2\n", undefined, "dotenv"));
+    await compared();
+    expect(languages()).toEqual(["dotenv", "dotenv"]);
+    rerender(conflict("A=1\n", "A=2\n", undefined, "plaintext"));
+    expect(languages()).toEqual(["plaintext", "plaintext"]);
+  });
+
   test("follows new texts without reopening", async () => {
     const { rerender } = render(preview("one\n", "two\n"));
     const view = await compared();

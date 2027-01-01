@@ -91,6 +91,37 @@ test("a file syncs across machines after counts, a diff preview and a confirmati
   await snap(page, "file-sync-results");
 });
 
+for (const { file, language } of [
+  { file: ".env", language: "dotenv" },
+  { file: "README.md", language: "markdown" },
+]) {
+  test(`the diff preview of ${file} is highlighted as ${language}`, async ({ page }) => {
+    await page.goto("/file-sync");
+    await page.getByRole("button", { name: file, exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Sync across machines…" }).click();
+    await page.getByRole("checkbox", { name: "Build box" }).click();
+    await page.getByRole("button", { name: /^Show the differences on Build box/ }).click();
+    const preview = page.getByTestId("file-sync-diff-preview");
+    await expect(preview.locator(".monaco-diff-editor")).toBeVisible();
+    const languages = await page.evaluate(async () => {
+      const monaco = await window.__fixtureModules!["monaco-editor"]();
+      return monaco.editor.getModels().map((model) => model.getLanguageId());
+    });
+    expect(languages).toEqual([language, language]);
+    if (file !== ".env") return;
+    // Plain text is drawn in one colour; the fixture's keys and values are in two.
+    await expect
+      .poll(() =>
+        preview
+          .locator(".modified .view-line span[class*='mtk']")
+          .evaluateAll(
+            (tokens) => new Set(tokens.map((token) => getComputedStyle(token).color)).size,
+          ),
+      )
+      .toBeGreaterThan(1);
+  });
+}
+
 for (const { state, text, name } of [
   { state: "missing", text: ".env is not a file here.", name: "file-sync-unavailable" },
   {

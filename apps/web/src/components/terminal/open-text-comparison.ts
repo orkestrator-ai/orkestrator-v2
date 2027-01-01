@@ -12,6 +12,17 @@ export interface OpenTextComparison {
   close(): void;
 }
 
+interface TextComparisonContent {
+  original: string;
+  modified: string;
+  /** Left out, Monaco picks the language from the file name in `path`. */
+  language?: string;
+  path?: string;
+  options: TextComparisonOptions;
+}
+
+let opened = 0;
+
 /**
  * Opens a Monaco diff editor in `container`, and owns everything it opens.
  *
@@ -27,18 +38,23 @@ export interface OpenTextComparison {
 export function openTextComparison(
   monaco: Monaco,
   container: HTMLElement,
-  {
-    original,
-    modified,
-    language,
-    options,
-  }: { original: string; modified: string; language: string; options: TextComparisonOptions },
+  { original, modified, language, path, options }: TextComparisonContent,
 ): OpenTextComparison {
   const view = monaco.editor.createDiffEditor(container, options);
-  // No URI: each text gets one of its own, so two comparisons of files with the
-  // same name never share (and free) each other's.
-  const originalText = monaco.editor.createModel(original, language);
-  const modifiedText = monaco.editor.createModel(modified, language);
+  // Each text has an address of its own, so two comparisons of files with the
+  // same name never share (and free) each other's. It ends in the file's path,
+  // from which Monaco picks the language when none is given.
+  opened += 1;
+  const address = (side: string) =>
+    path === undefined
+      ? undefined
+      : monaco.Uri.from({
+          scheme: "text-comparison",
+          authority: String(opened),
+          path: `/${side}/${path}`,
+        });
+  const originalText = monaco.editor.createModel(original, language, address("original"));
+  const modifiedText = monaco.editor.createModel(modified, language, address("modified"));
   const comparison = view.createViewModel({ original: originalText, modified: modifiedText });
   view.setModel(comparison);
 

@@ -52,7 +52,8 @@ export function failedChecksOf(
 export async function sealChangeTestRun(
   args: {
     environmentId: string;
-    run: unknown;
+    /** As it arrives: the contract leaves it unchecked, and it may be missing. */
+    run?: unknown;
     /** The commands of the run that are checks and not tests. */
     checkIds: readonly string[];
     round: number;

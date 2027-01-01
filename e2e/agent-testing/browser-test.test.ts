@@ -744,7 +744,12 @@ describe("direct-load orchestration budget", () => {
     const start = spec.indexOf(title);
     const setup = spec.slice(start, spec.indexOf("await runDirectLoads(", start));
     expect(setup).toContain("await signInWithoutLoading(page, status)");
-    expect(setup).not.toMatch(/\.goto\(|\.reload\(|authenticatedInvoke\(/);
+    // Catches a load in any other helper when the browser suite runs the case.
+    expect(setup).toContain('expect(page.url()).toBe("about:blank")');
+    const signIn = /^async function signInWithoutLoading\([\s\S]*?^\}/m.exec(spec)?.[0] ?? "";
+    expect(signIn).toContain("await page.request.get(mintLoginUrl())");
+    for (const source of [setup, signIn])
+      expect(source).not.toMatch(/\.goto\(|\.reload\(|authenticatedInvoke\(/);
   });
 });
 

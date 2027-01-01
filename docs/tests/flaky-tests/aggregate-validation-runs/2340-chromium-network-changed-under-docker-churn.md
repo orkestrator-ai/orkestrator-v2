@@ -547,7 +547,8 @@ change aborts. Nothing loads through Chromium before `runDirectLoads`, so the fi
 load, now with an empty browser cache, is one of the up to four that are repeated,
 and only when every lost module was lost to `net::ERR_NETWORK_CHANGED`. Any other
 failure still ends the case at once, and its error now names the files.
-`browser-test.test.ts` fails if the case loads a page outside `runDirectLoads` again.
+`browser-test.test.ts` fails if the case's setup or `signInWithoutLoading` loads a page
+again, and the case itself checks that its page is still blank before the first load.
 
 **Reproduced and proven** on a Linux host (x86_64, 16 cores), base `49ec1a3f8`, with the whole
 isolated run of this one case inside a private user and network namespace (`pasta`), so

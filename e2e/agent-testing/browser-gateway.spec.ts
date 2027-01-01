@@ -616,6 +616,8 @@ test.describe(() => {
       (project) => project.localPath === status.testProject,
     );
     expect(fixture).toBeTruthy();
+    // Nothing above may load a page: that load would not be repeated.
+    expect(page.url()).toBe("about:blank");
     await runDirectLoads(async () => {
       // Start from a blank page, so no load from the previous attempt is counted.
       await page.goto("about:blank", { timeout: DIRECT_LOAD_NAVIGATION_MS });

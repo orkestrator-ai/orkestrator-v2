@@ -120,6 +120,7 @@ export function CoordinatorPaneTreeFixture() {
                 createdAt: new Date(0).toISOString(),
                 mailboxIncarnationId: id,
               }}
+              home={false}
               pane={pane}
               layout={layout}
               paneFocused={isFocused}

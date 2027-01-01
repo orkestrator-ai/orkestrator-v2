@@ -672,7 +672,9 @@ tests on the merge base itself (`validation-merge-base-rerun.ts`):
   inside Docker. Cleanup checks that the specific worktree registration and
   directory are gone. It leaves the checkout in place when process termination
   is uncertain. Limits and setup failures carry bounded diagnostic categories
-  in the report.
+  in the report. A step that ended while something it started still runs has two
+  seconds for that to end before it is stopped and its exit code discarded: on a
+  busy machine, one look at its processes is no proof that it left one behind.
 
 Package references and
 archived validation summaries carry a compact `failureSummary` (64-bit digests

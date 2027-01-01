@@ -94,7 +94,8 @@ import { isEditableShortcutTarget, useActionBarController } from "./useActionBar
 import { prMergeability, pullRequestLabel } from "@/lib/pr-target-mismatch";
 import { ACTION_BAR_DIALOGS } from "./action-bar-dialogs";
 import { ProjectMachineSwitcher } from "./ProjectMachineSwitcher";
-import { AutoMergeErrorAnnouncement, AutoMergeErrorButton } from "./AutoMergeErrorButton";
+import { AutoMergeErrorStatus } from "./AutoMergeErrorButton";
+import { MergeCheckNote } from "./MergeCheckNote";
 import { ToolbarTooltipsEnabledContext, ToolbarTooltipTrigger } from "./ToolbarTooltip";
 import { useAutoMergeConfirmation } from "./useAutoMergeConfirmation";
 import { useAutoMergeToggle } from "./useAutoMergeToggle";
@@ -1316,31 +1317,20 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                     </span>
                   )}
 
-                  {!isPRFinished &&
-                    (isGrid ? (
-                      // The grid has no tooltips and a phone has no hover, so
-                      // the whole message shows on its own row.
-                      selectedEnvironment.autoMergeError && (
-                        <span
-                          role="status"
-                          className="order-last col-span-2 px-3 py-1 text-xs wrap-anywhere text-failure"
-                        >
-                          Auto-merge: {selectedEnvironment.autoMergeError}
-                        </span>
-                      )
-                    ) : (
-                      <>
-                        <AutoMergeErrorAnnouncement message={selectedEnvironment.autoMergeError} />
-                        {selectedEnvironment.autoMergeError && (
-                          // Keyed so an open message never carries over to
-                          // another environment's error.
-                          <AutoMergeErrorButton
-                            key={selectedEnvironment.id}
-                            message={selectedEnvironment.autoMergeError}
-                          />
-                        )}
-                      </>
-                    ))}
+                  {isGrid && (
+                    <MergeCheckNote
+                      environment={selectedEnvironment}
+                      className="order-last col-span-2 px-3 py-1"
+                    />
+                  )}
+
+                  {!isPRFinished && (
+                    <AutoMergeErrorStatus
+                      environmentId={selectedEnvironment.id}
+                      message={selectedEnvironment.autoMergeError}
+                      isGrid={isGrid}
+                    />
+                  )}
                   {!isPRFinished && (
                     <ToolbarTooltipTrigger
                       tooltip={
@@ -1675,6 +1665,12 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
             </div>
             {projectMachineSwitcher}
           </div>
+        )}
+        {!isGrid && (
+          <MergeCheckNote
+            environment={selectedEnvironment}
+            className="shrink-0 border-b border-border/80 bg-chrome px-2 py-1.5 md:px-4"
+          />
         )}
       </ToolbarTooltipsEnabledContext.Provider>
 

@@ -50,7 +50,6 @@ describe("what the target branch changed", () => {
   });
 
   test.each([
-    ["src/feature.ts", "edited", "which this pull request also changes"],
     ["src/shared.ts", "imported", "which src/feature.ts uses"],
     ["src/setup.ts", "tested", "which the test src/feature.test.ts uses"],
     ["src/feature.test.ts", "tested", "which the test src/feature.test.ts uses"],
@@ -59,6 +58,102 @@ describe("what the target branch changed", () => {
     const changes = scan({ [file]: file === "package.json" ? '{"name":"new"}' : "export {};\n" });
     expect(changes.used).toMatchObject({ file, use });
     expect(relevantTargetChange(changes, [])).toContain(reason);
+  });
+});
+
+describe("a file both sides changed", () => {
+  const RULES = ".orkestrator-change-tests.json";
+  const base = {
+    "README.md": "# App\n\none\n\ntwo\n\nthree\n",
+    "src/feature.ts":
+      "export const feature = 1;\n\nexport const next = 1;\n\nexport const last = 1;\n",
+    "notes/plan.txt": "one\n\ntwo\n\nthree\n",
+  };
+  /** Both branches change `file`: ours the first part of it, theirs the last or the same one. */
+  function both(
+    file: keyof typeof base,
+    options: {
+      conflict?: boolean;
+      rules?: string;
+      ours?: Record<string, string>;
+      theirs?: Record<string, string>;
+    } = {},
+  ) {
+    const root = repositories.folder();
+    git(root, "init", "-q", "-b", "main");
+    commit(root, { ...base, ...(options.rules ? { [RULES]: options.rules } : {}) });
+    git(root, "checkout", "-qb", "work");
+    const headRef = commit(root, {
+      [file]: base[file].replace(/^.*\n/, "ours\n"),
+      ...options.ours,
+    });
+    git(root, "checkout", "-q", "main");
+    const targetRef = commit(root, {
+      [file]: options.conflict
+        ? base[file].replace(/^.*\n/, "theirs\n")
+        : base[file].replace(/.*\n$/, "theirs\n"),
+      ...options.theirs,
+    });
+    git(root, "checkout", "-q", "work");
+    return scanTargetChanges(
+      { root, headRef, targetRef, tests: [] },
+      createRequire(import.meta.url),
+    );
+  }
+  const documents = (...files: string[]) =>
+    JSON.stringify({ documentation: { files, checks: [] } });
+
+  test("is relevant when it is code", () => {
+    const changes = both("src/feature.ts");
+    expect(changes).toMatchObject({ shared: ["src/feature.ts"], mergesCleanly: true });
+    expect(relevantTargetChange(changes, [])).toBe(
+      "The target branch changed src/feature.ts, which this pull request also changes.",
+    );
+  });
+
+  test("is not relevant when it is documentation that Git merges", () => {
+    const changes = both("README.md");
+    expect(changes).toMatchObject({ shared: ["README.md"], mergesCleanly: true, used: null });
+    expect(relevantTargetChange(changes, [])).toBeNull();
+    // Nor for a suite that covers every document.
+    const config = {
+      rules: JSON.stringify({ suites: [{ command: "mise run docs", when: ["**/*.md"] }] }),
+      scheduler: null,
+    };
+    expect(relevantTargetChange({ ...changes, config }, ["mise run docs"])).toBeNull();
+  });
+
+  test("is relevant when the two documents conflict", () => {
+    const changes = both("README.md", { conflict: true });
+    expect(changes.mergesCleanly).toBe(false);
+    expect(relevantTargetChange(changes, [])).toContain("README.md");
+  });
+
+  test("the rest of the target branch's changes still count", () => {
+    const changes = both("README.md", {
+      ours: { "src/app.ts": 'import { feature } from "./feature";\nexport const app = feature;\n' },
+      theirs: { "src/feature.ts": "export const feature = 2;\n" },
+    });
+    expect(relevantTargetChange(changes, [])).toBe(
+      "The target branch changed src/feature.ts, which src/app.ts uses.",
+    );
+  });
+
+  test("the project's own rules say what documentation is", () => {
+    expect(
+      relevantTargetChange(both("notes/plan.txt", { rules: documents("notes/**") }), []),
+    ).toBeNull();
+    // A project can also leave a type out that is documentation elsewhere.
+    expect(relevantTargetChange(both("README.md", { rules: documents("notes/**") }), [])).toContain(
+      "README.md",
+    );
+    expect(relevantTargetChange(both("notes/plan.txt"), [])).toContain("notes/plan.txt");
+  });
+
+  test("a pull request cannot make code documentation by its own rules", () => {
+    const changes = both("src/feature.ts", { ours: { [RULES]: documents("src/**") } });
+    expect(changes.baseConfig).toEqual({ rules: null, scheduler: null });
+    expect(relevantTargetChange(changes, [])).toContain("src/feature.ts");
   });
 });
 

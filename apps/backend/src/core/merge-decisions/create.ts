@@ -2,9 +2,12 @@
 import { requiredChecksMessage, readUnmetRequiredChecks } from "../git/index.js";
 import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
 import {
+  createContainerGhRunner,
   createGitEnvironmentCommandRunner,
+  createLocalGhRunner,
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
+import { readGitHubChecks } from "../commands/merge-checks.js";
 import { type CommandContext, normalizeConfiguredProjectFiles } from "../commands/index.js";
 import { type SetupProject, unchangedSetupFiles } from "../setup-files.js";
 import type { Environment } from "../models.js";
@@ -60,6 +63,26 @@ export function createMergeDecisionService(
       options.writers.holders(environmentId).length > 0 ||
       (await options.agentWorking(environmentId)),
     readPullRequest: options.readPullRequest,
+    readChecks: async (environment, headSha) => {
+      const { prUrl, environmentType, worktreePath, containerId } = environment;
+      const runGh =
+        environmentType === "local"
+          ? worktreePath &&
+            createLocalGhRunner(worktreePath, context.storage, context.runtime.gitHubCli)
+          : containerId && createContainerGhRunner(containerId);
+      if (!prUrl || !runGh) throw new Error("The pull request's checks cannot be read.");
+      return readGitHubChecks(prUrl, runGh, headSha);
+    },
+    monitoredChecksPassed: (environmentId, headSha) => {
+      const reading = prMonitor.announcedStates().get(environmentId);
+      const checks = reading?.checkSummary;
+      return (
+        reading?.headSha === headSha &&
+        !!checks &&
+        checks.total > 0 &&
+        checks.passed === checks.total
+      );
+    },
     monitoredHead: (environmentId) => {
       const reading = prMonitor.announcedStates().get(environmentId);
       return reading?.detectedHeadSha ?? reading?.headSha ?? null;

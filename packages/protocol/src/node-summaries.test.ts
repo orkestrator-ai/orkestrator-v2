@@ -725,6 +725,19 @@ test("a row relays its machine's merge setting and its pipeline's result, withou
     prPipelineResult: { status: "failed", source: "merge-check", checkId: "check-1" },
   });
   expect(relay({ prPipelineResult }).prPipelineResult).not.toHaveProperty("reason");
+  // Nor its progress, which changes every few seconds.
+  const running = {
+    ...prPipelineResult,
+    status: "running",
+    since: "2026-12-26T10:00:00.000Z",
+    tests: { done: 3, total: 12 },
+    retryAt: "2026-12-26T10:05:00.000Z",
+  };
+  expect(relay({ prPipelineResult: running }).prPipelineResult).toEqual({
+    status: "running",
+    source: "merge-check",
+    checkId: "check-1",
+  });
   // A result for another pull request, and an older machine.
   expect(
     relay({ prPipelineResult: { ...prPipelineResult, prUrl: `${prUrl}0` } }),

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:997a160ca54d8129696480d3c0cecf9f53ea16d9635df2b7a31ca05e4dd65e4b",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "baseRef": {},
+        "environmentId": {},
+        "headSha": {},
+        "prUrl": {},
+        "projectId": {},
+        "request": {}
+      },
+      "type": "object"
+    }
+  }
+}

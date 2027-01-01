@@ -16,7 +16,6 @@ import { FEDERATED_LINK_PARAM, encodeResourceLink } from "@orkestrator/protocol/
 import { isMachineWritable, type MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment, FederatedProject } from "@/lib/federation/summaries";
 import {
-  deleteFederatedEnvironment,
   forkFederatedEnvironment,
   restartFederatedEnvironment,
   startFederatedEnvironment,
@@ -243,9 +242,11 @@ export function useFederatedEnvironmentActions(
       });
     },
     remove: () => {
-      // The reference this row was drawn for, whatever is focused now.
-      const ref = environment.ref;
-      void run("Delete", () => deleteFederatedEnvironment(portal, ref));
+      // For the reference this row was drawn for, whatever is focused now.
+      void run("Delete", async () => {
+        const remote = await import("./delete-federated-environment");
+        await remote.deleteEnvironmentRows(portal, machine, [environment])[0];
+      });
     },
   };
 }

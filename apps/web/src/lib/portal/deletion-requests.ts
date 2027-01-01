@@ -1,6 +1,12 @@
-import { actionKey } from "./action-request-key";
+import type { DeletionWait } from "@orkestrator/protocol/environment-deletion-follow";
+import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
+import { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 import type { ActionRequestDecision } from "./action-requests";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "./portal-store";
+import {
+  readNodeActionRequest,
+  resolveNodeActionRequest,
+  type NodeActionRequestView,
+} from "./portal-store";
 
 /**
  * Every pending deletion request as one review, and one decision sent to each
@@ -165,17 +171,22 @@ export interface DeletionOutcome {
   /** `pending` while a request that names it is still running. */
   status: "pending" | "deleted" | "failed" | "unknown";
   reason?: string;
+  /** With `pending`: its machine did not answer the deletion and is asked how far it is. */
+  wait?: DeletionWait;
 }
 
 type TargetResult = Pick<DeletionOutcome, "status" | "reason">;
 
+const deletionEntry = ({ result }: NodeActionRequestView, target: DeletionTarget) =>
+  result?.deletions?.find(
+    (deletion) =>
+      deletion.nodeId === target.nodeId && deletion.environmentId === target.environmentId,
+  );
+
 function targetResult(target: DeletionTarget, resolved: NodeActionRequestView): TargetResult {
   const { state, result } = resolved;
   if (result?.deletions) {
-    const entry = result.deletions.find(
-      (deletion) =>
-        deletion.nodeId === target.nodeId && deletion.environmentId === target.environmentId,
-    );
+    const entry = deletionEntry(resolved, target);
     if (entry?.status === "deleted") return { status: "deleted" };
     return {
       status: !entry || entry.status === "outcome-unknown" ? "unknown" : "failed",
@@ -200,16 +211,26 @@ function combined(results: TargetResult[]): TargetResult {
 }
 
 /**
- * An approval holds its HTTP request open until its deletions finish. A
- * plain-HTTP browser allows about six connections per origin and the window's
- * event streams hold two or more (docs/architecture/remote-gateway.md, "Browser
- * connection capacity"), so the window sends at most this many at once.
+ * An approval holds its HTTP request open until its deletions finish, or for
+ * a few seconds when they take longer (`detach`; an older node holds it to the
+ * end). A plain-HTTP browser allows about six connections per origin and the
+ * window's event streams hold two or more (docs/architecture/remote-gateway.md,
+ * "Browser connection capacity"), so the window has at most this many open.
  */
 const MAX_APPROVALS = 2;
 
+/** Lets go of a place early; both are safe to repeat. */
+interface Slot {
+  /** The job holds no connection any more. */
+  detach(): void;
+  /** The job has nothing left to do on this machine. */
+  free(machine: string): void;
+}
+
 /**
- * Runs one job at a time for each machine and `limit` in all. Machines take
- * turns: a free place goes to the job whose machines have waited longest.
+ * Runs one job at a time for each machine and has `limit` connections open in
+ * all. Machines take turns: a free place goes to the job whose machines have
+ * waited longest.
  */
 function createSlots(limit: number) {
   const busy = new Set<string>();
@@ -235,17 +256,31 @@ function createSlots(limit: number) {
       job.start();
     }
   };
-  return async <T>(machines: string[], run: () => Promise<T>): Promise<T> => {
+  return async <T>(machines: string[], run: (slot: Slot) => Promise<T>): Promise<T> => {
     await new Promise<void>((start) => {
       waiting.push({ machines, start });
       startNext();
     });
+    const held = new Set(machines);
+    let connected = true;
+    const slot: Slot = {
+      detach() {
+        if (!connected) return;
+        connected = false;
+        active -= 1;
+        startNext();
+      },
+      free(machine) {
+        if (!held.delete(machine)) return;
+        busy.delete(machine);
+        startNext();
+      },
+    };
     try {
-      return await run();
+      return await run(slot);
     } finally {
-      active -= 1;
-      for (const machine of machines) busy.delete(machine);
-      startNext();
+      for (const machine of machines) slot.free(machine);
+      slot.detach();
     }
   };
 }
@@ -278,14 +313,79 @@ function claim(requests: NodeActionRequestView[], dismiss: Dismiss) {
   });
 }
 
+/** A change is announced by its owner; this only covers a missed announcement. */
+const REREAD_MS = 10_000;
+/** How long an owner may leave every read unanswered. */
+const OWNER_SILENT_MS = 60 * 60_000;
+
+/**
+ * Read an approved request until it has its outcome, with short reads that
+ * hold no connection. `onProgress` gets each record read before that. The
+ * owner ends every request by itself, so this gives up only on a silent owner.
+ */
+async function followRequest(
+  { requestId, owner }: NodeActionRequestView,
+  onProgress: (record: NodeActionRequestView) => void,
+): Promise<NodeActionRequestView> {
+  let changed = false;
+  let wake = () => {};
+  const announce = () => {
+    changed = true;
+    wake();
+  };
+  const subscriber = {
+    events: [NODE_ACTION_REQUESTS_CHANGED_EVENT],
+    onEvent: announce,
+    onResync: announce,
+  };
+  const unsubscribe = owner
+    ? subscribeNodeEvents(owner, subscriber)
+    : subscribeCommandNodeEvents(subscriber);
+  try {
+    let answeredAt = Date.now();
+    for (;;) {
+      changed = false;
+      const record = await readNodeActionRequest(requestId, owner).catch(() => undefined);
+      if (record === null) throw new Error("Its request is no longer recorded.");
+      if (record) {
+        if (record.state !== "approved") return record;
+        answeredAt = Date.now();
+        onProgress(record);
+      } else if (Date.now() - answeredAt > OWNER_SILENT_MS)
+        throw new Error("The machine that holds the request does not answer.");
+      if (changed) continue;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, REREAD_MS);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+  } finally {
+    unsubscribe();
+  }
+}
+
+/** What one request knows of one environment it names. */
+interface TargetState {
+  request: NodeActionRequestView;
+  target: DeletionTarget;
+  result?: TargetResult;
+  /** Its place among the results: the first one gives the reason. */
+  settledAs?: number;
+  wait?: DeletionWait;
+}
+
 /**
  * Approve every reviewed request on its own machine, a few at a time, so a
  * slow or failing machine holds up nothing else (`createSlots`). Requests that
  * would delete the same environment follow each other, so it is deleted once,
  * and one its owner checks first goes before one it does not: when the check
  * refuses the deletion, the unchecked request is not sent and stays pending.
- * Reports the outcomes so far after each request, and returns the final ones
- * (none when no request was still listed). Never rejects.
+ * One that takes longer is followed by reading it. Reports the outcomes so far
+ * on every change, and returns the final ones (none when no request was still
+ * listed). Never rejects.
  */
 export async function approveDeletions(
   review: Pick<DeletionReview, "approvable" | "rows">,
@@ -293,47 +393,87 @@ export async function approveDeletions(
   onProgress: (outcomes: DeletionOutcome[]) => void,
 ): Promise<DeletionOutcome[]> {
   const claimed = claim(review.approvable, dismiss);
-  const results = new Map<string, Array<TargetResult | null>>();
+  const states = new Map<string, TargetState[]>();
   for (const { request } of claimed) {
     for (const target of request.targets) {
       const key = targetKey(request, target);
-      results.set(key, [...(results.get(key) ?? []), null]);
+      states.set(key, [...(states.get(key) ?? []), { request, target }]);
     }
   }
   const outcomes = () =>
     review.rows.flatMap((row): DeletionOutcome[] => {
-      const found = results.get(row.key);
+      const found = states.get(row.key);
       if (!found) return [];
-      const settled = found.filter((result) => result !== null);
-      return [
-        { row, ...(settled.length < found.length ? { status: "pending" } : combined(settled)) },
-      ];
+      const settled = found
+        .filter((state) => state.result)
+        // A request that skips it says least about it, so its reason comes last.
+        .sort(
+          (a, b) =>
+            Number(isSkipped(a.target)) - Number(isSkipped(b.target)) ||
+            (a.settledAs ?? 0) - (b.settledAs ?? 0),
+        )
+        .flatMap(({ result }) => result ?? []);
+      if (settled.length === found.length) return [{ row, ...combined(settled) }];
+      const wait = found.find((entry) => !entry.result && entry.wait)?.wait;
+      return [{ row, status: "pending", ...(wait ? { wait } : {}) }];
     });
   /** Whether a checked request deleted the environment, once one was answered. */
   const checked = new Map<string, boolean>();
-  const record = (request: NodeActionRequestView, result: (t: DeletionTarget) => TargetResult) => {
-    for (const target of request.targets) {
+  const statesOf = (request: NodeActionRequestView) =>
+    request.targets.map((target) => {
       const key = targetKey(request, target);
-      const found = results.get(key)!;
-      const settled = result(target);
-      // A request that skips it says least about it, so its reason comes last.
-      found[isSkipped(target) ? found.lastIndexOf(null) : found.indexOf(null)] = settled;
-      if (target.deletion && !isSkipped(target))
-        checked.set(key, checked.get(key) === true || settled.status === "deleted");
-    }
+      return { key, state: states.get(key)!.find((entry) => entry.target === target)! };
+    });
+  let settledCount = 0;
+  const settle = (key: string, state: TargetState, result: TargetResult) => {
+    state.result = result;
+    state.settledAs ??= settledCount++;
+    if (state.target.deletion && !isSkipped(state.target))
+      checked.set(key, checked.get(key) === true || result.status === "deleted");
+  };
+  const record = (request: NodeActionRequestView, result: (t: DeletionTarget) => TargetResult) => {
+    for (const { key, state } of statesOf(request)) settle(key, state, result(state.target));
   };
 
-  const send = async (request: NodeActionRequestView) => {
+  /** What a request that still runs knows already. */
+  const note = (request: NodeActionRequestView, running: NodeActionRequestView, slot: Slot) => {
+    const own = statesOf(request);
+    for (const { key, state } of own) {
+      const entry = deletionEntry(running, state.target);
+      state.wait = entry?.waiting;
+      if (entry && !entry.waiting && entry.status !== "not-attempted")
+        settle(key, state, targetResult(state.target, running));
+    }
+    // The next request for a machine need not wait for one that is finished
+    // there, nor for one that waits until the machine is back.
+    for (const machine of machinesOf(request)) {
+      const there = own.filter(({ state }) => state.target.nodeId === machine);
+      if (there.every(({ state }) => state.result ?? state.wait?.unreachable)) slot.free(machine);
+    }
+    onProgress(outcomes());
+  };
+  const send = async (request: NodeActionRequestView, slot: Slot) => {
+    const { requestId, owner } = request;
     try {
-      const resolved = await resolveNodeActionRequest(
-        request.requestId,
+      let resolved = await resolveNodeActionRequest(
+        requestId,
         "approve",
         undefined,
-        request.owner,
-      );
+        owner,
+        true,
+      ).catch(async (error: unknown) => {
+        // A lost reply looks like a refusal here. The request says which it is.
+        const stored = await readNodeActionRequest(requestId, owner).catch(() => null);
+        if (!stored || stored.state === "pending") throw error;
+        return stored;
+      });
+      if (resolved.state === "approved") {
+        slot.detach();
+        note(request, resolved, slot);
+        resolved = await followRequest(request, (running) => note(request, running, slot));
+      }
       record(request, (target) => targetResult(target, resolved));
     } catch (error) {
-      // A lost reply looks like a refusal here, so neither is claimed.
       record(request, () => ({ status: "unknown", reason: errorText(error) }));
     }
   };
@@ -355,7 +495,7 @@ export async function approveDeletions(
           status: "failed",
           reason: "Not sent, because another request to delete it was not carried out.",
         }));
-      else await inSlot(machinesOf(request), () => send(request));
+      else await inSlot(machinesOf(request), (slot) => send(request, slot));
       handle.finish();
       onProgress(outcomes());
     });

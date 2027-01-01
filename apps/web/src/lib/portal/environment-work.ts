@@ -30,6 +30,9 @@ export class LaunchFailedError extends Error {
   }
 }
 
+/** The owner accepted the work and has not finished it. */
+export class WorkInProgressError extends Error {}
+
 /** The owner predates owner-managed work and answered "unknown command". */
 function isOlderOwner(error: unknown, command: string): boolean {
   return incompatibility(error, command)?.code === "unknown-command";
@@ -277,7 +280,12 @@ export async function launchOnOwner(
 }
 
 export type LifecycleKind = Exclude<EnvironmentAction, "create" | "fork">;
-export type LifecycleRow = { environmentId: string; operation: EnvironmentWork | null };
+export type LifecycleRow = {
+  environmentId: string;
+  operation: EnvironmentWork | null;
+  /** Why the operation had to be read back. */
+  lostReply?: unknown;
+};
 
 function legacyRow(kind: LifecycleKind, environmentId: string, failure?: unknown): LifecycleRow {
   return {
@@ -350,6 +358,7 @@ export async function runOnOwner(
         return {
           environmentId,
           operation: found?.installationId === key.installationId ? found.operation : null,
+          lostReply: error,
         };
       }),
     );
@@ -363,7 +372,7 @@ export function checkLifecycle(operation: EnvironmentWork | null, background = f
   if (operation.actions.includes("review") || SETTLED_BAD.has(operation.state))
     throw new Error(failureOf(operation));
   if (!background && operation.state !== "succeeded" && operation.stage !== "setup")
-    throw new Error("Operation still in progress. Refresh the environment.");
+    throw new WorkInProgressError("Operation still in progress. Refresh the environment.");
 }
 
 export async function runSingle(

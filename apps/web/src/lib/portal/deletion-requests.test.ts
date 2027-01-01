@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { invoke } from "@/lib/native/backend";
+import { listen } from "@/lib/native/events";
+import { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 import {
   approveDeletions,
   rejectDeletions,
@@ -10,6 +12,10 @@ import {
 import type { NodeActionRequestView } from "./portal-store";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+const listenMock = listen as unknown as ReturnType<typeof mock>;
+/** The owner tells its clients that a request changed. */
+let announce: () => void;
+let listeners: Set<(event: { payload: unknown }) => void>;
 const names: DeletionNames = { machine: () => undefined, project: () => undefined };
 const clean = { running: false, openPr: false, uncommitted: false };
 
@@ -35,6 +41,8 @@ const request = (
   ...extra,
 });
 
+/** What the owner says of a request that is read again; pending unless the test says otherwise. */
+let records: Map<string, unknown>;
 /** Every sent decision, answered by the test. */
 let sent: Array<{ id: string; reply: ReturnType<typeof Promise.withResolvers<unknown>> }>;
 const ids = () => sent.map((entry) => entry.id);
@@ -50,8 +58,23 @@ const statuses = (outcomes: DeletionOutcome[]) =>
 
 beforeEach(() => {
   sent = [];
+  records = new Map();
+  listeners = new Set();
+  announce = () => {
+    for (const listener of listeners) listener({ payload: undefined });
+  };
+  listenMock.mockImplementation(
+    async (event: string, handler: (event: { payload: unknown }) => void) => {
+      if (event === NODE_ACTION_REQUESTS_CHANGED_EVENT) listeners.add(handler);
+      return () => void listeners.delete(handler);
+    },
+  );
   finished.length = 0;
-  invokeMock.mockImplementation((_name: string, args: { requestId: string }) => {
+  invokeMock.mockImplementation((name: string, args: { requestId: string }) => {
+    if (name === "list_node_action_requests") {
+      const record = records.get(args.requestId) ?? { state: "pending" };
+      return Promise.resolve(record === "gone" ? [] : [{ requestId: args.requestId, ...record }]);
+    }
     const entry = { id: args.requestId, reply: Promise.withResolvers<unknown>() };
     sent.push(entry);
     return entry.reply.promise;
@@ -59,6 +82,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   invokeMock.mockReset().mockResolvedValue(undefined);
+  listenMock.mockReset().mockImplementation(async () => () => {});
 });
 
 test("one environment in two requests is one row with every warning either request saw", () => {
@@ -315,6 +339,132 @@ test("each outcome keeps its own reason, and a lost reply is never called delete
     ["unknown", "connection dropped"],
   ]);
   expect(finished).toHaveLength(4);
+});
+
+const running = (...deletions: object[]) => ({
+  state: "approved",
+  result: { code: "in-progress", message: "Deleting environments.", deletions },
+});
+const row = (nodeId: string, environmentId: string, extra: object) => ({
+  nodeId,
+  environmentId,
+  ...extra,
+});
+const awaited = (waiting: object) => ({ status: "outcome-unknown", waiting });
+/** The owner saved a new state of the request and announced it. */
+const change = async (id: string, record: unknown) => {
+  records.set(id, record);
+  announce();
+  await flush();
+  await flush();
+};
+
+test("a slow deletion is followed to its end, and keeps no connection and no other machine waiting", async () => {
+  const on = (nodeId: string, id: string) => target(id, { nodeId, nodeName: nodeId });
+  const review = reviewDeletions(
+    [
+      request("mixed", [on("A", "slow"), on("B", "quick"), on("B", "bad")]),
+      request("same", [on("A", "next")]),
+      request("b", [on("B", "b")]),
+      request("c", [on("C", "c")]),
+      request("d", [on("D", "d")]),
+    ],
+    names,
+  );
+  let last: DeletionOutcome[] = [];
+  const done = approveDeletions(review, dismiss, (outcomes) => (last = outcomes));
+  await flush();
+  expect(ids()).toEqual(["mixed", "c"]);
+  expect(invokeMock.mock.calls[0]?.[1]).toMatchObject({ requestId: "mixed", detach: true });
+  const first = running(
+    row("A", "slow", awaited({ deleting: true, step: "worktree" })),
+    row("B", "quick", { status: "deleted" }),
+    row("B", "bad", { status: "not-attempted" }),
+  );
+  records.set("mixed", first);
+  reply("mixed", first);
+  await flush();
+  // What is known is shown, and the place it held is free. B is still at work.
+  expect(ids()).toEqual(["mixed", "c", "d"]);
+  expect(last.slice(0, 3)).toMatchObject([
+    { status: "pending", wait: { deleting: true, step: "worktree" } },
+    { status: "deleted" },
+    { status: "pending" },
+  ]);
+  reply("c");
+  reply("d");
+  await change(
+    "mixed",
+    running(
+      row("A", "slow", awaited({ deleting: true, step: "records" })),
+      row("B", "quick", { status: "deleted" }),
+      row("B", "bad", { status: "failed", reason: "Merge in progress" }),
+    ),
+  );
+  // B is done with it, A is not.
+  expect(ids()).toEqual(["mixed", "c", "d", "b"]);
+  expect(last[0]?.wait?.step).toBe("records");
+  expect(last[2]).toMatchObject({ status: "failed", reason: "Merge in progress" });
+  reply("b");
+  // A machine that is away keeps nobody waiting: the next request hears that at once.
+  await change(
+    "mixed",
+    running(
+      row("A", "slow", awaited({ deleting: true, unreachable: true })),
+      row("B", "quick", { status: "deleted" }),
+      row("B", "bad", { status: "failed", reason: "Merge in progress" }),
+    ),
+  );
+  expect(ids().at(-1)).toBe("same");
+  reply("same");
+  await change("mixed", {
+    state: "failed",
+    result: {
+      code: "deletion-failed",
+      message: "Deleted 2 of 3 environments.",
+      deletions: [
+        row("A", "slow", { status: "deleted" }),
+        row("B", "quick", { status: "deleted" }),
+        row("B", "bad", { status: "failed", reason: "Merge in progress" }),
+      ],
+    },
+  });
+  expect(statuses(await done)).toEqual({
+    slow: "deleted",
+    quick: "deleted",
+    bad: "failed",
+    next: "deleted",
+    b: "deleted",
+    c: "deleted",
+    d: "deleted",
+  });
+  expect(listeners.size).toBe(0);
+  // Each was approved once: only reads followed.
+  expect(ids().sort()).toEqual(["b", "c", "d", "mixed", "same"]);
+});
+
+test("an approval whose own reply was lost is followed when its owner has it", async () => {
+  const review = reviewDeletions([request("a", [target("a")])], names);
+  const done = approveDeletions(review, dismiss, () => {});
+  await flush();
+  records.set("a", running(row("desk", "a", awaited({}))));
+  sent[0]!.reply.reject(new Error("connection dropped"));
+  await flush();
+  await flush();
+  await change("a", { state: "executed", result: { code: "deleted", message: "Deleted." } });
+  expect(await done).toMatchObject([{ status: "deleted" }]);
+  expect(ids()).toEqual(["a"]);
+});
+
+test("a followed request that its owner no longer has is unknown", async () => {
+  const review = reviewDeletions([request("a", [target("a")])], names);
+  const done = approveDeletions(review, dismiss, () => {});
+  await flush();
+  records.set("a", "gone");
+  reply("a", running());
+  expect(await done).toMatchObject([
+    { status: "unknown", reason: "Its request is no longer recorded." },
+  ]);
 });
 
 test("a request that left the queue gets no decision", async () => {

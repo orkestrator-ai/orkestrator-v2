@@ -237,7 +237,11 @@ export const listNodeActionRequestsCommand = defineCommand({
   since: 1,
   access: "admin",
   read: true,
-  args: Schema.Struct({ pendingOnly: optionalUnknown }),
+  args: Schema.Struct({
+    pendingOnly: optionalUnknown,
+    /** Only this request, answered or not. An older node lists them all. */
+    requestId: optionalUnknown,
+  }),
   result: Schema.Array(NodeActionRequestSchema),
   critical: [],
 });
@@ -252,6 +256,8 @@ export const resolveNodeActionRequestCommand = defineCommand({
     requestId: optionalUnknown,
     decision: optionalUnknown,
     approval: optionalUnknown,
+    /** Answer a longer deletion while it is `approved`. An older node answers at the end. */
+    detach: optionalUnknown,
   }),
   result: NodeActionRequestSchema,
   critical: [],

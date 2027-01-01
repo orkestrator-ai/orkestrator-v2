@@ -121,6 +121,10 @@ const ON_DEMAND_MODULES = [
   // The message on opening an environment with unread work loads with the first one.
   "components/environments/environmentUnreadToast.tsx",
   "lib/agent-tab-name.ts",
+  // Following a deletion on another machine loads with the first one.
+  "components/federation/delete-federated-environment.ts",
+  "components/federation/deletion-toast.tsx",
+  "../../../packages/protocol/src/environment-deletion-follow.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",

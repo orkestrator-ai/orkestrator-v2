@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@/lib/native/backend";
 import { listen } from "@/lib/native/events";
@@ -22,6 +23,8 @@ type Decision = { requestId: string; decision: string };
 let pending: NodeActionRequestView[];
 let decisions: Decision[];
 let answer: (args: Decision) => unknown;
+/** What the owner says of an approved request that is read again. */
+let stored: object;
 let onChanged: (event: { payload: unknown }) => void;
 
 const deletion = (
@@ -61,9 +64,10 @@ beforeEach(() => {
     return () => {};
   });
   invokeMock.mockImplementation(async (command: string, args: Decision) => {
-    if (command === "list_node_action_requests") return pending;
+    if (command === "list_node_action_requests")
+      return args?.requestId ? [{ requestId: args.requestId, ...stored }] : pending;
     if (command !== "resolve_node_action_request") return undefined;
-    decisions.push(args);
+    decisions.push({ requestId: args.requestId, decision: args.decision });
     pending = pending.filter((entry) => entry.requestId !== args.requestId);
     return answer(args);
   });
@@ -101,6 +105,15 @@ const environments = () =>
   within(screen.getByRole("list", { name: "Environments to delete" }))
     .getAllByRole("listitem")
     .map((row) => row.textContent);
+/** The title and details of the message while it waits. Only the title is read out. */
+const shownProgress = () => {
+  const [title, options] = mockToastLoading.mock.calls.at(-1)!;
+  const view = render((options as { description: ReactElement }).description);
+  expect(view.container.firstElementChild?.getAttribute("aria-live")).toBe("off");
+  const text = view.container.textContent;
+  view.unmount();
+  return [title, text];
+};
 const closed = () =>
   waitFor(() => expect(screen.queryByTestId("deletion-requests") === null).toBe(true));
 
@@ -149,9 +162,12 @@ test("two clicks delete everything listed, with one message for the batch", asyn
   await waitFor(() =>
     expect(mockToastLoading.mock.calls.at(-1)?.[1]).toMatchObject({
       id: "toast-id",
-      description: "2 of 3 finished. Waiting for Build box.\n“a” (Site · Desk): Merge in progress",
     }),
   );
+  expect(shownProgress()).toEqual([
+    "Deleting 3 environments…",
+    "2 of 3 finished. Waiting for Build box.\n“a” (Site · Desk): Merge in progress",
+  ]);
   await act(async () => slow.resolve({ state: "executed" }));
   await waitFor(() =>
     expect(mockToastWarning.mock.calls).toMatchObject([
@@ -162,6 +178,97 @@ test("two clicks delete everything listed, with one message for the batch", asyn
     ]),
   );
   expect(mockToastSuccess).not.toHaveBeenCalled();
+});
+
+describe("a deletion that takes longer", () => {
+  const entry = (environmentId: string, extra: object) => ({
+    nodeId: "desk",
+    environmentId,
+    ...extra,
+  });
+  const running = (...deletions: object[]) => ({
+    state: "approved",
+    result: { code: "in-progress", message: "Deleting environments.", deletions },
+  });
+  const slow = (waiting: object) => entry("slow", { status: "outcome-unknown", waiting });
+  const change = async (record: object) => {
+    stored = record;
+    await act(async () => onChanged({ payload: undefined }));
+  };
+  const start = async () => {
+    const [target] = deletion("slow", {}, { nodeName: "Build box" }).targets;
+    const batch: NodeActionRequestView = {
+      ...deletion("batch"),
+      kind: "delete-environments",
+      targets: [target!, ...deletion("quick").targets],
+    };
+    stored = running(
+      slow({ deleting: true, step: "worktree" }),
+      entry("quick", { status: "deleted" }),
+    );
+    answer = () => stored;
+    await mount(batch);
+    fireEvent.click(box());
+    await press(2);
+    await closed();
+  };
+
+  test("says so with its step beside the other results, and the same message ends with the result", async () => {
+    await start();
+    expect(shownProgress()).toEqual([
+      "Still deleting on Build box…",
+      "1 of 2 finished.\n“slow” (Site · Build box): Still being deleted: removing the worktree.",
+    ]);
+    const updates = mockToastLoading.mock.calls.length;
+    await change(stored);
+    expect(mockToastLoading.mock.calls).toHaveLength(updates);
+    await change(
+      running(slow({ deleting: true, unreachable: true }), entry("quick", { status: "deleted" })),
+    );
+    expect(shownProgress()).toEqual([
+      "Still deleting on Build box…",
+      "1 of 2 finished.\n“slow” (Site · Build box): Build box does not answer. Asking again until it does.",
+    ]);
+    await change({ state: "executed", result: { code: "deleted", message: "Deleted." } });
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledTimes(1));
+    const [title, options] = mockToastSuccess.mock.calls[0]!;
+    expect(title).toBe("Deleted 2 environments.");
+    expect(options).toMatchObject({ id: "toast-id", description: undefined });
+    expect(options).not.toHaveProperty("duration");
+    expect(decisions).toHaveLength(1);
+  });
+
+  test("dismissed early, its message returns only with the result", async () => {
+    await start();
+    const options = mockToastLoading.mock.calls.at(-1)![1] as { onDismiss: () => void };
+    options.onDismiss();
+    const updates = mockToastLoading.mock.calls.length;
+    await change(
+      running(slow({ deleting: true, step: "records" }), entry("quick", { status: "deleted" })),
+    );
+    expect(mockToastLoading.mock.calls).toHaveLength(updates);
+    await change({
+      state: "outcome-unknown",
+      result: {
+        code: "outcome-unknown",
+        message: "Confirmed 1 of 2.",
+        deletions: [
+          entry("slow", { status: "outcome-unknown", reason: "The machine could not be reached." }),
+          entry("quick", { status: "deleted" }),
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect(mockToastWarning.mock.calls.at(-1)).toMatchObject([
+        "Confirmed the deletion of 1 of 2 environments",
+        {
+          description:
+            "“slow” (Site · Build box): not confirmed. The machine could not be reached.",
+          duration: Infinity,
+        },
+      ]),
+    );
+  });
 });
 
 test("a request that arrives after the tick joins the list and clears the box", async () => {

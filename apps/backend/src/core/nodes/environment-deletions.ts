@@ -1,16 +1,24 @@
 import { AGENT_MAIL_MAX_BODY_BYTES } from "@orkestrator/protocol/agent-mail";
 import { MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
+import {
+  failedDeletionMark,
+  followDeletion,
+  type DeletionFollowTiming,
+  type DeletionWait,
+} from "@orkestrator/protocol/environment-deletion-follow";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { mapWithConcurrency } from "../environments/process-usage.js";
 import { asRequestedDeletion } from "../coordinator/index.js";
 import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
-import type {
-  DeletionResult,
-  NodeActionExecutorHooks,
-  NodeActionRequest,
-  NodeActionTarget,
+import {
+  savedDeletions,
+  type DeletionResult,
+  type NodeActionExecutor,
+  type NodeActionExecutorHooks,
+  type NodeActionRequest,
+  type NodeActionTarget,
 } from "./node-action-requests.js";
 import { NodeOutcomeUnknownError } from "./node-link.js";
 import type { NodePortal } from "./node-portal.js";
@@ -21,6 +29,10 @@ interface Context {
   nodes: NodeService;
   portal: NodePortal;
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  /** Fires when the backend stops: waiting ends and nothing more is sent. */
+  stop?: AbortSignal;
+  /** Tests shorten it; see `DELETION_FOLLOW_TIMING`. */
+  deletionFollow?: Partial<DeletionFollowTiming>;
 }
 
 interface Address {
@@ -213,15 +225,16 @@ export async function previewDeletion(
 /**
  * Check a single request's target again before its deletion, as a batch does.
  * Throws on a project, name or warning the review did not show, and answers
- * whether the environment has already gone. A target without a preview (an older record,
- * or one that could not be read) has nothing to compare with.
+ * whether the environment has already gone, or the failed deletion it still
+ * carries. A target without a preview (an older record, or one that could not
+ * be read) has nothing to compare with.
  */
 export async function recheckDeletion(
   ctx: Context,
   projectId: string,
   target: NodeActionTarget,
-): Promise<"present" | "gone"> {
-  if (!target.deletion || !target.environmentId) return "present";
+): Promise<{ earlier?: string } | "gone"> {
+  if (!target.deletion || !target.environmentId) return {};
   const entry = { nodeId: target.nodeId, environmentId: target.environmentId };
   const { target: current, worker, risks } = (await directory(ctx, projectId, [entry]))(entry);
   let env: Environment;
@@ -237,48 +250,164 @@ export async function recheckDeletion(
     );
   const changed = newRisk(target.deletion, await risks(env));
   if (changed) throw new Error(`${changed} Ask again to delete it.`);
-  return "present";
+  return { earlier: failedDeletionMark(env) };
+}
+
+/** The environment as its machine has it now, or null once it is gone. */
+async function readEnvironment(
+  ctx: Context,
+  { nodeId, environmentId }: Address,
+  local: boolean,
+): Promise<unknown> {
+  const command = "get_environment";
+  const args = { environmentId };
+  if (local) return ctx.invoke<unknown>(command, args);
+  const reply = await ctx.portal.invokeOnNode({ nodeId, command, args });
+  if (reply.outcome !== "ok") throw new NodeOutcomeUnknownError("No answer.");
+  return reply.result;
+}
+
+/** The backend stopped while a deletion was awaited. The next start goes on. */
+class DeletionStoppedError extends Error {}
+
+/**
+ * Delete one approved environment, or (`sent`) only learn what became of a
+ * deletion an earlier run sent. When no answer came, its machine is asked by
+ * reading until the deletion has ended, and the deletion is never sent again.
+ * Returns once it is gone. Throws the machine's reason when it failed, and a
+ * `NodeOutcomeUnknownError` when nothing could be learned in time.
+ */
+async function deleteAndFollow(
+  ctx: Context,
+  request: NodeActionRequest,
+  entry: Address,
+  options: {
+    local: boolean;
+    /** What the record says of a write that was in flight. */
+    sent?: DeletionResult;
+    earlier?: string;
+    save: (waiting: DeletionWait) => Promise<void>;
+  },
+): Promise<void> {
+  const { local, sent, save } = options;
+  const { nodeId, environmentId } = entry;
+  const args = { environmentId };
+  const requestKey = `delete:${request.requestId}:${environmentId}`.slice(0, 128);
+  const command = "delete_environment";
+
+  const send = async (): Promise<"deleted" | "no-answer"> => {
+    try {
+      if (local) {
+        await ctx.invoke(command, args);
+        return "deleted";
+      }
+      const reply = await ctx.portal.invokeOnNode({ nodeId, command, args, requestKey });
+      return reply.outcome === "ok" ? "deleted" : "no-answer";
+    } catch (error) {
+      // What a closing link or backend answers says nothing about the deletion.
+      if (ctx.stop?.aborted) throw new DeletionStoppedError();
+      if (error instanceof NodeOutcomeUnknownError) return "no-answer";
+      throw error;
+    }
+  };
+  const follow = async () => {
+    // This request tells the user from here on, so the machine's own notice
+    // of a lost answer goes. It returns when nothing can be learned.
+    const ledger = local ? undefined : ctx.portal.outcomes;
+    for (const record of ledger?.list(nodeId) ?? [])
+      if (record.command === command && record.requestKey === requestKey)
+        await ledger?.dismiss(record.outcomeId);
+    const end = await followDeletion({
+      environmentId,
+      read: () => readEnvironment(ctx, entry, local),
+      earlier: options.earlier,
+      known: sent?.waiting,
+      onWait: save,
+      signal: ctx.stop,
+      timing: ctx.deletionFollow,
+    });
+    if (end.outcome === "deleted") return;
+    if (end.outcome === "stopped") throw new DeletionStoppedError();
+    if (end.outcome === "failed") throw new Error(end.reason);
+    if (isBackendId(nodeId)) await ledger?.record({ nodeId, command, requestKey });
+    throw new NodeOutcomeUnknownError(end.reason);
+  };
+  await asRequestedDeletion(
+    ctx.storage,
+    request.requestedBy,
+    { environmentId, ...(local ? {} : { nodeId }) },
+    async () => {
+      if (sent || (await send()) === "no-answer") await follow();
+    },
+    (error) => error instanceof NodeOutcomeUnknownError || error instanceof DeletionStoppedError,
+  );
+}
+
+/** Saves a request's rows one at a time, in order; each save holds every row so far. */
+function deletionProgress(rows: DeletionResult[], hooks?: NodeActionExecutorHooks) {
+  let saving = Promise.resolve();
+  const save = () => {
+    if (!hooks) return Promise.resolve();
+    const snapshot = rows.map((row) => ({ ...row }));
+    saving = saving.catch(() => undefined).then(() => hooks.progress(snapshot));
+    return saving;
+  };
+  return {
+    rows,
+    save,
+    record: (index: number, row: DeletionResult) => {
+      rows[index] = row;
+      return save();
+    },
+  };
+}
+
+/** The row of a write that was sent. Saved before it is: a restart then asks what became of it. */
+function inFlight(entry: Address, waiting: DeletionWait, earlier?: string): DeletionResult {
+  return {
+    ...entry,
+    status: "outcome-unknown",
+    reason: "Interrupted during deletion. Check before retrying.",
+    waiting,
+    ...(earlier === undefined ? {} : { earlier }),
+  };
 }
 
 /**
  * Delete every verified target. Progress is saved before and after each
  * write, so a restart can report what happened without replaying a write.
+ * Machines do not wait for each other: each deletes up to four at once, and
+ * one whose answer was lost keeps its place until its end is known.
  */
 export async function executeDeletions(
   ctx: Context,
   request: NodeActionRequest,
   hooks?: NodeActionExecutorHooks,
-) {
+): Promise<Awaited<ReturnType<NodeActionExecutor>>> {
   const entries = addresses(request.targets);
-  const lookup = await directory(ctx, request.requestedBy.projectId, entries);
-  const jobs = entries.map((entry, index) => ({ entry, index, approved: request.targets[index]! }));
-  const progress: DeletionResult[] = entries.map((entry) => ({
-    ...entry,
-    status: "not-attempted",
-  }));
-  // One save at a time, in order: each records every target settled so far.
-  let saving = Promise.resolve();
-  const save = () => {
-    if (!hooks) return Promise.resolve();
-    const snapshot = progress.map((item) => ({ ...item }));
-    saving = saving.catch(() => undefined).then(() => hooks.progress(snapshot));
-    return saving;
-  };
-  const record = (index: number, entry: DeletionResult) => {
-    progress[index] = entry;
-    return save();
-  };
-  await save();
-  const deletions = await mapWithConcurrency(
-    jobs,
-    4,
-    async ({ entry, index, approved }): Promise<DeletionResult> => {
-      const { target, local, worker, risks } = lookup(entry);
-      const settle = async (result: DeletionResult) => {
-        await record(index, result).catch(() => undefined);
-        return result;
-      };
-      try {
+  const interrupted = hooks?.interrupted === true;
+  const self = await ctx.nodes.selfIdentity();
+  const lookup = interrupted ? null : await directory(ctx, request.requestedBy.projectId, entries);
+  const progress = deletionProgress(
+    interrupted
+      ? savedDeletions(request)
+      : entries.map((entry) => ({ ...entry, status: "not-attempted" })),
+    hooks,
+  );
+  await progress.save();
+
+  const run = async (index: number) => {
+    const entry = entries[index]!;
+    const approved = request.targets[index]!;
+    const sent = interrupted ? progress.rows[index] : undefined;
+    if (sent && sent.status !== "outcome-unknown") return;
+    if (ctx.stop?.aborted) throw new DeletionStoppedError();
+    const settle = (result: DeletionResult) =>
+      progress.record(index, result).catch(() => undefined);
+    try {
+      let earlier = sent?.earlier;
+      if (lookup) {
+        const { target, worker, risks } = lookup(entry);
         if (!approved.deletion || approved.deletion.unavailable)
           throw new Error(approved.deletion?.unavailable || "Missing deletion preview.");
         const env = await worker();
@@ -286,52 +415,43 @@ export async function executeDeletions(
           throw new Error("The project or environment changed since the request.");
         const changed = newRisk(approved.deletion, await risks(env));
         if (changed) throw new Error(`${changed} Ask again to delete it.`);
-        // Saved before the write: a restart now reports this one as unknown.
-        await record(index, {
-          ...entry,
-          status: "outcome-unknown",
-          reason: "Interrupted during deletion. Check before retrying.",
-        });
-        const args = { environmentId: entry.environmentId };
-        const remove = async () => {
-          if (local) {
-            await ctx.invoke("delete_environment", args);
-            return;
-          }
-          const reply = await ctx.portal.invokeOnNode({
-            nodeId: entry.nodeId,
-            command: "delete_environment",
-            args,
-            requestKey: `delete:${request.requestId}:${entry.environmentId}`,
-          });
-          if (reply.outcome === "unknown")
-            throw new NodeOutcomeUnknownError("Lost deletion reply.");
-        };
-        await asRequestedDeletion(
-          ctx.storage,
-          request.requestedBy,
-          { environmentId: entry.environmentId, ...(local ? {} : { nodeId: entry.nodeId }) },
-          remove,
-          (error) => error instanceof NodeOutcomeUnknownError,
-        );
-        return settle({ ...entry, status: "deleted" });
-      } catch (error) {
-        if (error instanceof NodeOutcomeUnknownError)
-          return settle({
-            ...entry,
-            status: "outcome-unknown",
-            reason: "Lost the reply. Check before retrying.",
-          });
-        return settle({
-          ...entry,
-          status: "failed",
-          reason: oneLine((error instanceof Error && error.message) || "Deletion failed.")
-            .replace(/\s+/g, " ")
-            .slice(0, 160),
-        });
+        earlier = failedDeletionMark(env);
+        await progress.record(index, inFlight(entry, {}, earlier));
       }
-    },
+      await deleteAndFollow(ctx, request, entry, {
+        local: entry.nodeId === self,
+        sent,
+        earlier,
+        save: (waiting) => progress.record(index, inFlight(entry, waiting, earlier)),
+      });
+      await settle({ ...entry, status: "deleted" });
+    } catch (error) {
+      if (error instanceof DeletionStoppedError) throw error;
+      await settle({
+        ...entry,
+        status: error instanceof NodeOutcomeUnknownError ? "outcome-unknown" : "failed",
+        reason: oneLine((error instanceof Error && error.message) || "Deletion failed.")
+          .replace(/\s+/g, " ")
+          .slice(0, 160),
+      });
+    }
+  };
+  const machines = Array.from(new Set(entries.map((entry) => entry.nodeId)));
+  const runs = await Promise.allSettled(
+    machines.map((nodeId) =>
+      mapWithConcurrency(
+        entries.flatMap((entry, index) => (entry.nodeId === nodeId ? [index] : [])),
+        4,
+        run,
+      ),
+    ),
   );
+  for (const outcome of runs) {
+    if (outcome.status === "fulfilled") continue;
+    if (outcome.reason instanceof DeletionStoppedError) return STOPPED;
+    throw outcome.reason;
+  }
+  const deletions = progress.rows;
   const deleted = deletions.filter((d) => d.status === "deleted").length;
   const outcomeUnknown = deletions.some((d) => d.status === "outcome-unknown");
   return {
@@ -341,10 +461,93 @@ export async function executeDeletions(
         ? "deleted"
         : "deletion-failed",
     message: outcomeUnknown
-      ? `Confirmed ${deleted} of ${entries.length} deletions. Check machines with lost replies before retrying.`
+      ? `Confirmed ${deleted} of ${entries.length} deletions. Check the machines with unknown outcomes before retrying.`
       : `Deleted ${deleted} of ${entries.length} environments.`,
     outcomeUnknown,
     deletions,
+  };
+}
+
+const STOPPED = { code: "stopped", message: "The backend is stopping.", stopped: true };
+
+/** Delete the target of a single request, which keeps the route check it was approved with. */
+export async function executeDeletion(
+  ctx: Context,
+  request: NodeActionRequest,
+  hooks?: NodeActionExecutorHooks,
+): Promise<Awaited<ReturnType<NodeActionExecutor>>> {
+  const self = await ctx.nodes.selfIdentity();
+  const interrupted = hooks?.interrupted === true;
+  const label = (target: NodeActionTarget) =>
+    `“${target.environmentName ?? target.environmentId}” on ${target.nodeName}`;
+  const entries = request.targets.map(({ nodeId, environmentId }) => {
+    if (!environmentId) throw new Error("A deletion target names its environment.");
+    return { nodeId, environmentId };
+  });
+  const before = interrupted ? savedDeletions(request) : [];
+  // An older version saved no progress, so what it may have sent is asked for.
+  const unsaved = interrupted && !request.result?.deletions;
+  const progress = deletionProgress(
+    entries.map((entry, index) =>
+      unsaved ? inFlight(entry, {}) : (before[index] ?? { ...entry, status: "not-attempted" }),
+    ),
+    hooks,
+  );
+  const done: string[] = [];
+  const gone: string[] = [];
+  const soFar = () => (done.length ? `Already deleted ${done.join(", ")}. ` : "");
+  for (const [index, entry] of entries.entries()) {
+    const target = request.targets[index]!;
+    const sent = interrupted ? progress.rows[index] : undefined;
+    if (sent?.status === "deleted") {
+      done.push(label(target));
+      continue;
+    }
+    if (sent && sent.status !== "outcome-unknown")
+      throw new Error(`${soFar()}${label(target)}: ${sent.reason ?? "Nothing was deleted."}`);
+    let earlier = sent?.earlier;
+    if (!sent) {
+      const found = await recheckDeletion(ctx, request.requestedBy.projectId, target);
+      if (found === "gone") {
+        gone.push(label(target));
+        continue;
+      }
+      earlier = target.deletion
+        ? found.earlier
+        : await readEnvironment(ctx, entry, entry.nodeId === self)
+            .then(failedDeletionMark)
+            .catch(() => undefined);
+      await progress.record(index, inFlight(entry, {}, earlier));
+    }
+    try {
+      await deleteAndFollow(ctx, request, entry, {
+        local: entry.nodeId === self,
+        sent,
+        earlier,
+        save: (waiting) => progress.record(index, inFlight(entry, waiting, earlier)),
+      });
+    } catch (error) {
+      if (error instanceof DeletionStoppedError) return STOPPED;
+      if (!(error instanceof NodeOutcomeUnknownError)) throw error;
+      return {
+        code: "outcome-unknown",
+        message: `${soFar()}${label(target)}: ${error.message}`,
+        outcomeUnknown: true,
+      };
+    }
+    done.push(label(target));
+    await progress.record(index, { ...entry, status: "deleted" }).catch(() => undefined);
+  }
+  // Another approved request can name the same environment.
+  if (!done.length)
+    return {
+      code: "already-gone",
+      message: `${gone.join(", ")} had already been deleted.`,
+      stale: true,
+    };
+  return {
+    code: "deleted",
+    message: `Deleted ${done.join(", ")}.${gone.length ? ` ${gone.join(", ")} had already been deleted.` : ""}`,
   };
 }
 

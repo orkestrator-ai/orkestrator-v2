@@ -13,7 +13,7 @@ export {
   type DiagnosticsLink,
 } from "./diagnostics-link.js";
 export { readNodeDiagnostics } from "./node-diagnostics.js";
-export { parseNodeActionApproval } from "./node-action-requests.js";
+export { DELETION_DETACH_MS, parseNodeActionApproval } from "./node-action-requests.js";
 export {
   accountSwitchGrantState,
   runGrantedAccountSwitch,

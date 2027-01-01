@@ -14,6 +14,7 @@ import {
   type CoordinatorWorkflowAssociation,
 } from "@orkestrator/protocol/coordinator";
 import { parseAgentsMdChanges } from "@orkestrator/protocol/agents-md-orkestrator";
+import type { DeletionFollowTiming } from "@orkestrator/protocol/environment-deletion-follow";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -25,7 +26,6 @@ import {
 } from "@orkestrator/protocol/worker-question-relay";
 
 import { type MailAttachmentRecipient } from "../coordinator/mail-attachments.js";
-import { asRequestedDeletion } from "../coordinator/index.js";
 import {
   outboxMailAttachmentBatch,
   parseMailAttachmentBatch,
@@ -47,10 +47,10 @@ import {
 } from "./node-action-requests.js";
 import {
   prepareDeletions,
+  executeDeletion,
   executeDeletions,
   deletionMail,
   previewDeletion,
-  recheckDeletion,
 } from "./environment-deletions.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
@@ -263,6 +263,8 @@ export class NodeCoordination {
   private readonly pollSchedule: NodePollSchedule;
   private coordinatorNotices: NodeCoordinatorNotices | null = null;
   private takingBack: Promise<void> | null = null;
+  /** Ends the waiting for deletions whose answer was lost. */
+  private readonly stopping = new AbortController();
   private readonly connectListeners = new Set<(nodeId: string) => void>();
 
   setCoordinatorNotices(notices: NodeCoordinatorNotices): void {
@@ -414,6 +416,7 @@ export class NodeCoordination {
 
   dispose(): void {
     this.recoveryStarted = false;
+    this.stopping.abort();
     clearInterval(this.recoveryTimer);
     clearInterval(this.ticketSyncTimer);
     this.unsubscribeNodes?.();
@@ -437,6 +440,8 @@ export class NodeCoordination {
       /** This backend's own commands (local deletions, coordinator lookup). */
       invoke: Invoke;
       emit: BackendEmit;
+      /** Tests shorten the waiting for a deletion whose answer was lost. */
+      deletionFollow?: Partial<DeletionFollowTiming>;
     },
   ) {
     const { storage, nodes, portal } = options;
@@ -700,14 +705,16 @@ export class NodeCoordination {
       if (typeof environmentId !== "string") return;
       await this.projectFiles.seedEnvironment(nodeId, input.projectId, environmentId);
     };
+    const deletions = { ...options, stop: this.stopping.signal };
     this.actions = new NodeActionRequests({
       load: () => storage.nodes.loadNodeActionRequests(),
       save: (requests) => storage.nodes.saveNodeActionRequests(requests),
       emit: options.emit,
       executors: {
         "delete-environments": (request, _approval, hooks) =>
-          executeDeletions(this.options, request, hooks),
-        "delete-environment": (request) => this.executeDeletion(request),
+          executeDeletions(deletions, request, hooks),
+        "delete-environment": (request, _approval, hooks) =>
+          executeDeletion(deletions, request, hooks),
         "update-project-files": (request) => this.projectFiles.executeUpdate(request),
         "reveal-env-value": (request) => this.projectFiles.executeReveal(request),
         "create-project": (request, approval) => this.executeCreateProject(request, approval),
@@ -1485,72 +1492,6 @@ export class NodeCoordination {
     if (read.outcome !== "ok")
       throw new Error(`${target.nodeName} did not answer; try again when it is connected.`);
     return { ...read.result, nodeName: target.nodeName };
-  }
-
-  private async executeDeletion(request: NodeActionRequest) {
-    const self = await this.options.nodes.selfIdentity();
-    const done: string[] = [];
-    const gone: string[] = [];
-    for (const target of request.targets) {
-      if (!target.environmentId) throw new Error("A deletion target names its environment.");
-      const label = `“${target.environmentName ?? target.environmentId}” on ${target.nodeName}`;
-      const found = await recheckDeletion(this.options, request.requestedBy.projectId, target);
-      if (found === "gone") {
-        gone.push(label);
-        continue;
-      }
-      const { environmentId } = target;
-      const requested = <T>(remove: () => Promise<T>) =>
-        asRequestedDeletion(
-          this.options.storage,
-          request.requestedBy,
-          { environmentId, ...(target.nodeId === self ? {} : { nodeId: target.nodeId }) },
-          remove,
-          (error) => error instanceof NodeOutcomeUnknownError,
-        );
-      if (target.nodeId === self) {
-        await requested(() => this.options.invoke("delete_environment", { environmentId }));
-      } else {
-        try {
-          const routed = await requested(() =>
-            this.options.portal.invokeOnNode({
-              nodeId: target.nodeId,
-              command: "delete_environment",
-              args: { environmentId },
-              requestKey: `delete:${request.requestId}:${environmentId}`,
-            }),
-          );
-          if (routed.outcome === "unknown") {
-            return {
-              code: "outcome-unknown",
-              message: `${done.length ? `Already deleted ${done.join(", ")}. ` : ""}The connection to ${target.nodeName} was lost; check whether “${target.environmentName ?? target.environmentId}” was deleted.`,
-              outcomeUnknown: true,
-            };
-          }
-        } catch (error) {
-          if (error instanceof NodeOutcomeUnknownError) {
-            return {
-              code: "outcome-unknown",
-              message: `${done.length ? `Already deleted ${done.join(", ")}. ` : ""}${error.message}`,
-              outcomeUnknown: true,
-            };
-          }
-          throw error;
-        }
-      }
-      done.push(label);
-    }
-    // Another approved request can name the same environment.
-    if (!done.length)
-      return {
-        code: "already-gone",
-        message: `${gone.join(", ")} had already been deleted.`,
-        stale: true,
-      };
-    return {
-      code: "deleted",
-      message: `Deleted ${done.join(", ")}.${gone.length ? ` ${gone.join(", ")} had already been deleted.` : ""}`,
-    };
   }
 
   /**

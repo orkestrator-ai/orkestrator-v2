@@ -108,8 +108,17 @@ export function useSelectedEnvironmentActions({
       groups.set(owner, group);
     }
     const batches = new Map<string, ReturnType<typeof runOnOwner>>();
+    // Followed to their end, as a row's own delete is.
+    const deletions = new Map<string, Promise<Map<string, Promise<void>>>>();
     for (const [owner, group] of groups) {
-      if (!owner && (action.kind === "delete" || group.length === 1)) continue;
+      if (owner && action.kind === "delete")
+        deletions.set(
+          owner,
+          import("@/components/federation/delete-federated-environment").then((module) =>
+            module.deleteSelectedRows(portal, group),
+          ),
+        );
+      if (action.kind === "delete" || (!owner && group.length === 1)) continue;
       const client = owner ? routedBackendClient(portal, owner) : scope.client;
       for (let offset = 0; offset < group.length; offset += 128) {
         const chunk = group.slice(offset, offset + 128);
@@ -127,6 +136,8 @@ export function useSelectedEnvironmentActions({
     const results = await Promise.allSettled(
       reachable.map(async (target) => {
         try {
+          const deletion = await deletions.get(target.remote?.ref.backendId ?? "");
+          if (deletion) return await deletion.get(target.selectionId);
           const batch = batches.get(target.selectionId);
           if (!batch) return await action.local(target.selectionId);
           const id = target.remote?.ref.environmentId ?? target.selectionId;

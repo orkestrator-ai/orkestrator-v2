@@ -557,7 +557,10 @@ When a routed write's answer is lost, the command node records an
 outcome-unknown entry against the node and answers `outcome: "unknown"`;
 `invokeOnNode` throws `OutcomeUnknownError` and the write is **never resent**.
 `UnknownOutcomesNotice` lists that node's records (`list_node_outcomes`) under
-its section until the user dismisses them (`dismiss_node_outcome`).
+its section until the user dismisses them (`dismiss_node_outcome`). A delete is
+the exception: it is
+[followed to its end](environment-deletion.md#following-a-deletion-on-another-machine)
+by reading, and its message replaces the record.
 
 <a id="machine-panels-one-realm-per-machine"></a>
 <a id="workspace-realms-one-realm-per-other-node"></a>

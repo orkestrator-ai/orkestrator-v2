@@ -124,6 +124,7 @@ import {
   parseFileSyncSource,
   parseFileSyncTargets,
   parseNodeActionApproval,
+  DELETION_DETACH_MS,
   parseNodeFileScope,
   readNodeFileBatch,
   checkNodeFileBatch,
@@ -565,7 +566,12 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   });
 
   register(listNodeActionRequestsCommand, async (args, context) => {
-    return coordination(context).actions.list({ pendingOnly: args.pendingOnly === true });
+    const { actions } = coordination(context);
+    if (typeof args.requestId === "string") {
+      const request = await actions.get(args.requestId);
+      return request ? [request] : [];
+    }
+    return actions.list({ pendingOnly: args.pendingOnly === true });
   });
 
   register(resolveNodeActionRequestCommand, async (args, context) => {
@@ -577,6 +583,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       args.requestId,
       args.decision,
       parseNodeActionApproval(args.approval),
+      args.detach === true ? { detachAfterMs: DELETION_DETACH_MS } : {},
     );
   });
 

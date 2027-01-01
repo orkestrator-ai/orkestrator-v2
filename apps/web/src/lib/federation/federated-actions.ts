@@ -21,7 +21,7 @@ import { routedBackendClient } from "@/lib/portal/routed-backend-client";
 import { domainApi } from "@/lib/node-scope/domains/domain-api";
 
 /** The `environments` domain on `backendId`, through the command node (plan item 7003). */
-function nodeEnvironments(portal: PortalStore, backendId: BackendId) {
+export function nodeEnvironments(portal: PortalStore, backendId: BackendId) {
   return domainApi(routedBackendClient(portal, backendId), environmentsClient);
 }
 
@@ -86,13 +86,4 @@ export async function reorderFederatedEnvironments(
     move,
     environmentIds,
   );
-}
-
-/** Called only from the user's confirmation, which names the node and the environment. */
-export async function deleteFederatedEnvironment(
-  portal: PortalStore,
-  ref: EnvironmentRef,
-): Promise<void> {
-  // A durable delete receipt, so a lost answer is recovered from the owner.
-  await runSingle(nodeEnvironments(portal, ref.backendId), "delete", ref.environmentId);
 }

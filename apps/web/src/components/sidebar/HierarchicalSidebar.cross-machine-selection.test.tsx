@@ -29,7 +29,11 @@ import {
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
 import type { Environment, Project } from "@/types";
-import { mockToastError, mockToastWarning } from "../../../../../tests/mocks/sonner";
+import {
+  mockToastError,
+  mockToastSuccess,
+  mockToastWarning,
+} from "../../../../../tests/mocks/sonner";
 import { HierarchicalSidebar } from "./HierarchicalSidebar";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -163,6 +167,7 @@ beforeEach(() => {
   if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
   mockToastWarning.mockClear();
   mockToastError.mockClear();
+  mockToastSuccess.mockClear();
   useRemoteWorkspaceStore.setState({ active: null });
   appCommandStore(uiStore).setState({
     selectedProjectId: "p1",
@@ -492,6 +497,46 @@ describe("bulk actions", () => {
       expect.objectContaining({ environmentIds: ["shared"] }),
     ]);
     expect(writesTo(fake, "down")).toEqual([]);
+  });
+
+  test("a machine still deleting after a minute is followed, not reported as a failed delete", async () => {
+    const { fake } = setup({
+      respond: ({ connectionId, command, args }) => {
+        if (connectionId !== "a") return undefined;
+        if (command === "run_environment_lifecycle") return OUTCOME_UNKNOWN;
+        if (command === "get_environment_work" && args.requestId)
+          return {
+            namespace: "test",
+            installationId: "owner",
+            operation: {
+              kind: "delete",
+              environmentId: args.targetId,
+              targetId: args.targetId,
+              state: "running",
+              stage: "deleting",
+              actions: ["refresh"],
+              revision: 1,
+              operationId: "op",
+            },
+          };
+        // Finished by the time it is asked.
+        return command === "get_environment" ? null : undefined;
+      },
+    });
+    await everyRowDrawn();
+    fireEvent.click(await row("On A"), { metaKey: true });
+    fireEvent.click(await row("On B"), { metaKey: true });
+    fireEvent.click(screen.getByTitle("Delete selected"));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete all" }));
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toEqual([
+        "Deleted “On A” on Machine A.",
+      ]),
+    );
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(mockToastWarning).not.toHaveBeenCalled();
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
   });
 
   test("an environment deleted elsewhere leaves the selection", async () => {

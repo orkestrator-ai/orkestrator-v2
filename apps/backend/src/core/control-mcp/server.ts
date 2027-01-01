@@ -16,6 +16,7 @@ import {
   ORKESTRATOR_WORKSPACE_ID,
   readCoordinatorMachineFilter,
 } from "@orkestrator/protocol/coordinator";
+import { mergeSteeredIntoTurn } from "../merge-requests.js";
 import { AgentVoiceChats, type AgentVoiceChatHost } from "../agent-voice-chats.js";
 import { ConfirmTokens } from "./confirm.js";
 import {
@@ -807,7 +808,10 @@ export class ControlMcpServer {
         ...coordinatorScope,
         // A scheduled fire stands for the turn that set it, not the newest one.
         ...(isRecord(conversation.statusTurn) && !coordinatorScope.turnOrigin
-          ? { statusTurn: true as const }
+          ? {
+              statusTurn: true as const,
+              ...(mergeSteeredIntoTurn(conversation) ? { mergeSteered: true as const } : {}),
+            }
           : {}),
       },
       ...(typeof conversation.tabId === "string" && conversation.tabId

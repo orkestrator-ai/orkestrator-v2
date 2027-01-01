@@ -1,4 +1,4 @@
-import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
+import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import {
   BRIDGE_AUTHORITY_HEADER,
   signBridgeRequest,
@@ -11,6 +11,7 @@ import {
   LINK_STABLE_HEADER,
   linkProofDigest,
   readableDiagnostics,
+  withholdsForLink,
 } from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
@@ -1012,9 +1013,12 @@ export class NodeLink {
         throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
       if (proof && command === "attach_controller") this.proofOffered = true;
-      // An answer nobody can read does not show that the link works.
-      if (command === "get_node_diagnostics" && readableDiagnostics(payload.result))
-        this.noteLink(false);
+      if (command === "get_node_diagnostics") {
+        if (withholdsForLink(payload.result)) {
+          if (proof) this.noteLink(true);
+          // An answer nobody can read does not show that the link works.
+        } else if (readableDiagnostics(payload.result)) this.noteLink(false);
+      }
       return payload.result as T;
     } catch (error) {
       if (

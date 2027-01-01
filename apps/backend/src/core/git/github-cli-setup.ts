@@ -29,8 +29,19 @@ const LOGIN_TOTAL_TIMEOUT_MS = 16 * 60_000;
 
 export interface GitHubCliStatus {
   installed: boolean;
-  /** `gh` holds a login for github.com. Always false when it is not installed. */
+  /**
+   * `gh` holds a login for github.com that github.com did not refuse. An
+   * expired or revoked one is false; one that could not be checked (no
+   * network) stays true, and `signIn` says so. Always false when `gh` is not
+   * installed.
+   */
   authenticated: boolean;
+  /** What github.com said about the stored login, when there is one. */
+  signIn?: {
+    state: "working" | "expired" | "not-checked";
+    /** When github.com answered; null when it was not checked. */
+    checkedAt: string | null;
+  };
   /** This runtime may sign `gh` in. False in isolated test profiles. */
   canSignIn: boolean;
   /** The user turned off the startup reminder to set `gh` up. */
@@ -57,15 +68,37 @@ function assertSignInAllowed(context: CommandContext): void {
   }
 }
 
+/** An isolated test profile never asks github.com anything. */
+async function checkedSignIn(
+  context: CommandContext,
+  token: string,
+): Promise<NonNullable<GitHubCliStatus["signIn"]>> {
+  if (context.runtimeFlavor === "agent-test") return { state: "not-checked", checkedAt: null };
+  const { state, checkedAt } = await context.runtime.gitHubSignIn.check(
+    token,
+    context.runtime.gitHubCli,
+  );
+  return {
+    state: state === "accepted" ? "working" : state === "rejected" ? "expired" : "not-checked",
+    checkedAt,
+  };
+}
+
 export async function getGitHubCliStatus(context: CommandContext): Promise<GitHubCliStatus> {
   const installed = await checkHostTool(context, "gh");
-  const [authenticated, config] = await Promise.all([
-    installed ? getHostGitHubToken(context.runtime.gitHubCli).then(Boolean) : false,
+  const selection = context.runtime.gitHubCli;
+  const [signIn, config] = await Promise.all([
+    installed
+      ? getHostGitHubToken(selection).then((token) =>
+          token ? checkedSignIn(context, token) : undefined,
+        )
+      : undefined,
     context.storage.loadConfig(),
   ]);
   return {
     installed,
-    authenticated,
+    authenticated: signIn !== undefined && signIn.state !== "expired",
+    ...(signIn ? { signIn } : {}),
     canSignIn: installed && context.runtimeFlavor !== "agent-test" && !portableWorker(),
     reminderDismissed: config.global.githubCliReminderDismissed === true,
   };

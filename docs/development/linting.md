@@ -487,6 +487,13 @@ new.
     that use other tmux internals are outside both overrides, and no
     `tests/unit` test imports the domain.
 
+    The `nodes/` boundary has no exception in either override. Its
+    `apps/backend/src/**` pattern skips
+    `@orkestrator/protocol/contract/domains/nodes/*`, the protocol's nodes
+    contract folder, which is not the backend domain: the backend imports
+    `diagnostics-bounds.ts` from there by path, because the contract's
+    `index.ts`, which the renderer loads at startup, leaves it out.
+
     `capabilities/` (whose pattern covers `provider-adapters/` too) and
     `linear/` have two exceptions each, for one importer whose route
     through `index.ts` would close a runtime cycle: `portable-inputs.ts`

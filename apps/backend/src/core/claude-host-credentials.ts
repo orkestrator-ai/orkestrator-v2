@@ -357,3 +357,33 @@ export function getClaudeOAuthAccessToken(
     return undefined;
   }
 }
+
+/**
+ * Whether the stored access token is past its expiry, by the same rule as
+ * {@link getClaudeOAuthAccessToken}. `renewable`: a refresh token is stored
+ * too, so the next Claude run can get a new one. Undefined when the token has
+ * not expired, records no expiry or is not there.
+ */
+export function claudeOAuthExpiry(
+  credentials: string | undefined,
+  now: number = Date.now(),
+): { renewable: boolean } | undefined {
+  if (!credentials) return undefined;
+  try {
+    const oauth = (
+      JSON.parse(credentials) as {
+        claudeAiOauth?: { accessToken?: unknown; refreshToken?: unknown; expiresAt?: unknown };
+      } | null
+    )?.claudeAiOauth;
+    const stored = (value: unknown) => typeof value === "string" && value.trim() !== "";
+    const expiresAt = oauth?.expiresAt;
+    return stored(oauth?.accessToken) &&
+      typeof expiresAt === "number" &&
+      Number.isFinite(expiresAt) &&
+      expiresAt <= now + CLAUDE_OAUTH_EXPIRY_SKEW_MS
+      ? { renewable: stored(oauth?.refreshToken) }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

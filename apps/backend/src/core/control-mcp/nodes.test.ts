@@ -396,6 +396,38 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     expect(coordinatorNodeContext({ ...commandStatus, mode: "standalone" }, 0)).toBeNull();
   });
 
+  test("asked for all free machines, it spreads independent work within the project notes", () => {
+    const line = coordinatorNodeContext(commandStatus, 2)!;
+    const start = line.indexOf("When the user's own message or standing instruction asks");
+    const end = line.indexOf(" For another node take baseBranch");
+    expect(start).toBeGreaterThan(-1);
+    const rule = line.slice(start, end);
+    expect(rule).toContain("asks for all free machines or as much as possible, read list_nodes");
+    expect(rule).toContain("start independent work at the same time on each connected machine");
+    expect(rule).toContain(
+      "suits it and is not busy, until all are in use or no such work is left",
+    );
+    expect(rule).toContain("Work on the same files still runs one after another");
+    expect(rule).toContain(
+      "Project notes win here: machines to avoid, environment limits, work only some machines suit",
+    );
+    expect(rule).toContain("Only a node the user names overrides them");
+    // Every turn of every coordinator with connected nodes pays for it.
+    expect(rule.length).toBeLessThan(500);
+    // Without such a request the default before it still decides.
+    expect(line.slice(0, start)).toEndWith(
+      "A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. ",
+    );
+  });
+
+  test("a coordinator with no connected machines is not told to spread work", () => {
+    for (const mode of ["standalone", "command", "leaf"] as const) {
+      const context = coordinatorNodeContext({ ...commandStatus, mode }, 0, "Mini")!;
+      expect(context).not.toContain("all free machines");
+      expect(context).not.toContain("Project notes win");
+    }
+  });
+
   test("names the machine first in every mode, a leaf included", () => {
     const named = 'you run on the machine named "Mini" in Orkestrator.\n';
     const context = (mode: "standalone" | "command" | "leaf", nodes: number) =>

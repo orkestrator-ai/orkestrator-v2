@@ -975,8 +975,19 @@ mode (`coordinatorNodeContext`). A leaf's coordinator has only that line, since
 A node the user names always wins. Otherwise a coordinator stays on its own
 node unless load or OS gives a clear reason to move; the context line
 (`coordinatorNodeContext`) says so, and placement stays its decision: nothing
-places work automatically. `list_nodes` gives it what it needs, under `machine`
-on `self` and on each node:
+places work automatically.
+
+When the user's own message, or the standing instruction saved from it, asks for
+all free machines or for as much as possible, the same line tells the coordinator
+to start independent work at the same time on each connected machine that suits
+it and is not busy, until the machines are in use or no independent work is left.
+Work on the same files still runs one after another. The
+[project notes](backend-operations.md#project-notes) win there: machines to
+avoid, limits on the number of environments, work only some machines suit. Only a
+node the user names overrides them. A coordinator with no connected nodes does not
+get this text.
+
+`list_nodes` gives it what it needs, under `machine` on `self` and on each node:
 
 ```json
 {

@@ -4666,7 +4666,18 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   and stays on its pinned Vite. `marked` stays on the major `@tiptap/markdown`
   depends on, so the lexer in `components/markdown/tiptap-extensions.ts` and
   Tiptap's parser share one copy.
-- **Overrides and patches.** `patches/` holds only agent-SDK patches. Root
+- **Overrides and patches.** `patches/` holds the agent-SDK patches and three for
+  libraries: react-virtuoso
+  ([transcript-scroll.md](../architecture/transcript-scroll.md#maintaining-the-virtuoso-patch)),
+  Testing Library's `waitFor` interval
+  ([test-wait-review.md](test-wait-review.md#testing-library-waitfor-interval)) and
+  `@radix-ui/react-dismissable-layer`. The Radix one makes a menu, select list or
+  dialog notice a press outside it from the moment it opens (flake
+  [11123](../tests/flaky-tests/web-ui/11123-menu-misses-touch-as-it-opens.md)).
+  `apps/web` names that package only to pin the patched version. When a Radix
+  upgrade moves it, recreate the patch with `bun patch` in both `dist/index.js`
+  and `dist/index.mjs`, unless the new version no longer adds its `pointerdown`
+  listener in a timeout, and run `e2e/FocusVisibility.spec.ts`. Root
   `overrides.dompurify` lifts the copy `monaco-editor` declares; Monaco bundles
   its own DOMPurify, so the override only affects `bun audit`.
 

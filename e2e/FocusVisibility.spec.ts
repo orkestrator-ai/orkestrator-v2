@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { holdPageTime } from "./held-time";
 import { landFinger } from "./slow-tap";
 
 for (const forcedColors of ["none", "active"] as const) {
@@ -208,6 +209,29 @@ test("a finger that lifts after a dropdown menu has closed leaves focus on its t
 
   const liftFinger = await landFinger(page, { x: 5, y: 5 });
   await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await liftFinger();
+  await expect(trigger).toBeFocused();
+});
+
+test("a touch outside a dropdown menu closes it even right after the menu appears", async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== "mobile-chromium", "Touch");
+  await page.goto("/focus-visibility");
+  const trigger = page.getByRole("button", { name: "Dropdown actions" });
+  await expect(trigger).toBeVisible();
+  // Browsers handle a waiting touch before a waiting timer. With the page's
+  // timers held, nothing the menu puts off can run before the touch lands.
+  await holdPageTime(page);
+  await trigger.tap();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+
+  const liftFinger = await landFinger(page, { x: 5, y: 5 });
+  await expect(menu).toBeHidden();
+  // Focus returns to the trigger from a timer.
+  await page.clock.resume();
   await expect(trigger).toBeFocused();
   await liftFinger();
   await expect(trigger).toBeFocused();

@@ -96,9 +96,14 @@ import {
   orkestratorHomeRules,
   pendingCheckoutUpdate,
   readCoordinatorWaitingOn,
+  readStandingInstructionNotice,
   renderCheckoutUpdate,
   resolveCoordinatorRuntime,
 } from "../coordinator/index.js";
+import {
+  COORDINATOR_STANDING_CONTEXT,
+  type CoordinatorStandingContext,
+} from "./coordinator-standing-context.js";
 import {
   buildCoordinatorContext,
   buildCoordinatorRules,
@@ -1705,6 +1710,10 @@ export class NativeAgentService {
         coordinator.conversation,
       );
       const nodeLine = (await this.options.coordinatorNodeContext?.().catch(() => null)) ?? "";
+      // It stands whether or not workers can be used, so both kinds of main carry it.
+      const standing = side
+        ? null
+        : readStandingInstructionNotice(coordinator.conversation, this.now());
       const delegation: CoordinatorContextDelegation = side
         ? {
             kind: "side",
@@ -1717,6 +1726,7 @@ export class NativeAgentService {
               baseBranch,
               authorizedMerge: repositoryConfig?.authorizedMerge,
               schedulingEnabled: await schedulingEnabled(this.storage),
+              standing,
               waitingOn: await readCoordinatorWaitingOn(this.storage, {
                 coordinatorId,
                 projectId: workspace.projectId,
@@ -1735,6 +1745,7 @@ export class NativeAgentService {
           : {
               kind: "unavailable",
               messagingEnabled: await agentMessagingEnabled(this.storage),
+              standing,
             };
       const project = await this.storage.getProject(workspace.projectId).catch(() => null);
       // The fixed rules go to the provider on every turn. The message leaves
@@ -1752,31 +1763,40 @@ export class NativeAgentService {
           .cached(providerCacheKey(input.environmentId, input.agent))
           ?.holdsCoordinatorInstructions?.(providerSessionId, rules)
           .catch(() => false)) === true;
-      const context = buildCoordinatorContext(
-        {
-          project: {
-            id: workspace.projectId,
-            name: project?.name,
-            checkoutPath: project?.localPath ?? status?.repositoryRoot,
-            gitHubRepository: gitHubRepositoryOf(project?.gitUrl),
+      const contextWith = (delegated: CoordinatorContextDelegation) =>
+        buildCoordinatorContext(
+          {
+            project: {
+              id: workspace.projectId,
+              name: project?.name,
+              checkoutPath: project?.localPath ?? status?.repositoryRoot,
+              gitHubRepository: gitHubRepositoryOf(project?.gitUrl),
+            },
+            coordinatorId,
+            repository: {
+              contextRevision: workspace.repositoryContextRevision,
+              branch: status?.branch,
+              headCommit: status?.headCommit,
+            },
+            researchLine: coordinatorResearchLine(research),
+            nodeLine,
+            checkoutUpdate,
+            delegation: delegated,
           },
-          coordinatorId,
-          repository: {
-            contextRevision: workspace.repositoryContextRevision,
-            branch: status?.branch,
-            headCommit: status?.headCommit,
-          },
-          researchLine: coordinatorResearchLine(research),
-          nodeLine,
-          checkoutUpdate,
-          delegation,
-        },
-        { rules: rulesHeld ? "system" : "inline" },
-      );
+          { rules: rulesHeld ? "system" : "inline" },
+        );
+      const standingContext: CoordinatorStandingContext | undefined =
+        delegation.kind === "side"
+          ? undefined
+          : {
+              notice: standing,
+              render: (notice) => contextWith({ ...delegation, standing: notice }),
+            };
       return {
         ...trusted,
         [COORDINATOR_CONTEXT_APPLIED]: true,
-        prompt: `${context}\n\n${input.prompt}`,
+        ...(standingContext ? { [COORDINATOR_STANDING_CONTEXT]: standingContext } : {}),
+        prompt: `${contextWith(delegation)}\n\n${input.prompt}`,
         coordinatorInstructions: rules,
       } as T;
     }

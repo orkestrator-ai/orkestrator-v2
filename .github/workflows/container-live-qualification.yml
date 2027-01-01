@@ -21,6 +21,8 @@ on:
       - "apps/backend/tests/container-live-rebuild-*.ts"
       - "apps/backend/tests/container-live-workspace.ts"
       - "apps/backend/tests/container-live-cleanup.ts"
+      - "apps/backend/tests/container-live-start.ts"
+      - "apps/backend/tests/conntrack-records.ts"
       - "apps/backend/tests/container-xattr-fixture.js"
       - "apps/backend/tests/claude-state-signal-docker.test.ts"
       - "apps/backend/tests/claude-terminal-failed-turn-docker.test.ts"

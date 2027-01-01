@@ -475,7 +475,8 @@ list that held nothing else counts as empty, and its correction is told why.
   | pytest with `-v` | Its totals, unless it says that it stopped early or they hold fewer tests than it collected. It may return to a file (`--ff`, a session's parameters, a project's own order) | Yes (*) |
   | Vitest | The line it prints for a done file, unless that names a project, or its totals | With the `verbose` reporter or projects (*) |
   | Jest | The same | With projects only (*) |
-  | unittest, Go, cargo-nextest | Nothing: they name a class, a package or a binary, so every file runs again | No |
+  | unittest | A class of a later listed file starting, in a command Orkestrator [knows](#continuing-a-file-that-was-stopped), once every test the file holds has its result. It names a class and no file | No |
+  | Go, cargo-nextest | Nothing: they name a package or a binary, so every file runs again | No |
 
   (*) Read from output written by hand in the runner's format. The others are recorded
   from real runs, except Go and cargo-nextest (`stopped-partway.test.ts`).
@@ -496,6 +497,14 @@ list that held nothing else counts as empty, and its correction is told why.
     it stays open. The order in which the two output streams are read does not matter.
   - A test Playwright cut off at its own time limit is listed below its totals. It is no
     failure, and its file runs again.
+  - unittest prints a test's verdict behind its name. What the test itself prints moves
+    the verdict to the end of a later line, where it is still read. A class counts as
+    done once each test named in it has a verdict and the next class started. A test
+    that runs unittest itself ends that: nothing after it counts
+    (`validation-test-programs.ts`, `unittestDoneFiles` in `test-runners.ts`). A file
+    also runs the classes it imports, perhaps from a later file on the list and with
+    more of its own behind them. So its tests are listed after the stop, and it is done
+    only when all of them are, each in a class that is done (`withListedFiles`).
   - A command that crashed is held to less: a file loses its pass only when its runner
     is known to have left it partway, such as the one Bun was in. Such a file also
     keeps a failed suite from being replaced by its failing files.
@@ -807,8 +816,10 @@ is gone or does not answer any more is replaced by itself
 ([below](#a-test-runner-that-hangs-or-is-gone)).
 
 - **A cut-off run continues.** Finished commands keep their results. The next
-  run holds only what has none; a suite that has none runs again as one, not
-  beside the files it covers. After three runs at one commit without a result
+  run holds only what has none, and of a file that was stopped partway only the
+  tests without a result where that is certain
+  ([below](#continuing-a-file-that-was-stopped)). A suite that has none runs again
+  as one, not beside the files it covers. After three runs at one commit without a result
   the entry stays unfinished and is settled as in
   [What happens after a run](#what-happens-after-a-run).
 - **A passed test is not repeated** unless a later commit changes something it
@@ -1102,10 +1113,86 @@ as a direct run of an older version, appears as its worktree's digest.
 `test-selection/capacity.ts` holds the step's limits and
 `packages/protocol/src/node/host-test-scheduler.ts` those of the queue.
 
+### Continuing a file that was stopped
+
+A test file can hold hundreds of tests and run for a long time. When its command is
+stopped (a time limit, a cancel, a lost runner, a problem of the machine), the tests
+that finished are kept and the next run holds only the others. An agent or a project
+does nothing for it.
+
+1. **Keeping.** After the stop, `partial-runs.ts` keeps the names of the tests of each
+   unfinished file that passed or skipped themselves (`partial` on the list's record).
+   A file with a failing test keeps none: the failure counts at once. pytest gives a
+   test's result before it cleans up after it, so the newest test of each of its
+   processes is not kept (`cleanupOpen`).
+2. **Listing.** Before the next run the runner is asked which tests the file holds
+   (`list_change_tests`, `list-tests.ts`). It loads the files and runs no test.
+3. **Running.** One command of its own runs the tests that are in the list and have no
+   result, by name.
+4. **Joining.** The file passes once every test of the list has a result. Every test
+   that was asked for has to appear in the results, as one of this file: an exit code of
+   0 says nothing, because most runners pass over a name they do not have, and a test may
+   run another file with the same names. Those that do not appear stay open and the entry
+   names them.
+
+What a runner does in its own way is in one adapter for each (`test-runners.ts`), and
+nowhere else:
+
+| Runner | Lists with | Runs some with | Tried for real |
+| --- | --- | --- | --- |
+| Bun | A filter that matches no test, and its JUnit report | `-t` with one pattern of whole names | 1.5.0 |
+| `cargo test` | `-- --list` | `-- --exact` and the names. Documentation examples cannot be named, so all of them run with `--doc` | 1.100.1 |
+| unittest | Its own loader, in a short program | The names | Python 3.13 |
+| pytest | `--collect-only -q` | The names | No, from its documentation |
+| Vitest, with the `verbose` reporter | `vitest list --json` | `-t` with one pattern | No, from its documentation |
+
+unittest and pytest get `-v`, without which they print no names. A file runs as a whole
+again, as before, when:
+
+- its command is not one of these, for example a script of the project
+  (`mise run test:files -- {files}`), a command with a filter or one that hides passed
+  tests, or Cargo with words a step or a rule wrote. A suite or any other command that
+  names no files is never continued either;
+- the list is not certain: it could not be read, two tests have one name, or a test that
+  finished is not in it, as with names made up at run time;
+- the list is another one than before the last continued run (`listed`). A test that gave
+  no result then may be the one that is gone;
+- the commit, the command, or what is installed and set up changed since
+  (`environment-state.ts`: edits and new files that are not committed, installed packages,
+  ignored `.env` and lock files, ignored settings of a runner beside a manifest). A run
+  that leaves new files behind which Git does not ignore changes it too, except for the
+  caches of Python. That is looked at before the first run, before the continued
+  one and after it. An install that the stopped run did itself counts as such a change;
+- it is not the first unfinished file of a runner that takes one after the other, but has
+  finished tests: the one before it may have run it;
+- it holds more than 5,000 tests, or their names more than 96 KB. 30 files and 400 KB are
+  kept together, with the names that are asked for while it goes on;
+- **a continued run fails.** The tests may need what an earlier one leaves behind. The
+  failure does not count: the whole file runs once, whatever its tries say, and that
+  result counts;
+- a continued run passes and gives none of the missing tests a result.
+
+A continued run in which every test skipped itself is no failure, although the worker
+fails a command that ran no test.
+
+A continued run that finished more tests counts as progress and not as one of the tries,
+up to 5 such runs at one commit (`MAX_CONTINUED_RUNS`). After that, or after two runs
+that reached the limit without progress, the entry stays unfinished
+([below](#a-command-that-is-too-long)). **Retry** goes on from the kept tests with new
+tries; **Restart tests**, a repair and a new commit start the file again. After a repair
+a failing file always runs as a whole.
+
+The entry of a file that passed this way reads "Continued: 325 of 752 tests ran in a
+second run.", and the counts hold all 752. They are those of the tests that were asked
+for (`ran`) and kept: Vitest's own totals also hold what the filter left out, as skipped.
+While it runs, the entry does not name its
+command, so a version from before this reads it as waiting and not as passed.
+
 ### A command that is too long
 
-A command that reaches its time limit runs once more unchanged at the same
-commit, and not a third time. The entry reads "Too long for its time limit" with
+A command that reaches its time limit runs once more at the same
+commit, and not a third time, unless it [went on](#continuing-a-file-that-was-stopped)
+and finished more tests. The entry reads "Too long for its time limit" with
 how often, whether it was still making progress and how many tests had run. Then
 it goes to Fix once and becomes a gap like any other entry without a result. The
 project can give it a longer limit under `timeLimits` in its
@@ -1223,7 +1310,9 @@ one suite can hold a thousand tests.
   older version or machine has no counts and reads unknown. While a test still
   waits and only checks have ended, it reads "No test has a result yet".
 - **Each test counts once.** A command that settled many entries is added once,
-  and a file that ran again after a fix counts with its last result. When an
+  and a file that ran again after a fix counts with its last result. One that
+  [went on](#continuing-a-file-that-was-stopped) after a stop counts with the tests of
+  both runs (`continued` on its entry). When an
   earlier result does not say what that file gave, or lists several paths that
   could be it, the total is unknown.
 - **No tests ran is not a pass.** The Test node is grey, not green, and the step
@@ -1360,6 +1449,25 @@ the counts, the gaps and any reason no pull request opened
 (`coordinator/review-test-status.ts`).
 
 ## Decisions
+
+**A stopped file goes on with the tests that have no result.** Decided by the user;
+naming parts of a file in a list, and finding the parts a change affects, are left for
+later.
+- Run the whole file again: always right, but a file longer than its limit never ends,
+  and each stop costs all of its time.
+- Split the file into fixed parts beforehand: needs a rule or an agent in every project.
+- Go on by name (chosen): needs a list the runner gives, an adapter for each runner and
+  results that are only joined when nothing else changed. Tests that depend on each other
+  cost one more whole run.
+
+**What a continued run may join is decided by one value for everything beside the
+commit.**
+- Trust the same commit: simple, but an install or an edited `.env` between two runs
+  would join results of two different projects.
+- Hash every installed file: exact, and far too slow for each scan.
+- Hash what identifies each package, with the ignored settings and the uncommitted edits
+  and new files (chosen). An edit inside an installed package that leaves its manifest alone is not
+  seen, and neither is a global tool that was replaced.
 
 **On by default, for existing projects too.** Decided by the user on
 2026-12-23, replacing an earlier plan for an opt-in setting.

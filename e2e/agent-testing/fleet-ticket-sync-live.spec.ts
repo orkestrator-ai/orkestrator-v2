@@ -48,6 +48,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { expect, test, type Page } from "./browser-test";
 import {
   attachLeaf,
@@ -68,7 +69,8 @@ const LEAF_START_ARGS = (
 )
   .split(/\s+/)
   .filter(Boolean);
-const SHARED_GIT_URL = "https://example.invalid/orkestrator-qa/fleet-ticket-sync-fixture.git";
+const SHARED_REPOSITORY = "orkestrator-qa/fleet-ticket-sync-fixture";
+const SHARED_GIT_URL = `https://example.invalid/${SHARED_REPOSITORY}.git`;
 const COMMAND_NAME = "QA command";
 const LEAF_NAME = "QA leaf";
 const PI_PROVIDER = "fleet-fake";
@@ -227,12 +229,16 @@ function pointPiAt(profile: string, baseUrl: string): void {
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 }
 
-/** Starts the leaf profile again with its flags, detached; `dev:stop` ends it. */
+/**
+ * Starts the leaf profile again with its flags, detached; `dev:stop` ends it.
+ * It outlives this runner, so it must not keep the runner's private TMPDIR:
+ * once that is removed the leaf's backend can start no command.
+ */
 async function restartLeaf(): Promise<number> {
   mkdirSync(EVIDENCE_DIR, { recursive: true });
   const log = openSync(path.join(EVIDENCE_DIR, "leaf-restart.log"), "a");
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...outlivingProcessEnv(),
     ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
   };
   delete env.DISPLAY;
@@ -260,10 +266,18 @@ async function restartLeaf(): Promise<number> {
   return ms;
 }
 
+/**
+ * Opens a profile's board from its sidebar once the leaf is attached. The
+ * command node lists two machines, so its row is a repository heading ("Open
+ * owner/repo on machine"); the leaf lists only itself and keeps the plain
+ * project row, named after the fixture project.
+ */
 async function openBoard(page: Page, profile: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(loginUrl(profile), { waitUntil: "domcontentloaded" });
-  const projectRow = page.getByRole("button", { name: /^origin/ }).first();
+  const rowName =
+    profile === commandProfile ? `Open ${SHARED_REPOSITORY} on ${COMMAND_NAME}` : /^origin/;
+  const projectRow = page.getByRole("button", { name: rowName }).first();
   await expect(projectRow).toBeVisible({ timeout: 60_000 });
   // A fresh profile may open a startup notice; none of them matter here.
   await page.keyboard.press("Escape");

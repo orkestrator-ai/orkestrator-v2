@@ -169,7 +169,9 @@ async function probeDocker(
   source: "startup" | "retry" | "poll",
 ): Promise<DockerAvailability | null> {
   try {
-    return await checkDocker();
+    return await (source === "retry"
+      ? checkDocker(undefined, { recheckPath: true })
+      : checkDocker());
   } catch (error) {
     log.error("docker.check-failed", { source, error: formatLogError(error) });
     // A failed request says nothing about Docker. In particular, treating an
@@ -214,7 +216,8 @@ function dockerUnavailableMessage(reason: DockerUnavailableReason | null): {
   if (reason === "not-installed") {
     return {
       title: "Docker is not installed",
-      description: "Install Docker, then restart Orkestrator to use container environments.",
+      description:
+        "Install Docker to use container environments. You do not need to restart Orkestrator.",
     };
   }
   if (reason === "timed-out") {

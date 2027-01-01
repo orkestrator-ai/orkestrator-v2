@@ -44,14 +44,30 @@ const noArgs = Schema.Struct({});
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
 const containerArgs = Schema.Struct({ containerId: Schema.String });
 
-/** Docker installed and the daemon reachable; recorded for node summaries. */
+/**
+ * `check_docker` took no arguments until `recheckPath`, and `Schema.Struct({})`
+ * accepts every value but `null`, where a struct with a field accepts only
+ * objects. The second member keeps what older clients may send accepted, and
+ * passes it on unchecked, so the handler acts only on `recheckPath === true`.
+ */
+const checkDockerFields = { recheckPath: Schema.optionalKey(Schema.Boolean) };
+const checkDockerArgs = Object.assign(Schema.Union([Schema.Struct(checkDockerFields), noArgs]), {
+  fields: checkDockerFields,
+});
+
+/**
+ * Docker installed and the daemon reachable; recorded for node summaries.
+ * `recheckPath` is for a user's "Check again": a Docker that is not found has
+ * the login shell asked for its PATH at once, not when the backend's growing
+ * interval allows. An older backend ignores it.
+ */
 export const checkDockerCommand = defineCommand({
   domain: dockerDomain,
   name: "check_docker",
   since: 1,
   access: "workspace",
   read: true,
-  args: noArgs,
+  args: checkDockerArgs,
   result: DockerAvailabilitySchema,
   critical: [],
 });

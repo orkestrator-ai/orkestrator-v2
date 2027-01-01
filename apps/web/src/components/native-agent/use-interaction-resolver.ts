@@ -62,7 +62,10 @@ export function useInteractionResolver({
             }
           : {}),
         ...(feedback?.trim() ? { feedback: feedback.trim() } : {}),
-        resolvedAt: Date.now(),
+        // The request was stamped by the bridge's clock, often inside a Docker
+        // VM. An answer dated before it is refused, so a browser whose clock
+        // runs behind would have its click rejected and the turn left waiting.
+        resolvedAt: Math.max(Date.now(), interaction.createdAt),
       };
       const outcome = await onResolve(resolution);
       if (

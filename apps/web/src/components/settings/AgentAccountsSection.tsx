@@ -100,6 +100,7 @@ function AccountUsage({
   reloadToken,
   email,
   refreshToken,
+  refusal,
   onRefreshed,
 }: {
   platform: AgentAccountPlatform;
@@ -110,6 +111,8 @@ function AccountUsage({
   email?: string;
   /** Raised by the row's refresh button: the next read bypasses the cache. */
   refreshToken: number;
+  /** What the section already says about this login; not repeated here. */
+  refusal: string | null;
   /** Called once a read for `refreshToken` has settled, whatever its outcome. */
   onRefreshed: (refreshToken: number) => void;
 }) {
@@ -177,7 +180,9 @@ function AccountUsage({
     };
   }, [platform, idsKey, reloadToken, readToken, refreshToken, machine]);
 
-  if (error) return <p className="text-xs text-failure">{error}</p>;
+  if (error) {
+    return error === refusal ? null : <p className="text-xs text-failure">{error}</p>;
+  }
   if (!snapshot) {
     return (
       <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -356,6 +361,7 @@ function AccountRow({
   login,
   busy,
   usageReloadToken,
+  refusal,
   autoSwitchIncluded,
   signIn,
   switchDescriptionId,
@@ -367,6 +373,8 @@ function AccountRow({
   login: AgentAccountLogin;
   busy: boolean;
   usageReloadToken: string;
+  /** The section's error, when it answers an action on this row. */
+  refusal: string | null;
   /** Absent from a machine that predates automatic switching. */
   autoSwitchIncluded?: boolean;
   signIn: AccountSignIn;
@@ -559,6 +567,7 @@ function AccountRow({
           reloadToken={usageReloadToken}
           email={account.identity.email}
           refreshToken={usageRefresh.requested}
+          refusal={refusal}
           onRefreshed={onUsageRefreshed}
         />
       ) : null}
@@ -579,6 +588,8 @@ export function AgentAccountsSection({
   const [login, setLogin] = useState<AgentAccountLoginProgress>({ state: "idle" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The account the last action was for: its row does not repeat `error`.
+  const [actedAccountId, setActedAccountId] = useState<string | null>(null);
   const [usageReloadToken, setUsageReloadToken] = useState(0);
   const mounted = useRef(true);
   const platformLabel = AGENT_PLATFORM_LABELS[platform];
@@ -650,9 +661,13 @@ export function AgentAccountsSection({
   });
   const refreshLogin = loginStatus.refresh;
 
-  const run = async (operation: () => Promise<AgentAccountsSnapshot>, activeChanged = false) => {
+  const run = async (
+    operation: () => Promise<AgentAccountsSnapshot>,
+    { accountId, activeChanged = false }: { accountId?: string; activeChanged?: boolean } = {},
+  ) => {
     setBusy(true);
     setError(null);
+    setActedAccountId(accountId ?? null);
     try {
       const next = await operation();
       if (!mounted.current) return;
@@ -660,7 +675,13 @@ export function AgentAccountsSection({
       onAccountsChanged?.();
       if (activeChanged) setUsageReloadToken((token) => token + 1);
     } catch (cause) {
-      if (mounted.current) setError(messageOf(cause));
+      if (!mounted.current) return;
+      setError(messageOf(cause));
+      // A refusal often means this list is out of date: the account is gone, so
+      // its row should go too. The answer to the action stands, so a failed read
+      // here does not replace it.
+      const current = await listAgentAccounts(machine).catch(() => null);
+      if (current && mounted.current) setSnapshot(current);
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -747,7 +768,7 @@ export function AgentAccountsSection({
       </div>
 
       {error ? (
-        <p className="mt-3 flex items-start gap-2 text-xs text-failure">
+        <p role="alert" className="mt-3 flex items-start gap-2 text-xs text-failure">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {error}
         </p>
@@ -818,6 +839,9 @@ export function AgentAccountsSection({
                 busy={busy}
                 switchDescriptionId={platform === "claude" ? historyDisclosureId : undefined}
                 usageReloadToken={`${reloadToken}:${usageReloadToken}`}
+                refusal={
+                  actedAccountId !== null && entry.entryIds.includes(actedAccountId) ? error : null
+                }
                 {...(autoSwitch
                   ? { autoSwitchIncluded: autoSwitch.includedAccountIds.includes(account.id) }
                   : {})}
@@ -832,23 +856,34 @@ export function AgentAccountsSection({
                   onError: setError,
                 }}
                 onAutoSwitchIncluded={(included) =>
-                  void run(() =>
-                    setAgentAccountAutoSwitchIncluded(
-                      platform,
-                      account.id,
-                      account.identity.email,
-                      included,
-                      machine,
-                    ),
+                  void run(
+                    () =>
+                      setAgentAccountAutoSwitchIncluded(
+                        platform,
+                        account.id,
+                        account.identity.email,
+                        included,
+                        machine,
+                      ),
+                    { accountId: account.id },
                   )
                 }
                 onUse={() =>
-                  void run(() => setActiveAgentAccount(platform, account.id, machine), true)
+                  void run(() => setActiveAgentAccount(platform, account.id, machine), {
+                    accountId: account.id,
+                    activeChanged: true,
+                  })
                 }
                 onRename={(label) =>
-                  run(() => renameAgentAccount(platform, account.id, label, machine))
+                  run(() => renameAgentAccount(platform, account.id, label, machine), {
+                    accountId: account.id,
+                  })
                 }
-                onRemove={() => void run(() => removeAgentAccount(platform, account.id, machine))}
+                onRemove={() =>
+                  void run(() => removeAgentAccount(platform, account.id, machine), {
+                    accountId: account.id,
+                  })
+                }
               />
             );
           })}

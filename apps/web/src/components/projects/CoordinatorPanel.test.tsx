@@ -85,6 +85,15 @@ const createConversation = mock(async (): Promise<CoordinatorSnapshot> => {
 const closeConversation = mock(async (): Promise<CoordinatorSnapshot> => {
   throw new Error("close failed");
 });
+const clearStandingInstruction = mock(
+  async (
+    _projectId: string,
+    _conversationId: string,
+    _instructionId: string,
+  ): Promise<CoordinatorSnapshot> => {
+    throw new Error("clear failed");
+  },
+);
 let ensuredSnapshot: CoordinatorSnapshot;
 let ensuredGit: ProjectGitStatus;
 let ensureFailure: Error | null = null;
@@ -317,6 +326,7 @@ mock.module("@/lib/backend", () => ({
   selectCoordinatorConversation: select,
   createCoordinatorConversation: createConversation,
   closeCoordinatorConversation: closeConversation,
+  clearCoordinatorStandingInstruction: clearStandingInstruction,
   listHumanPrompts,
   assignCoordinatorConversationAgent: assignAgent,
   ensureNativeAgentSession: async (
@@ -2976,5 +2986,43 @@ describe("CoordinatorPanel", () => {
 
     await waitFor(() => expect(screen.getAllByTestId("native-agent")).toHaveLength(1));
     expect(document.querySelectorAll("[data-coordinator-pane]")).toHaveLength(1);
+  });
+
+  test("clearing an instruction that was replaced says so and shows the one that stands", async () => {
+    const withInstruction = (id: string, summary: string): CoordinatorSnapshot => ({
+      ...snapshot,
+      workspace: {
+        ...snapshot.workspace,
+        conversations: [
+          {
+            ...snapshot.workspace.conversations[0]!,
+            standingInstruction: {
+              id,
+              text: summary,
+              summary,
+              savedAt: "2027-01-01T00:10:00.000Z",
+              sourceTurnStartedAt: "2027-01-01T00:10:00.000Z",
+            },
+          },
+        ],
+      },
+    });
+    ensuredSnapshot = withInstruction("instruction-1", "Build the backlog");
+    clearStandingInstruction.mockImplementationOnce(async () =>
+      withInstruction("instruction-2", "Build the next backlog"),
+    );
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    const strip = await screen.findByRole("region", { name: "Standing instruction" });
+    expect(strip.textContent).toContain("Build the backlog");
+    fireEvent.click(within(strip).getByRole("button", { name: "Clear" }));
+    expect(await screen.findByText(/Nothing was cleared/)).toBeTruthy();
+    expect(clearStandingInstruction).toHaveBeenCalledWith(
+      "project-1",
+      "conversation-1",
+      "instruction-1",
+    );
+    expect(screen.getByRole("region", { name: "Standing instruction" }).textContent).toContain(
+      "Build the next backlog",
+    );
   });
 });

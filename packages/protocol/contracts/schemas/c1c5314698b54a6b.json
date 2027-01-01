@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:c1c5314698b54a6b3e3a7b4b95f8499d7c8e555dd8ad833b0cee8d3a9c73a848",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "recheckPath": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "not": {
+            "type": "null"
+          }
+        }
+      ]
+    }
+  }
+}

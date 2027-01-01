@@ -149,6 +149,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "coordinator_node_ticket",
   // A coordinator saves the notes of its own project, on its own node.
   "save_coordinator_project_notes",
+  // A coordinator keeps its own standing instruction on its own node.
+  "set_coordinator_standing_instruction",
   "launch_coordinator_node_multi_review",
   "coordinator_node_multi_review_surface",
   // Worker surfaces of a coordinator on this node (coordinator.md, "Worker surfaces"), and the

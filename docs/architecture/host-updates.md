@@ -228,6 +228,73 @@ is valid for 15 minutes. While it is valid:
 The backend re-enables the managed web client and Tailscale Serve from config
 when it starts, so remote access returns with the backend.
 
+### If the app is reopened during a macOS install
+
+On macOS the app does not install the update itself. Once it has quit, macOS's
+installer for the app (ShipIt, part of Squirrel.Mac) copies the prepared update
+and swaps it in. That takes from seconds to many minutes on a busy computer.
+
+An app opened in that time used to break the install in two ways. The installer
+refuses to replace a running app, and the new process's first update check
+deletes every prepared copy, including the one being installed. The app
+then stayed on its old version without saying why.
+
+**What the user sees now:**
+
+| Moment | Message |
+| --- | --- |
+| The restart prompt, and the countdown of a remote update | Installing can take several minutes, and the app should not be reopened until it has finished. |
+| Quitting with an update prepared, by Restart Now, remotely or normally | The update installs after the app closes and can take several minutes. |
+| Opening the app during an install | An install is in progress, and the app opens by itself when it has finished. |
+| The first start after a failed install | The version that was not installed and why, with **Try Again** and **Later**. |
+
+- **An app opened during an install closes at once**, before it writes a log,
+  takes the single-instance lock or checks for updates
+  ([`mac-update-install.ts`](../../apps/desktop/electron/mac-update-install.ts)).
+  The prepared copy is not touched.
+- **The messages during an install come from a small shell process outside the
+  app** ([`mac-install-notice.ts`](../../apps/desktop/electron/mac-install-notice.ts)),
+  because the app must not be running. They close by themselves when the
+  installer is done, hold nothing up and need no answer. There is only ever one,
+  unless the temporary folder cannot be written. They look only at this user's
+  processes. Logging out or shutting down shows none.
+- **The app opens again after an install someone interrupted**, whether it
+  worked or not. If the installer cancelled only because of that short launch,
+  it is started once more first. This also covers an installer that noticed the
+  launch before the launch noticed it.
+- **An app opened right after it quit closes as well**, though the installer has
+  not begun: the quit is noted in `mac-update-install.json` in the data
+  directory. An installer that has not begun after 5 minutes is taken to be
+  stuck, and the app opens and stays.
+- **An unfinished install never blocks the app.** It gives way only to an
+  installer process that is alive and wrote to its log in the last 30 minutes.
+  If the Mac slept meanwhile, the 30 minutes count from when it last woke.
+  If the installer crashed, was stopped or hangs for longer, the app starts
+  normally. A crash or a stop is reported as a failed install.
+- **The message about a failed install comes back at the next start** until it
+  is answered or a newer update is prepared, for example when a remote update
+  closed it.
+- **Restart Now and remote updates are not held back**: the installer has
+  already logged the end of the install when it starts the app.
+
+**How to recover:**
+
+1. Leave the app closed until the message closes. To see how far the install
+   is, read `~/Library/Caches/com.orkestrator.v2.ShipIt/ShipIt_stderr.log`. It
+   ends with `Installation completed successfully` or with the error.
+2. After a failure, open the app and choose **Try Again**. **Orkestrator AI →
+   Check for Updates…** does the same later.
+3. If it fails again, act on the reason given (for example, free disk space), or
+   quit the app and install the DMG of the
+   [latest release](https://github.com/orkestrator-ai/orkestrator-v2/releases).
+   Projects and conversations are kept outside the app.
+
+For support, each failed attempt is one `updater` `install.failed` entry in the
+[essential event log](logging.md#the-essential-event-log): the installer's error
+domain and code, the reason, and both versions. It holds no paths or error text.
+Attempts that a later one made good are logged too, at the next start, though
+the user is not asked about them.
+
 ## Standalone service
 
 `orkestrator service install [--desktop] [--release V] [--yes] [-- <serve args>]`
@@ -621,6 +688,24 @@ that day: `git show 17d28238c:docs/todo/cross-cutting/0033-remote-host-upgrades.
 runs (the remote desktop update between signed releases, the launchd service,
 and `gh`'s zip layout) need a spare Mac account or VM and are in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
+
+[Reopening the app during a macOS install](#if-the-app-is-reopened-during-a-macos-install)
+was checked on 2026-12-31 with the real ShipIt and this updater code in a
+throwaway app: its own bundle identifier, an ad-hoc signature and a local update
+feed. With the earlier updater, one reopen deleted the copy being installed and
+the update failed. With this one:
+
+| Case | Result |
+| --- | --- |
+| Normal quit, then opened twice during the install | Both launches left at once; the update installed after 17 minutes on an overloaded Mac, and the app opened by itself on the new version |
+| Normal quit, not reopened | Installed; the message closed and the app stayed closed |
+| Restart by a remote update | Installed; ShipIt started the new version, which was not held back |
+| Installer killed, or frozen, while copying | The app started normally and said that the installer had stopped |
+| Opened during the install by a copy without this updater code, so the installer cancelled with `Code=-9` | That copy was closed by hand and the message script started: it restarted the installer once with `launchctl kickstart`, the update installed, and the app opened by itself on the new version |
+
+Not run: signed releases, the packaged app itself, a Mac that sleeps during an
+install, and an installer that is slow to begin after a quit (the last two are
+covered by unit tests with stand-ins).
 
 **How to run it.** `scripts/qualify-host-upgrades-container.ts` builds a
 Debian 13 image that boots systemd as PID 1, with a user `qual` whose linger

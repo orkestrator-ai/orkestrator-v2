@@ -1,0 +1,6 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/build/shelf/092ea0a0c6d23bc5/out/shelf-092ea0a0c6d23bc5)
+     Running tests/b.rs (target/debug/build/shelf/e90f0039247902e8/out/b-e90f0039247902e8)
+   Doc-tests shelf
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+   Doc-tests shelf

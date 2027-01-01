@@ -600,6 +600,7 @@ along. The `source` a relay adds is kept only as a known provider plus an enviro
 | `desktop` | `backend.start-failed` | error (including `code` and `syscall` when available) | Local failed during startup, including when the backend executable could not be spawned. |
 | `desktop` | `uncaught-exception` | error | The main process hit an uncaught exception. |
 | `desktop` | `quit.signal-received` | `signal`, `backendWaitMs`, `quitAlreadyRequested` | The desktop received SIGTERM or SIGHUP. The backend drain gets at most 3 s from receipt, with less time if the existing backend hold would end sooner. `quitAlreadyRequested` records whether an earlier request reached Electron's `before-quit`. The log holds release by 4.5 s from the signal. Later signals emit `quit.signal-repeated` in the application log. |
+| `updater` | `install.failed` | `errorDomain`, `errorCode`, `reason`, `fromVersion`, `toVersion` | One attempt of macOS's installer to install an update failed, even if a later one succeeded. Logged at the next start. `errorDomain` is one of a fixed list (any other is left out), or `none` when the installer gave no error. See [host-updates.md](host-updates.md#if-the-app-is-reopened-during-a-macos-install). |
 | `local-server` | `bridge.started` | `key`, `pid` | A local bridge was spawned. `key` is `kind:environmentId`. |
 | `local-server` | `bridge.exited` | `key`, `pid`, `code`, `signal`, `requested` | A local bridge exited. |
 | `local-server` | `bridge.orphans-reaped` | `key`, `pid`, `result` | What a bridge left in its group after exiting on its own was stopped. |
@@ -963,7 +964,11 @@ audit starts after that startup window has loaded and painted. It withdraws
 failed tools from the live activation and leaves version repair to the next
 launch. A failed or cancelled audit leaves full verification due.
 The backend's `host` `path.discovered` line carries `loginShellMs`, how long
-its login shell took. Stage names and numbers only: never a path, token or
+its login shell took. With `startup=false` it is a later discovery that found
+new directories: a Docker probe that finds no `docker` has the login shell asked
+for its `PATH` again (`refreshPathForMissingTool` in `fix-path.ts`): after 45
+seconds, then after twice as long each time up to an hour, and at once when the
+user presses "Check again". Stage names and numbers only: never a path, token or
 command line.
 
 `bun apps/desktop/scripts/measure-launch.ts --profile <name> --runs 5

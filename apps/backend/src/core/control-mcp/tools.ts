@@ -55,6 +55,7 @@ import { ACCOUNT_TOOL_CAPABILITIES } from "./account-tools.js";
 import { COORDINATOR_GOAL_TOOL_CAPABILITIES } from "./coordinator-goals.js";
 import { WORK_HISTORY_TOOL_CAPABILITIES } from "./work-history.js";
 import { PROJECT_NOTES_TOOL_CAPABILITIES } from "./project-notes.js";
+import { STANDING_INSTRUCTION_TOOL_CAPABILITIES } from "./coordinator-standing.js";
 import { COORDINATOR_SUBORK_TOOL_CAPABILITIES } from "./coordinator-suborks.js";
 import { SHOW_IMAGES_TOOL_CAPABILITIES } from "./show-images.js";
 import {
@@ -116,7 +117,6 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["create_linear_issue", "tickets"],
   ["update_linear_issue", "tickets"],
   ["add_linear_comment", "tickets"],
-  ["list_linear_board_options", "tickets"],
   // GitHub: read any repository, change the project's own
   // (docs/architecture/coordinator.md, "GitHub").
   ["github_read", "github"],
@@ -165,6 +165,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...WORK_HISTORY_TOOL_CAPABILITIES,
   ...PROJECT_NOTES_TOOL_CAPABILITIES,
+  ...STANDING_INSTRUCTION_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
   ...SHOW_IMAGES_TOOL_CAPABILITIES,
   ...COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
@@ -199,6 +200,7 @@ export const RETIRED_COORDINATOR_TOOLS: ReadonlyMap<string, string> = new Map([
   ["send_prompt_to_node_tab", "send_prompt_to_tab with nodeId"],
   ["send_node_message", "send_message with nodeId"],
   ["start_multi_review", "launch_multi_review"],
+  ["list_linear_board_options", "list_linear_issues with options true"],
 ]);
 
 /** Whether a coordinator scope may call `tool` (listed and granted). */

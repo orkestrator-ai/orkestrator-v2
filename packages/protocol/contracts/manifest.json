@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1244,
-    "defined": 1244,
+    "commands": 1247,
+    "defined": 1247,
     "untyped": 0,
     "events": 51
   },
@@ -1221,7 +1221,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
+      "argsDigest": "sha256:c1c5314698b54a6b3e3a7b4b95f8499d7c8e555dd8ad833b0cee8d3a9c73a848",
       "resultDigest": "sha256:49987218226e6f70de5173666f5b2fb88c38f2b3eda62f1d354ea10f51bd9578"
     },
     "check_github_cli": {
@@ -1520,6 +1520,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:f651de3f6fca02e0228ba13f091df3e423c07a51eb6b70803f379214ae9499d4"
+    },
+    "clear_coordinator_standing_instruction": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:ec6797c331879d00d2e70517d9645c725e32f72a7a1eb1b1e8f9fe394b716a88",
+      "resultDigest": "sha256:748f8da1ac840368ffbdf1cc3b939c38b2041764bf8d63308bb57a171a220b5f"
     },
     "clear_coordinator_worker_goal": {
       "domain": "coordinator",
@@ -6271,6 +6280,15 @@
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:2b9173257902937cf4302e5a041617147d52948cc19805ab26becd161ca55b8b"
     },
+    "list_change_tests": {
+      "domain": "multi-review",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:dd37dc774b3e05ff057fbb12fafd02df0395cbe7c77b7514013f33459c66f439",
+      "resultDigest": "sha256:27b1a9649fb7092355e4111577d52440e02b75ec2f064286a28aaaec19ad88eb"
+    },
     "list_controller_worker_commands": {
       "domain": "coordinator",
       "since": 1,
@@ -9300,6 +9318,15 @@
       "critical": [],
       "argsDigest": "sha256:d585af22fe4e369406a3b609f2167d7399ac0f04d6bcfa1a50eac08104963d74",
       "resultDigest": "sha256:58d305876d9c306a1a5b46117f11d7eba6de87703f2cf606b2713b34db00753a"
+    },
+    "set_coordinator_standing_instruction": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
+      "resultDigest": "sha256:a2222b971714d4e9d5f7bd290654865f98608995fd812702f032bc1250f5a182"
     },
     "set_coordinator_worker_goal": {
       "domain": "coordinator",

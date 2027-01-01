@@ -95,10 +95,14 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // the launch, build, review and mail texts: the rules for a build step's
 // `instructions` are stated once, on `steps`, instead of on all eight fields.
 // The bound stays, so that changes in progress at the same time fit together.
-const MAX_TOOLS = 109;
-// 2027-01-01: 109 tools and 114,332 bytes with resume_multi_review
+// 2027-01-01: 109 tools and 114,534 bytes with standing_instruction (the stored
+// keep-going instruction, docs/architecture/coordinator.md, "Standing work").
+// list_linear_board_options became list_linear_issues with `options: true` to
+// make room for it. Saying whose time an end without an offset is adds 42.
+// 2027-01-01: 109 tools and 114,810 bytes with resume_multi_review too
 // (docs/architecture/coordinator.md, "Resuming a paused Multi Review").
 // clear_worker_goal became pause_worker_goal with `clear` to make room for it.
+const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 
 const harness = useControlMcpServerHarness();

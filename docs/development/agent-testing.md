@@ -854,7 +854,13 @@ in `--agent-platforms`; otherwise the cases skip.
 
 The steps the cells share (the single-tab layout, the composer send, the
 policy check, the approval card) are in
-`e2e/agent-testing/container-engine-cells-support.ts`.
+`e2e/agent-testing/container-engine-cells-support.ts`. When a wait for a reply
+fails there, the error ends with a report from `turn-diagnosis.ts`: the turn as
+the wait last saw it (its phase and error, its messages, whether an interaction
+is still pending), what one more read found after the wait, how the session
+reads went, and, when the step passes them, what answering the card
+returned, whether the command ran, the container's clock and the bridge's log.
+Message text is included only for a fake model.
 
 #### Real-provider variants (opt-in, billed)
 
@@ -3350,7 +3356,7 @@ loopback fake model (`auto-pipeline-fake-model.ts`), so nothing logs in and
 nothing is billed. The profiles must be fresh: reset them before each run.
 
 ```bash
-FLAGS="--fixture --headless --no-agent-credentials --agent-platforms pi"
+FLAGS="--fixture --headless --no-agent-credentials --no-host-seed --agent-platforms pi"
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
   mise run dev:test --profile fts-cmd $FLAGS    # own terminal
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \

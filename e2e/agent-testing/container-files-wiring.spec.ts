@@ -12,6 +12,7 @@ import {
   POLL_BUDGET_MS,
   backendChangedPaths,
   containerName,
+  environmentChangeKey,
   fixtureEnvironment,
   inContainer,
   invoke,
@@ -46,9 +47,10 @@ import { invokeRequestBody } from "./invoke-request";
  *   that poll pauses while the document is hidden.
  * - A revert from the Files panel restores the file without a fetch: the
  *   comparison base of a new container is its creation commit.
- * - On a watched local worktree, a tree revision announced while the document
- *   was hidden (the final invalidation the panel skips) still shows after
- *   return.
+ * - On a local worktree, a tree revision announced while the document was
+ *   hidden (the final invalidation the panel skips) still shows after return.
+ *   The test asks the backend for that revision; whether the operating system
+ *   reports the write is covered by the worktree watcher's own tests.
  *
  * Merge from the UI, validation output and the coordinator view are in
  * `container-app-wiring.spec.ts`.
@@ -438,8 +440,16 @@ test("Docker fixture local Files panel shows a file whose announcement arrived w
     const beforeRevision = await observedTreeRevision();
     await setDocumentHidden(page, true);
     writeFileSync(filePath, "missed final invalidation\n");
-    // Prove the renderer received the invalidation while hidden. A watcher
-    // event delayed until after return must not satisfy this regression.
+    // Ask the backend to read both views again instead of waiting for the file
+    // event: a busy macOS host can deliver that late or never (flake 11063).
+    // The backend announces the new revisions just as it does after an event.
+    await invoke("get_local_file_tree", { worktreePath: local.worktreePath, refresh: true });
+    const refreshed = await invoke<{ kind: string }>("changes_refresh", {
+      resourceKey: environmentChangeKey(local.id),
+    });
+    expect(refreshed.kind).toBe("settled");
+    // Prove the renderer received the invalidation while hidden. One that
+    // arrives only after return must not satisfy this regression.
     await expect
       .poll(observedTreeRevision, { timeout: POLL_BUDGET_MS })
       .toBeGreaterThan(beforeRevision);

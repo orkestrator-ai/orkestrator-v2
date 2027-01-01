@@ -228,6 +228,20 @@ export const ChangeTestScanSchema = Schema.Struct({
   }),
 });
 
+/** `list_change_tests`: what each listing printed; null for one without an answer in time. */
+export const EnvironmentTestListsSchema = Schema.Struct({
+  environment: Schema.optionalKey(Schema.String),
+  lists: Schema.Array(
+    Schema.NullOr(
+      Schema.Struct({
+        exitCode: Schema.Finite,
+        stdout: Schema.String,
+        file: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+});
+
 /** `get_review_validation_output`: one command's bounded output tails. */
 export const ReviewValidationOutputSchema = modelRecord<ReviewValidationOutput>()({
   resultId: Schema.String,

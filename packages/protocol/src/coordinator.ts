@@ -1,6 +1,7 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
 import type { AgentMailMessageSummary } from "./agent-mail.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
+import type { CoordinatorStandingInstruction } from "./coordinator-standing-instruction.js";
 
 /** Reserved coordinator owner outside the UUID namespace of registered projects. */
 export const ORKESTRATOR_WORKSPACE_ID = "orkestrator:home";
@@ -177,6 +178,12 @@ export interface CoordinatorConversation {
    * `standingMergeRequests`, which also says which still count.
    */
   requestedMerges?: CoordinatorMergeRequest[];
+  /**
+   * The user's "keep going" request, kept here so a compaction or a restart
+   * cannot lose it (`coordinator-standing-instruction.ts`). Main conversations
+   * only. Read it through `parseStandingInstruction`; an older backend ignores it.
+   */
+  standingInstruction?: CoordinatorStandingInstruction;
   /** What an older backend stored instead. Never read; every turn clears it. */
   requestedMergeUrl?: string;
   lastTurnStartedAt?: string;
@@ -941,7 +948,6 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "list_agents",
   "list_environments",
   "list_graph_templates",
-  "list_linear_board_options",
   "list_linear_issues",
   "list_mailboxes",
   "list_nodes",
@@ -982,6 +988,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "set_ticket_label",
   "set_worker_goal",
   SHOW_IMAGES_TOOL_NAME,
+  "standing_instruction",
   "start_build_pipeline",
   "start_environment",
   "stop_environment",
@@ -1158,14 +1165,15 @@ export function coordinatorStandingWorkRule(options: {
   const timer = options.schedulingEnabled;
   return (
     "Standing work: when the user asks you to build from a spec, roadmap or set of tickets, that is permission to work through all of it. " +
+    "Save ongoing-work requests with standing_instruction (user turns only); it rides in every turn until finished or cleared. " +
     (options.autonomousMerge
-      ? "Authorized merge is Autonomous, a further sign that they want progress without being asked. "
+      ? "Authorized merge is Autonomous, a further sign they want progress unasked. "
       : "") +
-    "When an item finishes, merges or fails, start the next one that can run in the same turn, several at once where they touch different files. " +
-    "A low-importance question never stops work: take the recommended option, say so and carry on. Collect questions only the user can answer and keep building what does not depend on them. " +
-    "If an item is blocked, take a later one, or research that helps one. " +
-    `Before ending a turn with work left, make sure something will wake this conversation: running work that reports back${timer ? ", or a remind_me timer" : ""}. If nothing will, start a next step${timer ? " or set a timer" : ""}. A pull request only the user can merge is not such a wake. ` +
-    "Stop when the work is done, the user says stop, or everything left needs the user, and say which. " +
+    "When an item finishes, merges or fails, start the next one that can run in the same turn, in parallel where files differ. " +
+    "A low-importance question never stops work: take the recommended option, say so and carry on. Ask only what only the user can answer; keep building. " +
+    "If an item is blocked, take a later one or research for one. " +
+    `Before ending a turn with work left, make sure running work that reports back${timer ? " or a remind_me timer" : ""} will wake you. If nothing will, start a next step${timer ? " or set a timer" : ""}. A pull request only the user can merge is not such a wake. ` +
+    "Stop when it is done, the user says stop, or only the user can go on; say which. " +
     "This adds no permission: every approval rule still applies. A single question or task ends normally."
   );
 }

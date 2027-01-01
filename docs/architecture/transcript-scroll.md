@@ -596,6 +596,13 @@ and `dist/index.d.ts`:
   Until the reader moves up again, or scrolls after the 200 ms, only what changes
   above that row is compensated, and the two frames above are owed then too. An
   upward scroll and a write of the library's own are compensated as before.
+  A scroll down that takes back exactly the library's write repeats the offset
+  last reported, so a repeated offset still counts while a write is outstanding.
+  Only an offset that holds such a write gets a pixel of tolerance, for the
+  browser's rounding: a slow trackpad's single pixels are a turn too. A history
+  prepend shifts the noted row by the rows it adds and does not end the turn,
+  because the library's write for it starts another 200 ms; rows removed from
+  the start end it.
   Virtuoso 4.18.28, the newest release on 2027-01-01, has the same 200 ms, and no
   prop or handle method reaches the direction, so neither an upgrade nor the app
   could fix it. `StreamingTranscript.spec.ts` (`after an upward correction stays

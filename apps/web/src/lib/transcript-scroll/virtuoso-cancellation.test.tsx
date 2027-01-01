@@ -477,6 +477,39 @@ describe.each(builds)(
       { what: "a row below does after a second step", moves: [60, 90], resized: [34], owed: 0 },
       // Further than the viewport: every row in view came after the turn.
       { what: "the rows they jumped to do", moves: [450], resized: [32, 33], owed: 0 },
+      // Back by exactly the correction: the offset last reported is seen again.
+      { what: "a row below measures shorter", moves: [LOST], resized: [34], owed: 0 },
+      { what: "a row above measures shorter", moves: [LOST], resized: [9], owed: -LOST },
+      // A slow trackpad, after the correction's own event.
+      {
+        what: "a row below measures shorter, pixel by pixel",
+        moves: [0, 1, 1, 1],
+        resized: [34],
+        owed: 0,
+      },
+      // Down, up past that turn and down again: row 25 is above where they first
+      // turned (row 26) and below where they turned last (row 22).
+      {
+        what: "a row between two turns measures shorter",
+        moves: [30, -150, 60],
+        resized: [25],
+        owed: 0,
+      },
+      // A history page lands above: local indices shift by its rows.
+      {
+        what: "a row above measures shorter, after a prepend",
+        moves: [60],
+        added: 20,
+        resized: [30],
+        owed: -LOST,
+      },
+      {
+        what: "a row below measures shorter, after a prepend",
+        moves: [60],
+        added: 20,
+        resized: [54],
+        owed: 0,
+      },
       // Compensated, or not, as without the turn.
       { what: "a row above does, all upward", moves: [-30], resized: [8], owed: -LOST },
       { what: "a row above does, up again", moves: [60, -20], resized: [9], owed: -LOST },
@@ -484,30 +517,35 @@ describe.each(builds)(
       { what: "a row above does, after the hold", moves: [60], pause: 250, resized: [9], owed: 0 },
     ])(
       "a reader who then moves by $moves px is moved $owed px when $what",
-      async ({ moves, pause, resized, lost = LOST, owed }) => {
+      async ({ moves, pause, added = 0, resized, lost = LOST, owed }) => {
         installFakeClock();
         const observer = installManualResizeObserver();
         let height = 80 * ITEM;
         const corrections: number[] = [];
-        const view = render(
+        // Stable across renders: a new ref callback would reset the scroller.
+        const scrollerRef = (element: HTMLElement | Window | null) => {
+          if (!(element instanceof HTMLElement)) return;
+          instrument(element, () => height / ITEM, { tops: [] });
+          // As in a browser: the list moves at once, its event comes later.
+          element.scrollBy = ((options: ScrollToOptions) => {
+            corrections.push(options.top!);
+            element.scrollTop += options.top!;
+          }) as typeof element.scrollBy;
+        };
+        const itemSize = (item: HTMLElement) => Number(item.dataset.measuredSize ?? ITEM);
+        const transcript = (prepended: number) => (
           <List
-            totalCount={80}
+            firstItemIndex={100 - prepended}
+            totalCount={80 + prepended}
             defaultItemHeight={ITEM}
             increaseViewportBy={VIEWPORT}
             itemContent={(index) => <div>row {index}</div>}
-            itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
+            itemSize={itemSize}
             skipAnimationFrameInResizeObserver
-            scrollerRef={(element) => {
-              if (!(element instanceof HTMLElement)) return;
-              instrument(element, () => height / ITEM, { tops: [] });
-              // As in a browser: the list moves at once, its event comes later.
-              element.scrollBy = ((options: ScrollToOptions) => {
-                corrections.push(options.top!);
-                element.scrollTop += options.top!;
-              }) as typeof element.scrollBy;
-            }}
-          />,
+            scrollerRef={scrollerRef}
+          />
         );
+        const view = render(transcript(0));
         try {
           const scroller = view.getByTestId("virtuoso-scroller");
           const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
@@ -544,6 +582,16 @@ describe.each(builds)(
             await elapseFakeTime(pause);
           }
           for (const by of moves) move(by);
+          if (added > 0) {
+            height += added * ITEM;
+            view.rerender(transcript(added));
+            await elapseFakeTime(10);
+            // The library moves the list by the new rows itself, and that
+            // write's event starts another 200 ms.
+            expect(corrections.splice(0)).toEqual([added * ITEM]);
+            move(0);
+            await elapseFakeTime(10);
+          }
           resize(resized, lost);
           expect(corrections).toEqual(owed === 0 ? [] : [owed]);
         } finally {

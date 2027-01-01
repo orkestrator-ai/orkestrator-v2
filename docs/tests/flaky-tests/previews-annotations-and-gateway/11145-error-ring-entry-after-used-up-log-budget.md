@@ -31,15 +31,20 @@
   is written at all, and the test gave up after 90 s.
 - **Fix:** the test accepts `suppressed`, as a positive whole number only, and
   fails for any other field the log does not document
-  (`e2e/agent-testing/renderer-error-entry.ts`, with its own unit test). When no
-  entry arrives in the first 90 s it throws the error again until the budget has
-  refilled, and then requires `suppressed`, so an entry lost for another reason
-  still fails. The log and its budget are unchanged.
+  (`e2e/agent-testing/renderer-error-entry.ts`, with its own unit tests). It
+  finds its entry by the error's fingerprint. The backend must accept the first
+  upload before the error is thrown again, so a lost upload fails. When no entry
+  arrives within 90 s of that, the test throws the error again until the budget
+  has refilled. An entry recorded only after that repeat must have `suppressed`,
+  so an entry lost for another reason still fails; one that was only slow to
+  reach the file needs none. The log and its budget are unchanged.
 - **Reproduced:** yes, both ways. After 15 entries of the same event in one
   profile, the unchanged test got no entry for 90 s and failed. Ten minutes later
   it failed with the recorded difference, `+ "suppressed"`.
 - **After the fix:** in the same profile, with the budget used up again, the test
   waited 584 s for the refill and passed (11.1 minutes in all). In a fresh profile
-  it passed in 1.2 minutes, without a wait.
-- **Not tested:** nothing was run on the host that failed, nor on macOS. That an
-  undocumented field fails the check is shown by the unit test, not in a browser.
+  it passed in 1.2 minutes, without a wait. Both runs were of an earlier version,
+  before the checks of the fingerprint and of the first upload were added.
+- **Not tested:** nothing was run on the host that failed, nor on macOS. The
+  unit tests, not a browser run, show that an undocumented field and a lost upload
+  fail the test and that a slow entry does not.

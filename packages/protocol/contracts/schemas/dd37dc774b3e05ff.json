@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:dd37dc774b3e05ff057fbb12fafd02df0395cbe7c77b7514013f33459c66f439",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "commands": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "cwd": {
+                "type": "string"
+              }
+            },
+            "required": ["command", "cwd"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "environmentId": {
+          "type": "string"
+        }
+      },
+      "required": ["commands", "environmentId"],
+      "type": "object"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+
+running 2 tests
+test tests::unit ... ok
+test tests::panics - should panic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 6 tests
+test t_3 ... ok
+test t_1 ... ok
+test t_5 ... ok
+test t_6 ... ok
+test t_4 ... ok
+test t_2 ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 1 test
+test src/lib.rs - one (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

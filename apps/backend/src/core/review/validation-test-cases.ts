@@ -1148,6 +1148,7 @@ export function collectValidationTests(
     if (test.count !== undefined) bounded.count = count;
     if (test.fileComplete !== undefined) bounded.fileComplete = test.fileComplete;
     if (test.nextFile !== undefined) bounded.nextFile = clip(test.nextFile, 1_024);
+    if (test.cleanupOpen) bounded.cleanupOpen = true;
     if (isFailure && test.message && messages < MAX_MESSAGES)
       bounded.message = clip(test.message, 4_000);
     // Any row may still be marked as partway.

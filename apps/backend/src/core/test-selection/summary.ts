@@ -140,7 +140,7 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     passed: list(
       passed,
       (item) =>
-        `${where(item)}${seconds(item.durationMs)}${item.detail === UNKNOWN_COUNT ? " (how many tests ran is unknown)" : ""}`,
+        `${where(item)}${seconds(item.durationMs)}${item.detail === UNKNOWN_COUNT ? " (how many tests ran is unknown)" : ""}${item.continued && item.detail ? ` (${item.detail})` : ""}`,
     ),
     whyThisSize: state.notes,
     notCovered: state.notCovered,

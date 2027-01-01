@@ -21,6 +21,7 @@ import {
   superviseWorker,
   sweepStalePreviewScratch,
 } from "./preview-supervisor.js";
+import type { WorkerEvent } from "./preview-worker-protocol.js";
 
 const FAKE_WORKER = path.join(import.meta.dir, "fixtures/fake-preview-worker.ts");
 /** The fake worker exits once this process, its launcher, is gone. */
@@ -76,6 +77,31 @@ test("a line up to the output limit costs the backend little of its event loop",
     await worker.exited;
   }
 }, 40_000);
+
+test.each([
+  ["during the probes is reported with the step it was on", "probe-hang", 2],
+  ["after the probes is not reported with the last of them", "capture-hang", undefined],
+] as const)(
+  "a worker ended by its whole limit %s",
+  async (_name, source, probeIndex) => {
+    const events: WorkerEvent[] = [];
+    const worker = superviseWorker(
+      { isolation: "process", command: process.execPath, args: FAKE_WORKER_ARGS },
+      { job: { kind: "mermaid", source, theme: "light" } } as Parameters<typeof superviseWorker>[1],
+      { workerWallMs: 4_000, readinessHardMs: 3_000, mermaidRenderMs: 3_000, cleanupGraceMs: 100 },
+      { onEvent: (event) => events.push(event) },
+    );
+    try {
+      expect(await worker.outcome).toEqual({ type: "timeout", phase: "wall", probeIndex });
+      // The step was reported, so leaving it out is the supervisor's decision.
+      expect(events).toContainEqual({ t: "phase", phase: "probe", index: 2 });
+    } finally {
+      worker.cancel();
+      expect((await worker.exited).verified).toBe(true);
+    }
+  },
+  20_000,
+);
 
 test("a process worker's scratch is named for its backend and removed after a verified exit", async () => {
   const worker = superviseWorker(

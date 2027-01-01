@@ -24,6 +24,7 @@ export class JobFailure extends Error {
     readonly code: NonNullable<WorkerResult["failure"]>["code"],
     message: string,
     readonly resource?: string,
+    readonly retryClass?: NonNullable<WorkerResult["failure"]>["retryClass"],
   ) {
     super(message);
   }

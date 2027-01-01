@@ -3,6 +3,7 @@ import {
   readReviewValidationOutput,
   readReviewValidationTests,
 } from "../review/validation-service.js";
+import { listEnvironmentTests } from "../test-selection/list-tests.js";
 import { scanEnvironmentTests } from "../test-selection/scan-service.js";
 import { projectionWithoutMessages, readOmitMessages } from "../native-agent/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
@@ -41,6 +42,7 @@ import {
   stopReviewValidationCommandCommand,
   runReviewValidationCommandNowCommand,
   scanChangeTestsCommand,
+  listChangeTestsCommand,
   unstickMultiReviewReviewerCommand,
 } from "@orkestrator/protocol/contract/domains/multi-review";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
@@ -141,6 +143,9 @@ export function registerReviewWorkflowCommands(
       },
       context,
     ),
+  );
+  register(listChangeTestsCommand, ({ environmentId, commands }, context) =>
+    listEnvironmentTests(environmentId, commands, context),
   );
   register(getReviewValidationOutputCommand, ({ environmentId, runId, resultId, known }, context) =>
     readReviewValidationOutput(

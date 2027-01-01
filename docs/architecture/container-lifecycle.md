@@ -751,6 +751,14 @@ ledger's container step removes `retainedContainers` and its volume step every
 retained set. Mutations bind to the list's lifecycle revision (and, for a
 restore, the reviewed container), so a stale review conflicts.
 
+Container settings (`EnvironmentRecoveryCopies.tsx`) read the list first and
+ask for the sizes in a second read, because Docker walks every volume to
+measure them. A size that cannot be measured is left out, or stays as last
+measured while the copy's resources are unchanged; the copy stays listed. A
+failed list read is never shown as an empty list: the section says the copies
+could not be read, offers **Try again** and retries by itself a limited number
+of times. A list already shown stays, marked as possibly out of date.
+
 ## Reviewed cleanup
 
 `docker_cleanup_preview` lists this registry's containers and volumes with a
@@ -1782,6 +1790,15 @@ Docker's own DNS rules:
 - ACCEPT rules for TCP to the allowed set and for DNS to the resolvers that
   match only the daemon's `SO_MARK` (`0x6f726b`). The workload cannot set a
   mark (no `NET_ADMIN`, `NET_RAW` dropped). UDP entries stay address-only.
+- a REJECT of every unmarked UDP query that still has port 53 after the
+  redirect. The workload shares the namespace's connection tracking with the
+  daemon, and a query sent from the source port of a recent daemon query to
+  the same resolver is tracked as a part of that flow, so it is not
+  redirected. Without this rule the one for established flows would let it out
+  unchecked to an upstream Docker names by address. So that no client meets
+  this by chance, the daemon sends its own UDP queries from ports outside the
+  kernel's range for clients (`ip_local_port_range`), and the script forgets
+  the UDP DNS flows tracked before the redirects.
 - the same pair of rules for the addresses the daemon's own DNS answers
   opened, with a port and a mark of their own
   ([answer addresses](#answer-addresses)).
@@ -1791,7 +1808,13 @@ daemon does not start, and a daemon that dies leaves redirected connections
 refused and queries unanswered. Its supervisor restarts a dead worker within
 a second, and the refresher restarts a dead supervisor. The boot's own
 checks require a name off the list to be REFUSED and an allowed address to
-refuse a foreign SNI before the report says `applied`.
+refuse a foreign SNI before the report says `applied`. A DNS question that
+gets no answer shows no leak and is asked again, three questions in all with
+the resolvers taking turns; an answer other than REFUSED fails the boot at
+once. So does a reply that cannot be read or a lookup that does not run: a
+later REFUSED must not cover it. The gateway's log says which of these it was
+and what DNS answered, and the start error calls only a wrong answer "not
+blocking".
 `update-firewall.sh --set-domains` stages the proposed names for DNS lookups
 while retaining the current connection permissions during resolution. A failed
 rebuild restores the previous names without closing its streams. After a

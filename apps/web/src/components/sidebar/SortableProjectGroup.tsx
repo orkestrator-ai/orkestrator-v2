@@ -19,6 +19,8 @@ import { PendingEnvironmentRows } from "./PendingEnvironmentRows";
 interface SortableProjectGroupProps {
   project: Project;
   environments: Environment[];
+  /** The window's environments whose row shows the turning ring (`useWorkingEnvironmentIds`). */
+  workingIds: ReadonlySet<string>;
   home?: Environment;
   isCollapsed: boolean;
   isSelected: boolean;
@@ -71,6 +73,7 @@ interface SortableProjectGroupProps {
 export function SortableProjectGroup({
   project,
   environments,
+  workingIds,
   home,
   isCollapsed,
   isSelected,
@@ -129,6 +132,7 @@ export function SortableProjectGroup({
               repository: project.gitUrl,
               ...(project.localPath ? { path: project.localPath } : {}),
               environmentCount: environments.length,
+              activeCount: environments.filter((e) => workingIds.has(e.id)).length,
               runningCount,
               openHint: "Click to open board",
             }}

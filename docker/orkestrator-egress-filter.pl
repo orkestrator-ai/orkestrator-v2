@@ -87,6 +87,9 @@ use constant SO_ORIGINAL_DST => 80;
 use constant MAX_CONNECTIONS   => 256;    # proxied TCP connections
 use constant MAX_DNS_TCP       => 32;     # concurrent DNS-over-TCP clients
 use constant MAX_PENDING_DNS   => 1024;   # forwarded UDP queries in flight
+use constant QUERY_PORT_FLOOR  => 10240;  # lowest source port of a forwarded UDP query
+use constant QUERY_PORTS_MIN   => 1024;   # fewer than this and the kernel picks the port
+use constant QUERY_PORT_TRIES  => 8;      # ports tried before the kernel picks one
 use constant BUFFER_LIMIT      => 65536;  # bytes queued per direction
 use constant READ_CHUNK        => 65536;  # worst case 256 x 2 x 128 KiB
 use constant PEEK_LIMIT        => 32768;  # bytes read to classify a connection
@@ -113,7 +116,8 @@ use constant IPSET_LINES       => 500;    # lines per ipset call
 use constant IPSET_PAUSE       => 10;     # seconds without new tuples after a failed call
 
 # Package variable, so a test that loads this file can point it at fixtures.
-our %opt = (supervise => 0, ipset => 'ipset', routes => '/proc/net/route');
+our %opt = (supervise => 0, ipset => 'ipset', routes => '/proc/net/route',
+    client_ports => '/proc/sys/net/ipv4/ip_local_port_range');
 
 # ---------------------------------------------------------------------------
 # Allowlist
@@ -1292,6 +1296,43 @@ sub query_resolvers {
     return $from_loopback ? @docker_resolvers : @external_resolvers;
 }
 
+sub random_word {
+    open(my $random, '<', '/dev/urandom') or die "random: $!\n";
+    read($random, my $bytes, 2) == 2 or die "random read: $!\n";
+    close $random;
+    return unpack('n', $bytes);
+}
+
+# Source ports for the daemon's own UDP queries, outside the range the kernel
+# gives clients. The workload and the firewall's checks share this namespace
+# and its connection tracking, and a UDP flow stays tracked for 30 seconds or
+# more after its socket closed. A client given the port of such a flow, asking
+# the same resolver, would be taken for a part of it: not redirected here, and
+# rejected because it carries no mark.
+my ($query_port_first, $query_port_count) = (0, 0);
+
+sub load_query_ports {
+    my ($file) = @_;
+    ($query_port_first, $query_port_count) = (0, 0);
+    open(my $fh, '<', $file) or return;
+    my $line = <$fh> // '';
+    close $fh;
+    my ($low, $high) = $line =~ /^(\d{1,5})\s+(\d{1,5})\s*$/ or return;
+    my ($below, $above) = ($low - QUERY_PORT_FLOOR, 65535 - $high);
+    my ($first, $count) = $below >= $above ? (QUERY_PORT_FLOOR, $below) : ($high + 1, $above);
+    ($query_port_first, $query_port_count) = ($first, $count) if $count >= QUERY_PORTS_MIN;
+}
+
+# Without a free port, or a range to take one from, the kernel picks.
+sub bind_query_port {
+    my ($fh) = @_;
+    return unless $query_port_count;
+    for (1 .. QUERY_PORT_TRIES) {
+        my $port = $query_port_first + random_word() % $query_port_count;
+        return if bind($fh, pack_sockaddr_in($port, INADDR_ANY));
+    }
+}
+
 my $dns_udp;
 my %udp_sockets; # fileno of a connected query socket => upstream id
 
@@ -1311,12 +1352,7 @@ sub dns_udp_query {
         }
         next if keys(%pending) >= MAX_PENDING_DNS;
         my $upstream_id;
-        do {
-            open(my $random, '<', '/dev/urandom') or die "random: $!\n";
-            read($random, my $bytes, 2) == 2 or die "random read: $!\n";
-            close $random;
-            $upstream_id = unpack('n', $bytes);
-        } while exists $pending{$upstream_id};
+        do { $upstream_id = random_word(); } while exists $pending{$upstream_id};
         $pending{$upstream_id} = {
             client => $from, id => $id, name => $name, message => $message, flags => $flags,
             question_end => $question_end, edns => $edns,
@@ -1342,8 +1378,9 @@ sub dns_send {
     my $message = pack('n', $upstream_id) . substr($query->{message}, 2);
     $query->{sent} = time;
     my $fh = marked_socket(SOCK_DGRAM) or return;
-    # A separate connected socket supplies a fresh ephemeral port and lets
+    # A separate connected socket supplies a fresh random port and lets
     # the kernel reject datagrams from any other resolver endpoint.
+    bind_query_port($fh);
     unless (connect($fh, pack_sockaddr_in(53, inet_aton($resolver)))) {
         soft_close($fh);
         return;
@@ -1575,6 +1612,7 @@ sub run_worker {
     my ($proxy, $udp, $dns_tcp, $named) = @_;
     $dns_udp = $udp;
     load_resolvers();
+    load_query_ports($opt{client_ports});
     load_names();
     load_refusals();
     write_refusals();

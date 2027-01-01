@@ -62,15 +62,20 @@ describe("container firewall policy", () => {
     // daemon (firewall-egress-filter.test.ts). Then: resolv.conf nameservers,
     // plus the embedded resolver's upstreams that Docker names in resolv.conf
     // on a user-defined network, for the daemon's marked queries only when it
-    // runs.
+    // runs. The rule between them refuses an unmarked query that skipped the
+    // redirects.
     expect(dnsRules).toEqual([
       'iptables -t nat -I OUTPUT 1 -p "$protocol" --dport 53 ! -d 127.0.0.0/8 -m mark ! --mark "$ORK_FILTER_MARK" \\',
       'iptables -t nat -I OUTPUT 1 -p "$protocol" --dport 53 -d 127.0.0.11 -m mark ! --mark "$ORK_FILTER_MARK" \\',
+      'iptables -A OUTPUT -p udp ! -d 127.0.0.0/8 ! --sport "$ORK_FILTER_DNS_PORT" --dport 53 \\',
       'iptables -A OUTPUT -p udp -d "$resolver" --dport 53 "${FILTER_MATCH[@]}" -j ACCEPT',
       'iptables -A OUTPUT -p tcp -d "$resolver" --dport 53 "${FILTER_MATCH[@]}" -j ACCEPT',
       'iptables -A OUTPUT -p udp -d "$upstream" --dport 53 "${FILTER_MATCH[@]}" -j ACCEPT',
       'iptables -A OUTPUT -p tcp -d "$upstream" --dport 53 "${FILTER_MATCH[@]}" -j ACCEPT',
     ]);
+    expect(activeLines[activeLines.indexOf(dnsRules[2]!) + 1]).toBe(
+      '-m mark ! --mark "$ORK_FILTER_MARK" -j REJECT',
+    );
     expect(activeLines.some((line) => line.includes("--dport 22"))).toBe(false);
   });
 

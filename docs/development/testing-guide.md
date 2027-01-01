@@ -1000,6 +1000,10 @@ says whether one is armed, and `restore()` reports any it drops. The
 `GlobalSettings`, `PersistentTerminal`, `AddProjectDialog` and desktop
 `BackendProcess` suites use it.
 
+- Never use a fixed date as "the future" or "just now" against the real clock:
+  the test fails on every branch once the date passes. Use fixed dates in a known
+  order, an injected `now`, or dates made from one base time
+  ([case 11051](../tests/flaky-tests/web-ui/11051-fixed-date-used-as-the-future.md)).
 - A negative assertion needs evidence that its deadline has passed or cannot
   arrive: advance the captured timer, or show that none is armed. Do not
   shorten a sleep without that.
@@ -2169,7 +2173,7 @@ The limits are:
 | Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
-| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
+| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for each group of `mise run test:slow` and for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
 | Waiting for the machine | 2 hours for a group in all; a single queue wait gives up after 30 minutes |
 | Permissions | Directory `0700`, files `0600` |
 | Retention | Completed run directories expire after 7 days |
@@ -2211,7 +2215,12 @@ Every aggregate group and `test:logged` child has two watchdogs:
   (`mise run test:logged -- --name browser -- mise run test:browser`) has ninety
   minutes: on a busy host it is still passing tests after thirty, and the shorter
   deadline cut healthy runs off just before their end. No other wrapped command
-  gets more (`loggedCommandGroup` in `scripts/test-all.ts`).
+  gets more (`loggedCommandGroup` in `scripts/test-all.ts`). Each group of
+  `mise run test:slow` also has ninety minutes (`SLOW_TIER_GROUP_TIMEOUT_MS`):
+  with about 280 slow backend files on two workers, a busy Mac cut off three of
+  three runs that were still passing tests (2026-12-31). Wrapped in
+  `test:logged`, the whole run still has thirty minutes unless you set
+  `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS`, which then also applies to its groups.
 
 **Give your own background command a limit to match.** An agent's shell tool has
 a limit of its own, often 30 minutes, and stops the command whatever this runner

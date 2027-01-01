@@ -217,6 +217,18 @@ user unmutes it. Neither pending reports nor answers transfer to a successor
 conversation. A missing original message or changed repository prevents a
 reply.
 
+**When the home conversation is replaced** (closed, or kept as a side agent
+while a new main opens), a report reaches nobody if it had been accepted but was
+still waiting for an idle session. It is not handed to the new main, unlike
+[other unhandled coordinator mail](coordinator.md#delegation-round-trip), and stays in the old inbox as
+`undeliverable` (`tab-closed`). This is deliberate: the handoff, its open
+questions and the right to answer them belong to the conversation that
+delegated the work. Its successor never sent that request, does not see it in
+`list_delegated_work` and could not answer its question. Only the update is
+dropped. The project coordinator keeps working, and the new main can ask it for
+its state with a [status question](#status-questions-from-orkestrator). A report
+still queued on a leaf is refused when it is collected, and leaves the outbox.
+
 ### Status questions from Orkestrator
 
 A status question uses its own `system` source, `home-status-question`, so it

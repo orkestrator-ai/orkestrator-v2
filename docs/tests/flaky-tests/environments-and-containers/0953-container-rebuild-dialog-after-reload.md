@@ -59,3 +59,55 @@ rendering a copy within 15 s. No evidence here that the copy is missing or that
 rendering alone is slow. No live rerun because this profile creates a Docker network and
 replaces a runtime. Needs a restricted fixture run under load with the post-reload
 recovery-copy result and render time recorded together.
+
+## Failed reads looked like an empty list — 2026-12-31 (stays open; one cause fixed)
+
+- **Recurrence:** 2026-12-31, `mise run test:agent:docker:isolated` on a very
+  busy machine. The page had shown the new copy and the operation had settled
+  before the reload. After it, `Before a rebuild` was not visible within 15 s,
+  and the page showed neither the list nor `Checking recovery copies…`, so the
+  read had ended. The backend log and the trace were not kept.
+- **Defect:** Container settings turned a failed `list_recovery_copies` into
+  "no list" and drew nothing, exactly as for an empty one. It read again only
+  when the lifecycle revision changed, which a settled operation never does.
+  One lost request therefore hid the copies until the settings were reopened.
+- **A cause, reproduced:** on Linux, Chromium aborts requests in flight with
+  `net::ERR_NETWORK_CHANGED` when a Docker network or container interface
+  appears or disappears
+  ([2340](../aggregate-validation-runs/2340-chromium-network-changed-under-docker-churn.md)).
+  The suite fetches modules outside Chromium for that reason, but commands
+  still go through it, and the isolated Docker run has a second shard starting
+  and removing containers. Measured on `a5d1ed3e8`, Linux x86_64, rootful
+  Docker 29.10.1, with the restricted fixture and one recovery copy, opening
+  the Container section repeatedly:
+
+  | Code | Docker networks created and removed meanwhile | Opens | With an aborted list read | Copies missing after 3 s |
+  | --- | --- | --- | --- | --- |
+  | before | no | 3 | 0 | 0 |
+  | before | yes | 8 | 2 | 2 |
+  | after | yes | 22 | 4 | 0 |
+
+  Both misses showed the recorded page: no list and no `Checking recovery copies…`.
+  Development React mounts the section twice, so each open sends two list
+  reads and only the second one's answer is used.
+- **Sizes, checked:** the backend answers without a size when `docker system
+  df` or `docker ps --size` fails, so measuring does not fail the read. It does
+  keep the request open longer (about 250 to 350 ms against 40 to 90 ms here,
+  and up to minutes on a busy Docker), and so more exposed to an abort.
+- **Fix:** the list is read without sizes first, and the sizes in a second
+  read whose failure leaves the copies listed. A failed list read is shown,
+  offers **Try again** and is retried after 2, 5, 15 and 30 s; a list already
+  shown stays. The first retry falls inside the test's unchanged 15 s wait.
+- **Still unknown:** whether the 2026-12-31 read was aborted this way, failed
+  for another reason or came back empty. The 2026-10-25 observation was on
+  macOS, where Docker's interfaces are not the host's, so this cause does not
+  explain it.
+- **What a new failure shows:** the assertion's error lists every
+  `list_recovery_copies` read of the page since the reload with its time and
+  result (network error, HTTP status and error text, or revision and copies),
+  what the page showed, and what the backend answers at that moment
+  (`e2e/agent-testing/recovery-copy-reads.ts`). It waits at most 15 s for each
+  of the last two, and the page's part is also a `recovery-copy-reads`
+  annotation. A passing run in which a read failed carries that annotation too. An answer with 0 copies
+  while the backend lists one points at the backend; reads that all failed
+  name their error.

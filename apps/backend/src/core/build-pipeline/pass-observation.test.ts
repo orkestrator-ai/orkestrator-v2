@@ -215,7 +215,7 @@ describe("resolveUnattendedReviewerInteractions", () => {
     const provider = {
       interactions: {
         listPendingInteractions: async () => ({
-          requests: [{ id: "a", kind: "command-approval" }],
+          requests: [{ id: "a", kind: "command-approval", createdAt: 1 }],
         }),
         resolveInteraction: async (_session: string, id: string) => {
           resolved.push(id);
@@ -232,5 +232,27 @@ describe("resolveUnattendedReviewerInteractions", () => {
         async () => {},
       ),
     ).toBe(0);
+  });
+
+  test("never dates an answer before a request the bridge's clock stamped ahead of ours", async () => {
+    const createdAt = Date.now() + 60_000;
+    const sent: number[] = [];
+    const provider = {
+      interactions: {
+        listPendingInteractions: async () => ({
+          requests: [{ id: "a", kind: "command-approval", createdAt }],
+        }),
+        resolveInteraction: async (
+          _session: string,
+          _id: string,
+          resolution: { resolvedAt: number },
+        ) => {
+          sent.push(resolution.resolvedAt);
+          return { result: "applied" };
+        },
+      },
+    } as unknown as BuildPipelineProvider;
+    await resolveUnattendedReviewerInteractions(provider, "s1", async () => {});
+    expect(sent).toEqual([createdAt]);
   });
 });

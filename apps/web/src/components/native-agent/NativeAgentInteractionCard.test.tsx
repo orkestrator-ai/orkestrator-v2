@@ -3,6 +3,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
+  isAgentInteractionResolution,
   type AgentInteractionResolution,
   type AgentInteractionRequest,
 } from "@orkestrator/protocol/agent-interactions";
@@ -73,6 +74,37 @@ describe("NativeAgentInteractionCard", () => {
         answers: [{ questionId: "token", freeText: "secret-value" }],
       },
     });
+  });
+
+  test("approves a request stamped by a clock ahead of the browser's", async () => {
+    // A bridge in a container stamps the request with the Docker VM's clock.
+    // The backend refuses an answer dated before its request.
+    const createdAt = Date.now() + 60_000;
+    const request: AgentInteractionRequest = {
+      ...interaction(false),
+      provider: "pi",
+      kind: "command-approval",
+      createdAt,
+      updatedAt: createdAt,
+      expiresAt: createdAt + 300_000,
+      presentation: { title: "Approve command", questions: [], confirmLabel: "Approve" },
+    };
+    const onResolve = mock(async (_resolution: AgentInteractionResolution) => ({
+      result: "applied" as const,
+      interactionId: request.id,
+      sessionId: request.sessionId,
+      revision: 2,
+    }));
+    renderInAppCommandScope(
+      <NativeAgentInteractionCard interaction={request} onResolve={onResolve} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+    const resolution = onResolve.mock.calls[0]?.[0];
+    expect(resolution?.action).toBe("answer");
+    expect(isAgentInteractionResolution(resolution, request)).toBe(true);
   });
 
   test("uses a multiline field for non-secret free text", () => {

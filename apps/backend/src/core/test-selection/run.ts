@@ -192,6 +192,8 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     item.status = "pending";
     delete item.coveredBy;
     delete item.gap;
+    delete item.causeTried;
+    delete item.unrepaired;
     forgetFixAsked(item);
     delete item.machineProblem;
     delete item.machineRetried;
@@ -722,6 +724,9 @@ async function sealRun(
       validationPlan: run.plan,
       additionalLimitations: await subject.limitations(),
       targetCi: false,
+      checkIds: state.items.flatMap((item) =>
+        item.kind === "check" && item.runId === run.id && item.commandId ? [item.commandId] : [],
+      ),
     });
   } catch (error) {
     if (!/HEAD changed/.test(errorMessage(error)) || state.attempts >= MAX_TEST_RUN_ATTEMPTS) {

@@ -981,6 +981,66 @@ test("the sealed package reports the changed tests on their own and labels each 
   }
 });
 
+test("the sealed package says why a failed check of the plan failed", async () => {
+  const { worktree, storage } = await reviewEnvironment();
+  const runtime = new BackendRuntime({ emit: () => undefined });
+  await git(worktree, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await fs.writeFile(path.join(worktree, "added.ts"), "const unused = 1;\n");
+  await git(worktree, "add", "added.ts");
+  await git(worktree, "commit", "-m", "the change");
+  await writeValidationArtifacts(worktree, "added.ts:1:7: error: unused variable\n", "");
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: worktree })
+    .stdout.toString()
+    .trim();
+  const planned = (id: string, command: string) => ({
+    id,
+    command,
+    cwd: ".",
+    dependsOn: [],
+    resources: [],
+    weight: 1 as const,
+    timeoutMs: 60_000,
+    scope: "general" as const,
+  });
+  const failed = (command: string) => validationEntry({ command, status: "failed", exitCode: 1 });
+  try {
+    const reference = await generateReviewPackage(
+      "env-1",
+      "package-1",
+      1,
+      "main",
+      [failed("cd '.' && npm run lint"), failed("cd '.' && npm test")],
+      [],
+      [],
+      { storage, runtime, appRoot: "/missing-app", resourceRoot: "/missing-resources" } as never,
+      {
+        validationPlan: {
+          headRef: head,
+          commands: [planned("lint", "npm run lint"), planned("suite", "npm test")],
+          limitations: [],
+        },
+        checkIds: ["lint"],
+      },
+    );
+    const written = JSON.parse(
+      await fs.readFile(path.join(worktree, reference.filePath), "utf8"),
+    ) as ReviewPackage;
+    const [lint, suite] = written.failureTriage!.commands;
+    expect(lint).toMatchObject({
+      command: "cd '.' && npm run lint",
+      check: {
+        cause: "change",
+        tried: "Its error names `added.ts`, which this change added.",
+        error: "added.ts:1:7: error: unused variable",
+      },
+    });
+    // A suite is explained by the tests it names.
+    expect(suite!.check).toBeUndefined();
+  } finally {
+    runtime.shutdown();
+  }
+});
+
 test("classifier execution failure seals a package with a limitation", async () => {
   const { worktree, storage } = await reviewEnvironment();
   const runtime = new BackendRuntime({ emit: () => undefined });

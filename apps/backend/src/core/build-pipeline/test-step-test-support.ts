@@ -9,6 +9,7 @@ import {
 } from "@orkestrator/protocol/review-workflow";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
+import type { ValidationCheckCause } from "@orkestrator/protocol/validation-failure-triage";
 import type { StorageService } from "../storage/service.js";
 import { MAX_CAPACITY_WAIT_MS, type ChangeTestScan } from "../test-selection/index.js";
 import { suiteReport, type SuiteTest } from "../test-selection/test-selection-test-support.js";
@@ -113,6 +114,10 @@ export class FakeRepository {
   suites = new Map<string, SuiteTest[]>();
   /** What a failed command stopped for, as the reader finds it. */
   stoppedBy = new Map<string, ReviewValidationStoppedBy>();
+  /** Why a failed check fails, as the package says. */
+  checkCauses = new Map<string, ValidationCheckCause>();
+  /** The checks each package was asked to explain. */
+  readonly explained: string[][] = [];
   /** Programs the machine has, whatever a Fix says of them. */
   installed: string[] = [];
   /** Every command the runner started, in order, with the commit. */
@@ -266,9 +271,11 @@ export class FakeRepository {
       lookFor &&
       (this.stoppedBy.get(result.command) ??
         (lacksTool ? { missing: [{ kind: "program" as const, name: "pytest" }] } : undefined));
+    const check = result.status === "failed" ? this.checkCauses.get(result.command) : undefined;
     return {
       resultId,
       status: result.status,
+      ...(check ? { check } : {}),
       ...(stoppedBy ? { stoppedBy } : {}),
       ...(files.length
         ? {
@@ -325,6 +332,14 @@ export class FakeRepository {
       case "generate_review_package":
         if (args.expectedHead && args.expectedHead !== this.head) {
           throw new Error("Repository HEAD changed after validation; prepare it again");
+        }
+        if (args.checkIds && this.currentRun) {
+          const { results } = this.currentRun;
+          this.explained.push(
+            (args.checkIds as string[]).map(
+              (id) => results.find((result) => result.id === id)!.command,
+            ),
+          );
         }
         return { ...testGeneratedReviewPackage(args), headRef: this.head };
       case "start_review_validation": {

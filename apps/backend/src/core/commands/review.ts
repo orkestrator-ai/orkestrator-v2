@@ -1079,6 +1079,8 @@ export async function generateReviewPackage(
     validationPlan?: ReviewValidationPlan;
     /** False keeps the target branch's GitHub checks out of the failure triage. */
     targetCi?: boolean;
+    /** The plan's format, lint, type and guard checks, whose failures are explained. */
+    checkIds?: string[];
   } = {},
 ): Promise<ReviewPackageReference> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -1212,6 +1214,11 @@ export async function generateReviewPackage(
 
   // Which failing tests this branch caused, from recorded output and a
   // bounded comparison against the pinned merge base.
+  const checkNames = new Set(
+    options.validationPlan?.commands.flatMap(({ id, cwd, command }) =>
+      options.checkIds?.includes(id) ? [`cd ${quoteShell(cwd)} && ${command}`] : [],
+    ),
+  );
   const triage = await triageValidationFailures({
     environment,
     runner,
@@ -1246,6 +1253,16 @@ export async function generateReviewPackage(
           ]
         : [],
     ),
+    checks: {
+      addedFiles: changedFiles.flatMap(({ path, status }) => (status === "A" ? [path] : [])),
+      failed: hydratedValidation.flatMap((entry) => {
+        if (entry.status !== "failed" || !checkNames.has(entry.command)) return [];
+        const { stdoutPath, stderrPath, durationMs } = entry;
+        const cwd = validationCommandCwd(entry.command);
+        const command = entry.command.slice(`cd ${quoteShell(cwd)} && `.length);
+        return [{ key: entry.command, command, cwd, stdoutPath, stderrPath, durationMs }];
+      }),
+    },
   });
 
   // Nothing above reads file contents, so the window this closes is short. It

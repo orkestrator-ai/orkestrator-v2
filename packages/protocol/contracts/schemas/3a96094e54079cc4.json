@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3a96094e54079cc491ec32542d36dcbd7b1f3510e003dda87e51cf88ce012b0a",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "additionalLimitations": {},
+        "checkIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "expectedHead": {},
+        "packageId": {},
+        "preparation": {},
+        "round": {},
+        "targetBranch": {
+          "type": "string"
+        },
+        "targetCi": {
+          "type": "boolean"
+        },
+        "validationPlan": {}
+      },
+      "required": ["environmentId", "targetBranch"],
+      "type": "object"
+    }
+  }
+}

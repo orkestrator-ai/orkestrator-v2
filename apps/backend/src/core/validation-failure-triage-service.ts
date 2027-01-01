@@ -37,6 +37,7 @@ import { environmentIsolationVariables, withEnvironmentIsolation } from "./envir
 import { gitHubCli, gitHubCliEnv } from "./git/index.js";
 import type { Environment } from "./models.js";
 import { runCommand } from "./shell.js";
+import { explainFailedChecks, type FailedCheck } from "./validation-check-cause.js";
 import { mergeBaseRerunExec, type MergeBaseRerunExec } from "./validation-merge-base-process.js";
 import { rerunFailuresOnMergeBase, needsMergeBaseRerun } from "./validation-merge-base-rerun.js";
 import {
@@ -73,6 +74,11 @@ export interface TriageValidationFailuresOptions {
   /** False leaves the target branch's GitHub checks unread. */
   targetCi?: boolean;
   commands: ValidationFailureClassifierCommand[];
+  /**
+   * The failed format, lint, type and guard checks among `commands`, by the same
+   * name (`validation-check-cause.ts`), and the files that are new in the change.
+   */
+  checks?: { failed: FailedCheck[]; addedFiles: string[] };
   /** Replaces the environment exec, for tests. */
   execute?: (script: string, payload: string, env: NodeJS.ProcessEnv) => Promise<string>;
   /**
@@ -292,7 +298,8 @@ export async function triageValidationFailures(
       report,
       await sharedFailureSummaries(context, environment).catch(() => []),
     );
-    return { triage: await runMergeBaseTriage(options, shared, fingerprints) };
+    const tested = await runMergeBaseTriage(options, shared, fingerprints);
+    return { triage: await explainChecks(options, tested, root) };
   } catch (error) {
     log.warn("failure-triage.failed", {
       environmentId: environment.id,
@@ -307,16 +314,75 @@ async function runMergeBaseTriage(
   triage: ValidationFailureTriage,
   fingerprints: ReadonlyMap<TriagedValidationFailure, string>,
 ): Promise<ValidationFailureTriage> {
-  const { environment, runner, context, changedFiles, mergeBaseExec } = options;
-  if (mergeBaseExec === false || !needsMergeBaseRerun(triage, changedFiles)) return triage;
+  const { changedFiles } = options;
+  if (options.mergeBaseExec === false || !needsMergeBaseRerun(triage, changedFiles)) return triage;
+  const ran = await besideWorktree(options, options.resources ?? [], (exec, checkoutDir) =>
+    rerunFailuresOnMergeBase({ triage, changedFiles, fingerprints, exec, checkoutDir }),
+  );
+  return "value" in ran
+    ? ran.value
+    : {
+        ...triage,
+        limitations: [
+          ...triage.limitations.slice(0, MAX_TRIAGE_LIMITATIONS - 1),
+          `The merge-base rerun ${ran.unavailable}`,
+        ],
+      };
+}
+
+/** Adds why each failed check failed. What goes wrong here leaves the triage as it is. */
+async function explainChecks(
+  options: TriageValidationFailuresOptions,
+  triage: ValidationFailureTriage,
+  root: string,
+): Promise<ValidationFailureTriage> {
+  const { checks, runner, changedFiles, environment } = options;
+  if (!checks || checks.failed.length === 0) return triage;
+  try {
+    const causes = await explainFailedChecks({
+      checks: checks.failed,
+      changedFiles,
+      addedFiles: checks.addedFiles,
+      mergeBase: triage.mergeBase,
+      root,
+      runner,
+      onBase: async (use) => {
+        if (options.mergeBaseExec === false) return "It was not repeated on the target branch.";
+        const ran = await besideWorktree(options, [], use);
+        return "value" in ran
+          ? undefined
+          : `It could not be repeated on the target branch: that ${ran.unavailable}.`;
+      },
+    });
+    return {
+      ...triage,
+      commands: triage.commands.map((command) => {
+        const check = causes.get(command.command);
+        return check ? { ...command, check } : command;
+      }),
+    };
+  } catch (error) {
+    log.warn("failure-triage.failed", {
+      environmentId: environment.id,
+      error: formatLogError(error),
+    });
+    return triage;
+  }
+}
+
+/**
+ * Runs `use` with a way to start programs in a new folder beside the reviewed
+ * worktree, once the machine has room for one more, and with ports of its own.
+ * Answers why not when that could not be had.
+ */
+async function besideWorktree<T>(
+  { environment, runner, context, mergeBaseExec }: TriageValidationFailuresOptions,
+  needed: readonly string[],
+  use: (exec: MergeBaseRerunExec, checkoutDir: string) => Promise<T>,
+): Promise<{ value: T } | { unavailable: string }> {
   const checkoutDir = mergeBaseCheckoutDir(environment);
-  const run = (exec: MergeBaseRerunExec) =>
-    rerunFailuresOnMergeBase({ triage, changedFiles, fingerprints, exec, checkoutDir });
+  const run = async (exec: MergeBaseRerunExec) => ({ value: await use(exec, checkoutDir) });
   if (mergeBaseExec) return run(mergeBaseExec);
-  const unavailable = (reason: string): ValidationFailureTriage => ({
-    ...triage,
-    limitations: [...triage.limitations.slice(0, MAX_TRIAGE_LIMITATIONS - 1), reason],
-  });
   try {
     const scheduler = createHostTestScheduler();
     try {
@@ -324,7 +390,7 @@ async function runMergeBaseTriage(
         environment.environmentType === "local"
           ? scheduler.owner(environment.worktreePath!)
           : createHash("sha256").update(environment.id).digest("hex");
-      const resources = scheduler.resources(owner, ["workspace:*", ...(options.resources ?? [])]);
+      const resources = scheduler.resources(owner, ["workspace:*", ...needed]);
       return (
         (await withMergeBaseAdmission(
           scheduler,
@@ -334,8 +400,7 @@ async function runMergeBaseTriage(
             const id = randomUUID();
             const reservation =
               await context.storage.environmentIsolation.reserveTemporaryPortBase(id);
-            if (!reservation)
-              return unavailable("The merge-base rerun could not reserve isolated local ports");
+            if (!reservation) return { unavailable: "could not reserve isolated local ports" };
             try {
               return await run(
                 mergeBaseRerunExec(runner, {
@@ -352,15 +417,13 @@ async function runMergeBaseTriage(
           },
           BASELINE_QUEUE_TIMEOUT_MS,
           resources,
-        )) ?? unavailable("The merge-base rerun timed out waiting for host validation capacity")
+        )) ?? { unavailable: "timed out waiting for host validation capacity" }
       );
     } finally {
       scheduler.close();
     }
   } catch {
-    return unavailable(
-      "The merge-base rerun could not acquire validation capacity or local isolation",
-    );
+    return { unavailable: "could not acquire validation capacity or local isolation" };
   }
 }
 

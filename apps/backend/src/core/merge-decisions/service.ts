@@ -24,7 +24,9 @@ import {
   needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
+  unrepairedChecks,
 } from "@orkestrator/protocol/change-tests";
+import { unrepairedCheckLine } from "@orkestrator/protocol/test-gaps";
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
@@ -407,7 +409,10 @@ export class MergeDecisionService {
       if (checked.updateTarget || checked.outcome === "conflict") return begin(owed, true);
     } else if (checked?.spared || (check?.headSha ?? evidence.headSha) !== input.headSha) {
       owed = "The pull request has commits the pipeline did not test.";
-    } else if (!checked && evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
+    } else if (!checked && unrepairedChecks(evidence.tests).length > 0)
+      // The build asked Fix as often as it may, so the same commit fails again.
+      return { kind: "refused", reason: unrepairedReason(evidence), cause: "failed" };
+    else if (!checked && evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
       return begin("A failed test runs again on its own, to see whether the change causes it.");
     if (owed) {
       // Asked again each time: a check can have started anew since the last answer.
@@ -1384,6 +1389,10 @@ export function mergeReport(
   ];
 }
 
+/** Which check the build left failing, and why. */
+const unrepairedReason = ({ tests }: PipelineEvidence): string =>
+  unrepairedCheckLine(tests, PR_PIPELINE_REASON_MAX) ?? "A check still fails.";
+
 export function pipelineResult(
   prUrl: string,
   evidence: PipelineEvidence,
@@ -1398,10 +1407,17 @@ export function pipelineResult(
       ...(evidence.reason ? { reason: evidence.reason } : {}),
     };
   if (!check) {
+    const current = evidence.headSha !== undefined && (head === null || head === evidence.headSha);
+    if (current && unrepairedChecks(evidence.tests).length > 0)
+      return {
+        status: "failed",
+        prUrl,
+        source: evidence.source,
+        headSha: evidence.headSha!,
+        reason: unrepairedReason(evidence),
+      };
     const tested =
-      evidence.headSha !== undefined &&
-      (head === null || head === evidence.headSha) &&
-      !(evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0);
+      current && !(evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0);
     return {
       status: tested ? "passed" : "untested",
       prUrl,

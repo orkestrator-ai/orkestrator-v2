@@ -26,6 +26,8 @@ import {
   type ChangeTestState,
   type SubmittedTestList,
   SUBMITTED_TEST_LIST_JSON_SCHEMA,
+  holdingChangeTests,
+  unrepairedChecks,
 } from "./change-tests.js";
 import { parseImplementationHandover } from "./implementation-handover.js";
 import { resolvePipelineTestOrder } from "./pipeline-test-order.js";
@@ -450,6 +452,26 @@ describe("a change's test state", () => {
       ).toBe(true);
       expect(requiresChangeTests(state())).toBe(true);
       expect(requiresChangeTests(newChangeTestState())).toBe(false);
+    });
+
+    test("a check no Fix is left for holds the merge, and not the build", () => {
+      const check = { kind: "check", verdict: "related", caused: true } as const;
+      const before = state(check);
+      expect(holdingChangeTests(before)).toHaveLength(1);
+      expect(unrepairedChecks(before)).toEqual([]);
+      const after = state({ ...check, unrepaired: true });
+      expect(isChangeTestState(after)).toBe(true);
+      expect(holdingChangeTests(after)).toEqual([]);
+      expect(changeTestFailuresForFix(after)).toEqual([]);
+      expect(unrepairedChecks(after)).toHaveLength(1);
+      expect(blockingChangeTestFailures(after)).toHaveLength(1);
+      expect(countChangeTests(after)).toMatchObject({ passed: 0, failed: 1, gaps: 0 });
+      // It is only ever a check that failed: a pass takes it back, and no test gets by.
+      expect(unrepairedChecks(state({ ...check, unrepaired: true, status: "passed" }))).toEqual([]);
+      expect(unrepairedChecks(state({ unrepaired: true }))).toEqual([]);
+      expect(isChangeTestState(state({ causeTried: "It was repeated." }))).toBe(true);
+      expect(isChangeTestState(state({ causeTried: "" }))).toBe(false);
+      expect(isChangeTestState(state({ unrepaired: false as never }))).toBe(false);
     });
 
     test("a gap is no longer open, and still did not pass", () => {

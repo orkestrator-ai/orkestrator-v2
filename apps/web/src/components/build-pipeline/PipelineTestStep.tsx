@@ -5,6 +5,7 @@ import {
   countChangeTests,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  isUnrepairedCheck,
   silentTestRunner,
   type ChangeTestItem,
   type ChangeTestState,
@@ -28,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { TestResultsSummary } from "./TestResultsSummary";
 import { hasTestResults } from "./test-results-view";
+import { UnrepairedChecks } from "./UnrepairedChecks";
 
 /** Entries shown before the reader asks for the rest; a list can hold 1,500. */
 const VISIBLE_ENTRIES = 40;
@@ -146,7 +148,9 @@ function TestEntry({
                 : "text-muted-foreground",
             )}
           >
-            {item.gap ?? item.detail}
+            {/* Said in full above the list. */}
+            {item.gap ??
+              (isUnrepairedCheck(item) ? "Still fails because of this change." : item.detail)}
           </p>
         ) : null}
       </div>
@@ -279,6 +283,7 @@ export function PipelineTestStep({
         <SilentRunner state={state} />
       )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
+      <UnrepairedChecks state={state} />
       {gaps.length > 0 || state.listGap ? (
         <section aria-label={TESTS_NEED_A_LOOK}>
           <h4 className="text-xs font-semibold text-amber-300">{TESTS_NEED_A_LOOK}</h4>

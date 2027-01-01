@@ -37,7 +37,7 @@ import {
   pipelineReviewIssueCounts,
   pipelineReviewTestCoverage,
 } from "@orkestrator/protocol/build-pipeline";
-import { openChangeTests } from "@orkestrator/protocol/change-tests";
+import { holdingChangeTests } from "@orkestrator/protocol/change-tests";
 import {
   isReviewValidationRun,
   newReviewValidationRun,
@@ -1316,7 +1316,7 @@ export class BuildPipelineSupervisor {
   async returnToTests(pipeline: BuildPipeline): Promise<boolean> {
     if (!testsRunAfterFixes(pipeline) || pipeline.testRules !== "required") return false;
     const state = pipeline.changeTests;
-    if (state && openChangeTests(state).length === 0) {
+    if (state && holdingChangeTests(state).length === 0) {
       const { head } = await this.validationBaseline(pipeline, "verify");
       if (head === state.headRef) return false;
     }

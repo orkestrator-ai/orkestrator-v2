@@ -679,6 +679,49 @@ describe("a failure is settled with evidence", () => {
   });
 });
 
+describe("a check the build left failing because of its change", () => {
+  const unrepaired = () =>
+    finishedTests([
+      testItem("src/app.test.ts"),
+      testItem("npm run types", {
+        kind: "check",
+        status: "failed",
+        verdict: "related",
+        caused: true,
+        unrepaired: true,
+        detail: "Exit code 2. The error: src/app.ts:3: bad type",
+      }),
+    ]);
+  const reason =
+    "Not ready to merge: `npm run types` still fails because of this change. Exit code 2. The error: src/app.ts:3: bad type";
+
+  test("holds the merge with its error, and is not run again at the same commit", async () => {
+    harness.pipelines = [buildPipelineRecord({ changeTests: unrepaired() })];
+    expect(await harness.decide()).toEqual({ kind: "refused", reason, cause: "failed" });
+    expect(harness.repo.ran).toEqual([]);
+    await harness.service.refresh("env-1");
+    expect(harness.environment.prPipelineResult).toEqual({
+      status: "failed",
+      prUrl: PR_URL,
+      source: "build-pipeline",
+      headSha: sha("a"),
+      reason,
+    });
+  });
+
+  test("says nothing about a later commit, where the check runs again", async () => {
+    harness.pipelines = [buildPipelineRecord({ changeTests: unrepaired() })];
+    harness.monitored = sha("b");
+    await harness.service.refresh("env-1");
+    expect(harness.environment.prPipelineResult?.status).toBe("untested");
+    harness.repo.head = sha("b");
+    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "testing" });
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+    expect(harness.repo.ran.map(({ command }) => command)).toContain("npm run types");
+    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "ready" });
+  });
+});
+
 describe("test gaps and new failures in the check", () => {
   test("a test that gave no result is named and does not hold the merge", async () => {
     for (const outcome of ["missing-tool", "skips-itself", "no-tests"] as const) {

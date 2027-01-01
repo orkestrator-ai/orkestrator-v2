@@ -4,9 +4,14 @@
  * and every surface words it from here: the Test step, Notes, the pull request
  * and the message to a coordinator.
  *
- * Browser-safe. See `docs/architecture/test-step.md`, "Test gaps".
+ * The opposite case is here too: a check the change still makes fail once no Fix
+ * is left. It does not hold the build either, but its pull request is not ready,
+ * and every surface says so in the same words.
+ *
+ * Browser-safe. See `docs/architecture/test-step.md`, "Test gaps" and "A check
+ * that still fails after the last round".
  */
-import type { ChangeTestState } from "./change-tests.js";
+import { unrepairedChecks, type ChangeTestState } from "./change-tests.js";
 
 /** What every surface calls a change with gaps. */
 export const TESTS_NEED_A_LOOK = "Tests need a look";
@@ -70,6 +75,41 @@ export function testGapLine(state: ChangeTestState | undefined, max = 400): stri
   }
   const rest = total - named;
   return `${line}${rest > 0 ? `; and ${rest} more` : ""}.`;
+}
+
+/** What every surface calls a change one of whose checks still fails because of it. */
+export const NOT_READY_TO_MERGE = "Not ready to merge";
+
+/**
+ * The checks the change still makes fail, in one line of about `max` characters,
+ * or undefined without any: "Not ready to merge: `npm run lint` still fails
+ * because of this change. Exit code 1. …"
+ */
+export function unrepairedCheckLine(
+  state: ChangeTestState | undefined,
+  max = 600,
+): string | undefined {
+  const [first, ...rest] = unrepairedChecks(state);
+  if (!first) return undefined;
+  const more =
+    rest.length > 0
+      ? ` So ${rest.length === 1 ? "does" : "do"} ${code(clip(flat(rest[0]!.target), 60))}${rest.length > 1 ? ` and ${rest.length - 1} more` : ""}.`
+      : "";
+  const says = `${NOT_READY_TO_MERGE}: ${code(clip(flat(first.target), 100))} still fails because of this change.`;
+  const detail = flat(first.detail ?? "");
+  const room = max - says.length - more.length - 1;
+  return `${says}${more}${detail && room > 20 ? ` ${clip(detail, room)}` : ""}`;
+}
+
+/** The same as the pull request states it, ready to copy; empty without any. */
+export function unrepairedCheckSection(state: ChangeTestState | undefined): string {
+  const checks = unrepairedChecks(state);
+  if (checks.length === 0) return "";
+  const lines = checks.map(
+    ({ target, detail }) =>
+      `- ${code(target)} still fails because of this change.${detail ? ` ${flat(detail)}` : ""}`,
+  );
+  return `### ${NOT_READY_TO_MERGE}\n\n${lines.join("\n")}`;
 }
 
 /** Characters of the section; a pull request description holds 65,536. */

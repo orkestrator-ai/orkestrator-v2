@@ -565,7 +565,9 @@ one self-contained function. It reads:
   `N fail` total), Playwright (the closing `failed`/`flaky` lists), Vitest,
   Jest and pytest. A command whose output does not account for its failure (a
   type or lint error, a crash, a timeout, a total its listed tests do not
-  match) is `unattributed` and is judged from its diagnostics as before.
+  match) is `unattributed` and is judged from its diagnostics as before. The Test
+  step names its format, lint, type and guard checks (`checkIds`), and for those the
+  triage also says [why they failed](test-step.md#why-a-check-failed).
   `outsideTests` says that Bun or Playwright reported an error outside any test.
 - **The branch diff and the test's static import graph** (`Bun.Transpiler` and
   `Bun.resolveSync`, which follow tsconfig paths and workspace packages; every

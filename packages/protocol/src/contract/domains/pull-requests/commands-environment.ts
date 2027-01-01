@@ -233,6 +233,8 @@ export const generateReviewPackageCommand = defineCommand({
     validationPlan: optionalUnknown,
     expectedHead: optionalUnknown,
     targetCi: Schema.optionalKey(Schema.Boolean),
+    // Not critical: ignored, the package only lacks why these checks failed.
+    checkIds: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   result: ReviewPackageReferenceSchema,
   // `targetCi`: ignored, the triage reads GitHub checks it was asked not to.

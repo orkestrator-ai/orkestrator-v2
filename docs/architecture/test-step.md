@@ -82,7 +82,7 @@ and a `testList`.
 | Field | Meaning |
 | --- | --- |
 | `tests` | `file` entries (a path; a directory means every test in it) and `command` entries, each with a reason |
-| `checks` | The project's format, lint and type check commands |
+| `checks` | The project's format, lint, type check and guard commands |
 | `testFilesCommand` | How the project runs named files, with `{files}` |
 | `fullSuiteCommand` | How it runs everything. Recorded, not run |
 | `fullSuiteRequest` | The sentence of the project's instructions or the ticket that asks for the full suite for this change, word for word; null when none does ([who can ask](#how-long-the-list-gets)) |
@@ -107,7 +107,7 @@ one (no test file, no suite rule, no full suite command), the second empty
 answer passes on its reason alone. A change without any test always shows that
 reason.
 
-A command that only formats, lints or type checks does not count as a test. It
+A command that only formats, lints, type checks or runs guards does not count as a test. It
 moves to the checks, wherever it was listed (`isCheckCommand`): as a test, as
 the full suite or as the command of a suite rule. An `onDemand` suite the ticket
 or an agent names runs, also when the change touches none of its paths.
@@ -324,6 +324,41 @@ spelled as the test prints it: `GIT` is another program than `git`.
 Claims stay on the list (`cannotRunHere`), so a later run looks for the same
 names. A list for a new check of a merge starts without them.
 
+### Why a check failed
+
+A failed format, lint, type or guard check names no test, so the
+[failure triage](review-preparation.md#failure-triage) has no verdict on it. Two
+things can tell its cause, and neither needs to know the tool or the language
+(`validation-check-cause.ts`, `validation-check-output.ts`). They are asked in
+this order, when the run's package is made:
+
+1. **The files its errors name.** An error in a file the change added is the
+   change's, and nothing else runs. A file counts only where the output says
+   something is wrong with it: not in the command it echoes, a list of files that
+   passed, quoted source, or a warning while another file has the error. A name
+   that also fits another file of the repository counts for none.
+2. **The same check on the merge base.** Otherwise that one command, and no other,
+   runs again on the commit the change started from, in a temporary checkout with a
+   copy of the installed packages. It waits for room on the machine like any test,
+   and all repeats of a run together get five minutes.
+
+| On the merge base | Cause |
+| --- | --- |
+| It passes | The change |
+| It fails with the same errors, wherever they moved to | The target branch |
+| It fails, and the change adds an error | The change |
+| It could not run or finish, fails for another reason, or the change edits the list of packages | The change when an error names a file it touches, unclear otherwise |
+
+The result becomes the entry's verdict, and its detail holds what showed it and
+the error, without credentials and home folders. Where the cause stays unclear,
+`causeTried` says what was tried, for a test as well, and the gap repeats it. A
+[problem on the machine](#required-checks) is told apart first and keeps its
+own way. The answer is stored as `check` in the sealed package's `failureTriage`,
+which an older version ignores.
+
+What is not seen: an error printed without a path, together with a merge base
+that fails in other words. That stays unclear.
+
 ## Test gaps
 
 A gap is a required check without a pass that no Fix can settle. The entry keeps
@@ -348,6 +383,8 @@ never as passed.
   without naming one. Two things do make it one, and the reason says that it
   failed before: a problem of the machine that then keeps it from running, and a
   test file of this branch that Fix removed or renamed and names no more.
+- **Nor is a check the change broke.** When no Fix is left for it the build goes
+  on, but [not as ready](#a-check-that-still-fails-after-the-last-round).
 - **The change answers for tests, not for suites.** An entry keeps the names of
   its open failing tests (`failures`), and `caused` stands on those the change
   broke. Once each of them has passed, what else fails in the suite is judged on
@@ -1297,16 +1334,17 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
 | A command that failed beside a file that skipped itself, with no failure in its report or output | [That file and one that passed run alone](#what-a-result-settles), then their results decide what the other passes are worth |
 | Only gaps are left | Verify, then the pull request |
-| Fix committed nothing and a failure the change caused remains | Pause, naming it |
-| The round limit is reached with such a failure | The build fails, naming it |
+| Fix committed nothing and a test the change broke still fails | Pause, naming it |
+| The round limit is reached with such a test | The build fails, naming it |
+| Either of these, and only format, lint, type or guard checks are left | Verify, then a pull request that is [not ready](#a-check-that-still-fails-after-the-last-round) |
 
-The last two are the only ways a build stops at its tests until someone acts, and
+The pause and the failure are the only ways a build stops at its tests until someone acts, and
 both existed before the rules for required checks. A test goes through every kind of result
 and holds the step to this (`build-pipeline/required-checks.test.ts`,
 `review/test-step.test.ts`).
 
 Verify's pass is refused by the backend, whatever the agent says, while a
-required check is open or a failure the change caused remains. The same is
+required check is open or a test the change broke still fails. The same is
 checked once more right before delivery (`returnToTests`): a build whose results
 are open or belong to another commit goes back to Test, whichever way it got
 there, a skipped Verify included. So does one whose conflict was resolved on an
@@ -1320,6 +1358,26 @@ Notes and the coordinator still name it.
 Verify judges results for the commit it reads. When the branch moved after the
 tests ran, for example before a restarted Verify, the build goes back to Test,
 which runs what the new commits affect and returns.
+
+### A check that still fails after the last round
+
+A format, lint, type or guard check the change broke goes to Fix with its error,
+within the same limit of rounds as a test. When the limit is reached, or a Fix
+committed nothing, the entry is marked `unrepaired` and the build goes on without
+waiting for anybody. Its pull request opens and is not ready:
+
+- The pull request begins with "Not ready to merge", which names the check and its
+  error (`unrepairedCheckSection`). Notes, the Test step, build status and the
+  coordinator's message say the same.
+- The build's stored result for the pull request is `failed` with that reason, so
+  no surface shows it as ready and the Auto-merge switch does not take it
+  ([merge decisions](merge-decisions.md#a-check-the-build-left-failing)).
+- Verify reads it under `stillFailing`. It neither calls it passed nor rejects the
+  change for it alone.
+
+The mark goes with the next result of the check. A new commit, **Restart tests** or
+a conflict that is resolved runs it again. Tests have no such way out: one the
+change broke still ends the build.
 
 ### Before an automatic merge
 
@@ -1356,6 +1414,8 @@ record does not change. See [merge decisions](merge-decisions.md).
 In a build, the pipeline view draws Test between Fix and Verify and names both repair
 stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-after-its-fixes)).
 The step's panel leads with [how many tests ran](#what-the-results-say), then
+names a [check the change still breaks](#a-check-that-still-fails-after-the-last-round)
+under "Not ready to merge", then
 lists the [gaps](#test-gaps) under "Tests need a look" with their reasons, then
 every other entry with its own count, who added it, why, its result, its time
 and any repeat, then how the tests were chosen and what was not covered. A step the
@@ -1489,8 +1549,9 @@ The block's name and how it is read are shared by the backend and the interface
 | Any other problem on this machine, after one more try | A gap, without Address Findings |
 | The machine had no room, or something else kept it from starting | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
 
-- **The rules for [required checks](#required-checks) and [gaps](#test-gaps) are
-  the same.** A repair asked for gaps alone uses up none of the three. A review
+- **The rules for [required checks](#required-checks), [the cause of a failed
+  check](#why-a-check-failed) and [gaps](#test-gaps) are the same.** A check the
+  change still breaks blocks the review, as a test does. A repair asked for gaps alone uses up none of the three. A review
   has no ticket, so none adds checks. There is no Verify: the backend's own
   judgement is the last one.
 - **No pull request opens** while the step is blocked, and the reason is on the
@@ -1622,6 +1683,23 @@ paused until the user accepted each check.
 - Go on and report each gap (chosen): no build waits, and the pull request, the
   build and the coordinator all name what has no pass. A change can merge with
   one. What the change itself broke still has to pass.
+
+**A failed check's cause is told by its errors, then by one repeat on the merge base.**
+- By the files it names alone: free, but many tools print no path, and a file the
+  change touches can have had the error before.
+- By the merge base alone: the surest, but it costs a checkout and a run each time,
+  also where the error is in a file that did not exist there.
+- The errors first, the repeat where they do not settle it (chosen). Only the failed
+  check runs again, and only once. The repeat uses the installed packages of the
+  change, so it proves nothing when the change edits those.
+
+**A check nobody could repair opens the pull request, which is not ready.** Decided
+by the user.
+- Fail or pause the build, as for a test: nothing unready is delivered, but finished
+  work waits for a person because of a lint error.
+- Report it as a gap, as before: no stop, but the pull request read as ready and then
+  failed on GitHub.
+- Open it and say what is wrong (chosen). A later commit or a person can repair it.
 
 **A test this machine cannot run is told by its own output and a look at the
 machine.**

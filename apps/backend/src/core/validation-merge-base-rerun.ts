@@ -42,7 +42,7 @@ export interface RerunFailuresOnMergeBaseOptions {
   now?: () => number;
 }
 
-const CHECKOUT_SCRIPT = `
+export const CHECKOUT_SCRIPT = `
   git -c core.hooksPath=/dev/null worktree add --detach --quiet "$1" "$2" &&
     git -C "$1" rev-parse --verify 'HEAD^{commit}'
 `;
@@ -60,7 +60,7 @@ const TEST_SCRIPT = `
   if [ -f bunfig.toml ] && [ ! -L bunfig.toml ]; then config=./bunfig.toml; fi
   exec "$ORKESTRATOR_BASELINE_BUN" test "./$file" --config="$config" --parallel=1 "$@" 2>&1
 `;
-const CLEANUP_SCRIPT = `
+export const CLEANUP_SCRIPT = `
   set -o pipefail
   git -c core.hooksPath=/dev/null worktree remove --force "$1" >/dev/null 2>&1 || true
   git worktree list --porcelain -z |

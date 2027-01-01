@@ -392,6 +392,64 @@ describe("merge-base rerun", () => {
     );
   });
 
+  test.each([
+    ["passes", 0, "change", "It passes on the commit this change started from"],
+    ["fails the same way", 1, "target", "fails there with the same errors"],
+  ] as const)(
+    "a failed check that %s on the merge base says so",
+    async (_, exitCode, cause, why) => {
+      const error = "src/old.ts:1:1: error: unused variable";
+      const command = "make lint";
+      const outcome = await triageValidationFailures({
+        environment: {
+          id: "env",
+          projectId: "project",
+          environmentType: "container",
+          containerId: "c",
+        } as never,
+        runner: async (program) => (program === "tail" ? error : BASE),
+        context: {
+          storage: { getProject: async () => null, listAllBuildPipelines: async () => [] },
+        } as never,
+        headRef: HEAD,
+        baseRef: TARGET,
+        changedFiles: ["src/app.ts"],
+        commands: [{ command, cwd: ".", status: "failed", stdoutPath: "out", stderrPath: null }],
+        checks: {
+          failed: [
+            {
+              key: command,
+              command,
+              cwd: ".",
+              stdoutPath: "out",
+              stderrPath: null,
+              durationMs: 10,
+            },
+          ],
+          addedFiles: [],
+        },
+        execute: async () =>
+          JSON.stringify({
+            version: 1,
+            mergeBase: BASE,
+            commands: [{ command, failures: [], omittedFailures: 0, unattributed: true }],
+            limitations: [],
+          }),
+        mergeBaseExec: async (script) => ({
+          exitCode: script.includes("eval") ? exitCode : 0,
+          output: script.includes("worktree add") ? BASE : script.includes("eval") ? error : "",
+          timedOut: false,
+        }),
+      });
+      expect(outcome.limitation).toBeUndefined();
+      expect(outcome.triage!.commands[0]!.check).toMatchObject({
+        cause,
+        tried: expect.stringContaining(why),
+        error,
+      });
+    },
+  );
+
   test("mergeBaseExec false skips the rerun", async () => {
     const outcome = await triageValidationFailures({
       environment: {

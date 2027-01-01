@@ -25,7 +25,6 @@ import {
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import { ranWithoutTests } from "@orkestrator/protocol/test-results";
-import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
 import {
   capacityWaitOf,
   clearCapacityStop,
@@ -35,6 +34,12 @@ import {
   widerResult,
 } from "./capacity.js";
 import { CHANGE_TEST_RULES_FILE } from "./config.js";
+import {
+  causeOfCheck,
+  causeOfFailures,
+  MORE_THAN_NAMED,
+  type TestVerdict as Verdict,
+} from "./failure-cause.js";
 import {
   failingNames,
   judgeClaims,
@@ -97,29 +102,6 @@ const SKIP_CONTROL =
   "It passed in a command that failed, so it runs alone to show whether the runner succeeds without the file that skipped itself.";
 const SKIP_CHECK =
   "Its command failed although no test in it did, so it runs alone to show whether its skip is why.";
-const VERDICT_RANK: Record<ValidationFailureVerdict, number> = {
-  unrelated: 0,
-  undetermined: 1,
-  related: 2,
-};
-const worst = (verdicts: ValidationFailureVerdict[]): ValidationFailureVerdict =>
-  verdicts.reduce(
-    (current, next) => (VERDICT_RANK[next] > VERDICT_RANK[current] ? next : current),
-    "unrelated",
-  );
-
-type Verdict = NonNullable<ReviewValidationTestReport["verdicts"]>[number];
-const ON_TARGET = ["failed-on-merge-base", "failed-on-target-ci", "failed-on-same-base"];
-
-/** What the triage says about one entry's failures, taken together. */
-function judged(verdicts: readonly Verdict[]): Pick<ChangeTestItem, "verdict" | "alreadyBroken"> {
-  if (verdicts.length === 0) return { verdict: "undetermined" };
-  const verdict = worst(verdicts.map((entry) => entry.verdict));
-  const alreadyBroken =
-    verdict === "unrelated" &&
-    verdicts.every((entry) => entry.reasons.some((reason) => ON_TARGET.includes(reason)));
-  return { verdict, ...(alreadyBroken ? { alreadyBroken: true as const } : {}) };
-}
 
 /** Writes an outcome's words onto an entry, cut to what a record may hold. */
 function noteWords(
@@ -136,13 +118,18 @@ function settle(
   run: ReviewValidationRun,
   outcome: Pick<ChangeTestItem, "status"> &
     Partial<
-      Pick<ChangeTestItem, "verdict" | "alreadyBroken" | "detail" | "durationMs" | "machineProblem">
+      Pick<
+        ChangeTestItem,
+        "verdict" | "alreadyBroken" | "causeTried" | "detail" | "durationMs" | "machineProblem"
+      >
     >,
   /** The failing tests behind a failure, when they are known by name. */
   seen?: SeenTests,
   before = item.failures,
 ): void {
   delete item.gap;
+  delete item.causeTried;
+  delete item.unrepaired;
   delete item.machineProblem;
   delete item.verdict;
   delete item.alreadyBroken;
@@ -155,6 +142,8 @@ function settle(
   item.commandId = result.id;
   item.durationMs = Math.round(outcome.durationMs ?? result.durationMs);
   if (outcome.verdict) item.verdict = outcome.verdict;
+  if (outcome.verdict === "undetermined" && outcome.causeTried)
+    item.causeTried = clip(outcome.causeTried, CHANGE_TEST_LIMITS.note);
   if (
     outcome.status === "passed" ||
     (outcome.status === "failed" && outcome.verdict === "unrelated")
@@ -498,7 +487,7 @@ function settleCommand(
   }
   const verdicts = failedVerdicts(report);
   if (!files) {
-    const judgement = judged(verdicts);
+    const judgement = causeOfFailures(verdicts);
     // Beside a failure what the machine lacks still kept a part of the command
     // from running, and so may what only seems to be missing.
     const missing = missedGroups(result) ? `${limitation}.` : (lacked ?? unconfirmed);
@@ -531,6 +520,19 @@ function settleCommand(
         settle(item, result, run, { status: "failed", ...known, ...machine }, seen);
         continue;
       }
+      const explained =
+        item.kind === "check" && strict && !missedGroups(result)
+          ? causeOfCheck(
+              report?.check,
+              hasUnexplainedFailure(report) ? { verdict: "undetermined" } : judgement,
+              limitation || `Exit code ${result.exitCode}.`,
+            )
+          : undefined;
+      if (explained) {
+        // It answers as a whole: what is wrong need not be one of the tests it names.
+        settle(item, result, run, { status: "failed", ...explained });
+        continue;
+      }
       const named = verdicts.map((entry) => entry.name);
       settle(
         item,
@@ -541,7 +543,7 @@ function settleCommand(
           // Failures no test explains (a type or lint error, a crash) stay open,
           // even beside named ones the change did not cause.
           ...(judgement.verdict === "unrelated" && (missing || hasUnexplainedFailure(report))
-            ? { verdict: "undetermined" as const }
+            ? { verdict: "undetermined" as const, causeTried: MORE_THAN_NAMED }
             : judgement),
           detail:
             named.length > 0
@@ -637,7 +639,7 @@ function settleCommand(
     }
     settle(item, result, run, {
       status: "failed",
-      verdict: "undetermined",
+      ...causeOfFailures([]),
       detail: `${whole && skipped.includes(item) ? `${ALL_SKIPPED} ` : ""}The command failed without naming a failing test. ${limitation || `Exit code ${result.exitCode}.`}`,
     });
   }
@@ -734,7 +736,7 @@ function settleFailedFile(
     run,
     {
       status: "failed",
-      ...(!machine || machine.verdict === "unrelated" ? judged(own) : {}),
+      ...(!machine || machine.verdict === "unrelated" ? causeOfFailures(own) : {}),
       ...(machine ?? {
         detail: failingNames([...own, ...failing].map((entry) => entry.name)),
       }),
@@ -968,6 +970,7 @@ export function judgeAgain(
   if (machine.verdict === "unrelated" && item.verdict !== "unrelated") return;
   delete item.machineProblem;
   item.verdict = machine.verdict;
+  if (machine.verdict !== "undetermined") delete item.causeTried;
   noteWords(item, machine);
   noteFailures(item, seen);
 }
@@ -1257,6 +1260,8 @@ function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => stri
     item.status = "pending";
     delete item.machineProblem;
     delete item.gap;
+    delete item.causeTried;
+    delete item.unrepaired;
     delete item.besideSkip;
     delete item.continued;
     if (item.coveredBy && !queued.has(item.coveredBy)) delete item.coveredBy;

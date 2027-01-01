@@ -627,6 +627,176 @@ const GATED_SHARDS: Record<string, ShardFlag> = {
 };
 const LOCK_HASH = "${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}";
 
+describe("package sources on hosted runners", () => {
+  const LIMIT = "bash scripts/ci-ubuntu-apt-sources.sh";
+  const script = join(repoRoot, "scripts/ci-ubuntu-apt-sources.sh");
+  // A line the runner's own shell runs, not one inside a quoted `docker run`.
+  const USES_APT =
+    /^\s*(?:sudo (?:-\S+ )*apt(?:-get)?\b|.*playwright install(?:-deps|.*--with-deps))/;
+  const WHY =
+    `run \`${LIMIT}\` before this step's first APT use: without it, an outage of a ` +
+    "third-party source on the runner image stops the job before its tests";
+
+  /** The steps that use APT before limiting it to Ubuntu's sources. */
+  function unprotected(file: string, parsed: Workflow): { users: string[]; missing: string[] } {
+    const users: string[] = [];
+    const missing: string[] = [];
+    for (const [job, { steps = [] }] of Object.entries(parsed.jobs))
+      for (const step of steps) {
+        const lines = (step.run ?? "").split("\n");
+        const first = lines.findIndex((line) => USES_APT.test(line));
+        if (first < 0) continue;
+        const name = `${file} > ${job} > ${step.name}`;
+        users.push(name);
+        if (!lines.slice(0, first).some((line) => line.trim() === LIMIT)) missing.push(name);
+      }
+    return { users, missing };
+  }
+
+  const files = readdirSync(join(repoRoot, ".github/workflows")).filter((file) =>
+    /\.ya?ml$/.test(file),
+  );
+
+  test("every step that installs Ubuntu packages first drops the image's third-party sources", () => {
+    const found = files.map((file) =>
+      unprotected(file, Bun.YAML.parse(read(`.github/workflows/${file}`)) as Workflow),
+    );
+    expect(
+      found.flatMap(({ missing }) => missing),
+      WHY,
+    ).toEqual([]);
+    // Not vacuous: the scan sees plain updates and Playwright's own.
+    expect(found.flatMap(({ users }) => users)).toEqual(
+      expect.arrayContaining([
+        "ci.yml > mobile-shell-browser > Install browser",
+        "electron-qualification.yml > linux > Install isolated Linux desktop tools",
+        "smoke-npm-package.yml > smoke > Install the pinned Playwright Chromium",
+        "validate-bun-runtime.yml > bundled-bun > Install and validate the unpacked Linux application",
+      ]),
+    );
+  });
+
+  test("the scan names a step whose protection is removed or comes too late", () => {
+    const source = read(".github/workflows/ci.yml");
+    const scan = (text: string) => unprotected("ci.yml", Bun.YAML.parse(text) as Workflow).missing;
+    expect(scan(source)).toEqual([]);
+    const browser = "ci.yml > mobile-shell-browser > Install browser";
+    const line = `          ${LIMIT}\n`;
+    expect(scan(source.replace(line, ""))).toEqual([browser]);
+    const install = "          bunx playwright install --with-deps ${{ matrix.browser }}\n";
+    expect(scan(source.replace(line, "").replace(install, install + line))).toEqual([browser]);
+  });
+
+  /** Runs `command` with `sudo` and the other named tools replaced by stubs in a temporary PATH. */
+  function runStubbed(
+    dir: string,
+    command: string[],
+    stubs: Record<string, string>,
+    env: Record<string, string> = {},
+  ) {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const [name, body] of Object.entries(stubs))
+      writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    return Bun.spawnSync(command, {
+      cwd: dir,
+      env: { ...gateEnv(), PATH: `${bin}:${process.env.PATH}`, HOME: dir, ...env },
+    });
+  }
+
+  const HOSTED = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+  const LIMITED = "apt.conf.d/99orkestrator-ci-ubuntu-sources";
+
+  test.each([
+    ["a hosted runner", HOSTED, "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\n", 0],
+    ["a self-hosted runner", { ...HOSTED, RUNNER_ENVIRONMENT: "self-hosted" }, "URIs: x\n", 1],
+    ["a developer's machine", { RUNNER_ENVIRONMENT: "" }, "URIs: x\n", 1],
+    ["an image without Ubuntu's source file", HOSTED, null, 1],
+    ["a source file with no source", HOSTED, "# moved\nURIs:\n", 1],
+  ] as const)("the script on %s", (_name, env, sources, exitCode) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-apt-sources-"));
+    try {
+      const apt = join(dir, "apt");
+      mkdirSync(join(apt, "sources.list.d"), { recursive: true });
+      mkdirSync(join(apt, "apt.conf.d"));
+      const file = join(apt, "sources.list.d/ubuntu.sources");
+      if (sources !== null) writeFileSync(file, sources);
+      const result = runStubbed(dir, ["bash", script, apt], { sudo: 'exec "$@"' }, env);
+      expect(result.exitCode).toBe(exitCode);
+      if (exitCode === 0)
+        expect(readFileSync(join(apt, LIMITED), "utf8")).toBe(
+          `Dir::Etc::sourcelist "${file}";\nDir::Etc::sourceparts "-";\n`,
+        );
+      else {
+        expect(readdirSync(join(apt, "apt.conf.d"))).toEqual([]);
+        expect(result.stdout.toString() + result.stderr.toString()).toMatch(
+          env === HOSTED ? /::error .*names no package source/ : /outside a GitHub-hosted runner/,
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["with cached packages", true, 0],
+    ["without cached packages", false, 0],
+    ["with cached packages and an Ubuntu source down", true, 100],
+    ["without cached packages and an Ubuntu source down", false, 100],
+  ] as const)("the browser install %s checks the lists strictly first", (_name, cached, status) => {
+    const step = workflow("ci").jobs["mobile-shell-browser"]!.steps!.find(
+      (candidate) => candidate.name === "Install browser",
+    )!;
+    const dir = mkdtempSync(join(tmpdir(), "ci-browser-install-"));
+    try {
+      const cache = join(dir, ".cache/orkestrator-apt-archives");
+      mkdirSync(cache, { recursive: true });
+      if (cached) writeFileSync(join(cache, "a_1_all.deb"), "cached");
+      const log = join(dir, "calls.log");
+      writeFileSync(log, "");
+      const record = `printf '%s\\n' "\${0##*/} $*" >> "$CALLS"`;
+      // The stubs touch nothing outside `dir`. `bash` stands for the script
+      // tested above, and the archive directory is redirected.
+      const run = step
+        .run!.replaceAll("/var/cache/apt/archives", join(dir, "archives"))
+        .replace("${{ matrix.browser }}", "webkit");
+      mkdirSync(join(dir, "archives"));
+      const result = runStubbed(
+        dir,
+        [Bun.which("bash")!, "-c", run],
+        {
+          bash: record,
+          sudo: `${record}\n[[ "$1" != tee ]] || cat >/dev/null\n[[ "$*" != *" update" ]] || exit ${status}`,
+          "apt-cache": record,
+          bun: `cat >/dev/null\n${record}\ncp "$2"/*.deb "$3"/`,
+          bunx: record,
+        },
+        { CALLS: log },
+      );
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(status);
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      const order = [
+        "bash scripts/ci-ubuntu-apt-sources.sh",
+        "sudo tee ",
+        "sudo apt-get -o APT::Update::Error-Mode=any update",
+        ...(status
+          ? []
+          : [
+              ...(cached ? ["bun scripts/stage-playwright-apt-archives.ts", "sudo install "] : []),
+              "bunx playwright install --with-deps webkit",
+              "sudo apt-get autoclean",
+            ]),
+      ];
+      // `apt-cache` runs beside the stage script in a pipe, in either order.
+      const seen = calls.filter((call) => !call.startsWith("apt-cache"));
+      expect(seen.map((call, index) => call.slice(0, order[index]?.length))).toEqual(order);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("CI path gating (efficiency item 2007, V-4)", () => {
   const jobs = workflow("ci").jobs;
 
@@ -760,9 +930,10 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       changeFlags(["apps/backend/src/core/transcript-artifacts/preview-jobs.ts"])["worker-context"],
     ).toBe(true);
     expect(changeFlags(["e2e/MobileAppShellLayout.spec.ts"])["mobile-shell"]).toBe(true);
-    expect(changeFlags(["scripts/build-component-fixture.sh"])).toEqual(
-      onlyFlags("mobile-shell", "test-backend", "test-workspace"),
-    );
+    for (const script of ["build-component-fixture.sh", "ci-ubuntu-apt-sources.sh"])
+      expect(changeFlags([`scripts/${script}`])).toEqual(
+        onlyFlags("mobile-shell", "test-backend", "test-workspace"),
+      );
     expect(changeFlags(["apps/backend/src/core/permission-rules/request-detail.ts"])).toEqual(
       onlyFlags("mobile-shell", "test-backend", "test-workspace"),
     );

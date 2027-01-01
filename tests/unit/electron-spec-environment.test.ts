@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseSync, visitorKeys, type Node } from "oxc-parser";
 
-import { automaticToolInstallAllowed } from "../../apps/backend/src/core/automatic-tool-install";
 import {
   AUTOMATIC_TOOL_INSTALL_ENV,
   HOST_REACHABILITY_CHECK_ENV,
@@ -80,8 +79,8 @@ describe("electronSpecEnvironment", () => {
       [HOST_REACHABILITY_CHECK_ENV]: "off",
       [AUTOMATIC_TOOL_INSTALL_ENV]: "off",
     });
-    // The name is the one the backend reads.
-    expect(automaticToolInstallAllowed(env)).toBe(false);
+    // The name and value the backend obeys (its `index-automatic-tool-install.test.ts`).
+    expect(env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL).toBe("off");
   });
 
   test("keeps a value the spec passes, applies overrides and removes undefined ones", () => {

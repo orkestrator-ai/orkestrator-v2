@@ -26,6 +26,7 @@ import {
 } from "@orkestrator/toolchain/manager";
 import {
   PINNED_TOOLCHAIN_VERSIONS,
+  PINNED_TOOL_VERSIONS,
   pinnedToolchainArtifacts,
   type ToolchainArtifact,
 } from "@orkestrator/toolchain/manifest";
@@ -814,7 +815,7 @@ test("a tool that is left out no longer counts in the install's progress", () =>
       bytesTotal,
       message: `downloading ${tool}`,
     });
-  const { grok } = PINNED_TOOLCHAIN_VERSIONS;
+  const { gh, grok } = PINNED_TOOL_VERSIONS;
   downloading("gh", 5_000_000, 20_000_000);
   expect(downloading("grok", 5_000_000, 10_000_000)).toContain("gh ");
   // Its download failed while the provider's goes on.
@@ -828,7 +829,7 @@ test("a tool that is left out no longer counts in the install's progress", () =>
 
   // It failed after everything else was here, or nobody said that it did.
   downloading("gh", 5_000_000, 20_000_000);
-  expect(after("verifying")).toContain("Downloading gh");
+  expect(after("verifying")).toBe(`Downloading grok ${grok}, gh ${gh}… 50% of 30 MB`);
   expect(after("ready")).toBe("ready");
   expect(progress.omit("gh")).toBe("Checking the downloaded tools");
 });

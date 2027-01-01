@@ -189,6 +189,12 @@ its desired offset and writes at most one correction per phase per frame.
   operation that its budget ends is not measured again.
 - A row target stays mounted while it converges, within the keep-mounted
   bound; beyond it the protection is released.
+- When that protection ends the window shrinks, and a spacer takes the place of
+  the rows that leave it. Nothing scrolls, so nothing would correct a spacer of
+  another height. Virtuoso rounds each row's height by default; the transcript
+  passes `itemSize` to keep the fraction. With rounded heights five rows left the
+  window 1.25 px taller, and a prompt-rail glide came to rest that much further
+  from its place than where it had converged (flake 10971).
 - Protection overscan only grows for one protected row
   (`useRatchetedOverscan`). A larger overscan re-renders the list, and the
   range measured during that re-render can need less, which would shrink it

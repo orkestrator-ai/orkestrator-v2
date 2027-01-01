@@ -80,6 +80,8 @@ describe("main process startup switches", () => {
           },
         }));
         let stopped = false;
+        const streams = [process.stdout, process.stderr];
+        const unguarded = streams.map((stream) => stream.listenerCount("error"));
         try {
           await import(${JSON.stringify(fileURLToPath(new URL("../electron/main.ts", import.meta.url)))});
         } catch (error) {
@@ -91,6 +93,9 @@ describe("main process startup switches", () => {
         if (installedSetter === originalSetter ||
             !installedSetter[Symbol.for("orkestrator.socketTypeOfServiceGuard")]) {
           throw new Error("socket guard was not installed before startup side effects");
+        }
+        if (streams.some((stream, index) => stream.listenerCount("error") <= unguarded[index])) {
+          throw new Error("standard streams were not guarded before startup side effects");
         }
         process.stdout.write(JSON.stringify({ calls, policies, aboutPanel }));
       `;
@@ -119,6 +124,14 @@ describe("main process startup switches", () => {
       expect(result.aboutPanel.iconPath).toEndWith(path.join("electron", "resources", "icon.png"));
     });
   }
+});
+
+test("the standard streams are guarded before anything can log to them", () => {
+  const source = readFileSync(new URL("main.ts", electronDir), "utf8");
+  const guard = source.indexOf("\ninstallStandardStreamGuard();");
+  expect(guard).toBeGreaterThan(0);
+  expect(source.indexOf("\nconfigureLoggerFromEnvironment(")).toBeGreaterThan(guard);
+  expect(source.search(/= createLogger\(/)).toBeGreaterThan(guard);
 });
 
 // These are composition-root guards: testing the individual factories cannot

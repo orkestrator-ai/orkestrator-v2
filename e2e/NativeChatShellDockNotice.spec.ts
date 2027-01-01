@@ -1,7 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { startAnchorProbe, stopAnchorProbe, scrollDiagnostics } from "./transcript-anchor-probe";
+import { scrollQuiet, tailSettled } from "./scroll-quiet";
+import { slowEveryFrame, waitForFrames } from "./slow-frames";
+import {
+  LAYOUT_ANIMATIONS,
+  scrollDiagnostics,
+  startAnchorProbe,
+  stopAnchorProbe,
+} from "./transcript-anchor-probe";
 
 const scrollerSelector = '[data-transcript-scroller="true"]';
 
@@ -57,11 +64,18 @@ async function readHistory(page: Page) {
   const scroller = page.locator(scrollerSelector);
   await expect(scroller).toBeVisible();
   await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(3000);
+  // The wheel turns on a list at rest, not 30 ms after its last movement. Twice in
+  // 280 WebKit runs it left the list at its end, and the button below never came.
+  // That this wait prevents it is not proved (flake 10971).
+  await tailSettled(scroller);
   await scroller.hover();
   await page.mouse.wheel(0, -1600);
   await expect(
     page.getByRole("button", { name: "Scroll to bottom of conversation" }),
   ).toBeVisible();
+  // WebKit animates the wheel: a row picked before it ends leaves the view, or
+  // the page, with the rest of it (flake 10971).
+  await scrollQuiet(scroller);
   let anchorKey: string | null = null;
   // The scroll affordance updates before Virtuoso has filled the new range.
   // Wait for a rendered history anchor rather than sampling that empty frame.
@@ -78,15 +92,21 @@ async function readHistory(page: Page) {
       return anchorKey;
     })
     .not.toBeNull();
-  await startAnchorProbe(scroller, `css:[data-chat-message-key="${anchorKey}"]`);
+  await startAnchorProbe(scroller, `css:[data-chat-message-key="${anchorKey}"]`, LAYOUT_ANIMATIONS);
   return scroller;
 }
 
-for (const notice of ["error", "desync", "refresh"]) {
-  test(`${notice} notice clears a long transcript and preserves the history anchor through growth`, async ({
+for (const { notice, slowFrames } of [
+  { notice: "error", slowFrames: false },
+  { notice: "error", slowFrames: true },
+  { notice: "desync", slowFrames: false },
+  { notice: "refresh", slowFrames: false },
+]) {
+  test(`${notice} notice clears a long transcript and preserves the history anchor through growth${slowFrames ? " in slow frames" : ""}`, async ({
     page,
   }, testInfo) => {
     await page.goto("/native-dock-notice");
+    if (slowFrames) await slowEveryFrame(page);
     const scroller = await readHistory(page);
     await page.getByRole("button", { name: notice, exact: true }).click();
     await expect(page.getByTestId("compose-dock-notice")).toBeVisible();
@@ -105,10 +125,15 @@ for (const notice of ["error", "desync", "refresh"]) {
     const directory = path.resolve("output/visual-previews");
     await mkdir(directory, { recursive: true });
     await page.screenshot({
-      path: path.join(directory, `dock-${notice}-history-${testInfo.project.name}.png`),
+      path: path.join(
+        directory,
+        `dock-${notice}-history${slowFrames ? "-slow" : ""}-${testInfo.project.name}.png`,
+      ),
     });
     await page.getByRole("button", { name: "none", exact: true }).click();
     await expectClearance(page, false);
+    // Where the notice's last change left the reader is sampled too.
+    await waitForFrames(page, 12);
     const probe = await stopAnchorProbe(scroller);
     expect(probe.count).toBeGreaterThan(0);
     expect(probe.missing).toBe(0);

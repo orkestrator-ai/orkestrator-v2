@@ -64,6 +64,8 @@ if (task === "dev:test") {
 `;
   for (const name of ["mise", "bunx"])
     await writeFile(path.join(root, name), source, { mode: 0o755 });
+  // The runner takes a checkout without one for deleted and does not run its tasks.
+  await writeFile(path.join(root, "mise.toml"), "");
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${root}:${process.env.PATH}`,

@@ -145,8 +145,8 @@ export async function deliverMissedSteer(
  */
 function steerSender(
   steer: MissedSteer,
-): Pick<DispatchNativeAgentPromptInput, "queuedByPerson" | "preventPlanMode"> {
-  if (steer.byPerson) return { queuedByPerson: true };
+): Pick<DispatchNativeAgentPromptInput, "queuedByPerson" | "ownWords" | "preventPlanMode"> {
+  if (steer.byPerson) return { queuedByPerson: true, ownWords: true };
   const turn = steer.session.lastDispatchedTurn;
   return turn?.preventPlanMode && turn.mode !== "plan" ? { preventPlanMode: true } : {};
 }

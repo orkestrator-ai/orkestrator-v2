@@ -40,6 +40,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
       "dispatch.attach-failed":
         "Attaching an agent before dispatch failed; the prompt request answers authoritatively.",
       "coordinator-context.ack-failed": "Coordinator repository context could not be acknowledged.",
+      "coordinator-turn.restore-failed":
+        "The running coordinator turn's record could not be restored after a busy agent refused a prompt.",
       "naming.prepare-failed":
         "First-prompt naming could not be prepared; the prompt still goes ahead.",
       "interrupt.persist-failed":

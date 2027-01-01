@@ -544,10 +544,6 @@ const SOURCES: [string, () => Turn][] = [
       return { input: { userInteraction: true, requestId } };
     },
   ],
-  [
-    "a message with an attachment",
-    () => ({ input: { userInteraction: true, attachments: [{ path: "notes.txt" }] } }),
-  ],
 ];
 
 test.each(SOURCES)("%s grants and extends nothing", async (_source, turn) => {
@@ -565,6 +561,16 @@ test.each(SOURCES)("%s grants and extends nothing", async (_source, turn) => {
     expect.stringContaining("direct user"),
     expect.stringContaining("direct user"),
   ]);
+});
+
+test("a file beside the instruction permits nothing, and the merge says so", async () => {
+  const files = { userInteraction: true, attachments: [{ path: "notes.txt" }] };
+  expect(await send("Merge PR #7", { input: files })).toContain("A file was attached");
+  expect(await requests()).toEqual([]);
+  const [answer] = await mergeEach(7);
+  expect(answer).toContain("A file was attached to the merge instruction");
+  expect(answer).not.toContain("direct user message");
+  expect(merged).toEqual([]);
 });
 
 test("a prompt refused while the bridge is replaced makes, ends and replaces no request", async () => {

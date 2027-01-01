@@ -59,6 +59,7 @@ function waitingSteer(
     ...(pending.automated ? { automated: true } : {}),
     ...(pending.onMissedTurn ? { onMissedTurn: pending.onMissedTurn } : {}),
     ...(queueMessage === undefined ? {} : { queueMessage }),
+    ...(pending.mergeNote ? { mergeNote: pending.mergeNote } : {}),
     createdAt: pending.createdAt,
   };
 }
@@ -184,6 +185,7 @@ export function parkedWaitingSteer(
     ...(steer.interrupt ? { interrupt: true } : {}),
     ...(steer.origin ? { origin: steer.origin } : { sourceQueue: true }),
     ...(steer.automated ? { automated: true } : {}),
+    ...(steer.mergeNote ? { mergeNote: steer.mergeNote } : {}),
     accepted: true,
     state: "unknown",
     createdAt: steer.createdAt,

@@ -86,7 +86,7 @@ const TERMINAL_TAB_TYPES = new Set([
 
 /** What a coordinator's environment reads say about a worker's pull request. */
 const COORDINATOR_PR_FIELDS_NOTE =
-  " A worker with a pull request also has prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing checks GitHub requires, null when it did not say) and prReadyToMerge (with prNotReadyReason when false), from the PR monitor; follow Authorized merge when ready.";
+  " A worker with a pull request also has, from the PR monitor, prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing ones GitHub requires, null when unknown) and prReadyToMerge (prNotReadyReason when false); follow Authorized merge when ready.";
 
 /** What only `get_environment` adds to them. */
 const COORDINATOR_MERGE_TESTS_NOTE =

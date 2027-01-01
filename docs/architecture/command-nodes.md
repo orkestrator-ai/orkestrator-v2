@@ -1188,11 +1188,12 @@ limit. When that is not enough, the machine is asked without the names and
 another partition keeps it just as busy. macOS reports how long writes took but
 not how long a disk was busy, and not which of several disks holds a volume: its
 `busyPercent` is always null, and `writeMs` is null on a Mac with more than one
-disk, an idle one included. Volumes without a device of their own, such as a
-network share, have no activity. Of a reading that began before a window only the
-part inside it counts, and time in which a disk reported nothing is not counted as
-idle. A folder that cannot be found out leaves its own volume unknown. The counters are read once a minute by the
-[load job](recurring-work.md) (B29) and kept in memory, so after a restart
+disk. An idle disk and a mounted disk image count as disks too. Volumes without a
+device of their own, such as a network share, have no activity. Of a reading that
+began before a window only the part inside it counts, and time in which a disk
+reported nothing is not counted as idle. A folder that cannot be found out leaves
+its own volume unknown. The counters are read once a minute by the [load
+job](recurring-work.md) (B29) and kept in memory, so after a restart
 `coveredSeconds` is small.
 
 **Processes.** The name is the program's file name. Arguments, folders and
@@ -1200,7 +1201,8 @@ environment variables are read only to tell whom a process belongs to, and are
 never in the answer, and neither is a user name. Where the program cannot be told
 from its arguments the name is `process`. A process that was already running but
 is missing from the first of the two listings is left out, because its use over
-that second is not known.
+that second is not known. macOS does not list the kernel's own work among the
+processes, so there the list can add up to less than the machine's load.
 Each `belongsTo` entry has a `kind`: `environment`, `test-profile`, or
 `orkestrator` for what the backend runs for itself. Its `state` is:
 

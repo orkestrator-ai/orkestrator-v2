@@ -13,7 +13,7 @@ import type { NegotiatedDomains } from "../../../node-client.js";
 import { createDomainClient, type ContractEnvelopeFields } from "../../client.js";
 import { DOMAIN_CLIENTS } from "../../client-adapters.js";
 import { decodeCommandArgs, decodeCommandResult } from "../../command.js";
-import { DOCKER_COMMANDS, dockerClient } from "./index.js";
+import { DOCKER_COMMANDS, dockerApi, dockerClient } from "./index.js";
 
 /** The 29 commands `contract-domain-map.ts` listed under `docker` (2026-11-07), less the seven nothing called (removed 2026-11-10). */
 const DOCKER_COMMAND_NAMES = [
@@ -117,6 +117,17 @@ describe("docker commands", () => {
     }
     const missing = decodeCommandArgs(provision, {});
     expect(missing._tag).toBe("Failure");
+  });
+
+  it("carries a user's Docker recheck, and stays argument-free without one", async () => {
+    const sent: unknown[] = [];
+    const api = dockerApi((async (_def: unknown, args: unknown) => {
+      sent.push(args);
+      return { available: true, reason: null };
+    }) as unknown as Parameters<typeof dockerApi>[0]);
+    await api.checkDocker();
+    await api.checkDocker({ recheckPath: true });
+    expect(sent).toEqual([{}, { recheckPath: true }]);
   });
 
   it("exports every schema as JSON Schema", () => {

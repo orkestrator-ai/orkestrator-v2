@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   decodeEditorTextFile,
   homePath,
   inferLanguage,
+  lookUpCommand,
   PARENT_BOUND_SCRIPT,
   pathExists,
   readFileBase64,
@@ -461,6 +462,42 @@ describe("commandExists", () => {
         await fs.writeFile(path.join(dir, "installed-later"), "#!/bin/sh\n", { mode: 0o755 });
         expect(await commandExists("installed-later")).toBe(true);
       } finally {
+        if (previous === undefined) delete process.env.PATH;
+        else process.env.PATH = previous;
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a directory that does not answer neither blocks a lookup nor makes a program missing",
+    async () => {
+      const healthy = await createTempDir("ork-command-healthy-");
+      const hung = await createTempDir("ork-command-hung-");
+      await fs.writeFile(path.join(healthy, "installed"), "#!/bin/sh\n", { mode: 0o755 });
+      const previous = process.env.PATH;
+      process.env.PATH = [hung, healthy].join(path.delimiter);
+      const mount = Promise.withResolvers<void>();
+      const realStat = fs.stat;
+      let hungChecks = 0;
+      const stat = spyOn(fs, "stat").mockImplementation((async (target: string) => {
+        if (target === hung) {
+          hungChecks += 1;
+          await mount.promise;
+        }
+        return realStat(target);
+      }) as unknown as typeof fs.stat);
+      try {
+        expect(await lookUpCommand("installed")).toBe("found");
+        expect(await lookUpCommand("absent", { timeoutMs: 20 })).toBe("stalled");
+        expect(await lookUpCommand("other", { timeoutMs: 20 })).toBe("stalled");
+        // Retries and other commands wait for the one check that hangs.
+        expect(hungChecks).toBe(1);
+
+        mount.resolve();
+        expect(await lookUpCommand("absent")).toBe("missing");
+      } finally {
+        mount.resolve();
+        stat.mockRestore();
         if (previous === undefined) delete process.env.PATH;
         else process.env.PATH = previous;
       }

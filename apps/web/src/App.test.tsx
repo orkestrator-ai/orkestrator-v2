@@ -329,7 +329,9 @@ const DOCKER_DAEMON_UNAVAILABLE: DockerAvailability = {
   available: false,
   reason: "daemon-unavailable",
 };
-const mockCheckDocker = mock<() => Promise<DockerAvailability>>(async () => DOCKER_AVAILABLE);
+const mockCheckDocker = mock<
+  (machine?: undefined, options?: { recheckPath?: boolean }) => Promise<DockerAvailability>
+>(async () => DOCKER_AVAILABLE);
 const mockSyncAllEnvironmentsWithDocker = mock(async () => [] as string[]);
 const mockCheckClaudeCli = mock(async () => true);
 const mockCheckClaudeConfig = mock(async () => true);
@@ -2293,6 +2295,8 @@ describe("App Docker availability", () => {
         expect(mockCheckDocker).toHaveBeenCalledTimes(3);
         expect(mockSyncAllEnvironmentsWithDocker).toHaveBeenCalledTimes(1);
       });
+      // Only the user's own check has the backend read the login shell's PATH now.
+      expect(mockCheckDocker.mock.calls).toEqual([[], [], [undefined, { recheckPath: true }]]);
     } finally {
       deferredConfirmation.restore();
     }

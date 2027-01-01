@@ -363,9 +363,13 @@ describe("outlivingProcessEnv", () => {
       .filter(
         ({ source }) =>
           /detached: true/.test(source) &&
-          /\bspawn\([^;]*?(?:"dev:test"|devTestRestartArgs|dev-test\.ts)/.test(source),
+          // Anywhere in the file: most specs build the arguments before the spawn.
+          /"dev:test"|devTestRestartArgs\(|dev-test\.ts/.test(source),
       );
-    expect(restarts.map(({ name }) => name)).toContain("fleet-ticket-sync-live.spec.ts");
+    // One that names the launcher in its spawn call, and one that does not.
+    expect(restarts.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["fleet-ticket-sync-live.spec.ts", "cold-restart-live.spec.ts"]),
+    );
     expect(
       restarts
         .filter(

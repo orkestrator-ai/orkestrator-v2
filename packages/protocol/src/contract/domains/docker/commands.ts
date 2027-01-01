@@ -44,14 +44,19 @@ const noArgs = Schema.Struct({});
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
 const containerArgs = Schema.Struct({ containerId: Schema.String });
 
-/** Docker installed and the daemon reachable; recorded for node summaries. */
+/**
+ * Docker installed and the daemon reachable; recorded for node summaries.
+ * `recheckPath` is for a user's "Check again": a Docker that is not found has
+ * the login shell asked for its PATH at once, not when the backend's growing
+ * interval allows. An older backend ignores it.
+ */
 export const checkDockerCommand = defineCommand({
   domain: dockerDomain,
   name: "check_docker",
   since: 1,
   access: "workspace",
   read: true,
-  args: noArgs,
+  args: Schema.Struct({ recheckPath: Schema.optionalKey(Schema.Boolean) }),
   result: DockerAvailabilitySchema,
   critical: [],
 });

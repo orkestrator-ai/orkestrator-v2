@@ -965,9 +965,10 @@ launch. A failed or cancelled audit leaves full verification due.
 The backend's `host` `path.discovered` line carries `loginShellMs`, how long
 its login shell took. With `startup=false` it is a later discovery that found
 new directories: a Docker probe that finds no `docker` has the login shell asked
-for its `PATH` again, at most every 45 seconds (`refreshPathForMissingTool` in
-`fix-path.ts`). Stage names and numbers only: never a path, token or command
-line.
+for its `PATH` again (`refreshPathForMissingTool` in `fix-path.ts`): after 45
+seconds, then after twice as long each time up to an hour, and at once when the
+user presses "Check again". Stage names and numbers only: never a path, token or
+command line.
 
 `bun apps/desktop/scripts/measure-launch.ts --profile <name> --runs 5
 --mode warm|cold -- <dev:test arguments>` starts a throwaway `dev:test`

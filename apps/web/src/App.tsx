@@ -169,7 +169,9 @@ async function probeDocker(
   source: "startup" | "retry" | "poll",
 ): Promise<DockerAvailability | null> {
   try {
-    return await checkDocker();
+    return await (source === "retry"
+      ? checkDocker(undefined, { recheckPath: true })
+      : checkDocker());
   } catch (error) {
     log.error("docker.check-failed", { source, error: formatLogError(error) });
     // A failed request says nothing about Docker. In particular, treating an

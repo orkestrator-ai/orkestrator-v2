@@ -232,6 +232,8 @@ draft, does the following before making the release public:
    builds it, with the build commit), smoke-tests that exact tarball
    (`smoke-packed.ts --tarball`), and publishes it with
    `npm publish --provenance --tag <channel's dist-tag>`.
+   The script that prepares the runner's package sources comes from the
+   workflow's own commit, because an older tag may not contain it.
 5. When the run succeeds, `release:publish` makes the draft public. A failed or
    cancelled run leaves the draft alone: fix the cause and run
    `release:publish` again, which starts a new run. The registry can take

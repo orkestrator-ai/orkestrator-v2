@@ -630,26 +630,72 @@ const LOCK_HASH = "${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }
 describe("package sources on hosted runners", () => {
   const LIMIT = "bash scripts/ci-ubuntu-apt-sources.sh";
   const script = join(repoRoot, "scripts/ci-ubuntu-apt-sources.sh");
-  // A line the runner's own shell runs, not one inside a quoted `docker run`.
+  // The same script from the workflow's own commit, for a job that checks out
+  // another ref, which may not contain it.
+  const FETCH =
+    'git show "$GITHUB_SHA:scripts/ci-ubuntu-apt-sources.sh" > "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"';
+  const LIMIT_FROM_COMMIT = 'bash "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"';
+  // `apt` or `apt-get` as a word anywhere on a line, so not `apt-cache`, a path
+  // or `apt-key=`.
   const USES_APT =
-    /^\s*(?:sudo (?:-\S+ )*apt(?:-get)?\b|.*playwright install(?:-deps|.*--with-deps))/;
+    /(?<![\w./-])(?:\/usr\/bin\/)?apt(?:-get)?(?=\s|$)|playwright install(?:-deps|.*--with-deps)/;
+  // A whole `docker run` or `docker exec` command with its quoted arguments:
+  // what it runs uses the container's sources, not the runner's.
+  const IN_CONTAINER =
+    /(?<=(?:^|[;&|(!]|\b(?:sudo|if|then|do|else))[ \t]*)docker (?:run|exec)\b(?:[^'"\n\\;&|]|\\.|"(?:[^"\\]|\\[\s\S])*"|'[^']*')*/gm;
   const WHY =
-    `run \`${LIMIT}\` before this step's first APT use: without it, an outage of a ` +
+    `run \`${LIMIT}\` before this step's first APT use, or in a job that checks out another ref ` +
+    `\`${FETCH}\` and \`${LIMIT_FROM_COMMIT}\`: without it, an outage of a ` +
     "third-party source on the runner image stops the job before its tests";
+
+  /** The lines the runner's own shell runs, without comments and with continuations joined. */
+  const runnerLines = (run: string) =>
+    run
+      .replace(/^[ \t]*#.*$/gm, "")
+      .replace(/\\\n[ \t]*/g, " ")
+      .replace(IN_CONTAINER, "")
+      .split("\n")
+      .filter((line) => line.trim() !== "");
+
+  const indent = (line: string) => line.search(/\S/);
+
+  /** Whether each APT use in `run` follows a limiter that always runs before it. */
+  function aptUse(run: string, otherRef: boolean): { used: boolean; limited: boolean } {
+    const lines = runnerLines(run);
+    const isLimiter = (line: string, index: number) =>
+      (!otherRef && line.trim() === LIMIT) ||
+      (line.trim() === LIMIT_FROM_COMMIT && lines[index - 1]?.trim() === FETCH);
+    let used = false;
+    let limited = true;
+    // The indentation of the limiter in force. A line indented less has left
+    // the branch the limiter is in, so it no longer counts.
+    let limiter = Infinity;
+    for (const [index, line] of lines.entries()) {
+      if (indent(line) < limiter) limiter = Infinity;
+      if (isLimiter(line, index)) limiter = Math.min(limiter, indent(line));
+      if (!USES_APT.test(line)) continue;
+      used = true;
+      if (limiter === Infinity) limited = false;
+    }
+    return { used, limited };
+  }
 
   /** The steps that use APT before limiting it to Ubuntu's sources. */
   function unprotected(file: string, parsed: Workflow): { users: string[]; missing: string[] } {
     const users: string[] = [];
     const missing: string[] = [];
-    for (const [job, { steps = [] }] of Object.entries(parsed.jobs))
+    for (const [job, { steps = [] }] of Object.entries(parsed.jobs)) {
+      const otherRef = steps.some(
+        (step) => step.uses?.startsWith("actions/checkout@") && step.with?.ref !== undefined,
+      );
       for (const step of steps) {
-        const lines = (step.run ?? "").split("\n");
-        const first = lines.findIndex((line) => USES_APT.test(line));
-        if (first < 0) continue;
+        const { used, limited } = aptUse(step.run ?? "", otherRef);
+        if (!used) continue;
         const name = `${file} > ${job} > ${step.name}`;
         users.push(name);
-        if (!lines.slice(0, first).some((line) => line.trim() === LIMIT)) missing.push(name);
+        if (!limited) missing.push(name);
       }
+    }
     return { users, missing };
   }
 
@@ -685,6 +731,51 @@ describe("package sources on hosted runners", () => {
     expect(scan(source.replace(line, ""))).toEqual([browser]);
     const install = "          bunx playwright install --with-deps ${{ matrix.browser }}\n";
     expect(scan(source.replace(line, "").replace(install, install + line))).toEqual([browser]);
+  });
+
+  const UPDATE = "sudo apt-get update";
+  const CONTAINER =
+    "docker run --rm \\\n  ubuntu:24.04 sh -c '\n    apt-get update &&\n    true\n  '";
+  test.each<[string, string, { used: boolean; limited: boolean }]>([
+    ["a plain command", "apt-get update", { used: true, limited: false }],
+    ["a chained command", `true && ${UPDATE}`, { used: true, limited: false }],
+    ["a command on a continued line", "sudo \\\n  apt-get update", { used: true, limited: false }],
+    ["a command in a nested shell", `bash -c "${UPDATE}"`, { used: true, limited: false }],
+    ["a plain command after the script", `${LIMIT}\napt update`, { used: true, limited: true }],
+    ["the script chained", `false && ${LIMIT}\n${UPDATE}`, { used: true, limited: false }],
+    [
+      "the script only in an earlier branch",
+      `if true; then\n  ${LIMIT}\n  ${UPDATE}\nfi\n${UPDATE}`,
+      { used: true, limited: false },
+    ],
+    [
+      "the script only in the other branch",
+      `if true; then\n  ${LIMIT}\nelse\n  ${UPDATE}\nfi`,
+      { used: true, limited: false },
+    ],
+    [
+      "the script before a branch",
+      `${LIMIT}\nif true; then\n  ${UPDATE}\nfi\n${UPDATE}`,
+      { used: true, limited: true },
+    ],
+    ["a command inside a container", CONTAINER, { used: false, limited: true }],
+    ["a command after a container", `${CONTAINER} && ${UPDATE}`, { used: true, limited: false }],
+    [
+      "names that only contain apt",
+      "# apt-get update\napt-cache dumpavail\nls /etc/apt /var/cache/apt/archives\necho apt-key=1",
+      { used: false, limited: true },
+    ],
+  ])("the scan reads %s", (_name, run, expected) => {
+    expect(aptUse(run, false)).toEqual(expected);
+  });
+
+  test("a job that checks out another ref takes the script from the workflow's commit", () => {
+    const used = (run: string, otherRef: boolean) => aptUse(`${run}\n${UPDATE}`, otherRef).limited;
+    expect(used(LIMIT, false)).toBe(true);
+    expect(used(LIMIT, true)).toBe(false);
+    expect(used(`${FETCH}\n${LIMIT_FROM_COMMIT}`, true)).toBe(true);
+    // Nothing put the script there.
+    expect(used(LIMIT_FROM_COMMIT, true)).toBe(false);
   });
 
   /** Runs `command` with `sudo` and the other named tools replaced by stubs in a temporary PATH. */
@@ -751,7 +842,9 @@ describe("package sources on hosted runners", () => {
     try {
       const cache = join(dir, ".cache/orkestrator-apt-archives");
       mkdirSync(cache, { recursive: true });
-      if (cached) writeFileSync(join(cache, "a_1_all.deb"), "cached");
+      if (cached)
+        for (const name of ["a_1_all.deb", "rejected_1_all.deb"])
+          writeFileSync(join(cache, name), "cached");
       const log = join(dir, "calls.log");
       writeFileSync(log, "");
       const record = `printf '%s\\n' "\${0##*/} $*" >> "$CALLS"`;
@@ -768,7 +861,8 @@ describe("package sources on hosted runners", () => {
           bash: record,
           sudo: `${record}\n[[ "$1" != tee ]] || cat >/dev/null\n[[ "$*" != *" update" ]] || exit ${status}`,
           "apt-cache": record,
-          bun: `cat >/dev/null\n${record}\ncp "$2"/*.deb "$3"/`,
+          // The check passes one archive and rejects the other.
+          bun: `cat >/dev/null\n${record}\ncp "$2"/a_1_all.deb "$3"/`,
           bunx: record,
         },
         { CALLS: log },
@@ -791,6 +885,16 @@ describe("package sources on hosted runners", () => {
       // `apt-cache` runs beside the stage script in a pipe, in either order.
       const seen = calls.filter((call) => !call.startsWith("apt-cache"));
       expect(seen.map((call, index) => call.slice(0, order[index]?.length))).toEqual(order);
+      // Only archives that passed the check reach APT, never the cache itself.
+      const staged = seen.find((call) => call.startsWith("bun "))?.split(" ");
+      if (staged) {
+        const [, , from, verified] = staged;
+        expect(from).toBe(cache);
+        expect(verified).not.toBe(cache);
+        expect(seen.filter((call) => call.startsWith("sudo install "))).toEqual([
+          `sudo install -m 0644 -t ${join(dir, "archives")}/ -- ${verified}/a_1_all.deb`,
+        ]);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

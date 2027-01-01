@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { npmWorkflowRunName, NPM_WORKFLOW } from "../../scripts/release-desktop";
 
@@ -118,6 +119,75 @@ describe("npm publish workflow", () => {
     expect(install).toBeGreaterThan(-1);
     expect(install).toBeLessThan(publish);
     expect(steps[install]?.run).toContain("bunx playwright install --with-deps chromium");
+  });
+
+  test("prepares package sources for a tag older than the script that does it", () => {
+    const install = steps.find((step) => step.name === "Install the pinned Playwright Chromium")!;
+    const dir = mkdtempSync(path.join(tmpdir(), "publish-old-tag-"));
+    try {
+      const repo = path.join(dir, "repo");
+      const bin = path.join(dir, "bin");
+      const temp = path.join(dir, "runner-temp");
+      for (const created of [path.join(repo, "scripts"), bin, temp])
+        mkdirSync(created, { recursive: true });
+      const env: Record<string, string | undefined> = { ...process.env };
+      // A hook's repository variables would point Git at the real checkout.
+      for (const key of Object.keys(env))
+        if (key.startsWith("GIT_") || key.startsWith("GITHUB_") || key === "BASH_ENV")
+          delete env[key];
+      Object.assign(env, {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        GIT_CONFIG_NOSYSTEM: "1",
+        RUNNER_TEMP: temp,
+      });
+      const git = (...args: string[]) => {
+        const result = Bun.spawnSync(
+          ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args],
+          { cwd: repo, env },
+        );
+        expect({ args, code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({
+          args,
+          code: 0,
+        });
+        return result.stdout.toString().trim();
+      };
+      git("init", "--quiet");
+      git("commit", "--quiet", "--allow-empty", "-m", "release");
+      const tag = git("rev-parse", "HEAD");
+      const calls = path.join(dir, "calls.log");
+      // Stands for the real script, which ci-workflows.test.ts covers.
+      writeFileSync(
+        path.join(repo, "scripts/ci-ubuntu-apt-sources.sh"),
+        'echo "package sources" >> "$CALLS"\n',
+      );
+      git("add", "scripts");
+      git("commit", "--quiet", "-m", "main moves on");
+      const main = git("rev-parse", "HEAD");
+      git("checkout", "--quiet", "--detach", tag);
+      writeFileSync(path.join(bin, "sudo"), "#!/bin/bash\ncat >/dev/null\n", { mode: 0o755 });
+      writeFileSync(path.join(bin, "bunx"), '#!/bin/bash\necho "bunx $*" >> "$CALLS"\n', {
+        mode: 0o755,
+      });
+
+      const result = Bun.spawnSync(["bash", "-e", "-c", install.run!], {
+        cwd: repo,
+        env: { ...env, GITHUB_SHA: main, CALLS: calls },
+      });
+      expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+        "package sources",
+        "bunx playwright install --with-deps chromium",
+      ]);
+      // publish-cli.ts publishes only an unmodified checkout of the tag.
+      expect(git("rev-parse", "HEAD")).toBe(tag);
+      expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("refuses a tag that is not a merged release of this package's version", () => {

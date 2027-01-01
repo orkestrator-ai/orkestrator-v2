@@ -25,6 +25,7 @@ import {
   forgetNodeCommand,
   invokeOnNodeCommand,
   listNodesCommand,
+  nodeDiagnosticsSchema,
   nodesClient,
   nodesDomain,
 } from "./index.js";
@@ -301,6 +302,68 @@ describe("a diagnostics snapshot over its bounds", () => {
     expect(cut.setup!.unknown).toHaveLength(32);
     expect(cut.setup!.run.restart).toHaveLength(300);
     expect(cut.withheld!.parts).toHaveLength(8);
+  });
+
+  it("cuts what a machine can run and its processes too", () => {
+    const many = <T>(count: number, value: T) => Array.from({ length: count }, () => value);
+    const owner = { kind: long, id: long, name: long, state: long };
+    const over = {
+      ...within,
+      machine: {
+        canRun: many(65, {
+          name: long,
+          state: long,
+          version: long,
+          missing: many(41, long),
+          note: long,
+        }),
+        disks: many(5, {
+          holds: many(4, long),
+          sizeBytes: 1,
+          freeBytes: null,
+          activity: many(5, { window: long, coveredSeconds: 1, busyPercent: 1, writeMs: null }),
+        }),
+        pauses: many(5, {
+          window: long,
+          coveredSeconds: 1,
+          longestPauseMs: 1,
+          longestWriteMs: null,
+        }),
+      },
+      processes: many(11, {
+        name: long,
+        pid: 1,
+        startedAt: long,
+        coresUsed: 1,
+        memoryBytes: null,
+        belongsTo: many(4, owner),
+      }),
+    };
+    expect(() => assertNodeDiagnosticsBounds(over)).toThrow("machine");
+    expect(() => assertNodeDiagnosticsBounds({ ...over, machine: undefined } as never)).toThrow(
+      "process",
+    );
+    const cut = assertNodeDiagnosticsBounds(clipNodeDiagnostics(over));
+    expect(cut.machine!.canRun).toHaveLength(64);
+    expect(cut.machine!.canRun[0]!.missing).toHaveLength(40);
+    expect(cut.machine!.disks).toHaveLength(4);
+    expect(cut.processes).toHaveLength(10);
+    expect(cut.processes![0]!.belongsTo).toHaveLength(3);
+  });
+
+  it("accepts a machine part whose fields came in another order, and one without figures", () => {
+    const decode = Schema.decodeUnknownSync(nodeDiagnosticsSchema);
+    const value = decode({
+      ...within,
+      machine: {
+        pauses: [{ longestWriteMs: null, longestPauseMs: null, coveredSeconds: 0, window: "5m" }],
+        disks: [{ activity: [], freeBytes: null, sizeBytes: null, holds: ["data"] }],
+        canRun: [{ note: "n", state: "missing", name: "docker" }],
+      },
+      processes: null,
+    });
+    expect(assertNodeDiagnosticsBounds(value)).toBe(value);
+    expect(clipNodeDiagnostics(value)).toEqual(value);
   });
 
   it("is unchanged within them, and one line over the log budget is left out", () => {

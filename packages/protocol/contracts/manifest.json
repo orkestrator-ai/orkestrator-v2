@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1250,
-    "defined": 1250,
+    "commands": 1251,
+    "defined": 1251,
     "untyped": 0,
     "events": 51
   },
@@ -4837,8 +4837,8 @@
       "access": "internal",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:5a909254ef8dcf01ab41a94fc130eabe073ece1ac0fe6d82b877b34d175cefd0",
-      "resultDigest": "sha256:159cd5a80968b2d3e1017099a509996d87a87d1f589e2c77ce65da2febd023ff"
+      "argsDigest": "sha256:1797574248854b0a0f7b3f31df881bfdcb0cbdca4cf2a7c9f938b1c08dd7311b",
+      "resultDigest": "sha256:88e8dea865ff030c2bc4ad1bbede9470beeea8e9866fa754b7792f83e597ba6b"
     },
     "get_node_project_coordinator": {
       "domain": "node-mail",
@@ -5100,6 +5100,15 @@
       "critical": [],
       "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
       "resultDigest": "sha256:fbd1378be5a815acb22a047fc5ab84e67fbed311948ead12281d0517aede958f"
+    },
+    "get_project_machine_needs": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
+      "resultDigest": "sha256:0e56715ef18648b0ec5789d0ec549d42650f1bf7e4e6993a25cf84b1c03bc226"
     },
     "get_project_move": {
       "domain": "projects",

@@ -131,6 +131,8 @@ export type CommandContext = {
   keptTestOutput?: import("../work-history/index.js").KeptTestOutputReader;
   /** This machine's rolling CPU and RAM averages, read through `get_machine_load`. */
   machineLoad?: import("../machine-load.js").MachineLoadSampler;
+  /** What this machine can run, its disks and its busiest processes. Absent in fixtures. */
+  machineCondition?: import("../machine-condition/index.js").MachineConditionReader;
   /** Health, database and metrics figures for the Debug settings and the bundle. */
   diagnostics?: import("../backend-diagnostics.js").BackendDiagnostics;
   /** Operator-confirmed updates of selected machines. */

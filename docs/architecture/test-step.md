@@ -948,6 +948,7 @@ that cannot be read is reported in the notes.
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
 | `wrappers[]` | Commands that run another one and change nothing about it, such as a logger, as `log-it --name {word} -- {command}`. A suite inside one is [the same suite](#one-suite-in-two-forms) |
 | `timeLimits[]` | A `command` as it is listed, or a runner's command with its `{files}`, and how many `minutes` it may run: 1 to 720. For a suite that is [too long for the default](#a-command-that-is-too-long) |
+| `machine` | The programs and libraries the project's work needs, [by name](#what-a-machine-must-have) |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
 Suites with an `onDemand.when` rule in `.orkestrator-test-scheduler.json`
@@ -957,6 +958,36 @@ over 16 KiB. The branch's own copy is used, and the list says
 when the change edits it; an edit cannot waive the change's own tests
 ([What a result settles](#what-a-result-settles)) or declare a wrapper for them. This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
+
+#### What a machine must have
+
+`machine` in the rules file says what a machine needs besides the
+[general list](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy):
+
+```json
+{
+  "machine": {
+    "needs": ["ffmpeg", "libvips.so.42"],
+    "checks": [{ "when": ["test:desktop"], "needs": ["electron libraries", "display"] }]
+  }
+}
+```
+
+- `needs`: up to 32 names a coordinator sees looked up whenever it reads a
+  machine.
+- `checks[]`: what a check needs when its text in the ticket holds one of `when`,
+  in any case. Such a name may also be one of the general list. A build that
+  starts on a machine without it says so in its answer.
+
+One read of a machine looks up at most 32 names, those of `needs` first. More in
+all are reported to the coordinator, and a build's answer lists them as unknown.
+Names of the general list do not count towards it.
+
+A name is the plain file name of a program or a library. It is looked up and
+never run. The default branch of the command node's own checkout counts, without
+a fetch, so a branch cannot change it for itself. A mistake in this part, or a file
+that Git could not read, is told to the coordinator (`projectNeedsProblem`) and
+leaves the other rules as they are.
 
 ## Running it
 

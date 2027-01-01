@@ -126,6 +126,25 @@ describe("describeStatement", () => {
 });
 
 describe("slow SQLite operations on a StorageDatabase", () => {
+  test("keeps the longest write of the last minutes, and no read", async () => {
+    const recorder = new SlowStorageOperations();
+    const database = new StorageDatabase(await dataDir(), {
+      slowOperations: recorder,
+      layoutFor: () => ({ kind: "record" }),
+    });
+    open.push(database);
+    database.writeStore("environments", { a: 1 });
+    const longest = recorder.longestWrite(5 * 60_000);
+    expect(longest).toBeGreaterThan(0);
+    const now = performance.now();
+    recorder.recordCall("main", 90_000, now, "environments", false);
+    expect(recorder.longestWrite(5 * 60_000, now)).toBe(longest);
+    recorder.recordCall("main", 7_000, now, "environments", true);
+    expect(recorder.longestWrite(5 * 60_000, now)).toBe(7_000);
+    expect(recorder.longestWrite(5 * 60_000, now + 10 * 60_000)).toBeNull();
+    expect(recorder.longestWrite(60 * 60_000, now + 10 * 60_000)).toBe(7_000);
+  });
+
   test("a write blocked behind another connection's write lock is logged with its store and duration", async () => {
     const directory = await dataDir();
     const recorder = new SlowStorageOperations();

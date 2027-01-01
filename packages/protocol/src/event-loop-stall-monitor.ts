@@ -41,6 +41,7 @@
  * host did not schedule the process). The reader is one `getrusage` per tick.
  */
 import { createLogger, type LogLevel, type LogScalar } from "./logger.js";
+import { RecentLongest } from "./recent-longest.js";
 
 const log = createLogger("event-loop");
 
@@ -49,6 +50,8 @@ export const EVENT_LOOP_STALL_THRESHOLD_MS = 1_000;
 /** Minimum spacing of stall log lines; a stall at least `alwaysLogMs` long is always logged. */
 export const EVENT_LOOP_STALL_LOG_INTERVAL_MS = 30_000;
 export const EVENT_LOOP_STALL_ALWAYS_LOG_MS = 10_000;
+/** How far back {@link EventLoopStallMonitor.longestPause} can look. */
+export const EVENT_LOOP_PAUSE_HISTORY_MS = 60 * 60_000;
 /** Recent stalls kept for diagnostics. */
 export const EVENT_LOOP_RECENT_STALLS = 20;
 
@@ -282,8 +285,16 @@ export function hostSleptMs(
   return Math.max(0, Math.round(elapsedMs - awakeMs));
 }
 
+/** The longest pause of a window, and how much of the window was watched. */
+export interface EventLoopPause {
+  lagMs: number | null;
+  coveredMs: number;
+}
+
 export interface EventLoopStallMonitor {
   snapshot(): EventLoopSnapshot;
+  /** Of any length, also one too short to count as a stall. Sleep of the host is left out. */
+  longestPause(windowMs: number): EventLoopPause;
   stop(): void;
 }
 
@@ -292,6 +303,11 @@ let running: EventLoopStallMonitor | null = null;
 /** The running monitor's snapshot, for diagnostics; null when none runs. */
 export function eventLoopDiagnostics(): EventLoopSnapshot | null {
   return running?.snapshot() ?? null;
+}
+
+/** The running monitor's longest recent pause; null when none runs. */
+export function longestEventLoopPause(windowMs: number): EventLoopPause | null {
+  return running?.longestPause(windowMs) ?? null;
 }
 
 function reportStall({
@@ -389,7 +405,9 @@ export function startEventLoopStallMonitor(
   let suppressed = 0;
   let suppressedMaxMs = 0;
   let stopped = false;
-  let expected = now() + intervalMs;
+  const startedAt = now();
+  const pauses = new RecentLongest(EVENT_LOOP_PAUSE_HISTORY_MS);
+  let expected = startedAt + intervalMs;
   let cpuAtLastTick = readCpu();
   let suspensions = 0;
   let maxSuspendedMs = 0;
@@ -465,6 +483,7 @@ export function startEventLoopStallMonitor(
   ) => {
     ticks += 1;
     maxLagMs = Math.max(maxLagMs, lagMs);
+    pauses.record(lagMs, toMs);
     LAG_BUCKETS_MS.forEach((bound, index) => {
       if (lagMs >= bound) lateTicks[index]! += 1;
     });
@@ -541,6 +560,13 @@ export function startEventLoopStallMonitor(
       suspensions,
       maxSuspendedMs,
     }),
+    longestPause: (windowMs) => {
+      const at = now();
+      return {
+        lagMs: pauses.within(windowMs, at),
+        coveredMs: Math.min(windowMs, Math.max(0, at - startedAt)),
+      };
+    },
     stop: () => {
       stopped = true;
       if (timer) clearTimer(timer);

@@ -208,7 +208,14 @@ async function directoryHasCommand(directory: string, command: string): Promise<
  */
 export async function lookUpCommand(
   command: string,
-  { timeoutMs = COMMAND_LOOKUP_TIMEOUT_MS }: { timeoutMs?: number } = {},
+  {
+    timeoutMs = COMMAND_LOOKUP_TIMEOUT_MS,
+    searchPath = process.env.PATH ?? "",
+  }: {
+    timeoutMs?: number;
+    /** In place of `PATH`, and in its form. Not used on Windows. */
+    searchPath?: string;
+  } = {},
 ): Promise<CommandLookup> {
   if (process.platform === "win32") {
     try {
@@ -218,7 +225,7 @@ export async function lookUpCommand(
       return error instanceof CommandFailedError && error.timedOut ? "stalled" : "missing";
     }
   }
-  const directories = new Set((process.env.PATH ?? "").split(path.delimiter).filter(Boolean));
+  const directories = new Set(searchPath.split(path.delimiter).filter(Boolean));
   const { promise, resolve } = Promise.withResolvers<CommandLookup>();
   const deadline = setTimeout(() => resolve("stalled"), timeoutMs);
   void Promise.all(

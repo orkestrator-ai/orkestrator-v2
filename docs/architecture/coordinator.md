@@ -4389,12 +4389,24 @@ running tests are kept. The status update about a pause names the tool.
   test run records that (`validationRun.unread.exhausted`). Every other pause came
   from a person's Pause, which also clears that note. This reads records of every
   release the same way. A new field would make an older client refuse the whole record.
-- **After a resume** the coordinator hears about the review as about a running one. A
-  review it did not follow yet is followed from then on, and a follow that had
-  ended is opened again.
-- **Another machine** runs its own `resume_multi_review_step`. One that does not know
-  the command is refused with the advice to update it. There, a Pause the user
-  presses between the read and the resume is not noticed; on this machine it is.
+- **A Pause pressed meanwhile is kept.** Who paused the review is checked again under
+  its lock on the machine that runs it, so a Pause between the read and the resume
+  refuses the resume.
+- **After a resume** the coordinator hears about the review as about a running one,
+  in its main conversation, whichever conversation followed it. A
+  review it did not follow yet is followed from then on. A follow that had ended is
+  opened again with a new `statusWakeEpisode`, so an outcome it already reported once
+  is told again.
+- **The follow is reserved before the resume.** A full follow store refuses the call
+  with nothing resumed. The reservation is completed once the review goes on and
+  released when the resume is refused. A launch whose answer was lost left such a
+  reservation, and the resume completes that one. If the review goes on but saving
+  its follow fails, the answer is `followed: false`.
+- **Another machine** runs the resume through its node-link-only
+  `resume_controller_multi_review`. One that does not know the command is refused with
+  the advice to update it, because its own Resume (`resume_multi_review_step`) cannot
+  keep the user's pause. When its answer is lost, the review may have gone on, so it is
+  followed and the error says to read it.
 
 #### Starting work on another machine answers in time
 

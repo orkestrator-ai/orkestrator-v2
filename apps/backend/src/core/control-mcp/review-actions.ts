@@ -334,7 +334,7 @@ export function registerControlReviewActions(
           ? await workflowStatusWakeResult(invoke)
           : {
               nextStep:
-                "Another conversation follows this review and hears how it goes on; adopt_workflow moves that here.",
+                "The review goes on, but following it could not be saved, so no status update about it may arrive. Read it with get_multi_review.",
             }),
       });
     },

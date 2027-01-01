@@ -1,4 +1,7 @@
-import { COORDINATOR_WORKFLOW_STATUS_WAKE } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_WORKFLOW_STATUS_WAKE,
+  type CoordinatorWorkflowAssociation,
+} from "@orkestrator/protocol/coordinator";
 import {
   isMultiReviewWorkflow,
   MULTI_REVIEW_WORKFLOW_VERSION,
@@ -14,6 +17,8 @@ import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import { ControlMcpServer } from "../control-mcp/server.js";
 import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "../control-mcp/tools.js";
+import type { CoordinatorRemoteAccess } from "../coordinator/remote.js";
+import { COORDINATOR_WORKFLOW_STORE_IN_USE_ERROR } from "../coordinator/workflow-retention.js";
 import { cleanReport } from "../review/service-test-support.js";
 import { MultiReviewService } from "../review/service.js";
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
@@ -38,6 +43,9 @@ let services: MultiReviewService[];
 let projects: { local: string; leaf: string };
 /** Commands the review services sent to their environments. */
 let environmentCalls: string[];
+/** A command run here, or on the connected machine, without the tool in front. */
+let root: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+let onLeaf: typeof root;
 let routed: string[];
 let turn: "working" | "idle";
 /** What an older machine does not know, and what it answers instead of its command. */
@@ -108,6 +116,13 @@ const follows = async () =>
     (item) => item.kind === "multi-review",
   );
 
+/** The paused record of the next pause, which is news again. */
+function stoppedAgain(): Partial<MultiReviewWorkflow> {
+  const again = stoppedUnread();
+  again.validationRun!.unread!.retryAt = new Date(60_000).toISOString();
+  return again;
+}
+
 const follow = (extra: Record<string, unknown> = {}) =>
   world.storage.coordinators.saveCoordinatorWorkflowAssociation({
     id: "follow",
@@ -119,6 +134,21 @@ const follow = (extra: Record<string, unknown> = {}) =>
     requestId: "launch",
     createdAt: AT,
     ...extra,
+  });
+
+/** The receipt `launch_multi_review` leaves when its answer never came. */
+const launchUnconfirmed = (nodeId: string | undefined) =>
+  world.storage.coordinators.reserveCoordinatorWorkflowAssociation({
+    id: "launched",
+    projectId: scope.projectId,
+    coordinatorId: scope.coordinatorId,
+    conversationId: scope.conversationId,
+    kind: "multi-review",
+    resourceId: REVIEW,
+    ...(nodeId ? { nodeId } : {}),
+    requestId: "launch",
+    payloadHash: "hash",
+    createdAt: AT,
   });
 
 async function notices() {
@@ -196,6 +226,18 @@ beforeEach(async () => {
     },
     runtime: runtime(),
   } as unknown as CommandContext;
+  root = async (command, args) =>
+    (commands.get(command) as CommandHandler)(args as never, rootContext);
+  onLeaf = async (command, args) =>
+    (commands.get(command) as CommandHandler)(args as never, leafContext);
+  // How status wakes read a review on the other machine.
+  world.coordinator.setRemoteAccess({
+    workflow: async (_nodeId: string, _kind: string, id: string) =>
+      (await leaf.getMultiReviewWorkflow(id)) ?? null,
+    environmentPr: async () => ({}),
+    nodeName: async () => "Build node",
+    workerState: async () => "unavailable",
+  } as unknown as CoordinatorRemoteAccess);
   mcp = new ControlMcpServer(
     world.root,
     async <T>(command: string, args = {}, options?: { signal?: AbortSignal }) =>
@@ -219,6 +261,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await mcp?.stop();
+  // A resume on the other machine reads it once more without waiting for that.
+  await world.coordinator.statusWakes.settled();
   for (const service of services) await service.shutdown();
   await world.close();
 });
@@ -237,7 +281,8 @@ async function turnFrom(origin: "user" | "mail") {
 }
 
 for (const where of ["local", "leaf"] as const) {
-  const on = where === "leaf" ? { nodeId: LEAF } : {};
+  const nodeId = where === "leaf" ? LEAF : undefined;
+  const on = nodeId ? { nodeId } : {};
 
   test(`a review that stopped by itself goes on from its paused step (${where})`, async () => {
     const before = await saveReview(where, {
@@ -276,7 +321,7 @@ for (const where of ["local", "leaf"] as const) {
     expect(after.validationRun?.unread).toBeUndefined();
     expect(after.reviewers).toEqual(before.reviewers);
     expect(environmentCalls).toEqual([]);
-    expect(routed.includes("resume_multi_review_step")).toBe(where === "leaf");
+    expect(routed.includes("resume_controller_multi_review")).toBe(where === "leaf");
   });
 
   test(`a review the user paused stays paused unless they ask in this turn (${where})`, async () => {
@@ -304,6 +349,89 @@ for (const where of ["local", "leaf"] as const) {
     const asked = await tool({ ...on, userAsked: true });
     expect(asked).toMatchObject({ isError: false, structuredContent: { phase: "preparing" } });
     expect((await stored(where)).phase).toBe("preparing");
+  });
+
+  test(`a pause the user makes meanwhile is kept (${where})`, async () => {
+    await saveReview(where, stoppedUnread());
+    const service = services[where === "leaf" ? 1 : 0]!;
+    const resume = service.resumeStep.bind(service);
+    const resumeStep = spyOn(service, "resumeStep").mockImplementationOnce(async (...args) => {
+      await saveReview(where, pausedByUser);
+      return resume(...args);
+    });
+    const refused = await tool(on);
+    expect(resumeStep).toHaveBeenCalledTimes(1);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("The user paused this review");
+    const after = await stored(where);
+    expect(after).toMatchObject(pausedByUser);
+    expect(after.validationRun).toBeUndefined();
+    // Nothing goes on, so nothing is followed.
+    expect(await follows()).toEqual([]);
+  });
+
+  test(`a launch whose answer was lost is followed once its review goes on (${where})`, async () => {
+    await saveReview(where, stoppedUnread());
+    await launchUnconfirmed(nodeId);
+    expect((await tool(on)).structuredContent).toMatchObject({
+      followed: true,
+      wake: COORDINATOR_WORKFLOW_STATUS_WAKE,
+    });
+    // The launch's own receipt, so repeating that launch still finds its review.
+    expect(await follows()).toMatchObject([
+      { id: "launched", requestId: "launch", pending: false },
+    ]);
+    await notices();
+    expect(world.wakes(main)).toBe(0);
+    await saveReview(where, stoppedAgain());
+    await notices();
+    expect(world.wakes(main)).toBe(1);
+  });
+
+  test(`a refused resume leaves a launch's receipt as it was (${where})`, async () => {
+    await saveReview(where, stoppedUnread());
+    await launchUnconfirmed(nodeId);
+    spyOn(services[where === "leaf" ? 1 : 0]!, "resumeStep").mockRejectedValueOnce(
+      new Error("The prepare step is not paused"),
+    );
+    expect((await tool(on)).isError).toBe(true);
+    expect(await follows()).toMatchObject([{ id: "launched", pending: true }]);
+  });
+
+  test(`nothing is resumed when there is no room to follow it (${where})`, async () => {
+    await saveReview(where, stoppedUnread());
+    spyOn(
+      world.storage.coordinators,
+      "reserveCoordinatorWorkflowAssociation",
+    ).mockRejectedValueOnce(new Error(COORDINATOR_WORKFLOW_STORE_IN_USE_ERROR));
+    const refused = await tool(on);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("store is full");
+    expect(refused.text).toContain("Nothing was resumed");
+    expect((await stored(where)).phase).toBe("paused");
+    expect(routed).not.toContain("resume_controller_multi_review");
+  });
+
+  test(`a follow that could not be saved is said, and the next call saves it (${where})`, async () => {
+    await saveReview(where, stoppedUnread());
+    spyOn(
+      world.storage.coordinators,
+      "completeCoordinatorWorkflowAssociation",
+    ).mockRejectedValueOnce(new Error("disk full"));
+    const resumed = await tool(on);
+    expect(resumed).toMatchObject({
+      isError: false,
+      structuredContent: { phase: "preparing", followed: false },
+    });
+    expect(resumed.text).toContain("no status update about it may arrive");
+    expect(resumed.structuredContent).not.toHaveProperty("wake");
+    expect(await follows()).toMatchObject([{ pending: true }]);
+
+    expect((await tool(on)).text).toContain("is preparing, not paused");
+    expect(await follows()).toMatchObject([{ pending: false }]);
+    await saveReview(where, stoppedAgain());
+    await notices();
+    expect(world.wakes(main)).toBe(1);
   });
 
   test(`a coordinator that may not act there resumes nothing (${where})`, async () => {
@@ -345,23 +473,49 @@ test("a review of another project, or none, is not found", async () => {
   expect((await tool()).text).toContain("not found in this project");
 });
 
-test("a pause the user makes meanwhile is kept", async () => {
-  await saveReview("local", stoppedUnread());
-  const read = world.storage.getMultiReviewWorkflow.bind(world.storage);
-  const resume = services[0]!.resumeStep.bind(services[0]);
-  spyOn(services[0]!, "resumeStep").mockImplementationOnce(async (...args) => {
-    await saveReview("local", pausedByUser);
-    return resume(...args);
-  });
-  const refused = await tool();
-  expect(refused.isError).toBe(true);
-  expect(refused.text).toContain("The user paused this review");
-  expect((await read(REVIEW))!.snapshot).toMatchObject(pausedByUser);
+test("a connected machine's review of another project there is not found", async () => {
+  // This machine's own id for the project names a different one over there.
+  for (const projectId of ["other", projects.local]) {
+    await saveReview("leaf", { ...stoppedUnread(), projectId });
+    const refused = await tool({ nodeId: LEAF });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("Multi Review not found in this project");
+    expect((await stored("leaf")).phase).toBe("paused");
+  }
+  expect(routed).toContain("get_multi_review_workflow");
+  expect(routed).not.toContain("resume_controller_multi_review");
+});
+
+test("the command checks the project itself, without the tool's own check before it", async () => {
+  for (const projectId of ["other", projects.local]) {
+    await saveReview("leaf", { ...stoppedUnread(), projectId });
+    await expect(
+      root("resume_coordinator_multi_review", {
+        scope,
+        input: { workflowId: REVIEW, nodeId: LEAF },
+      }),
+    ).rejects.toThrow("Multi Review not found in this project");
+  }
+  expect(routed).toEqual(["get_multi_review_workflow", "get_multi_review_workflow"]);
+});
+
+test("the connected machine checks the project it is asked for", async () => {
+  await saveReview("leaf", stoppedUnread());
+  const resume = (projectId: string) =>
+    onLeaf("resume_controller_multi_review", {
+      projectId,
+      workflowId: REVIEW,
+      kind: "prepare",
+      keepUserPause: true,
+    });
+  await expect(resume(projects.local)).rejects.toThrow("Multi Review not found in this project");
+  expect((await stored("leaf")).phase).toBe("paused");
+  expect(await resume(projects.leaf)).toEqual({ workflowId: REVIEW, phase: "preparing" });
 });
 
 test("an older machine without the command is a clear refusal", async () => {
   await saveReview("leaf", stoppedUnread());
-  unknownThere = "resume_multi_review_step";
+  unknownThere = "resume_controller_multi_review";
   const refused = await tool({ nodeId: LEAF });
   expect(refused.isError).toBe(true);
   expect(refused.text).toContain("Build node runs an older Orkestrator");
@@ -371,12 +525,21 @@ test("an older machine without the command is a clear refusal", async () => {
 
 test("a lost answer says to read the review, and the next call finds it running", async () => {
   await saveReview("leaf", stoppedUnread());
-  loseAnswer = "resume_multi_review_step";
+  loseAnswer = "resume_controller_multi_review";
   const lost = await tool({ nodeId: LEAF });
   expect(lost.isError).toBe(true);
   expect(lost.text).toContain("outcome is unknown");
   expect(lost.text).toContain("get_multi_review");
+  expect(lost.text).toContain("its status updates reach you");
   expect((await tool({ nodeId: LEAF })).text).toContain("is preparing, not paused");
+
+  // It went on there, so the coordinator hears when it stops again.
+  expect(await follows()).toMatchObject([{ nodeId: LEAF, pending: false }]);
+  await notices();
+  expect(world.wakes(main)).toBe(0);
+  await saveReview("leaf", stoppedAgain());
+  await notices();
+  expect(world.wakes(main)).toBe(1);
 });
 
 test("the pause is told with the tool, and the resumed review wakes the coordinator again", async () => {
@@ -393,30 +556,47 @@ test("the pause is told with the tool, and the resumed review wakes the coordina
   expect(world.wakes(main)).toBe(1);
 
   // It pauses once more, which is news again.
-  const again = stoppedUnread();
-  again.validationRun!.unread!.retryAt = new Date(60_000).toISOString();
-  await saveReview("local", again);
+  await saveReview("local", stoppedAgain());
   await notices();
   expect(world.wakes(main)).toBe(2);
 });
 
-test("a follow that had ended is opened again", async () => {
-  await saveReview("local", stoppedUnread());
+test("a follow that had ended is opened again, and hears the same outcome a second time", async () => {
   await follow();
-  await world.storage.coordinators.markCoordinatorWorkflowNotified("follow", 1);
+  await saveReview("local", { phase: "failed", error: "The reviewer stopped." });
+  await notices();
+  expect(world.wakes(main)).toBe(1);
+  expect((await follows())[0]?.terminalNotifiedAt).toBeDefined();
+  await world.finishTurn(main);
+
+  // The user restarts it, and its tests cannot be read.
+  await saveReview("local", stoppedUnread());
   expect((await tool()).structuredContent).toMatchObject({ followed: true });
-  const [reopened] = await follows();
+  expect(await follows()).toHaveLength(1);
+  const reopened: CoordinatorWorkflowAssociation | undefined = (await follows())[0];
   expect(reopened?.terminalNotifiedAt).toBeUndefined();
+  await notices();
+  expect(world.wakes(main)).toBe(1);
+
+  await saveReview("local", { phase: "failed", error: "The reviewer stopped." });
+  await notices();
+  expect(world.wakes(main)).toBe(2);
 });
 
-test("a review another conversation follows says so", async () => {
+test("a follow another conversation made still wakes the main one", async () => {
   await saveReview("local", stoppedUnread());
   const side = await world.addSide();
   await follow({ conversationId: side.conversationId });
   const resumed = await tool();
-  expect(resumed).toMatchObject({ isError: false, structuredContent: { followed: false } });
-  expect(resumed.text).toContain("adopt_workflow");
-  expect(resumed.structuredContent).not.toHaveProperty("wake");
+  expect(resumed).toMatchObject({
+    isError: false,
+    structuredContent: { followed: true, wake: COORDINATOR_WORKFLOW_STATUS_WAKE },
+  });
+  expect(resumed.text).not.toContain("adopt_workflow");
+  await saveReview("local", stoppedAgain());
+  await notices();
+  expect(world.wakes(main)).toBe(1);
+  expect(world.wakes(side)).toBe(0);
 });
 
 test("the records used here are ones the review's own guard accepts", async () => {

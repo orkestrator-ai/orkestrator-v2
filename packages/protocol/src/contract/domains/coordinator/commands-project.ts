@@ -36,6 +36,7 @@ import { coordinatorDomain } from "./domain.js";
 import {
   ApplyRootChangesOutcomeSchema,
   ApprovedProjectHomeMessageSchema,
+  ControllerMultiReviewResumeSchema,
   CoordinatorActivitySnapshotSchema,
   CoordinatorApprovalRequestSchema,
   CoordinatorBuildPipelineSchema,
@@ -991,6 +992,24 @@ export const resumeCoordinatorMultiReviewCommand = defineCommand({
   critical: [],
 });
 
+/** The same resume on the node that owns the review (node link only). */
+export const resumeControllerMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_controller_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    workflowId: Schema.String,
+    kind: Schema.String,
+    /** Refuse a review its user paused, also one paused since the caller read it. */
+    keepUserPause: Schema.Boolean,
+  }),
+  result: ControllerMultiReviewResumeSchema,
+  critical: ["keepUserPause"],
+});
+
 /** Restarts a step of a failed build pipeline. */
 export const restartCoordinatorBuildPipelineStepCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1396,6 +1415,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   runControllerWorkerCommandCommand,
   restartCoordinatorBuildPipelineStepCommand,
   resumeCoordinatorMultiReviewCommand,
+  resumeControllerMultiReviewCommand,
   restartControllerBuildPipelineStepCommand,
   setCoordinatorWorkerGoalCommand,
   getCoordinatorWorkerGoalCommand,

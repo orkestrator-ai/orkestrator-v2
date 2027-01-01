@@ -6,11 +6,20 @@
  * The coordinator names only the review; the paused step is on its record. A
  * review a person paused stays paused unless the user's own message in this turn
  * asks for it (`userAsked`, accepted only inside a turn the user started). On a
- * connected machine the same `resume_multi_review_step` runs there.
+ * connected machine `resume_controller_multi_review` does the same there, so a
+ * pause the user makes meanwhile is kept on either.
+ *
+ * The follow is reserved before the resume is sent and completed after it, so
+ * no review goes on that nobody here would hear about.
  */
-import { resumeCoordinatorMultiReviewCommand } from "@orkestrator/protocol/contract/domains/coordinator";
-import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 import {
+  resumeControllerMultiReviewCommand,
+  resumeCoordinatorMultiReviewCommand,
+} from "@orkestrator/protocol/contract/domains/coordinator";
+import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import {
+  isMultiReviewStepControlInput,
   multiReviewPausedByUser,
   type MultiReviewStepKind,
   type MultiReviewWorkflow,
@@ -25,9 +34,11 @@ import {
 } from "../coordinator/index.js";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
-import { coordinatorNodeTarget, withRetryAdvice } from "./registry-coordinator-nodes.js";
+import { coordinatorNodeTarget } from "./registry-coordinator-nodes.js";
 import { userTurnActive } from "./registry-home-delegation.js";
 import type { CommandRegistrar } from "./registry-types.js";
+
+const log = createLogger("coordinator");
 
 const NOTHING_RESUMED = "Nothing was resumed.";
 
@@ -83,60 +94,153 @@ async function assertUserAsked(
     );
 }
 
+/** The review to resume, and where it is (`nodeId`; absent for this machine). */
+interface ResumedReview {
+  workflowId: string;
+  nodeId: string | undefined;
+}
+
+/** One per review: a receipt a cut-off call left is found again under it. */
+const resumeRequestId = ({ workflowId, nodeId }: ResumedReview) =>
+  `resume:${nodeId ?? "local"}:${workflowId}`;
+
+/** What this coordinator follows of the review: its live or ended follows, and unconfirmed ones. */
+async function reviewFollows(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  review: ResumedReview,
+) {
+  const all = (
+    await context.storage.coordinators.listCoordinatorWorkflowAssociations(caller.projectId)
+  ).filter(
+    (item) =>
+      item.kind === "multi-review" &&
+      item.resourceId === review.workflowId &&
+      item.nodeId === review.nodeId &&
+      item.coordinatorId === caller.coordinatorId,
+  );
+  return {
+    follows: all.filter((item) => !item.pending),
+    receipts: all.filter((item) => item.pending),
+  };
+}
+
 /**
- * Status updates about the resumed review reach this coordinator as for a
- * running one: a follow that had ended is reopened, and a review it does not
- * follow yet is followed from here. Returns whether the calling conversation
- * is the one that hears.
+ * The receipt to complete once the review goes on; none when it is followed
+ * already. A launch whose answer was lost left one that names this review, which
+ * is the proof it was waiting for. Otherwise one is made, and a store without
+ * room refuses here, before anything is resumed. Status wakes skip a receipt, so
+ * the pause being ended is not told again.
+ */
+async function reserveFollow(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  review: ResumedReview,
+): Promise<CoordinatorWorkflowAssociation | undefined> {
+  const { follows, receipts } = await reviewFollows(context, caller, review);
+  if (follows.length > 0) return undefined;
+  if (receipts[0]) return receipts[0];
+  const { association } = await context.storage.coordinators
+    .reserveCoordinatorWorkflowAssociation({
+      id: randomUUID(),
+      ...caller,
+      kind: "multi-review",
+      resourceId: review.workflowId,
+      ...(review.nodeId ? { nodeId: review.nodeId } : {}),
+      requestId: resumeRequestId(review),
+      createdAt: new Date().toISOString(),
+    })
+    .catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`${reason} ${NOTHING_RESUMED}`);
+    });
+  return association;
+}
+
+/** Drops the receipt a refused resume made. One a launch left stays its launch's. */
+async function releaseFollow(
+  context: CommandContext,
+  review: ResumedReview,
+  receipt: CoordinatorWorkflowAssociation | undefined,
+): Promise<void> {
+  if (receipt?.requestId !== resumeRequestId(review)) return;
+  await context.storage.coordinators
+    .releasePendingCoordinatorWorkflowAssociation(receipt.id)
+    .catch((error: unknown) => {
+      log.warn("wake.follow-not-saved", { error: formatLogError(error) });
+    });
+}
+
+/**
+ * Status updates about the resumed review reach this coordinator's main
+ * conversation as for a running one: its receipt becomes a follow, or a follow
+ * that had ended is opened again. The review goes on by now, so a failed write is
+ * answered (`false`) rather than thrown.
  */
 async function followResumed(
   context: CommandContext,
   caller: CoordinatorCaller,
-  workflowId: string,
-  nodeId: string | undefined,
+  review: ResumedReview,
+  receipt: CoordinatorWorkflowAssociation | undefined,
 ): Promise<boolean> {
   const { coordinators } = context.storage;
-  const follows = (await coordinators.listCoordinatorWorkflowAssociations(caller.projectId)).filter(
-    (item) =>
-      item.kind === "multi-review" &&
-      item.resourceId === workflowId &&
-      item.nodeId === nodeId &&
-      item.coordinatorId === caller.coordinatorId,
-  );
-  if (follows.length === 0) {
-    await coordinators.saveCoordinatorWorkflowAssociation({
-      id: randomUUID(),
-      ...caller,
-      kind: "multi-review",
-      resourceId: workflowId,
-      ...(nodeId ? { nodeId } : {}),
-      requestId: `resume:${nodeId ?? "local"}:${workflowId}`,
-      createdAt: new Date().toISOString(),
-    });
-  } else {
-    await coordinators.updateCoordinatorWorkflowAssociations(
-      follows.map((follow) => ({
-        associationId: follow.id,
-        mutate: (association: CoordinatorWorkflowAssociation) => {
-          if (!association.terminalNotifiedAt) return false;
-          delete association.terminalNotifiedAt;
-          delete association.lastNotifiedRevision;
-          delete association.statusNotice;
-          return true;
-        },
-      })),
-    );
+  try {
+    if (receipt) {
+      await coordinators.completeCoordinatorWorkflowAssociation(receipt.id, review.workflowId);
+    } else {
+      const { follows } = await reviewFollows(context, caller, review);
+      // Mail drops a notice it already sent, and an outcome can repeat: a new
+      // episode makes the next one news.
+      const episode = randomUUID();
+      await coordinators.updateCoordinatorWorkflowAssociations(
+        follows.map((follow) => ({
+          associationId: follow.id,
+          mutate: (association: CoordinatorWorkflowAssociation) => {
+            if (!association.terminalNotifiedAt) return false;
+            association.statusWakeEpisode = episode;
+            delete association.terminalNotifiedAt;
+            delete association.lastNotifiedRevision;
+            delete association.statusNotice;
+            return true;
+          },
+        })),
+      );
+    }
+  } catch (error) {
+    log.warn("wake.follow-not-saved", { error: formatLogError(error) });
+    return false;
   }
   // What was last read of another machine still says paused. One more read of it
   // does not hold up the answer: the sweep repeats it.
-  if (nodeId)
+  if (review.nodeId)
     void context.coordinators?.statusWakes
-      .observeWorkflow("multi-review", workflowId, nodeId)
+      .observeWorkflow("multi-review", review.workflowId, review.nodeId)
       .catch(() => undefined);
-  return (
-    follows.length === 0 ||
-    follows.some((item) => !item.pending && item.conversationId === caller.conversationId)
-  );
+  return true;
+}
+
+/** The review goes on though its resume was cut off before the follow was saved: save it now. */
+async function finishCutOffFollow(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  review: ResumedReview,
+): Promise<void> {
+  const { follows, receipts } = await reviewFollows(context, caller, review);
+  const receipt = receipts.find((item) => item.requestId === resumeRequestId(review));
+  if (follows.length === 0 && receipt) await followResumed(context, caller, review, receipt);
+}
+
+type Resumed = Pick<MultiReviewWorkflow, "phase" | "error">;
+
+/** Resume on this machine; `keepUserPause` is checked again under the review's lock. */
+async function resumeHere(
+  context: CommandContext,
+  workflowId: string,
+  step: MultiReviewStepKind,
+  keepUserPause: boolean,
+): Promise<Resumed> {
+  if (!context.multiReviews) throw new Error("Multi Review supervisor is unavailable");
+  return context.multiReviews.resumeStep(workflowId, step, keepUserPause);
 }
 
 export function registerCoordinatorReviewResume(register: CommandRegistrar): void {
@@ -150,6 +254,7 @@ export function registerCoordinatorReviewResume(register: CommandRegistrar): voi
       nodeId && (await context.nodes?.status())?.nodeId !== nodeId
         ? await coordinatorNodeTarget(context, caller, nodeId)
         : undefined;
+    const review: ResumedReview = { workflowId, nodeId: remote?.nodeId };
     const workflow = normalizedWorkflow(
       remote
         ? await remote.call<unknown>("get_multi_review_workflow", { workflowId })
@@ -157,39 +262,91 @@ export function registerCoordinatorReviewResume(register: CommandRegistrar): voi
     );
     if (!workflow || workflow.projectId !== (remote?.projectId ?? caller.projectId))
       throw new Error("Multi Review not found in this project");
-    await assertCoordinatorMayActOnEnvironment(
-      context,
-      caller,
-      asNonBlankString(workflow.environmentId, "environmentId"),
-      remote,
-    );
-    if (workflow.phase !== "paused") throw new Error(multiReviewResumeRefusal(workflow));
+    const environmentId = asNonBlankString(workflow.environmentId, "environmentId");
+    await assertCoordinatorMayActOnEnvironment(context, caller, environmentId, remote);
+    if (workflow.phase !== "paused") {
+      await finishCutOffFollow(context, caller, review);
+      throw new Error(multiReviewResumeRefusal(workflow));
+    }
     const userPaused = multiReviewPausedByUser(workflow as unknown as MultiReviewWorkflow);
     if (userPaused) await assertUserAsked(context, caller, args.scope, input.userAsked === true);
     // The review's own machine checks the step again before it goes on.
     const step = asNonBlankString(workflow.pausedStep, "pausedStep") as MultiReviewStepKind;
-    let resumed: Pick<MultiReviewWorkflow, "phase" | "error">;
-    if (remote) {
-      resumed = await withRetryAdvice("Read it with get_multi_review and the same nodeId.", () =>
-        remote.call<MultiReviewWorkflow>(
-          "resume_multi_review_step",
-          { workflowId, kind: step },
-          `resume_multi_review_step:${workflowId}`,
-        ),
-      );
-    } else {
-      if (!context.multiReviews) throw new Error("Multi Review supervisor is unavailable");
-      resumed = await context.multiReviews.resumeStep(workflowId, step, !userPaused);
-    }
-    // Work that could not be stopped keeps it paused, with the reason on the record.
-    if (resumed.phase === "paused")
-      throw new Error(resumed.error ?? "The Multi Review is still paused; try again.");
+    // One at a time per worker, as launches on another machine are, so a refused
+    // call cannot drop the receipt of one still under way.
+    return context.storage.withAgentMailWorkerAdmission(
+      `review:${remote?.nodeId ?? "local"}:${environmentId}`,
+      async () => {
+        const receipt = await reserveFollow(context, caller, review);
+        let resumed: Resumed;
+        try {
+          resumed = remote
+            ? await remote.call<Resumed>(
+                "resume_controller_multi_review",
+                {
+                  projectId: remote.projectId,
+                  workflowId,
+                  kind: step,
+                  keepUserPause: !userPaused,
+                },
+                `resume_controller_multi_review:${workflowId}`,
+              )
+            : await resumeHere(context, workflowId, step, !userPaused);
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "outcome-unknown")) {
+            await releaseFollow(context, review, receipt);
+            throw error;
+          }
+          // It may go on there, so it is followed: that reads what became of it.
+          const followed = await followResumed(context, caller, review, receipt);
+          throw Object.assign(
+            new Error(
+              `${error.message} Read it with get_multi_review and the same nodeId. ${
+                followed
+                  ? "If it went on, its status updates reach you."
+                  : "Following it failed, so no status update about it may arrive."
+              }`,
+            ),
+            { code: "outcome-unknown" },
+          );
+        }
+        // Work that could not be stopped keeps it paused, with the reason on the record.
+        if (resumed.phase === "paused") {
+          await releaseFollow(context, review, receipt);
+          throw new Error(resumed.error ?? "The Multi Review is still paused; try again.");
+        }
+        return {
+          workflowId,
+          step,
+          phase: resumed.phase,
+          ...(remote ? { nodeId: remote.nodeId } : {}),
+          followed: await followResumed(context, caller, review, receipt),
+        };
+      },
+    );
+  });
+
+  /**
+   * The same resume on the machine that owns the review, for a command node's
+   * coordinator. Node-link only (never a workspace grant). The command node has
+   * checked its scope and who paused the review; `keepUserPause` has this machine
+   * check the latter again under the review's lock. `resume_multi_review_step`
+   * cannot: it is the user's own Resume, and an older machine would ignore the key.
+   */
+  register(resumeControllerMultiReviewCommand, async (args, context) => {
+    const step = { workflowId: args.workflowId, kind: args.kind };
+    if (!isMultiReviewStepControlInput(step))
+      throw new Error("Invalid multi review step resume request");
+    const workflow = normalizedWorkflow(
+      await context.storage.getMultiReviewWorkflow(step.workflowId),
+    );
+    if (workflow?.projectId !== args.projectId)
+      throw new Error("Multi Review not found in this project");
+    const resumed = await resumeHere(context, step.workflowId, step.kind, args.keepUserPause);
     return {
-      workflowId,
-      step,
+      workflowId: step.workflowId,
       phase: resumed.phase,
-      ...(remote ? { nodeId: remote.nodeId } : {}),
-      followed: await followResumed(context, caller, workflowId, remote?.nodeId),
+      ...(resumed.error ? { error: resumed.error } : {}),
     };
   });
 }

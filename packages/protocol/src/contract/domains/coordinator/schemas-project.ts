@@ -401,8 +401,15 @@ export const MultiReviewResumeSchema = openRecord({
   step: Schema.String,
   phase: optionalString,
   nodeId: optionalString,
-  /** Whether status updates about it reach the calling conversation. */
+  /** Whether status updates about it reach this coordinator; false when saving that failed. */
   followed: Schema.Boolean,
+});
+
+/** What `resume_controller_multi_review` answers: still `paused`, with why, when work could not be stopped. */
+export const ControllerMultiReviewResumeSchema = openRecord({
+  workflowId: Schema.String,
+  phase: Schema.String,
+  error: optionalString,
 });
 
 /** A worker tab's goal answers (`set`/`get`/`pause`/`clear_coordinator_worker_goal`). */

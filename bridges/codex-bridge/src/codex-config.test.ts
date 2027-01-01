@@ -250,6 +250,67 @@ describe("Codex app-server configuration", () => {
     expect(Object.keys(codexAppServerConfigOverrides({})).join()).not.toContain("GIT_CONFIG");
   });
 
+  const GIT_FOLDER = "/Applications/Xcode.app/Contents/Developer/usr/bin";
+
+  test("puts the developer tools' Git first for a coordinator on macOS", () => {
+    const env = { ...COORDINATOR_ENV, PATH: "/usr/bin:/bin" };
+    const plain = codexAppServerConfigOverrides(env, "darwin");
+    const found = codexAppServerConfigOverrides(env, "darwin", {
+      directory: GIT_FOLDER,
+      launcher: false,
+    });
+    // Nothing else changes, the permission profile included.
+    expect(found).toEqual({
+      ...plain,
+      "shell_environment_policy.set.PATH": `"${GIT_FOLDER}:/usr/bin:/bin"`,
+      allow_login_shell: "false",
+    });
+    // Without developer tools, PATH and the login shell stay Codex's own.
+    expect(plain["shell_environment_policy.set.PATH"]).toBeUndefined();
+    expect(plain.allow_login_shell).toBeUndefined();
+
+    const launched = codexAppServerConfigOverrides(env, "darwin", {
+      directory: "/data/launcher",
+      launcher: true,
+    });
+    expect(launched).toMatchObject({
+      "shell_environment_policy.set.PATH": '"/data/launcher:/usr/bin:/bin"',
+      "shell_environment_policy.set.GIT_ATTR_NOSYSTEM": '"1"',
+    });
+    const withoutPath = codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin", {
+      directory: GIT_FOLDER,
+      launcher: false,
+    });
+    expect(withoutPath["shell_environment_policy.set.PATH"]).toBe(
+      `"${GIT_FOLDER}:/usr/bin:/bin:/usr/sbin:/sbin"`,
+    );
+  });
+
+  test("keeps a coordinator's Git from looking for the user's ignore and attributes files", () => {
+    expect(codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin")).toMatchObject({
+      "shell_environment_policy.set.GIT_CONFIG_COUNT": '"2"',
+      "shell_environment_policy.set.GIT_CONFIG_KEY_0": '"core.excludesFile"',
+      "shell_environment_policy.set.GIT_CONFIG_VALUE_0": '"/dev/null"',
+      "shell_environment_policy.set.GIT_CONFIG_KEY_1": '"core.attributesFile"',
+      "shell_environment_policy.set.GIT_CONFIG_VALUE_1": '"/dev/null"',
+    });
+  });
+
+  test("changes nothing about Git on Linux, or for a session that is no coordinator", () => {
+    const git = { directory: GIT_FOLDER, launcher: true };
+    const set = (overrides: Record<string, string>) =>
+      Object.keys(overrides).filter((key) => key.startsWith("shell_environment_policy.set."));
+    const linux = codexAppServerConfigOverrides(COORDINATOR_ENV, "linux", git);
+    expect(set(linux)).toEqual([
+      "shell_environment_policy.set.GIT_CONFIG_GLOBAL",
+      "shell_environment_policy.set.GIT_CONFIG_NOSYSTEM",
+    ]);
+    expect(linux.allow_login_shell).toBeUndefined();
+    const worker = codexAppServerConfigOverrides({}, "darwin", git);
+    expect(set(worker)).toEqual([]);
+    expect(worker.allow_login_shell).toBeUndefined();
+  });
+
   test("grants read on the conversation's attachment directory, and only when one is named", () => {
     // A coordinator's attachments are staged outside the checkout, so without
     // this grant a pasted image resolves to a path the profile denies.

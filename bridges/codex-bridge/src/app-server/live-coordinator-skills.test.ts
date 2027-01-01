@@ -8,22 +8,26 @@
  * from a loopback Responses endpoint, so no model is called and no credits
  * are spent. They also run commands under the coordinator's permission
  * profile (`command/exec`) to show that a listed user skill can be opened and
- * that nothing else became readable or writable. Gated like the other live
- * contract tests:
+ * that nothing else became readable or writable. On macOS they also run Git as
+ * the model would, with each set of developer tools the Mac has
+ * (`coordinator-git.ts`). Gated like the other live contract tests:
  *
  *   RUN_LIVE_CODEX_APP_SERVER=1 \
  *     bun test bridges/codex-bridge/src/app-server/live-coordinator-skills.test.ts
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { COORDINATOR_CODEX_USER_SKILLS_DIR_ENV } from "@orkestrator/protocol/coordinator";
 import {
+  BRIDGE_ATTACHMENT_ROOT_ENV,
   codexAppServerConfigOverrides,
   codexCoordinatorPolicy,
   codexCoordinatorSkillExtraRoots,
 } from "../codex-config.js";
+import { findCoordinatorGit } from "../coordinator-git.js";
 import { AppServerEngine } from "../engine/app-server-engine.js";
 import type { EngineTurnConfig } from "../engine/types.js";
 import { resolveCodexBinary } from "./live-binary.js";
@@ -56,6 +60,10 @@ interface Fixture {
   userSkills: string;
   env: NodeJS.ProcessEnv;
   frames: Record<string, unknown>[];
+  /** Commands the loopback model asks for, one per request; without any it hangs up. */
+  commands: string[];
+  /** What Codex told the model about each of them. */
+  outputs: string[];
   baseUrl: string;
   stop: () => Promise<void>;
 }
@@ -92,6 +100,9 @@ async function fixture(): Promise<Fixture> {
   await writeFile(join(root, "private.txt"), "PRIVATE\n");
 
   const frames: Record<string, unknown>[] = [];
+  const commands: string[] = [];
+  const outputs: string[] = [];
+  let asked = 0;
   const responses = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -103,6 +114,53 @@ async function fixture(): Promise<Fixture> {
     },
     websocket: {
       message(socket, message) {
+        if (commands.length > 0) {
+          const frame = JSON.parse(String(message)) as {
+            type?: string;
+            generate?: boolean;
+            input?: { type?: string; call_id?: string; output?: unknown }[];
+          };
+          if (frame.type !== "response.create") return;
+          const id = `resp_${crypto.randomUUID()}`;
+          const send = (event: unknown) => socket.send(JSON.stringify(event));
+          send({ type: "response.created", response: { id } });
+          if (frame.generate !== false) {
+            const answer = (frame.input ?? []).find(
+              (item) =>
+                item.type === "custom_tool_call_output" && item.call_id === `call_${asked - 1}`,
+            );
+            if (answer) outputs.push(JSON.stringify(answer.output));
+            const cmd = commands[asked];
+            const call = JSON.stringify({ cmd, yield_time_ms: 30_000 });
+            send({
+              type: "response.output_item.done",
+              output_index: 0,
+              item:
+                cmd === undefined
+                  ? {
+                      type: "message",
+                      id: "msg_done",
+                      role: "assistant",
+                      content: [{ type: "output_text", text: "done", annotations: [] }],
+                      status: "completed",
+                    }
+                  : {
+                      type: "custom_tool_call",
+                      id: `ctc_${asked}`,
+                      call_id: `call_${asked}`,
+                      name: "exec",
+                      input: `text(JSON.stringify(await tools.exec_command(${call})));`,
+                      status: "completed",
+                    },
+            });
+            asked += 1;
+          }
+          send({
+            type: "response.completed",
+            response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+          });
+          return;
+        }
         try {
           const frame = JSON.parse(String(message)) as Record<string, unknown>;
           if (frame.type === "response.create" && frame.generate !== false) frames.push(frame);
@@ -130,6 +188,8 @@ async function fixture(): Promise<Fixture> {
       [COORDINATOR_CODEX_USER_SKILLS_DIR_ENV]: userSkills,
     },
     frames,
+    commands,
+    outputs,
     baseUrl: `http://127.0.0.1:${responses.port}/v1`,
     stop: async () => {
       await responses.stop(true);
@@ -145,7 +205,7 @@ function engineFor(setup: Fixture, codexPath: string): AppServerEngine {
     codexHome: setup.codexHome,
     clientInfo: CLIENT_INFO,
     configOverrides: {
-      ...codexAppServerConfigOverrides(setup.env),
+      ...codexAppServerConfigOverrides(setup.env, process.platform, findCoordinatorGit(setup.env)),
       openai_base_url: JSON.stringify(setup.baseUrl),
     },
     skillExtraRoots: codexCoordinatorSkillExtraRoots(setup.env, setup.workspace),
@@ -164,6 +224,41 @@ function coordinatorConfig(setup: Fixture): EngineTurnConfig {
     permissionProfile: PROFILE,
     policy: codexCoordinatorPolicy({}),
   };
+}
+
+/** Turns the checkout into a repository with one commit. */
+async function commitFixture(workspace: string): Promise<void> {
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(["git", "-C", workspace, ...args], {
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.com",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.com",
+      },
+    });
+    expect(run.exitCode).toBe(0);
+  };
+  await rm(join(workspace, ".git"), { recursive: true });
+  git("init", "--quiet");
+  await writeFile(join(workspace, "notes.txt"), "GIT-GREP-CANARY\n");
+  git("add", "notes.txt");
+  git("commit", "--quiet", "-m", "COMMIT-CANARY");
+}
+
+/** Runs `setup.commands` as the model's own shell commands, in one turn. */
+async function runModelCommands(engine: AppServerEngine, setup: Fixture): Promise<string[]> {
+  const config = coordinatorConfig(setup);
+  const thread = await engine.startThread({ config });
+  await engine.startTurn({ handle: thread.handle, input: [{ type: "text", text: "RUN" }], config });
+  const deadline = Date.now() + 150_000;
+  while (setup.outputs.length < setup.commands.length && Date.now() < deadline) {
+    await Bun.sleep(100);
+  }
+  return setup.outputs;
 }
 
 async function exec(
@@ -278,25 +373,7 @@ describeLive("live coordinator skills", () => {
 
   test("Git reads the checkout with empty settings in place of the user's", async () => {
     const setup = await fixture();
-    const git = (...args: string[]) => {
-      const run = Bun.spawnSync(["git", "-C", setup.workspace, ...args], {
-        env: {
-          PATH: process.env.PATH,
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_AUTHOR_NAME: "Fixture",
-          GIT_AUTHOR_EMAIL: "fixture@example.com",
-          GIT_COMMITTER_NAME: "Fixture",
-          GIT_COMMITTER_EMAIL: "fixture@example.com",
-        },
-      });
-      expect(run.exitCode).toBe(0);
-    };
-    await rm(join(setup.workspace, ".git"), { recursive: true });
-    git("init", "--quiet");
-    await writeFile(join(setup.workspace, "notes.txt"), "GIT-GREP-CANARY\n");
-    git("add", "notes.txt");
-    git("commit", "--quiet", "-m", "COMMIT-CANARY");
+    await commitFixture(setup.workspace);
     const engine = engineFor(setup, setup.codexPath);
     try {
       await engine.start();
@@ -318,4 +395,83 @@ describeLive("live coordinator skills", () => {
       await setup.stop();
     }
   }, 180_000);
+
+  /** The developer tools this Mac has; the second is what a Mac without Xcode uses. */
+  const DEVELOPER_TOOLS = [
+    "/Applications/Xcode.app/Contents/Developer",
+    "/Library/Developer/CommandLineTools",
+  ];
+  for (const tools of DEVELOPER_TOOLS) {
+    const here = process.platform === "darwin" && existsSync(join(tools, "usr", "bin", "git"));
+    test.skipIf(!here)(
+      `macOS: commands run the Git of ${tools} without a lookup`,
+      async () => {
+        const setup = await fixture();
+        const attachments = join(setup.root, "attachments");
+        const home = join(setup.root, "home");
+        const previousHome = process.env.HOME;
+        await mkdir(attachments);
+        await mkdir(join(home, ".config", "git"), { recursive: true });
+        // Holds back Codex's snapshot of the user's shell, which restores PATH for
+        // later commands: every command here has to do without it.
+        await writeFile(join(home, ".zshrc"), "sleep 8\n");
+        await writeFile(join(home, ".gitconfig"), "[user]\n\tname = HOME-CANARY\n");
+        await writeFile(join(home, ".config", "git", "ignore"), "HOME-CANARY\n");
+        await writeFile(join(home, ".config", "git", "attributes"), "HOME-CANARY text\n");
+        await commitFixture(setup.workspace);
+        await writeFile(join(setup.workspace, "notes.txt"), "CHANGED-CANARY\n");
+        // `xcode-select` takes the selection from this variable, so the test
+        // covers both tools without changing the machine's own selection.
+        Object.assign(setup.env, {
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+          DEVELOPER_DIR: tools,
+          [BRIDGE_ATTACHMENT_ROOT_ENV]: attachments,
+        });
+        setup.commands.push(
+          "git --exec-path",
+          "git status --short && git diff && git log -p -1 --format=%s && git grep -n CANARY",
+          "git blame notes.txt && git check-attr -a notes.txt && git --exec-path",
+          "/bin/sh -c 'git --exec-path'; /bin/bash -c 'git --exec-path'",
+          "cat ~/.gitconfig; cat ~/.config/git/ignore; cat ~/.config/git/attributes; echo read-done",
+          'touch "${PATH%%:*}/x" || echo write-refused',
+        );
+        // app-server inherits the process's own HOME.
+        process.env.HOME = home;
+        const engine = engineFor(setup, setup.codexPath);
+        try {
+          await engine.start();
+          const outputs = await runModelCommands(engine, setup);
+          expect(outputs).toHaveLength(setup.commands.length);
+          const [first, reads, more, shells, settings, write] = outputs as [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ];
+          for (const output of [first, more, shells]) {
+            expect(output).toContain(join(tools, "usr", "libexec", "git-core"));
+          }
+          expect(reads).toContain(" M notes.txt");
+          expect(reads).toContain("+CHANGED-CANARY");
+          expect(reads).toContain("COMMIT-CANARY");
+          for (const output of [first, reads, more, shells]) {
+            // `xcrun_db` and `xcodebuild` are the traces of a lookup.
+            expect(output).not.toMatch(/xcrun|xcodebuild|warning|not permitted/);
+          }
+          expect(settings).toContain("read-done");
+          expect(settings).not.toContain("HOME-CANARY");
+          expect(settings.match(/Operation not permitted/g)).toHaveLength(3);
+          expect(write).toContain("write-refused");
+        } finally {
+          if (previousHome === undefined) delete process.env.HOME;
+          else process.env.HOME = previousHome;
+          await engine.stop();
+          await setup.stop();
+        }
+      },
+      200_000,
+    );
+  }
 });

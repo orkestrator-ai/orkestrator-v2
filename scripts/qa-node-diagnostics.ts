@@ -65,6 +65,10 @@ export async function checkRead(
   try {
     const { structuredContent } = await tool({ nodeId, lines: 5 });
     ok = Array.isArray(structuredContent.logs) && "version" in structuredContent;
+    // A leaf that withholds its logs still answers; the reason is the tool's own wording.
+    const missing = structuredContent.missing as Array<{ part: string; why: string }> | undefined;
+    const why = missing?.find((entry) => entry.part === "logs")?.why;
+    if (why) detail = `Could not read diagnostics: ${why}`;
   } catch (error) {
     // Only the tool's fixed wording is printed; any other text may be a peer's.
     const message = error instanceof Error ? error.message : "";

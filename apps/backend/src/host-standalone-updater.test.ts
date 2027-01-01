@@ -16,6 +16,7 @@ import {
   type CommandRunner,
 } from "@orkestrator/protocol/node/standalone-service";
 import { HostMaintenanceService } from "./core/host-maintenance.js";
+import { leavePortableWorker } from "./core/portable-worker-test-support.js";
 import { bunArchiveName, type BunHost } from "./host-standalone-bun.js";
 import { createStandaloneUpdater } from "./host-standalone-updater.js";
 
@@ -23,6 +24,8 @@ let dataDir: string;
 const cleanups: Array<() => void> = [];
 
 beforeEach(async () => {
+  // These cases are about an ordinary service unless they say `portable`.
+  cleanups.push(leavePortableWorker());
   dataDir = await mkdtemp(path.join(tmpdir(), "ork-standalone-updater-"));
 });
 

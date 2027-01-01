@@ -106,6 +106,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // (docs/architecture/coordinator.md, "Waking an idle coordinator").
 // 2027-01-01: 115,082 bytes once get_environment showed a waiting merge's tests
 // (docs/architecture/coordinator.md, `prMergeTests`).
+// 2027-01-01: 115,260 bytes with both that and get_node_diagnostics, which took
+// `heartbeats` and also answers how Orkestrator is set up on a machine
+// (docs/architecture/command-nodes.md, "How Orkestrator is set up on a machine").
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

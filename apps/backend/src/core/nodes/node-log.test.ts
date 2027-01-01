@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createLogger } from "@orkestrator/protocol/logger";
-import { installNodeLog, readNodeLog, scrubDiagnostic } from "./node-log.js";
+import { installNodeLog, readNodeLog, redactIdentity, scrubDiagnostic } from "./node-log.js";
 
 const dirs: string[] = [];
 let sink: ReturnType<typeof installNodeLog> | undefined;
@@ -75,4 +75,18 @@ test("credential flags and shared prefixes are scrubbed, assignments keep no val
     expect(scrubDiagnostic(input!)).not.toContain(secret!);
   }
   expect(scrubDiagnostic("mkdir -p build && bun install")).toBe("mkdir -p build && bun install");
+});
+
+test("addresses and account names in home folders are redacted, and nothing else", () => {
+  for (const [text, expected] of [
+    ["cwd=/home/person/app: failed", "cwd=[home]/app: failed"],
+    ['open "/Users/someone-else/Library/x"', 'open "[home]/Library/x"'],
+    ["at /var/home/person", "at [home]"],
+    ["file=%2Fhome%2Fperson%2Fapp", "file=[home]%2Fapp"],
+    ["C:\\\\Users\\\\person\\\\app", "[home]\\\\app"],
+    ["mail first.last+tag@mail.example.org now", "mail [address] now"],
+  ])
+    expect(redactIdentity(text!)).toBe(expected!);
+  for (const text of [`${stamp} error [x] /workspace/app /tmp/a claude@2.1.0-beta.2 @scope/pkg`])
+    expect(redactIdentity(text)).toBe(text);
 });

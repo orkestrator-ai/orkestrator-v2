@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { projectKey, projectRef, type BackendId } from "@orkestrator/protocol/federation";
+import { useEnvironmentWorking, useWorkingEnvironmentIds } from "@/hooks/useWorkingEnvironments";
 import type { MachineView } from "@/lib/federation/aggregate";
 import {
   localSearchSource,
@@ -11,6 +12,7 @@ import {
 } from "@/lib/project-search";
 import type { Environment, Project } from "@/types";
 
+const NO_ENVIRONMENTS: readonly Environment[] = [];
 const NO_DESTINATIONS: ProjectSearchResults = {
   projects: [],
   environments: [],
@@ -69,6 +71,8 @@ export function useProjectSearchResults({
   recentKeys,
   recentProjectIds,
 }: ProjectSearchResultsInput): ProjectSearchResultsView {
+  const workingIds = useWorkingEnvironmentIds(open ? environments : NO_ENVIRONMENTS);
+  const isWorking = useEnvironmentWorking(workingIds);
   const sources = useMemo(() => {
     if (!open) return null;
     const defaultBranches = new Map<string, string>();
@@ -81,19 +85,22 @@ export function useProjectSearchResults({
         backendId,
         projects,
         environments,
+        workingIds,
         defaultBranches,
       }),
-      ...remoteMachines.map((machine) => machineSearchSource(machine, requireChecks)),
+      ...remoteMachines.map((machine) => machineSearchSource(machine, requireChecks, isWorking)),
     ];
   }, [
     open,
     backendId,
     boundMachine,
     environments,
+    isWorking,
     projects,
     remoteMachines,
     repositories,
     requireChecks,
+    workingIds,
   ]);
 
   // Recently used on any machine, newest first, then this machine's older

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { projectKey, projectRef, type BackendId } from "@orkestrator/protocol/federation";
 import {
   toNodeEnvironmentSummary,
@@ -7,6 +7,7 @@ import {
 } from "@orkestrator/protocol/node-summaries";
 import { ALL_MACHINES, type MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
+import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import type { Environment, Project } from "@/types";
 import { useProjectSearchResults, type ProjectSearchResultsInput } from "./useProjectSearchResults";
 
@@ -127,7 +128,7 @@ function watchedInputs(watch: <T extends object>(value: T) => T, environmentName
  */
 function renderSearch(initial: ProjectSearchResultsInput) {
   let current = initial;
-  const view = renderHook(() => useProjectSearchResults(current));
+  const view = renderHookInAppCommandScope(() => useProjectSearchResults(current));
   return {
     result: view.result,
     rerender: (next: ProjectSearchResultsInput) => {
@@ -199,6 +200,31 @@ describe("useProjectSearchResults", () => {
 
     rerender(input({ ...watchedInputs(counter.watch, "three"), open: true }));
     expect(names(result.current.results).environments).toEqual(["three", "remote-three-env"]);
+  });
+
+  test("an open palette counts each project's working environments", () => {
+    const { result } = renderSearch(
+      input({
+        open: true,
+        environments: [
+          {
+            ...environment("e-main", "p-ork", "main"),
+            agentActivityState: "working",
+            agentActivityUpdatedAt: "2026-09-13T08:00:00.000Z",
+          },
+          environment("e-idle", "p-ork", "idle"),
+        ],
+      }),
+    );
+    const counts = result.current.results.projects.map((hit) => [
+      hit.project.name,
+      hit.activeCount,
+      hit.environmentCount,
+    ]);
+    expect(counts).toEqual([
+      ["orkestrator-v2", 1, 2],
+      ["docs", 0, 0],
+    ]);
   });
 
   test("a command category ranks no destinations", () => {

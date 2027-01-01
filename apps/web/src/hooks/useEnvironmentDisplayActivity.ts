@@ -8,15 +8,32 @@ import { useAgentActivityStore } from "@/stores/agentActivityStore";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import type { Environment } from "@/types";
 
-/** The activity and running gate shared by sidebar rows, titles, and search. */
-export function useEnvironmentDisplayActivity(environment: Environment | undefined) {
+/**
+ * Whether Docker may be running. Until its first answer the recorded status
+ * stands: the window no longer hides behind an overlay while it is checked
+ * (UI-performance item 2002), and a running container must not flash as
+ * stopped. Actions still wait for the answer.
+ */
+export function useDockerNotKnownDown(): boolean {
   const dockerAvailable = useDockerAvailability();
   const dockerReady = useDockerAvailabilityReady();
-  // Until Docker's first answer the recorded status stands: the window no
-  // longer hides behind an overlay while it is checked (UI-performance item
-  // 2002), and a running container must not flash as stopped. Actions still
-  // wait for the answer.
-  const dockerNotKnownDown = dockerAvailable || !dockerReady;
+  return dockerAvailable || !dockerReady;
+}
+
+/** The running gate of one of this window's environments. */
+export function isEnvironmentRunning(
+  environment: Pick<Environment, "environmentType" | "status"> | undefined,
+  dockerNotKnownDown: boolean,
+): boolean {
+  return (
+    environment?.environmentType === "local" ||
+    (dockerNotKnownDown && environment?.status === "running")
+  );
+}
+
+/** The activity and running gate shared by sidebar rows, titles, and search. */
+export function useEnvironmentDisplayActivity(environment: Environment | undefined) {
+  const dockerNotKnownDown = useDockerNotKnownDown();
   const activity = useAgentActivityStore((state) =>
     environment
       ? resolveEnvironmentAgentActivity(
@@ -33,8 +50,6 @@ export function useEnvironmentDisplayActivity(environment: Environment | undefin
   // The sidebar's activity sort applies the same derivation to every row.
   return {
     displayedActivityState: displayedEnvironmentActivity(activity, activeBuild),
-    isRunning:
-      environment?.environmentType === "local" ||
-      (dockerNotKnownDown && environment?.status === "running"),
+    isRunning: isEnvironmentRunning(environment, dockerNotKnownDown),
   };
 }

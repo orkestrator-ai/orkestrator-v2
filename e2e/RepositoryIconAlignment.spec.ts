@@ -53,7 +53,7 @@ test("a project with no repository is a heading of its own with its image", asyn
   const solo = heading(page, "solo");
   await expect(solo).toHaveAccessibleName("Open solo on Self");
   await expect(solo.getByTestId("project-icon")).toBeVisible();
-  await expect(solo).toContainText("1 machine · 3 environments");
+  await expect(solo).toContainText("1 machine · 0/3 environments");
   await expect(
     page.locator("[data-project-folder]").filter({ has: solo }).getByText("solo-env-1"),
   ).toBeVisible();
@@ -177,12 +177,15 @@ test("the repository coordinator ring animates around the tile without clipping 
 
 test("the Orkestrator row leads the headings' icon column and shows the totals", async ({
   page,
-}) => {
+}, testInfo) => {
   await open(page);
   const orkestrator = page.getByRole("button", { name: "Orkestrator", exact: true });
-  const totals = "2 machines · 16 environments";
-  await expect(orkestrator).toContainText(totals);
+  const totals = "2 machines, 0 of 16 environments active";
+  await expect(orkestrator).toContainText("2 machines · 0/16 environments");
   await expect(orkestrator).toHaveAttribute("aria-description", totals);
+  await page.screenshot({
+    path: `output/visual-previews/orkestrator-row-counts-${testInfo.project.name}.png`,
+  });
   // Its icon is the headings' 32 px icon, in the same column.
   const icon = await box(orkestrator.locator("img").locator(".."));
   const headingIcon = await box(heading(page, "acme/source").getByTestId("command-node-home-icon"));
@@ -207,18 +210,21 @@ test("the Orkestrator row leads the headings' icon column and shows the totals",
 
   // A machine whose summary was capped makes the total a lower bound.
   await page.goto(`${URL}&truncated=1`);
-  await expect(orkestrator).toHaveAttribute("aria-description", "2 machines · 16+ environments");
-  await expect(orkestrator).toContainText("2 machines · 16+ environments");
+  await expect(orkestrator).toHaveAttribute(
+    "aria-description",
+    "2 machines, 0 of at least 16 environments active",
+  );
+  await expect(orkestrator).toContainText("2 machines · 0/16+ environments");
 });
 
 test("the phone drawer's Orkestrator row keeps the icon column and the totals", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/sidebar-drag?header&drawer&groups=1&merged=1&alignment=1");
   const drawer = page.getByRole("dialog", { name: "Projects and environments" });
   const orkestrator = drawer.getByRole("button", { name: "Orkestrator", exact: true });
-  await expect(orkestrator).toContainText("2 machines · 16 environments");
+  await expect(orkestrator).toContainText("2 machines · 0/16 environments");
   const icon = await box(orkestrator.locator("img").locator(".."));
   const headingIcon = await box(
     drawer
@@ -232,6 +238,9 @@ test("the phone drawer's Orkestrator row keeps the icon column and the totals", 
   const first = await box(drawer.locator("[data-project-folder]").first());
   expect(Math.round(first.y - (row.y + row.height))).toBe(6);
   // The totals stay on one line inside the drawer.
-  const subtitle = await box(orkestrator.getByText("2 machines · 16 environments"));
+  const subtitle = await box(orkestrator.getByText("2 machines · 0/16 environments"));
   expect(subtitle.x + subtitle.width).toBeLessThanOrEqual(row.x + row.width);
+  await drawer.screenshot({
+    path: `output/visual-previews/orkestrator-row-counts-phone-${testInfo.project.name}.png`,
+  });
 });

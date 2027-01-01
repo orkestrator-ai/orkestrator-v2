@@ -223,6 +223,7 @@ function install() {
 const NO_BOUND_ROWS = {
   renderEnvironment: () => null,
   selectedEnvironmentId: null,
+  workingIds: new Set<string>(),
   onDragEnd: () => {},
   onCreate: () => {},
 };

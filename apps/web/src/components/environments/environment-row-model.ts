@@ -83,6 +83,12 @@ export interface EnvironmentRowFacts {
   localCheckoutAvailable: boolean;
 }
 
+/** The facts that decide a row's leading marker: its ring, its halo or a spinner. */
+export type EnvironmentRowMarkerFacts = Pick<
+  EnvironmentRowFacts,
+  "environmentType" | "status" | "deleting" | "busy" | "activity" | "running" | "live"
+>;
+
 export interface EnvironmentRowModel {
   environmentId: string;
   /** The environment's name for cards and dialogs ("Project home" for a home). */
@@ -294,6 +300,34 @@ export function environmentAttentionText(
   return tail ? `${head} · ${tail}` : head;
 }
 
+/** Local environments have no container to create or stop. */
+function isTransitioningContainer(
+  facts: Pick<EnvironmentRowMarkerFacts, "environmentType" | "status">,
+): boolean {
+  return (
+    facts.environmentType !== "local" &&
+    (facts.status === "creating" || facts.status === "stopping")
+  );
+}
+
+function rowSpinner(facts: EnvironmentRowMarkerFacts): EnvironmentRowModel["spinner"] {
+  if (facts.deleting) return "deleting";
+  return isTransitioningContainer(facts) || facts.busy ? "transition" : null;
+}
+
+function rowMarkerState(facts: EnvironmentRowMarkerFacts): EnvironmentRowModel["markerState"] {
+  return facts.running && facts.live ? facts.activity : "inactive";
+}
+
+/**
+ * Whether the row shows the turning ring: an agent or a build pipeline works
+ * in the environment now. The sidebar's active counts use this, so a count is
+ * always the number of rows whose ring turns.
+ */
+export function isEnvironmentRowWorking(facts: EnvironmentRowMarkerFacts): boolean {
+  return rowSpinner(facts) === null && rowMarkerState(facts) === "working";
+}
+
 const ACTIVITY_TEXT: Record<AgentActivity, string> = {
   working: "Working",
   waiting: "Awaiting input",
@@ -309,8 +343,7 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
   const isLocal = facts.environmentType === "local";
   const isCreating = facts.status === "creating";
   const isStopping = facts.status === "stopping";
-  // Local environments have no container to create or stop.
-  const isTransitioning = !isLocal && (isCreating || isStopping);
+  const isTransitioning = isTransitioningContainer(facts);
   const displayName = environmentDisplayName(facts.name, facts.projectHome);
   const activityText = facts.live
     ? ACTIVITY_TEXT[facts.activity]
@@ -334,10 +367,10 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
     isRunning: facts.running,
     isCreating,
     isTransitioning,
-    markerState: facts.running && facts.live ? facts.activity : "inactive",
+    markerState: rowMarkerState(facts),
     nameSignal,
     dimmed: facts.deleting || isStopping,
-    spinner: facts.deleting ? "deleting" : isTransitioning || facts.busy ? "transition" : null,
+    spinner: rowSpinner(facts),
     deleteFailureText:
       !facts.deleting && facts.deleteFailure
         ? facts.deleteFailure === NODE_DELETE_FAILURE

@@ -7,7 +7,12 @@ import {
 } from "@orkestrator/protocol/federation";
 import { pathName, repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { compareActivityTimestampsDesc } from "@orkestrator/protocol/environment-activity-order";
-import { ALL_MACHINES, type MachineView } from "@/lib/federation/aggregate";
+import {
+  ALL_MACHINES,
+  type EnvironmentCounts,
+  type EnvironmentWorking,
+  type MachineView,
+} from "@/lib/federation/aggregate";
 import { isNodeEnvironmentReadyToMerge } from "@/lib/pr-merge-readiness";
 import type { Environment, EnvironmentStatus, Project } from "@/types";
 
@@ -76,6 +81,8 @@ export interface ProjectSearchEnvironment {
   lastActivityAt?: string;
   createdAt?: string;
   order: number;
+  /** Its sidebar row shows the turning ring. */
+  working: boolean;
   /**
    * Another machine's PR is ready to merge, decided from its summary. This
    * machine's rows leave it unset: the row reads the live PR monitor instead.
@@ -98,6 +105,8 @@ export type ProjectSearchProjectHit = {
   availability: ProjectSearchAvailability;
   project: ProjectSearchProject;
   environmentCount: number;
+  /** How many of them are working. */
+  activeCount: number;
   score: number;
 };
 
@@ -148,6 +157,7 @@ export function localSearchSource({
   backendId: knownBackendId = null,
   projects,
   environments,
+  workingIds,
   defaultBranches,
 }: {
   /** This window's machine in a multi-machine view, else null. */
@@ -156,6 +166,8 @@ export function localSearchSource({
   backendId?: BackendId | null;
   projects: readonly Project[];
   environments: readonly Environment[];
+  /** The environments whose sidebar row shows the turning ring. */
+  workingIds: ReadonlySet<string>;
   defaultBranches: ReadonlyMap<string, string>;
 }): ProjectSearchSource {
   const backendId = machine?.backendId ?? knownBackendId;
@@ -185,6 +197,7 @@ export function localSearchSource({
       ...(environment.lastActivityAt ? { lastActivityAt: environment.lastActivityAt } : {}),
       ...(environment.createdAt ? { createdAt: environment.createdAt } : {}),
       order: environment.order,
+      working: workingIds.has(environment.id),
     })),
   };
 }
@@ -215,6 +228,7 @@ export function machineSearchSource(
   machine: MachineView,
   /** This machine's auto-merge "Require checks to pass" setting. */
   requireChecks: boolean,
+  isWorking: EnvironmentWorking,
 ): ProjectSearchSource {
   const environments: ProjectSearchEnvironment[] = [];
   for (const list of machine.environmentsByProject.values()) {
@@ -233,6 +247,7 @@ export function machineSearchSource(
         ...(environment.lastActivityAt ? { lastActivityAt: environment.lastActivityAt } : {}),
         ...(environment.createdAt ? { createdAt: environment.createdAt } : {}),
         order: environment.order,
+        working: isWorking(machine, environment),
         ...(isNodeEnvironmentReadyToMerge(environment, machine, requireChecks)
           ? { readyToMerge: true }
           : {}),
@@ -408,12 +423,12 @@ export function searchProjectsAndEnvironments({
     const projectsById = new Map(source.projects.map((project) => [project.id, project]));
 
     if (includeProjects) {
-      const environmentCount = new Map<string, number>();
+      const counts = new Map<string, EnvironmentCounts>();
       for (const environment of source.environments) {
-        environmentCount.set(
-          environment.projectId,
-          (environmentCount.get(environment.projectId) ?? 0) + 1,
-        );
+        const count = counts.get(environment.projectId) ?? { active: 0, total: 0 };
+        count.total += 1;
+        if (environment.working) count.active += 1;
+        counts.set(environment.projectId, count);
       }
       for (const project of source.projects) {
         const score = scoreHaystacks(projectHaystacks(project), tokens);
@@ -424,7 +439,8 @@ export function searchProjectsAndEnvironments({
           machine,
           availability,
           project,
-          environmentCount: environmentCount.get(project.id) ?? 0,
+          environmentCount: counts.get(project.id)?.total ?? 0,
+          activeCount: counts.get(project.id)?.active ?? 0,
           score,
         });
       }

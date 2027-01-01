@@ -86,6 +86,17 @@
 - `mise run flaky:recurrence -- 10257 --base 40cc2609cdb139d82f22ff67e1886b02716354cd`
   reported the case open and asked for the recurrence to be recorded.
 
+## Sweep note (2026-12-30)
+
+Superseded the same day: pull request 3093 was merged; see the resolution in this file.
+
+Not settled by the whole-app flake sweep (base `575588b6d`), which left this case to
+[pull request 3093](https://github.com/orkestrator-ai/orkestrator-v2/pull/3093).
+That one finds the hypothesis below to be a fault in the backend and changes what
+happens after a stop that timed out. Until it is merged the case stays open,
+because nothing on `main` has changed for it. Why the affected Mac needs more
+than 5 s for a stop is not known.
+
 ## Hypothesis
 
 The 5.7 s duration is just above `DAEMON_STOP_TIMEOUT_MS` (5 s).

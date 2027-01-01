@@ -7,7 +7,9 @@ import {
   WEB_ANNOTATION_REQUEST_STATE_LABELS,
   type WebAnnotation,
   type WebAnnotationRequest,
+  type WebAnnotationRequestCancelResult,
   type WebAnnotationRequestOperation,
+  type WebAnnotationRequestState,
   type WebAnnotationResponseExcerpt,
   type WebAnnotationResult,
 } from "@orkestrator/protocol/web-annotations";
@@ -43,6 +45,18 @@ import { ResultReview } from "./ResultReview";
 
 const RUNNING_STATES = new Set(["dispatching", "running", "needs-input", "cancelling"]);
 const FOLLOW_UP_STATES = new Set(["completed", "awaiting-review", "failed"]);
+/** The backend can revise a request again between the re-read and the retry. */
+const MAX_CANCEL_ATTEMPTS = 5;
+
+/**
+ * What a Cancel or Stop was aimed at. Only states in which the same click means
+ * the same thing share a phase: `unconfirmed` delivery may have reached the
+ * agent, so a cancel of a request that was still waiting never carries over.
+ */
+function cancelPhase(state: WebAnnotationRequestState): string {
+  if (state === "prepared" || state === "queued") return "unsent";
+  return RUNNING_STATES.has(state) ? "running" : state;
+}
 
 /** Jump to a linked request: its card when it is in this thread, else its thread. */
 function RequestLink({
@@ -170,6 +184,16 @@ export function RequestCard({
     };
   }, [annotationScope, environmentId, request.id, request.response, request.state, terminal]);
 
+  const refresh = () =>
+    refreshWebAnnotations(
+      environmentId,
+      {
+        annotationIds: [annotation.id],
+        requestIds: [request.id],
+      },
+      annotationScope,
+    );
+
   const run = async (key: string, action: () => Promise<string | null>) => {
     setBusy(key);
     setMessage(null);
@@ -179,15 +203,11 @@ export function RequestCard({
         setMessage(outcome);
         announce(outcome);
       }
-      refreshWebAnnotations(
-        environmentId,
-        {
-          annotationIds: [annotation.id],
-          requestIds: [request.id],
-        },
-        annotationScope,
-      );
+      refresh();
     } catch (error) {
+      // The card shows an older request than the backend holds: load the actions
+      // that fit it now, next to the refusal.
+      if (isWebAnnotationConflict(error)) refresh();
       const text = describeWebAnnotationError(error);
       setMessage(text);
       announce(text);
@@ -226,16 +246,45 @@ export function RequestCard({
 
   const stop = (queued = false) =>
     run(queued ? "cancel" : "stop", async () => {
-      const result = await webAnnotationCommand(
-        WEB_ANNOTATION_COMMANDS.requestCancel,
-        {
-          environmentId,
-          requestId: request.id,
-          expectedRevision: request.revision,
-        },
-        undefined,
-        annotationScope,
-      );
+      const cancel = async (): Promise<WebAnnotationRequestCancelResult> => {
+        let expectedRevision = request.revision;
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            return await webAnnotationCommand(
+              WEB_ANNOTATION_COMMANDS.requestCancel,
+              { environmentId, requestId: request.id, expectedRevision },
+              undefined,
+              annotationScope,
+            );
+          } catch (error) {
+            if (attempt === MAX_CANCEL_ATTEMPTS || !isWebAnnotationConflict(error)) throw error;
+            // The backend also revises a request for its own bookkeeping (a hold's
+            // reason, delivery, the response excerpt), which must not refuse the
+            // user's cancel. A request that was sent, started or settled meanwhile
+            // is not the one the button described, so that conflict is still shown.
+            const { request: latest } = await webAnnotationCommand(
+              WEB_ANNOTATION_COMMANDS.requestGet,
+              { environmentId, requestId: request.id },
+              undefined,
+              annotationScope,
+            );
+            // Another client's stop is already on its way to the agent. It is what
+            // this click asks for too, and a second one could be refused while the
+            // first succeeds.
+            if (latest.state === "cancelling" && cancelPhase(request.state) === "running") {
+              return { request: latest, outcome: "cancelling" };
+            }
+            if (
+              !isWebAnnotationRequestActive(latest.state) ||
+              cancelPhase(latest.state) !== cancelPhase(request.state)
+            ) {
+              throw error;
+            }
+            expectedRevision = latest.revision;
+          }
+        }
+      };
+      const result = await cancel();
       if (result.outcome === "cancelled")
         return queued ? "Request canceled. It was never sent." : "Request stopped.";
       if (result.outcome === "cancelling")

@@ -145,6 +145,13 @@ test("remote waiting follows live activity, transport, container and deletion ch
   const name = row.locator("span.truncate").first();
   const change = async (state: string) =>
     page.getByRole("button", { name: `Signal ${state}`, exact: true }).click();
+  // A row opens its tooltip for the keyboard's focus only. After a click the
+  // browser counts a script's focus as the mouse's, until a key moves it.
+  const focusByKeyboard = async () => {
+    await page.keyboard.press("Tab");
+    await row.focus();
+    expect(await row.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+  };
   const waiting = async () => {
     await expect(name).toHaveAttribute("data-name-signal", "needs-answer");
     await expect(row).toHaveAccessibleDescription("Waiting for your answer");
@@ -158,7 +165,7 @@ test("remote waiting follows live activity, transport, container and deletion ch
   await plain();
   await change("waiting");
   await waiting();
-  await row.focus();
+  await focusByKeyboard();
   await expect(page.getByTestId("environment-tooltip-needs-answer")).toBeVisible();
   await row.blur();
   await change("working");
@@ -176,7 +183,7 @@ test("remote waiting follows live activity, transport, container and deletion ch
   await waiting();
   await change("deleting");
   await plain();
-  await row.focus();
+  await focusByKeyboard();
   await expect(page.getByTestId("environment-tooltip-needs-answer")).toHaveCount(0);
   await change("restore");
   await waiting();

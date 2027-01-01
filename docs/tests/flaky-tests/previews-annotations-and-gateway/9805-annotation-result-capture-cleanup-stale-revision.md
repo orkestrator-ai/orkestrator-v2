@@ -1,7 +1,7 @@
 # Annotation result-capture cleanup cancels with a stale request revision (`e2e/agent-testing/web-annotations-electron.spec.ts`)
 
 - **ID:** 9805
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-16 (read from CI artifacts while closing to-do
   0044 (retired) task 9; base `a0920f1a7`)
 - **Test:** `result captures label stability and comparison differences, and Show on page reports an expired sign-in redirect`
@@ -21,7 +21,7 @@
   annotation file.
 - **Reruns:** the case passed in the other six runs of the same job (2026-11-15
   to 2026-11-16, including the scheduled run on `main` at `da2561021`), and in
-  both complete headless runs of the owning file alone on beelink on
+  both complete headless runs of the owning file alone on a 16-core x64 Linux machine on
   2026-11-16 at `a0920f1a7` (`q0044-electron-1116`, `q0044-electron-1116-2`;
   `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 unshare -rn … bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1`).
 - **Evidence:** the run's `electron-qualification-43784353265-1` artifact
@@ -45,3 +45,27 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The comparison cleanup passed in `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay'` (2 passed, 1 unrelated pixel failure). The cancellation still checks the latest observed revision. Need the intervening writer and transition before deciding whether a conflict is safe to retry.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** a fault in the app that the cleanup also met. A held request's revision
+  moves without any change a person could see: a sampler read revisions 5 to 9 in
+  about 3 s with the state unchanged. A cancel names the revision last read, so
+  one that lands after such a step was refused as stale. A user pressing Cancel
+  on a waiting request could get the same conflict message.
+- **Fix:** `RequestCard.tsx` reads the request again after a revision conflict and
+  cancels the latest revision, at most five times, only when it is still active and
+  in the same phase; a request that started meanwhile, or whose delivery became
+  uncertain, is not stopped and the conflict is shown. A Stop that finds the
+  request already stopping sends nothing more. The
+  specs' five read-then-cancel steps use one helper, `cancelAnnotationRequest`
+  (`web-annotations-support.ts`), which reads again only on that typed conflict,
+  at most five times.
+- **Reproduced:** yes — the new `RequestCard.test.tsx` case fails on the old code with
+  the recorded conflict.
+- **Stress:** the RequestCard files pass (22 cases). On this branch the whole
+  `web-annotations-electron.spec.ts` passed (21 passed, 2 opt-in cases
+  skipped), and `web-annotations-gateway.spec.ts` passed 4 of 4 runs (5 passed
+  and 8 opt-in cases skipped in each).

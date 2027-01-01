@@ -2654,7 +2654,9 @@ describe("PersistentTerminal", () => {
       await resumeSlot.settled;
     });
     expect(resumeSlot.cursor).toEqual({ sessionId: "session-1", generation: 2, revision: 41 });
-    expect(screen.getByText(seedWarning)).toBeTruthy();
+    // The seed set the warning before this act began, so React renders it on its
+    // own schedule, which on a busy host is after the act.
+    expect(await screen.findByText(seedWarning)).toBeTruthy();
     await act(async () => {
       await lastUseTerminalOptions!.onReplay!(new TextEncoder().encode("delta"), {
         preserveExisting: true,

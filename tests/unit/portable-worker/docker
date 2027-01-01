@@ -156,8 +156,14 @@ image_command() {
 }
 # Run the helper of container $1 from its own image, like a (re)start of it.
 serve() {
+  load_helper "$1"
+  start_helper "$1"
+}
+load_helper() {
   read -r _ _ _ image _ <"$(by_id "$1")"
   image_command "$image" >"serve.$1"
+}
+start_helper() {
   # A process group of its own, so that the helper can be killed as a whole.
   # Not with set -m: without a terminal dash has no job control. The helper
   # saves its group itself, before this call returns and also if this call is
@@ -184,7 +190,9 @@ serve() {
 }
 kill_helper() {
   [ -f "p.$1" ] || return 0
-  stop-group "$(cat "p.$1")" || { echo "$1" >>survived; exit 1; }
+  # Another call can remove the container, and with it this file, right now.
+  group=$(cat "p.$1" 2>/dev/null) || return 0
+  stop-group "$group" || { echo "$1" >>survived; exit 1; }
   rm -f "p.$1"
 }
 in_worker() {
@@ -468,7 +476,18 @@ case "$1" in
     kill_helper "$2" ;;
   # Not a Docker command: a crash or a reboot, and what a restart policy does.
   crash) kill_helper "$2" ;;
-  restart-policy) kill_helper "$2"; set_status "$2" running; serve "$2" ;;
+  # Of several containers, one that runs again can remove the next before its turn.
+  # Docker starts no container that is gone, so that is no error here either.
+  restart-policy)
+    shift
+    for each in "$@"; do
+      kill_helper "$each"
+      set_status "$each" running
+      load_helper "$each"
+    done
+    for each in "$@"; do
+      if by_id "$each" >/dev/null; then start_helper "$each"; fi
+    done ;;
   logs)
     target=$(eval "echo \${$#}")
     file=$(by_id "$target") || exit 1

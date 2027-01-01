@@ -31,7 +31,7 @@ Left `open` by the Playwright default-deadline triage. The recorded failure is t
 ## Flaky sweep — 2026-12-08 (stays open; a related race fixed)
 
 - **Base and profile:** as in [0506](0506-container-settings-rebuild-operation-pending.md#flaky-sweep--2026-12-08-stays-open-guard-added)
-  (full-network fixture, beelink).
+  (full-network fixture, a 16-core x64 Linux machine).
 - **A related race, reproduced:** the test counted `Before a rebuild` copies
   2 s after opening the section, from the page. A second run on the same
   profile failed: the count read 0 while the section was still loading, and
@@ -59,6 +59,16 @@ rendering a copy within 15 s. No evidence here that the copy is missing or that
 rendering alone is slow. No live rerun because this profile creates a Docker network and
 replaces a runtime. Needs a restricted fixture run under load with the post-reload
 recovery-copy result and render time recorded together.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not run in the sweep: the restricted Docker fixture did not start on this host. It did
+later that day, at `9beaa95ad` ([0506](0506-container-settings-rebuild-operation-pending.md)),
+and this case passed once. One pass is no evidence that the cause is gone, so the case
+stays open. Still needed: a failing run under load with the post-reload recovery-copy
+result and its render time.
 
 ## Failed reads looked like an empty list — 2026-12-31 (stays open; one cause fixed)
 

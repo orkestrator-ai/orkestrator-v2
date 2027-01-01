@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BrowserWindowConstructorOptions } from "electron";
 import { hiddenWindowConstructor, hiddenWindowOptions } from "../electron/hidden-windows";
-import { hiddenWindowsForRuntime } from "../electron/runtime-profile";
+import { hiddenWindowsForRuntime, opensDevToolsForRuntime } from "../electron/runtime-profile";
 
 class FakeBrowserWindow {
   static readonly created: FakeBrowserWindow[] = [];
@@ -50,5 +50,10 @@ describe("hidden windows", () => {
     expect(hiddenWindowsForRuntime("agent-test", "win32", asked)).toBe(false);
     expect(hiddenWindowsForRuntime("development", "darwin", asked)).toBe(false);
     expect(hiddenWindowsForRuntime("production", "darwin", asked)).toBe(false);
+  });
+
+  test("an agent-test profile never opens DevTools by itself, hidden or not", () => {
+    expect(opensDevToolsForRuntime("agent-test")).toBe(false);
+    expect(opensDevToolsForRuntime("development")).toBe(true);
   });
 });

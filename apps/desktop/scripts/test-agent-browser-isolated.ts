@@ -19,8 +19,9 @@ const docker = args[0] === "--docker";
 // before a profile is created.
 let specs: string[];
 let profileArgs: string[];
+let repeatEach: number | undefined;
 try {
-  ({ specs, profileArgs } = splitSpecArguments(
+  ({ specs, profileArgs, repeatEach } = splitSpecArguments(
     args.slice(design || docker ? 1 : 0).filter((argument) => argument !== "--"),
   ));
   if (specs.length > 0 && (design || docker))
@@ -29,7 +30,7 @@ try {
   isolatedProfileArguments(profileArgs);
 } catch (error) {
   console.error(
-    `${error instanceof Error ? error.message : error}\nUsage: test-agent-browser-isolated.ts [<spec>… | --design | --docker] [--credential-source <name>]… [--agent-platforms <list>] [--no-agent-credentials] [--no-host-seed | --host-seed] [--use-dev-worktree-folder] [--headless]`,
+    `${error instanceof Error ? error.message : error}\nUsage: test-agent-browser-isolated.ts [<spec>… [--repeat-each <n>] | --design | --docker] [--credential-source <name>]… [--agent-platforms <list>] [--no-agent-credentials] [--no-host-seed | --host-seed] [--use-dev-worktree-folder] [--headless]`,
   );
   process.exit(1);
 }
@@ -41,6 +42,7 @@ if (supervised) {
       design,
       docker,
       specs,
+      repeatEach,
       profileArgs,
       signal: owner.signal,
     });

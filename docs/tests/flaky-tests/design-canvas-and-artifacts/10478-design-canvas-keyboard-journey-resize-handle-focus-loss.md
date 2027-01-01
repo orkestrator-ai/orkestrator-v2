@@ -44,6 +44,35 @@
   two may not share a cause. A key press that arrives while the expanded rows are
   still being rendered would explain this one; that is not established.
 
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not examined: a component browser spec outside the whole-app suites this sweep
+covered.
+
+## Recurrence: mobile, deadline on an overloaded host (2026-12-31)
+
+`mise run test:browser` in the Test step of `flaky-app-tests-10c342c8be06-r1` at
+`01c704c19`, merge base `fdc1f5c3e`, on a 16-core x64 Linux machine. The branch changes no
+design canvas code or test. `mise run flaky:recurrence -- 10478 --base
+fdc1f5c3e --registry-ref origin/main` reports the case open.
+
+- **Failure:** mobile-chromium, both attempts, `Test timeout of 180000ms
+  exceeded`: in `keyboard.type` (line 521), then on the retry in
+  `keyboard.press` (line 412). Neither focus assertion failed.
+- **Host:** the traces show every step slow, not one stalled: typing 14
+  characters took 15.1 s and 53.7 s. The suite took 3,148 s, against 1,429 s
+  on the same branch at `a93b8bee9` an hour earlier, where this test passed. The
+  15-minute load average was 94 just after the suite ended, from other projects'
+  builds and tests.
+- **Reruns:** the complete owning file has not been rerun alone.
+- **Note:** a third symptom, explained by the host; it says nothing about the
+  two focus losses above. No assertion, timeout or skip changed here.
+- **Since settled:** the run predates the 360 s limit this journey now has
+  (`8bd1806d5`, #3139; see "Time limits" in the next section). It does not keep
+  the case open; only the mobile ArrowDown record does.
+
 ## The lost focus is explained and fixed (2026-12-31)
 
 - **Observed on:** base `fb076263b`, ten workers on seven cores: the desktop case

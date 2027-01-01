@@ -19,10 +19,18 @@ import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { startVite } from "./electron-vite";
+import { privateViteCacheDir } from "./private-vite-cache";
 
 const repository = path.resolve(import.meta.dirname, "../..");
 const desktop = path.join(repository, "apps/desktop");
 const web = path.join(repository, "apps/web");
+
+/**
+ * How long the production renderer build may take before it counts as hung. It
+ * takes about 20 s on a quiet host and passed 60 s beside other worktrees'
+ * builds. The test gets this time on top of its own.
+ */
+const RENDERER_BUILD_DEADLINE_MS = 240_000;
 
 /** The part of the preload's connections API this spec reads. */
 type Connections = {
@@ -212,7 +220,9 @@ for (const mode of ["start failure", "exit after ready"] as const) {
         },
       });
       const profilePath = await initializeProfile(profile);
-      const started = await startVite(profile.id);
+      const started = await startVite(profile.id, {
+        env: { ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(root) },
+      });
       vite = started.vite;
       viteUrl = started.url;
       const running = await electron.launch({
@@ -356,6 +366,7 @@ for (const mode of ["start failure", "exit after ready"] as const) {
 }
 
 test("the grouped production renderer evaluates App only after the connection answers", async () => {
+  test.setTimeout(test.info().timeout + RENDERER_BUILD_DEADLINE_MS);
   const root = await mkdtemp(path.join(os.tmpdir(), "startup-production-"));
   const dist = path.join(root, "dist");
   const release = path.join(root, "release");
@@ -385,12 +396,18 @@ test("the grouped production renderer evaluates App only after the connection an
     );
   });
   await withCleanup(async () => {
-    execFileSync("bun", ["x", "vite", "build", "--outDir", dist, "--logLevel", "error"], {
-      cwd: web,
-      env: electronSpecEnvironment(process.env, { ORKESTRATOR_STARTUP_CHUNK_GROUPS: "on" }),
-      stdio: "pipe",
-      timeout: 60_000,
-    });
+    // The output directory is this test's own, so another Vite command in the
+    // workspace is no conflict (`--bypass-lock`, as in the package scripts).
+    execFileSync(
+      "bun",
+      ["x", "vite", "build", "--bypass-lock", "--outDir", dist, "--logLevel", "error"],
+      {
+        cwd: web,
+        env: electronSpecEnvironment(process.env, { ORKESTRATOR_STARTUP_CHUNK_GROUPS: "on" }),
+        stdio: "pipe",
+        timeout: RENDERER_BUILD_DEADLINE_MS,
+      },
+    );
     // Hold the real isolated backend before its ready line. After release,
     // exec retains the PID Electron originally spawned and supervises.
     const bun = execFileSync("bun", ["--print", "process.execPath"], { encoding: "utf8" }).trim();

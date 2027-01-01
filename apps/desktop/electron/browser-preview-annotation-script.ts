@@ -795,8 +795,10 @@ function installBrowserPreviewCaptureRuntime(
     };
   };
   /**
-   * Resolves once the frame after the last style change has been produced, so
-   * `capturePage()` sees the selected highlight and the masks. Two animation
+   * Resolves once the page has handed over a frame after the last style change,
+   * which `capturePage()` needs to see the selected highlight and the masks. Main
+   * still checks the pixels, because the compositor may not have drawn that frame
+   * yet (`captureAfterSelection` in `browser-preview-capture.ts`). Two animation
    * frames can take 100–150 ms on a software-rendered device-pixel-ratio 2
    * surface, and a shorter cut-off let the capture take the previous frame,
    * still showing the hover outline (flake 9806). Hidden pages and the

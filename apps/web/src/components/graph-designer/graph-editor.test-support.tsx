@@ -29,6 +29,8 @@ export interface GraphEditorHarness {
 export function renderWithGraphEditor(
   template: GraphTemplateV1,
   ui: (template: GraphTemplateV1) => ReactNode,
+  /** `compiled`: the draft the last compile checked, when it is not the current one. */
+  options: { compiled?: GraphTemplateV1 } = {},
 ) {
   const harness: GraphEditorHarness = {
     current: () => template,
@@ -53,6 +55,8 @@ export function renderWithGraphEditor(
           cost: result.cost,
           pendingAcknowledgements: result.pendingAcknowledgements,
           plan: result.plan,
+          // As the store does: the draft this compile checked.
+          template: options.compiled ?? draft,
         },
         providers: AGENT_PLATFORMS,
         edit: (label, recipe, options) => {

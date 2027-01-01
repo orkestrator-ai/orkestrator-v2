@@ -21,3 +21,23 @@ refusal. The test now seeds the dirty worktree based on the branch and
 classifies submission results by `ok`. The owning file passed all 20
 repetitions, covering 100 tests, when rerun with `--rerun-each=20` and the
 same worker configuration through `test:logged`.
+
+## Recurrence and resolution (2026-12-31): a real gap in the guard
+
+- **Observed:** `mise run test` in the Test step of a review of `23a195d54`, 158 ms into
+  the test, now in `apps/backend/src/core/graph/isolated-branches.test.ts`. No submission
+  had `ok: false`, although the run had completed. The file passed when rerun alone.
+- **Root cause:** in the app. The submit-time check let a result through while its
+  activation was still `admitting`. A pass saves `running` only after every call it made
+  has returned, so in a fan-out the first branch has its prompt while its siblings are
+  still being dispatched. A result submitted in that time skipped the check. The branch
+  then failed when its result was read, and `onFailure: "skip"` dropped it, so the run
+  completed without the agent having been asked to correct its work.
+- **Fix:** `graph/agent-wiring.ts` checks an `admitting` activation too. Its baseline and
+  worktree are journaled before the prompt is sent.
+- **Reproduced:** yes, by order. The new test in `node-agent-guards.test.ts` submits while
+  the provider's send has not returned. The old wiring accepted the result, the new one
+  refuses it (one run each). A second test, in `isolated-branches.test.ts`, submits a
+  dirty branch at that moment, so it also needs the branch's worktree to be journaled.
+- **Not from the branch it was seen on**, which changes nothing else under `graph/`.
+- **Stress:** none run.

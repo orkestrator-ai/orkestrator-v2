@@ -114,3 +114,11 @@ command and result for the owning file.
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Both Chromium owners passed together under contention, 165/165 across five runs per file. `NODE_ENV=test mise run test:logged -- --name frames --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./tests/browser-preview-frame-targets.integration.test.ts ./tests/browser-preview-shadow-text.integration.test.ts --parallel=2 --rerun-each=5` No launch timeout. Still needs launch timing on the affected CI runner to distinguish process startup from the browser connection handshake.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The owner passed 3 of 3 beside the frame-target file with two busy processes on
+its core. The launch that hung was on a CI runner. Needs Chromium's launch log from
+one.

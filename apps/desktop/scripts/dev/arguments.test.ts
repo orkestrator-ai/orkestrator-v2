@@ -66,6 +66,15 @@ describe("development CLI arguments", () => {
     ).toEqual(["cursor", "grok"]);
   });
 
+  test("provisions nothing for a profile that asks for no platform", () => {
+    expect(parseAgentTestArguments(["--agent-platforms", "none"]).agentPlatforms).toEqual([]);
+    for (const args of [
+      ["--agent-platforms", "none,pi"],
+      ["--agent-platforms", "none", "--agent-platforms", "pi"],
+    ])
+      expect(() => parseAgentTestArguments(args)).toThrow("none");
+  });
+
   test("still provisions platforms for a credential-free agent-test profile", () => {
     // Credentials and toolchains are independent: a profile can legitimately
     // launch an agent with no login to check its unauthenticated path.

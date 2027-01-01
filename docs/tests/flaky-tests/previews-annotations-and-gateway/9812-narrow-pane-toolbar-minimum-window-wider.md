@@ -62,10 +62,17 @@ which part of the window took the width.
 
 Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
 
-- **Checked:** The owning spec changed in three commits after the last observation (#2588 profile isolation, #2421 label casing, #2355 two mbp3 failures that recorded 9807); none of them targets this symptom. The case's own change (wait for the viewport to equal the window, and a detailed setup message) is on `main` at `922113751`; it adds evidence rather than fixing a cause.
+- **Checked:** The owning spec changed in three commits after the last observation (#2588 profile isolation, #2421 label casing, #2355 two macOS failures that recorded 9807); none of them targets this symptom. The case's own change (wait for the viewport to equal the window, and a detailed setup message) is on `main` at `922113751`; it adds evidence rather than fixing a cause.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** one failure with the new setup message, which names the window, viewport and panel widths.
 
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The full service preview owner passed 23/23 on disposable Xvfb (one worker, 781.4 s). `env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT -u DISPLAY -u OZONE_PLATFORM -u XDG_SESSION_TYPE -u XDG_BACKEND -u GDK_BACKEND -u QT_QPA_PLATFORM PATH="<extracted-Xvfb>/usr/bin:$PATH" ORKESTRATOR_AGENT_TEST_RUN_ID=svc-f848 mise run test:logged -- --name svc --show-output -- xvfb-run -a bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts --workers=1`. The initial setup retained Wayland session settings and Electron could not launch. Clearing them selected the private display. The 519 px assertion passed. Need window, viewport and side-panel widths during a 588 px miss to distinguish a layout transition from an OS minimum.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Passed in every whole run of the owner today. Not reproduced here, and no cause is established. The setup message added on
+2026-11-16 has not been hit yet; it will show which panel was wide.

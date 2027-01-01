@@ -1,7 +1,7 @@
 # Focus is not back on the picker button right after Escape closes it (`e2e/agent-testing/service-preview-electron.spec.ts`)
 
 - **ID:** 9807
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-17, while working to-do 8301 (retired); branch
   `fix-electron-specs-40620b5e0572-r1` from `main` at `0265e7882`
 - **Test:** `the picker, service dialog, diagnostics and Cmd/Ctrl+L work from the keyboard`
@@ -10,7 +10,7 @@
   straight after the picker menu closed on Escape)
 - **Original command:**
   `ORKESTRATOR_AGENT_TEST_RUN_ID=8301-service-preview-file mise run test:logged -- --name service-preview-file -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts`
-- **Worker configuration:** mbp3, macOS 27.2 arm64, Electron 45.2.3,
+- **Worker configuration:** macOS 27.2 arm64, Electron 45.2.3,
   Playwright 1.65.0, one worker, the whole owning file on the Mac's own
   display, shared with the user's other windows. Load average about 6.7.
 - **Failure:** `Expected: "Preview service svc-a"`, `Received: null` (the
@@ -46,3 +46,17 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The full service preview owner passed 23/23 on disposable Xvfb (one worker, 781.4 s). `env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT -u DISPLAY -u OZONE_PLATFORM -u XDG_SESSION_TYPE -u XDG_BACKEND -u GDK_BACKEND -u QT_QPA_PLATFORM PATH="<extracted-Xvfb>/usr/bin:$PATH" ORKESTRATOR_AGENT_TEST_RUN_ID=svc-f848 mise run test:logged -- --name svc --show-output -- xvfb-run -a bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-electron.spec.ts --workers=1`. The initial setup retained Wayland session settings and Electron could not launch. Clearing them selected the private display. Escape restored the expected label. Need active element, role and focused window at the macOS failure to distinguish delayed return from lost focus.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** a race in the test. Radix returns focus to the menu's button from a
+  `setTimeout(0)` after Escape closes the menu. The spec read the focused
+  element's label once, before that timer had run.
+- **Fix:** `toBeFocused()` on the button replaces the single read. The expected
+  element is the same.
+- **Reproduced:** yes — holding that timer for 400 ms failed the old read 2 of 2 with
+  `null`; the new assertion passed.
+- **Stress:** the whole `service-preview-electron.spec.ts` passed 24 of 24 cases in each
+  of 2 runs with 0 retries, at a load of about 28.

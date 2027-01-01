@@ -60,7 +60,7 @@ reported the case open.
   2026-11-11 addresses this case (`git log` since 2026-11-04 lists refactors,
   `646a64d15` from before the 2026-11-23 recurrence, and `c42ce97a9`, a start
   path change).
-- **Live run on beelink:** a qualification image built from the base
+- **Live run on a 16-core x64 Linux machine:** a qualification image built from the base
   (`orkestrator-v2:flaky-sweep-<session>`, removed afterwards). The file ran
   with `RUN_LIVE_DOCKER_TESTS=1`: 1 pass, 1 skip, 4 fail. Every failure
   happened before any name check: `startRuntime` threw
@@ -83,6 +83,16 @@ worker first processes a query. The scenario applies firewall rules and restarts
 worker and runtime, so no live rerun here. Needs a permitted live qualification run with
 worker readiness and query timestamps alongside the first local refusal and forwarded
 lookup. Keep the first-query assertion.
+
+## Investigation (2026-12-30, left open at the time)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The container qualification passed in every completed CI run listed from 2026-12-21
+to 29. Not reproduced, and no cause is established. The
+qualification was not run here: this host's egress gateway refused its policy during the
+sweep. It applied it later that day in the Docker fixture run
+([0506](0506-container-settings-rebuild-operation-pending.md)), which does not hold this case.
 
 ## Recurrence: a restart refused on pull request #3155 (2026-12-31)
 

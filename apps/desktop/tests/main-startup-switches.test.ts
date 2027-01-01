@@ -140,7 +140,7 @@ describe("main hidden-window wiring", () => {
     );
   });
 
-  test("every main window, the startup one included, disables DevTools when hidden", () => {
+  test("every main window, the startup one included, leaves DevTools to the runtime flavor", () => {
     const mainOptions = Array.from(
       source.matchAll(/createMainWindow\(\{([\s\S]*?)beforeLoad/g),
       (match) => match[1]!,
@@ -149,7 +149,7 @@ describe("main hidden-window wiring", () => {
     expect(mainOptions).toHaveLength(2);
     for (const options of mainOptions) {
       expect(options).toMatch(/BrowserWindowCtor: WindowCtor/);
-      expect(options).toMatch(/openDevTools: !hiddenWindows/);
+      expect(options).toMatch(/openDevTools: opensDevToolsForRuntime\(runtimeFlavor\)/);
     }
   });
 

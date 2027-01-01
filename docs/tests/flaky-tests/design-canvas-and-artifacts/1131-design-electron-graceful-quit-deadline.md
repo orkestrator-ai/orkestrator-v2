@@ -33,7 +33,7 @@ workspace-realm screenshot. No new isolated reproduction or root-cause claim
 is made for this recurrence. Compressed evidence:
 `/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.Fk5GUs/agent-electron.log.gz`.
 
-## Headless recurrences on beelink (2026-11-06)
+## Headless recurrences on a 16-core x64 Linux machine (2026-11-06)
 
 Two runs of the design journey alone, headless
 (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`,
@@ -58,7 +58,7 @@ Not changed. The 30 s `waitForStopped` after `app.quit()` is a deliberate qualif
   `tests/unit/design-qualification-processes.test.ts` covers both the survivor
   rows and the fallback to watched IDs. Command-line arguments stay private.
 - **Runs:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
-  on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
+  on Linux (12 cores, no display), at `922113751`: exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
   journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. No run hit the quit deadline, so no survivor table exists
   yet.
@@ -79,3 +79,11 @@ A separate focused run with `--repeat-each=1` and run ID
 also passed 5/5. The drag failure is separate from this open case.
 
 The graceful deadline remains a qualification requirement. A recurrence needs the watched PIDs and survivor states from the timeout diagnostic to distinguish a live descendant from an unreaped process.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The journey and its quit passed 7 of 7 on Linux under Xvfb. No quit reached the
+deadline, so there is still no list of surviving processes. The spec's Vite server
+now has a private cache; that affects startup, not quitting.

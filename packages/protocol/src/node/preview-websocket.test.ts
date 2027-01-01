@@ -450,7 +450,12 @@ function deflated(payload: Buffer): Buffer {
   return coded.subarray(0, coded.length - 4);
 }
 
-/** A server that answers the upgrade with `extensions` and then writes `frames`. */
+/**
+ * A server that answers the upgrade with `extensions` and then writes `frames`.
+ * It ends the connection once the client's close frame arrives, as a real
+ * server does. Left unanswered, each close costs the client's 2 s grace, and
+ * four refusals in one test outlasted Bun's 5 s limit (flake 10123).
+ */
 async function deflateServer(extensions: string | null, frames: Buffer[] = []) {
   let offered: string | undefined;
   const server = createServer();
@@ -458,6 +463,9 @@ async function deflateServer(extensions: string | null, frames: Buffer[] = []) {
     offered = request.headers["sec-websocket-extensions"];
     upgraded.push(socket);
     socket.on("error", () => undefined);
+    socket.on("data", (chunk: Buffer) => {
+      if ((chunk[0]! & 0x0f) === 0x8) socket.end();
+    });
     socket.write(
       [
         "HTTP/1.1 101 Switching Protocols",
@@ -501,7 +509,7 @@ async function inflatingClient(port: number, inflate = true, maxPayload = 64 * 1
   return { ws, messages, changed, closeCode: () => closeCode };
 }
 
-/** The code the client closed with after `frames`; the server never answers the close. */
+/** The code the client closed with after `frames`. */
 async function refusal(extensions: string | null, frames: Buffer[], inflate = true) {
   const { port } = await deflateServer(extensions, frames);
   const { ws, messages, changed, closeCode } = await inflatingClient(port, inflate, 1024);

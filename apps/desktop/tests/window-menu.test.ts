@@ -66,10 +66,38 @@ describe("projectMenuWindows", () => {
 describe("resolveFocusedWindowContext", () => {
   test("prefers the live native focus over the recorded fallback", () => {
     const live = { window: sourceWindow({ title: "Live" }) };
-    const recorded = { window: sourceWindow({ title: "Recorded" }) };
+    const recorded = { window: sourceWindow({ title: "Recorded", focused: false }) };
     const contexts = new Map([
       [11, live],
       [22, recorded],
+    ]);
+
+    expect(resolveFocusedWindowContext(contexts, live.window, 22)).toBe(live);
+  });
+
+  test("the window that took focus last wins while the previous one still reports focus", () => {
+    // Linux: `focus` on the new window fires before `blur` on the old one.
+    const previous = { window: sourceWindow({ title: "Previous" }) };
+    const selected = { window: sourceWindow({ title: "Selected" }) };
+    const contexts = new Map([
+      [11, selected],
+      [22, previous],
+    ]);
+
+    const resolved = resolveFocusedWindowContext(contexts, previous.window, 11);
+    expect(resolved).toBe(selected);
+    expect(projectMenuWindows(contexts, resolved?.window)).toEqual([
+      { id: 11, title: "Selected", focused: true },
+      { id: 22, title: "Previous", focused: false },
+    ]);
+  });
+
+  test("a destroyed recorded window does not override the live native focus", () => {
+    const live = { window: sourceWindow({ title: "Live" }) };
+    const destroyed = { window: sourceWindow({ title: "Closed", destroyed: true }) };
+    const contexts = new Map([
+      [11, live],
+      [22, destroyed],
     ]);
 
     expect(resolveFocusedWindowContext(contexts, live.window, 22)).toBe(live);

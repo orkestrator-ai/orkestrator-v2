@@ -88,7 +88,7 @@ Left `open` by the Playwright default-deadline triage. The first observation is 
 
 ## Flaky sweep — 2026-12-08 (stays open; guard added)
 
-- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The restricted fixture could not start here:
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The restricted fixture could not start here:
   the egress gateway could not apply its network policy (`not-ready`) on this
   host's rootless Docker. The run used `--fixture-network full`, as the
   2026-10-23 recurrence did. The profile `flaky-ec-49c7` was
@@ -130,3 +130,21 @@ live profile provisions a Docker network and applies its policy, outside this sw
 live rerun. Needs the restricted fixture under load with the operation snapshot and
 recovery-copy response time at panel open, to distinguish a busy refusal from a slow
 Resources section.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+Not run in the sweep: the restricted Docker fixture did not start on this host.
+
+Later the same day `mise run test:agent:docker:isolated` was started here at commit
+`63c2b3e69` and stopped before any case: the image built and passed its smoke and
+qualification, then the restricted fixture container was refused with "The
+environment's egress gateway could not apply its network policy", as on 2026-12-08.
+
+Later still, at `9beaa95ad`, the pipeline's Test step ran the same command on this host
+and the restricted fixture started: 29 passed, 8 opt-in cases skipped, exit 0. Why the
+gateway applied its policy that time was not established.
+Both cases of this test (desktop and narrow) passed once. One pass is no evidence that
+the cause is gone, so the case stays open. Still needed: a failing run under load with
+the operation snapshot and the recovery-copy response time at panel open.

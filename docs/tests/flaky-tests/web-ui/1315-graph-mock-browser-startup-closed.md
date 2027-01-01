@@ -79,3 +79,10 @@ Base `c98f6d378`, Linux arm64, Bun 1.5.0.
 --headless` could not start it here: `electron: error while loading shared
 libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
 here says whether it still fails.
+
+## Investigation (2026-12-30, stays open)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+The owner passed 7 of 7. The page closed once, on 2026-10-30, with no browser log.
+Needs the browser's exit reason from a recurrence.

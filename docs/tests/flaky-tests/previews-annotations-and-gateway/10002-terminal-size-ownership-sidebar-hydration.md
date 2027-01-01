@@ -1,7 +1,7 @@
 # The shared terminal browser check can start with an empty project sidebar
 
 - **ID:** 10002
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-19 on `terminal-dimensions-cbc4f770a47d-r1`, base
   `0007f0e669b0f9ac0c1abc215ff466c17c3bfc07`, tested fix `665a5aaa0`.
 - **Test:** `the client the user last interacted with sets a shared terminal's size, and both see its output`
@@ -35,3 +35,18 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Passed 1/1 with two clients on the isolated credential-free fixture. `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-gw mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts terminal-size-ownership.spec.ts --workers=1 --grep 'host picker creates|capped file tree|persisted diff baselines|the client the user last'` (two passed, three failed, trace exceeded sanitizer bound). No empty project list here. The desktop picker failure in that run had not finished importing the app, which is different from rendering an empty list. Need project snapshot and change event ordering when the sidebar actually shows zero projects.
+
+## Resolution (2026-12-30)
+
+Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other work.
+
+- **Root cause:** at the observed base the sidebar showed "No projects yet" whenever it had
+  no projects, also when its first read had failed or not finished, and nothing
+  read again. Since `517e2ae0c` (#2684) that text appears only after a read that
+  answered with none.
+- **Fix:** `517e2ae0c` (#2684), on `main` since 2026-12-07. No change here.
+- **Reproduced:** yes, for the symptom — losing the first project read leaves the old
+  text in place for good; present code recovers from one lost read by itself, and
+  after more says "Could not load projects" with Retry. Why the read failed in
+  the recorded run was not kept.
+- **Stress:** `terminal-size-ownership.spec.ts` passed 7 of 7 with 0 retries.

@@ -6,10 +6,15 @@ import {
   STORAGE_DATABASE_FILE,
   readStorageDatabaseStore,
 } from "@orkestrator/protocol/node/storage-database";
+import { linuxProcessIdentity } from "@orkestrator/protocol/backend-instance";
 import { restrictGrokAuthSnapshot } from "@orkestrator/protocol/login-snapshots";
+import {
+  parseProcStatBootTime,
+  parseProcStatStartTicks,
+} from "@orkestrator/protocol/node/standalone-service";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, lstatSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
+import { constants, lstatSync, readFileSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
 import {
   chmod,
   cp,
@@ -1259,8 +1264,36 @@ export async function assertAgentToolsPortFree(port: number, host = "0.0.0.0"): 
   }
 }
 
-export function processStartTime(pid: number): number | null {
+/** Where a process start is read from; injectable so tests can move the clock. */
+export type ProcessStartSources = {
+  platform: NodeJS.Platform;
+  readText: (file: string) => string;
+};
+
+const defaultProcessStartSources: ProcessStartSources = {
+  platform: process.platform,
+  readText: (file) => readFileSync(file, "utf8"),
+};
+
+/**
+ * When a process started, in epoch milliseconds. On Linux this moves with every
+ * clock correction, so `processIdentity` is what names a process there.
+ */
+export function processStartTime(
+  pid: number,
+  sources: ProcessStartSources = defaultProcessStartSources,
+): number | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (sources.platform === "linux") {
+    try {
+      const ticks = parseProcStatStartTicks(sources.readText(`/proc/${pid}/stat`));
+      const bootSeconds = parseProcStatBootTime(sources.readText("/proc/stat"));
+      // Ticks are hundredths of a second on every Linux architecture.
+      if (ticks !== null && bootSeconds !== null) return bootSeconds * 1_000 + ticks * 10;
+    } catch {
+      // No such process, or no readable /proc: `ps` answers for both.
+    }
+  }
   const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
@@ -1270,12 +1303,50 @@ export function processStartTime(pid: number): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** How far a process's start time may be from its record and still be the same process. */
-export const PROCESS_START_TOLERANCE_MS = 1_000;
+/**
+ * The exact identity of a Linux process: the boot id and its start in ticks
+ * since that boot. Null on other platforms, and when `/proc` cannot be read.
+ */
+export function processIdentity(
+  pid: number,
+  sources: ProcessStartSources = defaultProcessStartSources,
+): string | null {
+  if (sources.platform !== "linux" || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    return linuxProcessIdentity(
+      sources.readText("/proc/sys/kernel/random/boot_id"),
+      sources.readText(`/proc/${pid}/stat`),
+    );
+  } catch {
+    return null;
+  }
+}
 
+/**
+ * Whether two readings of a process start can be the same process. Less than a
+ * second apart, because `ps` and the records older checkouts write have no
+ * fraction of a second.
+ */
+export function sameProcessStart(actual: number, recorded: number): boolean {
+  return Math.abs(actual - recorded) < 1_000;
+}
+
+/**
+ * Whether `pid` is still the recorded process; callers signal it on a yes.
+ *
+ * A recorded Linux identity must match exactly. Linux counts a start time from
+ * the boot time, which it reports in whole seconds and moves whenever the clock
+ * is corrected, so start times took a running profile for a dead one (flake
+ * 10712), and allowing for such a move would accept a later process that reused
+ * the PID. A record without an identity (macOS, or an older checkout) is
+ * compared by start time: after a correction that can miss a running process,
+ * but it never widens what may be signalled.
+ */
 export function processMatches(
   pid: number | undefined,
   expectedStart: number | undefined,
+  expectedIdentity?: string,
+  sources: ProcessStartSources = defaultProcessStartSources,
 ): boolean {
   if (!pid || !expectedStart) return false;
   try {
@@ -1283,8 +1354,9 @@ export function processMatches(
   } catch {
     return false;
   }
-  const actual = processStartTime(pid);
-  return actual !== null && Math.abs(actual - expectedStart) < PROCESS_START_TOLERANCE_MS;
+  if (expectedIdentity) return processIdentity(pid, sources) === expectedIdentity;
+  const actual = processStartTime(pid, sources);
+  return actual !== null && sameProcessStart(actual, expectedStart);
 }
 
 export function liveness(
@@ -1293,7 +1365,11 @@ export function liveness(
   return Object.fromEntries(
     (["launcher", "vite", "electron", "backend"] as const).map((name) => [
       name,
-      processMatches(status?.pids[name], status?.processStartTimes[name]),
+      processMatches(
+        status?.pids[name],
+        status?.processStartTimes[name],
+        status?.processStartTimes.linuxIdentities?.[name],
+      ),
     ]),
   ) as Record<RuntimeProcessName, boolean>;
 }

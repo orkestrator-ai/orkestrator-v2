@@ -100,6 +100,80 @@ export function maskCaptureImage(
   }
 }
 
+/** The inspector's 2 px border while the user is choosing, then once they have chosen. */
+export const CHOOSING_BORDER_RGB = [0x26, 0x84, 0xff] as const;
+export const SELECTED_BORDER_RGB = [0xf5, 0x9e, 0x0b] as const;
+/** Small enough that neither colour matches the other with red and blue swapped. */
+const BORDER_TOLERANCE = 12;
+const BORDER_SAMPLES_PER_SIDE = 9;
+
+/**
+ * Whether the pixels are older than the selection: the target's border still has
+ * the colour it had while the user was choosing, and none of it the selected one.
+ * False when neither shows (no bitmap, the target is off screen, or a page dialog
+ * covers it), because that says nothing about the frame's age.
+ */
+export function showsFrameBeforeSelection(
+  image: CaptureImageLike,
+  rect: WebAnnotationRect | null,
+  viewport: { width: number; height: number },
+): boolean {
+  if (!rect || viewport.width <= 0 || viewport.height <= 0) return false;
+  if (typeof image.toBitmap !== "function") return false;
+  const { width, height, scaleFactor } = captureImageRepresentation(image);
+  const bitmap = image.toBitmap({ scaleFactor });
+  if (bitmap.length !== width * height * 4) return false;
+  const scaleX = width / viewport.width;
+  const scaleY = height / viewport.height;
+  const left = Math.floor((rect.x + 0.5) * scaleX);
+  const right = Math.floor((rect.x + rect.width - 0.5) * scaleX);
+  const top = Math.floor((rect.y + 0.5) * scaleY);
+  const bottom = Math.floor((rect.y + rect.height - 0.5) * scaleY);
+  let sampled = 0;
+  let choosing = 0;
+  let selected = 0;
+  /** Reads across the border, which may sit a pixel either side of where it was measured. */
+  const sample = (x: number, y: number, stepX: number, stepY: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    sampled += 1;
+    let sawChoosing = false;
+    let sawSelected = false;
+    for (const step of [-1, 0, 1]) {
+      const px = x + step * stepX;
+      const py = y + step * stepY;
+      if (px < 0 || py < 0 || px >= width || py >= height) continue;
+      const offset = (py * width + px) * 4;
+      sawChoosing ||= hasColour(bitmap, offset, CHOOSING_BORDER_RGB);
+      sawSelected ||= hasColour(bitmap, offset, SELECTED_BORDER_RGB);
+    }
+    if (sawChoosing) choosing += 1;
+    if (sawSelected) selected += 1;
+  };
+  for (let index = 1; index <= BORDER_SAMPLES_PER_SIDE; index += 1) {
+    const along = index / (BORDER_SAMPLES_PER_SIDE + 1);
+    const x = Math.floor((rect.x + rect.width * along) * scaleX);
+    const y = Math.floor((rect.y + rect.height * along) * scaleY);
+    sample(x, top, 0, 1);
+    sample(x, bottom, 0, 1);
+    sample(left, y, 1, 0);
+    sample(right, y, 1, 0);
+  }
+  // A region's border is dashed while it is drawn, so only part of it shows.
+  return selected === 0 && sampled > 0 && choosing >= sampled / 4;
+}
+
+/** Whether a pixel is `rgb`, in either byte order `toBitmap` uses (BGRA or RGBA). */
+function hasColour(bitmap: Buffer, offset: number, rgb: readonly [number, number, number]) {
+  const near = (value: number, expected: number) => Math.abs(value - expected) <= BORDER_TOLERANCE;
+  const [red, green, blue] = rgb;
+  const first = bitmap[offset]!;
+  const third = bitmap[offset + 2]!;
+  return (
+    near(bitmap[offset + 1]!, green) &&
+    ((near(first, red) && near(third, blue)) || (near(first, blue) && near(third, red)))
+  );
+}
+
 export function clampRect(
   rect: WebAnnotationRect,
   width: number,

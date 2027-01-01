@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
+import { OPENCODE_REVIEW_SHELL_MARKER } from "./policy-rules.js";
 import {
+  REVIEW_SHELL_DENIED_BY_RULES,
+  REVIEW_SHELL_READS,
+} from "./review-shell-cases.test-support.js";
+import {
+  MAX_OPENCODE2_SESSION_RULES,
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
@@ -15,19 +21,25 @@ import {
   readOpenCode2Rules,
   toOpenCode2Rules,
 } from "./permissions.js";
+import { REVIEW_SHELL_POLICY, checkReviewShell } from "./review-shell-plugin.js";
 import type { OpenCode2PermissionRule } from "./types.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 
-/** 2.2.6's evaluation (`Permission.evaluate`): the last matching rule, else `ask`. */
+/**
+ * 2.6.6's evaluation (`PermissionPolicy.evaluate`): the last matching rule,
+ * else `ask`. `Wildcard.match` reads `\` as `/` and makes a trailing ` *` optional.
+ */
 function effect(rules: readonly OpenCode2PermissionRule[], action: string, resource = "*") {
   const match = (input: string, pattern: string) =>
     new RegExp(
       `^${pattern
+        .replaceAll("\\", "/")
         .replace(/[.+^${}()|[\]\\]/g, "\\$&")
         .replace(/\*/g, ".*")
-        .replace(/\?/g, ".")}$`,
+        .replace(/\?/g, ".")
+        .replace(/ \.\*$/, "( .*)?")}$`,
       "s",
-    ).test(input);
+    ).test(input.replaceAll("\\", "/"));
   return (
     rules.findLast((rule) => match(action, rule.action) && match(resource, rule.resource))
       ?.effect ?? "ask"
@@ -164,6 +176,70 @@ describe("turn rules", () => {
     expect(effect(rules, "shell", "git commit -m x")).toBe("deny");
     expect(effect(rules, "shell", "rm -rf .")).toBe("deny");
     expect(effect(rules, "edit")).toBe("deny");
+  });
+
+  /**
+   * A command's parts as 2.6.6 checks them: split at unquoted `|`, `;`, `&` and
+   * newlines, without declarations and assignments. The live test proves it.
+   */
+  function parts(command: string): string[] {
+    return [...command.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^|;&\n'"\\])+/gs)]
+      .map(([part]) => part.trim())
+      .filter((part) => part && !/^(?:export|declare)\s|^\w+=\S*$/.test(part));
+  }
+  const reviewer = (policy = AUTO) =>
+    openCode2TurnRules(base, "ses_a", { readOnly: true, reviewPolicy: policy });
+  /** One denied part denies the command. */
+  const decide = (rules: readonly OpenCode2PermissionRule[], command: string) => {
+    const effects = parts(command).map((part) => effect(rules, "shell", part));
+    return effects.includes("deny") ? "deny" : effects.includes("ask") ? "ask" : "allow";
+  };
+
+  test.each(REVIEW_SHELL_READS.map(([command]) => [command]))("a reviewer reads: %s", (command) => {
+    expect(decide(reviewer(), command)).toBe("allow");
+    // And as the guard hands it on, with Git hardened.
+    const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
+    expect("command" in verdict && decide(reviewer(), verdict.command)).toBe("allow");
+  });
+
+  test.each(REVIEW_SHELL_DENIED_BY_RULES.map((command) => [command]))(
+    "a reviewer is refused: %s",
+    (command) => {
+      expect(decide(reviewer(), command)).toBe("deny");
+    },
+  );
+
+  test("a policy that asks or denies decides the reviewer's shell too", () => {
+    const [[command]] = REVIEW_SHELL_READS as [readonly [string, string]];
+    const asking = reviewer({ ...AUTO, approvals: "ask" });
+    expect(decide(asking, command)).toBe("ask");
+    expect(decide(asking, "sed -i x a.txt")).toBe("deny");
+    for (const denied of ["bash", "shell", "*"]) {
+      const rules = reviewer({ ...AUTO, toolPolicy: { deny: [denied] } });
+      for (const part of ["git status", "echo x", "sed -n 1p", "sed -n '1p' a.txt", "pwd"]) {
+        expect(effect(rules, "shell", part)).toBe("deny");
+      }
+      expect(rules.some((rule) => rule.action === OPENCODE_REVIEW_SHELL_MARKER)).toBe(false);
+    }
+  });
+
+  test("only a reviewer's turn has the reviewer's shell", () => {
+    expect(reviewer().some((rule) => rule.action === OPENCODE_REVIEW_SHELL_MARKER)).toBe(true);
+    for (const rules of [
+      openCode2SteadyRules(base, "ses_a"),
+      openCode2TurnRules(base, "ses_a", { readOnly: true }),
+      openCode2TurnRules(base, "ses_a", { workflowResultTool: "submit_review_report" }),
+    ]) {
+      expect(rules.some((rule) => rule.action === OPENCODE_REVIEW_SHELL_MARKER)).toBe(false);
+    }
+    expect(effect(openCode2TurnRules(base, "ses_a", { readOnly: true }), "shell", "echo x")).toBe(
+      "deny",
+    );
+  });
+
+  test("a reviewer's rules leave room for the user's MCP servers", () => {
+    // 256 servers' denies and the turn's own rules still fit the session's limit.
+    expect(reviewer().length).toBeLessThanOrEqual(MAX_OPENCODE2_SESSION_RULES - 256);
   });
 
   test("an oversized rule set is refused, not truncated", () => {

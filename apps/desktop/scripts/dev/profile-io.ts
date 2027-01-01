@@ -1323,6 +1323,28 @@ export function processIdentity(
 }
 
 /**
+ * Whether `pid` has exited and only waits for its parent to read its exit
+ * status. Such a zombie keeps its PID, accepts signal 0 and reports the same
+ * start, but it runs nothing and no signal reaches it.
+ */
+export function processAwaitsReaping(
+  pid: number,
+  sources: ProcessStartSources = defaultProcessStartSources,
+): boolean {
+  if (sources.platform === "linux") {
+    try {
+      const stat = sources.readText(`/proc/${pid}/stat`);
+      // The state follows the command name, which may itself hold parentheses.
+      return /^[ZX]/.test(stat.slice(stat.lastIndexOf(")") + 2));
+    } catch {
+      // No such process, or no readable /proc: `ps` answers for both.
+    }
+  }
+  const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  return result.status === 0 && result.stdout.trim().startsWith("Z");
+}
+
+/**
  * Whether two readings of a process start can be the same process. Less than a
  * second apart, because `ps` and the records older checkouts write have no
  * fraction of a second.
@@ -1340,7 +1362,8 @@ export function sameProcessStart(actual: number, recorded: number): boolean {
  * 10712), and allowing for such a move would accept a later process that reused
  * the PID. A record without an identity (macOS, or an older checkout) is
  * compared by start time: after a correction that can miss a running process,
- * but it never widens what may be signalled.
+ * but it never widens what may be signalled. A process that has exited is never
+ * a match, also while its parent has not reaped it.
  */
 export function processMatches(
   pid: number | undefined,
@@ -1354,9 +1377,13 @@ export function processMatches(
   } catch {
     return false;
   }
-  if (expectedIdentity) return processIdentity(pid, sources) === expectedIdentity;
-  const actual = processStartTime(pid, sources);
-  return actual !== null && sameProcessStart(actual, expectedStart);
+  if (expectedIdentity) {
+    if (processIdentity(pid, sources) !== expectedIdentity) return false;
+  } else {
+    const actual = processStartTime(pid, sources);
+    if (actual === null || !sameProcessStart(actual, expectedStart)) return false;
+  }
+  return !processAwaitsReaping(pid, sources);
 }
 
 export function liveness(

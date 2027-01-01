@@ -1970,7 +1970,9 @@ the same `git diff --no-color --no-ext-diff --no-textconv --no-renames
 `diffArtifact: { path, bytes, sha256 }` in the package, and checks its bytes
 and digest with the package before each reviewer is dispatched. The
 reviewer instructions say to read that file when the session refuses Git
-(another agent's read-only session, or a Claude bridge older than this). A
+(another agent's read-only session, or a Claude bridge older than this); an
+OpenCode reviewer first tries the plain command once by itself
+([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)). A
 diff over 16 MiB, or one Git or the write could not produce, is left out
 and the package's limitations say so; the review itself never fails for
 it. The runner decodes the output as UTF-8. If it contains a replacement

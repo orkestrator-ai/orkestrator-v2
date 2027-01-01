@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="10" assertions="9" failures="1" skipped="0" time="2.005902629">
+  <testsuite name="a.test.ts" file="a.test.ts" tests="3" assertions="3" failures="0" skipped="0" time="0.152842764" timestamp="2026-12-31T21:02:38.327Z">
+    <testcase name="a 1" classname="" time="0.05046" file="a.test.ts" line="2" assertions="1" />
+    <testcase name="a 2" classname="" time="0.050564" file="a.test.ts" line="2" assertions="1" />
+    <testcase name="a 3" classname="" time="0.050532" file="a.test.ts" line="2" assertions="1" />
+  </testsuite>
+  <testsuite name="b.test.ts" file="b.test.ts" tests="4" assertions="3" failures="1" skipped="0" time="1.995" timestamp="2026-12-31T21:02:38.334Z">
+    <testcase name="b 1" classname="" time="0.502696" file="b.test.ts" line="2" assertions="1" />
+    <testcase name="b 2" classname="" time="0.500735" file="b.test.ts" line="2" assertions="1" />
+    <testcase name="b 3" classname="" time="0.502322" file="b.test.ts" line="2" assertions="1" />
+    <testcase name="(interrupted)" classname="" time="0" file="b.test.ts" assertions="0">
+      <failure type="Error" message="interrupted while still running" />
+    </testcase>
+  </testsuite>
+  <testsuite name="c.test.ts" file="c.test.ts" tests="3" assertions="3" failures="0" skipped="0" time="0.152012455" timestamp="2026-12-31T21:02:38.480Z">
+    <testcase name="c 1" classname="" time="0.050635" file="c.test.ts" line="2" assertions="1" />
+    <testcase name="c 2" classname="" time="0.05021" file="c.test.ts" line="2" assertions="1" />
+    <testcase name="c 3" classname="" time="0.050271" file="c.test.ts" line="2" assertions="1" />
+  </testsuite>
+</testsuites>

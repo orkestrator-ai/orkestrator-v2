@@ -298,6 +298,8 @@ export class FakeRepository {
                       : ("failed" as const),
                 durationMs: 10,
                 runner: "junit",
+                // After a stop only the runner's word for a file shows that it was done.
+                ...(result.status === "incomplete" ? { fileComplete: true } : {}),
               })),
       omitted: 0,
       verdicts: files

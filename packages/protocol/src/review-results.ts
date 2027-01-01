@@ -4,6 +4,7 @@
  * and the graph Address Findings and PR result types reuse them, so both live
  * here where the browser can run them too.
  */
+import { FixReportBlockedError, hasFixReportBlockers } from "./fix-report-entries.js";
 import type { JsonSchema } from "./structured-output.js";
 
 export interface ReviewAddressFindingsResult {
@@ -107,14 +108,6 @@ function textList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
-function finalCommandResults(
-  commands: ReviewAddressFindingsResult["commandsRun"],
-): ReviewAddressFindingsResult["commandsRun"] {
-  const final = new Map<string, ReviewAddressFindingsResult["commandsRun"][number]>();
-  for (const command of commands) final.set(command.command.trim(), command);
-  return [...final.values()];
-}
-
 export function isExcusedValidationFailures(value: unknown): boolean {
   return (
     Array.isArray(value) &&
@@ -178,18 +171,10 @@ export function parseAddressFindingsResult(
     notes: notes.map((entry) => entry.trim()).filter(Boolean),
     limitations: limitations.map((entry) => entry.trim()).filter(Boolean),
   } as unknown as ReviewAddressFindingsResult;
-  const blockers = [
-    ...finalCommandResults(result.commandsRun).filter(
-      (entry) => entry.result === "failed" && !entry.excusedFailures,
-    ),
-    ...result.limitations,
-  ];
-  if (result.complete && blockers.length > 0) {
-    throw new Error(
-      "Fix result cannot be complete while validation failures or limitations remain",
-    );
-  }
-  if (!result.complete && blockers.length === 0) {
+  const blocked = hasFixReportBlockers(result);
+  // The submitted value, so the refusal's paths are the ones the agent sent.
+  if (result.complete && blocked) throw new FixReportBlockedError(value, { allowExcuses });
+  if (!result.complete && !blocked) {
     throw new Error("Fix result cannot be incomplete without a failed validation or limitation");
   }
   return result;

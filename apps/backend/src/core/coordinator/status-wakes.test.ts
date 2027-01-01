@@ -6,6 +6,7 @@ import { multiReviewAddressFindingsIdentity } from "../review/address-findings-i
  * agents, the clock and the timers are simulated.
  */
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import {
   AGENT_MAIL_HOURLY_LIMIT_REASON,
   AGENT_MAIL_LOOP_BUDGET_REASON,
@@ -404,6 +405,7 @@ describe("coordinator status wakes", () => {
         complete: true,
         summary: "All findings fixed",
         filesChanged: ["a.ts", "b.ts"],
+        notes: ["Own remark.", `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`],
       },
     });
     await settle(context);
@@ -415,6 +417,10 @@ describe("coordinator status wakes", () => {
       "completed",
     ]);
     expect(world.received(coordinator)[2]).toContain("Files changed: 2");
+    expect(world.received(coordinator)[2]).toContain(
+      "Left out of its report: limitation: Not tested on Windows.",
+    );
+    expect(world.received(coordinator)[2]).not.toContain("Own remark.");
     // A terminal state closes the association's reporting, as before.
     const association = (
       await world.storage.coordinators.listCoordinatorWorkflowAssociations(world.projectId)

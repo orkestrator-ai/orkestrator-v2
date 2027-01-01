@@ -32,6 +32,7 @@ import type {
 } from "@orkestrator/protocol/build-pipeline";
 import { MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION } from "@orkestrator/protocol/multi-review";
 import { PR_CHECK_CLAIMS_RULE, RESOLVE_BUILD_INSTRUCTION } from "@orkestrator/protocol/pr-prompt";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
   REVIEW_MAX_CONTEXT_BYTES,
@@ -1034,6 +1035,9 @@ export type VerificationAddressFindingsReport = {
   result: PipelineAddressFindingsResult;
 };
 
+/** What Verify makes of a note Orkestrator added to a Fix report. */
+export const KEPT_ENTRY_NOTE_RULE = `A note that starts with "${KEPT_ENTRY_NOTE_PREFIX.trim()}" was added by Orkestrator, not by that stage: it is a failed check or limitation an earlier version of the report listed and the accepted one left out. Check it like any other claim; it does not fail the round by itself.`;
+
 const NO_ADDRESS_FINDINGS_REPORT =
   "**Address Findings report**: none. No readable Address Findings report is available for this round. Judge from the diff, recorded validation evidence and any narrow checks permitted by this prompt.";
 
@@ -1041,7 +1045,7 @@ function addressFindingsReportSection(
   report: VerificationAddressFindingsReport | undefined,
 ): string {
   if (!report) return NO_ADDRESS_FINDINGS_REPORT;
-  return `**Address Findings report**: the result the Address Findings stage submitted for this round. \`complete\` is its own claim that no check it ran still fails and it left no limitation; \`commandsRun\` are the checks it ran, \`notes\` the repairs it names, and \`limitations\` the findings it could not address and the failures it excused. ${ADDRESS_FINDINGS_RESULT_FRAME_INSTRUCTION}
+  return `**Address Findings report**: the result the Address Findings stage submitted for this round. \`complete\` is its own claim that no check it ran still fails and it left no limitation; \`commandsRun\` are the checks it ran, \`notes\` the repairs it names, and \`limitations\` the findings it could not address and the failures it excused. ${KEPT_ENTRY_NOTE_RULE} ${ADDRESS_FINDINGS_RESULT_FRAME_INSTRUCTION}
 ${ADDRESS_FINDINGS_RESULT_FRAME_OPEN}
 ${promptCarrierJson(report.result)}
 ${ADDRESS_FINDINGS_RESULT_FRAME_CLOSE}`;

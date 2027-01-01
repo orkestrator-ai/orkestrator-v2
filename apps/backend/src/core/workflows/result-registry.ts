@@ -15,6 +15,7 @@
  * instance, which each `WorkflowResultService` owns, so two services in one
  * process (tests, two data directories) never share registrations.
  */
+import { parserErrorIssues } from "@orkestrator/protocol/fix-report-entries";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { validateWorkflowJsonSchema } from "@orkestrator/protocol/workflow-json-schema";
 import type {
@@ -127,6 +128,12 @@ export interface WorkflowResultKindDefinition {
     value: Record<string, unknown>,
     slot: WorkflowResultSlotView,
   ): WorkflowResultValidationIssue[];
+  /**
+   * Whether the kind carries a Fix report. Its slot then remembers the failed
+   * commands and limitations of every refused report, and an accepted report
+   * that leaves one out without an explanation gets it back as a note.
+   */
+  fixReport?(slot: WorkflowResultSlotView): boolean;
   /** Checks against the slot's trusted context (sources, pools, stories). */
   contextValidator?(
     value: Record<string, unknown>,
@@ -194,10 +201,6 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
-}
-
 /**
  * The one validation path every kind shares: structure (the schema, or the
  * kind's replacement), then domain validation, then final content and the
@@ -218,7 +221,7 @@ export function validateRegisteredWorkflowResult(
     const domain = definition.validator?.(value, slot) ?? [];
     if (domain.length > 0) return domain.slice(0, WORKFLOW_RESULT_MAX_ISSUES);
   } catch (error) {
-    return [issue("$", "invalid_value", error instanceof Error ? error.message : String(error))];
+    return parserErrorIssues(error);
   }
   if (!record(value)) return [];
   const issues = [...(definition.finalContent?.(value, slot) ?? [])];
@@ -233,6 +236,14 @@ export function completeWorkflowResult(
   slot: WorkflowResultSlotView = {},
 ): unknown {
   return workflowResultKindDefinition(kind).complete?.(value, slot) ?? value;
+}
+
+/** Whether a slot's results are Fix reports (`fixReport`). */
+export function carriesFixReport(
+  kind: WorkflowResultKind,
+  slot: WorkflowResultSlotView = {},
+): boolean {
+  return workflowResultKindDefinition(kind).fixReport?.(slot) ?? false;
 }
 
 /** The schema a surface serving every slot of a kind publishes (`anySlotSchema`). */

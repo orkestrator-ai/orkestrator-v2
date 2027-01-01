@@ -78,6 +78,8 @@ no check still fails and `limitations` is empty.
   (`awaitStructuredResult`, `remindMissingStageResult`). A structured-output
   result the contract rejects fails the stage with the contract's error. The
   tool rejects it at submit time instead, so the model corrects it in its turn.
+- **Refused while it says it is complete.** See
+  [A refused Fix report](#a-refused-fix-report).
 - **Accepted.** `finishAddress` (`build-pipeline/service-recovery.ts`) copies
   the result onto the Address Findings session as `addressFindingsResult`, bounded by
   `PIPELINE_ADDRESS_FINDINGS_RESULT_LIMITS` (`packages/protocol/src/build-pipeline-address-findings-report.ts`:
@@ -114,6 +116,51 @@ no check still fails and `limitations` is empty.
 
 The pipeline inspector shows an Address Findings session's report above its transcript
 (`PipelineAddressFindingsReport.tsx`).
+
+## A refused Fix report
+
+A report that says `complete: true` beside a failed command or a limitation is
+refused. That rule covers every Fix report: Address Findings and the Build and
+Fix hand-overs of a pipeline, Multi Review's Address Findings and its
+preparation hand-over, and a graph's `address-findings-result` ports. Only the
+last result of each command counts, so a check that failed and then passed does
+not block. Agents used to answer the refusal by sending the report again
+without the entry, and the user never learned what failed. Two things prevent
+that (`packages/protocol/src/fix-report-entries.ts`):
+
+- **The refusal says what to do.** It names up to 8 blocking commands and
+  limitations, each at its own path and cut at 160 characters, and counts the
+  rest. It lists the honest ways on: run the check again and report the new
+  result, set `complete` to false, or move a remark that blocks nothing to
+  `notes`. It says not to remove an entry. It never holds a command's output,
+  and secrets are redacted.
+- **A dropped entry stays visible.** The result slot remembers the blocking
+  entries of every refused report (`refusedEntries` in
+  `workflows/result-service.ts`, at most 24), also when only
+  `validate_workflow_result` refused it. They survive a backend restart and
+  pass to the slot that replaces it in the same session: a reminder, a message
+  or a resume after a pause. When the accepted report neither lists nor
+  explains an entry, the service adds it to that report's `notes`, first, with
+  `KEPT_ENTRY_NOTE_PREFIX` in front. Nothing is refused or held back for it, so
+  the build goes on without the user.
+
+A command is accounted for while `commandsRun` lists the same command line with
+any result, or a note or limitation quotes it in backticks or quotation marks.
+A limitation is accounted for while its text stands in `limitations` or
+`notes`. A reworded limitation therefore shows as left out. The text the user
+sees only says that the accepted report does not say what became of it.
+
+The pipeline inspector and Multi Review's Address Findings step show these
+entries under **Left out of the accepted report** (`KeptReportEntries.tsx`),
+Verify is told what such a note is (`KEPT_ENTRY_NOTE_RULE`), and a coordinator's
+message about a completed Multi Review lists them.
+
+The entries are notes, not a field of their own, so the report's format is
+unchanged: an older version shows them among the notes, and a graph's artifact
+type still fits. A turn on the provider's structured output has no slot. Multi
+Review and graph steps then compare a repair turn with the refused report in
+memory only (`RefusedReportMemory`), which a backend restart between the two
+forgets; a pipeline stage on that transport fails with the refusal instead.
 
 ## Multi Review's Address Findings repairs failed validation too
 

@@ -40,6 +40,7 @@ import {
   worktreeSnapshotSection,
   type ReviewWorktreeSnapshot,
   type VerificationAddressFindingsReport,
+  KEPT_ENTRY_NOTE_RULE,
 } from "./prompts.js";
 
 /** How a turn that writes code hands over the tests its change needs. */
@@ -249,7 +250,7 @@ export function correctTestListPrompt(input: {
 
 function fixReportSection(report: VerificationAddressFindingsReport | undefined): string {
   if (!report) return "**Fix report**: none. No Fix step reported on this round.";
-  return `**Fix report**: what the Fix step says it did. \`notes\` and \`limitations\` are its own claims: accept a repair only when the diff shows it. ${ADDRESS_FINDINGS_RESULT_FRAME_INSTRUCTION}
+  return `**Fix report**: what the Fix step says it did. \`notes\` and \`limitations\` are its own claims: accept a repair only when the diff shows it. ${KEPT_ENTRY_NOTE_RULE} ${ADDRESS_FINDINGS_RESULT_FRAME_INSTRUCTION}
 ${ADDRESS_FINDINGS_RESULT_FRAME_OPEN}
 ${promptCarrierJson(report.result)}
 ${ADDRESS_FINDINGS_RESULT_FRAME_CLOSE}`;

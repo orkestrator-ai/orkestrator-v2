@@ -2611,6 +2611,12 @@ owns. Multi Review consolidation's citation check runs through the generic
 provenance validator (`packages/protocol/src/graphs/provenance.ts`) with its own
 rules and wording, so its diagnostics are unchanged.
 
+A kind whose definition sets `fixReport` also remembers what blocked each
+refused report and adds what the accepted one leaves out to its notes; see
+[A refused Fix report](review-preparation.md#a-refused-fix-report). For these
+kinds a failed `validate_workflow_result` call writes that memory to the slot.
+It still spends no correction and leaves the slot's lifecycle alone.
+
 **Graph output slots.** The `graph-output` kind takes its contract from the
 slot: `schema` is the port type's schema and `toolName` is `submit_<port>`,
 with `validate_<port>` for dry runs (`graphOutputSlotInput` builds the slot from

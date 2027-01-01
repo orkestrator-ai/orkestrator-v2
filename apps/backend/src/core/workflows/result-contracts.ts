@@ -590,11 +590,13 @@ const BUILT_IN_KINDS: readonly WorkflowResultKindDefinition[] = [
             : parseAddressFindingsResult,
         )(value),
       finalContent: finalAddressFindingsResult,
+      fixReport: () => true,
     },
   ),
   builtInKind("implementation-handover", () => IMPLEMENTATION_HANDOVER_JSON_SCHEMA, {
     validator: parses(parseImplementationHandover),
     finalContent: finalAddressFindingsResult,
+    fixReport: () => true,
   }),
   builtInKind("verification-result", () => VERIFICATION_VERDICT_SCHEMA, {
     // Keep the old two-field shape compatible. The consumer records every

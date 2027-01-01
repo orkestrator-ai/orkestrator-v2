@@ -30,12 +30,14 @@ import {
   type MultiReviewStepKind,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
 import { readOnlyCommandSandboxOffNote } from "@orkestrator/protocol/native-agent";
 import { reviewerBlockedReason, reviewerCouldNotStart } from "@orkestrator/protocol/review-fanout";
 import type { MultiReviewTabData } from "@/types/paneLayout";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { KeptReportEntries } from "./KeptReportEntries";
 import { StructuredReviewReportView } from "./StructuredReviewReportView";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
@@ -1591,7 +1593,12 @@ function MultiReviewOverviewTab({
     showPauseAction: false,
     activityAt: latestActivityAt(workflow.stepRuntimes?.["address-findings"]),
     details: workflow.addressFindingsResult ? (
-      <p className="text-xs text-foreground/85">{workflow.addressFindingsResult.summary}</p>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-foreground/85">{workflow.addressFindingsResult.summary}</p>
+        <KeptReportEntries
+          entries={splitKeptEntryNotes(workflow.addressFindingsResult.notes).kept}
+        />
+      </div>
     ) : null,
   });
 

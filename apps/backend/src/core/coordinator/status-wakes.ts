@@ -104,6 +104,7 @@ import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { reviewTestNotice } from "./review-test-status.js";
 export { buildPipelineStatus };
 import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
+import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("coordinator");
@@ -186,6 +187,13 @@ export interface CoordinatorStatusResource {
 
 function count(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
+}
+
+/** Failed checks and limitations Orkestrator kept in a Fix report's notes. */
+function keptReportEntries(notes: unknown): string[] {
+  return splitKeptEntryNotes(
+    Array.isArray(notes) ? notes.filter((note): note is string => typeof note === "string") : [],
+  ).kept;
 }
 
 /** "2 P0, 1 P1" for a structured review report's issues. */
@@ -414,6 +422,9 @@ export function multiReviewStatus(
           ? [`Address Findings: ${boundedLine(fix.summary as string)}`]
           : []),
         ...(fix ? [`Files changed: ${count(fix.filesChanged)}`] : []),
+        ...keptReportEntries(fix?.notes).map((entry) =>
+          boundedLine(`Left out of its report: ${entry}`),
+        ),
         ...(prLaunch?.state === "launched"
           ? [
               graphEngine

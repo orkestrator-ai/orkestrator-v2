@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import { ADDRESS_FINDINGS_RESULT_FRAME_OPEN } from "@orkestrator/protocol/review-evidence-frames";
 import type { ReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import {
@@ -80,6 +81,66 @@ describe("typed Address report", () => {
         expect(prompt).toContain("Lint fails on origin/main too");
         // The transcript is never the report once the session is typed.
         expect(prompt).not.toContain("latest assistant text");
+      },
+      { toolMode: true, toolKinds: ["address-findings-result"] },
+    );
+  });
+
+  test("an entry dropped after a refusal reaches the session and Verify, and the build goes on", async () => {
+    await withPipeline(
+      async ({ service, provider, read, workflowResults }) => {
+        const started = await service.start(startInput());
+        const addressing = await advanceUntil(service, read, started.id, "addressing-findings");
+        const key = current(addressing).structuredRequestId!;
+        const refused = await workflowResults!.submit(scope, key, {
+          ...TEST_ADDRESS_FINDINGS_RESULT,
+          complete: true,
+          commandsRun: [{ command: "bun run lint", result: "failed", summary: "2 errors." }],
+          limitations: [],
+        });
+        expect(refused).toMatchObject({ ok: false, error: { nextAction: "correct" } });
+        await workflowResults!.submit(scope, key, TEST_ADDRESS_FINDINGS_RESULT);
+
+        const verifying = await advanceUntil(service, read, started.id, "verifying");
+        expect(verifying.phase).toBe("verifying");
+        const note = `${KEPT_ENTRY_NOTE_PREFIX}failed check \`bun run lint\` (2 errors.)`;
+        expect(
+          verifying.sessions.find((session) => session.phase === "address-findings")
+            ?.addressFindingsResult?.notes,
+        ).toEqual([note, ...TEST_ADDRESS_FINDINGS_RESULT.notes]);
+        const prompt = verifyPrompt(provider.sent)!;
+        expect(prompt).toContain(note);
+        expect(prompt).toContain("it does not fail the round by itself");
+      },
+      { toolMode: true, toolKinds: ["address-findings-result"] },
+    );
+  });
+
+  test("an entry refused before a pause is kept when the resumed session drops it", async () => {
+    await withPipeline(
+      async ({ service, read, workflowResults }) => {
+        const started = await service.start(startInput());
+        const addressing = await advanceUntil(service, read, started.id, "addressing-findings");
+        await workflowResults!.submit(scope, current(addressing).structuredRequestId!, {
+          ...TEST_ADDRESS_FINDINGS_RESULT,
+          complete: true,
+          limitations: ["Not tested on Windows."],
+        });
+        await service.pause(started.id);
+        await service.resume(started.id);
+        // The resumed turn's slot is prepared with its dispatch.
+        await service.advanceNow(started.id);
+        const resumed = await read(started.id);
+        await workflowResults!.submit(
+          scope,
+          current(resumed).structuredRequestId!,
+          TEST_ADDRESS_FINDINGS_RESULT,
+        );
+        const verifying = await advanceUntil(service, read, started.id, "verifying");
+        expect(
+          verifying.sessions.find((session) => session.phase === "address-findings")
+            ?.addressFindingsResult?.notes[0],
+        ).toBe(`${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`);
       },
       { toolMode: true, toolKinds: ["address-findings-result"] },
     );

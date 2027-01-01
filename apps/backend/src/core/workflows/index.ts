@@ -48,7 +48,8 @@ export {
   workflowResumeContinuationPrompt,
   workflowUsageLimitContinuationPrompt,
 } from "./result-missing.js";
-export { validateRegisteredWorkflowResult } from "./result-registry.js";
+export { RefusedReportMemory } from "./refused-report-memory.js";
+export { carriesFixReport, validateRegisteredWorkflowResult } from "./result-registry.js";
 export { WorkflowResultRollout } from "./result-rollout.js";
 export {
   WorkflowResultService,

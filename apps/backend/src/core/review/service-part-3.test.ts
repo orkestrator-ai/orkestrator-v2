@@ -38,6 +38,7 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 import { AmbiguousPromptDispatchError } from "../build-pipeline/provider.js";
 import { ProviderUnreachableError } from "../agent-provider-contract.js";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import { MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "@orkestrator/protocol/review-results";
 import { StorageService } from "../storage/service.js";
 import { createCommandRegistry } from "../commands/registry.js";
@@ -318,6 +319,12 @@ test("MultiReviewService asks the Address Findings model to correct an invalid f
     );
     expect(repair?.prompt).toContain("Address Findings result");
     expect(repair?.prompt).toContain("Fix result cannot be complete");
+    // The prompt names the entry, and the repaired report that drops it still shows it.
+    expect(repair?.prompt).toContain("A blocker remains");
+    expect(repair?.prompt).toContain("Never remove a failed command or a limitation");
+    expect(completed?.addressFindingsResult?.notes[0]).toBe(
+      `${KEPT_ENTRY_NOTE_PREFIX}limitation: A blocker remains`,
+    );
     expect(repair?.prompt).toContain('"complete"');
     expect(repair?.prompt).toContain("<structured-review-expected-schema-json>");
   });

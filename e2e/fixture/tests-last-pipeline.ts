@@ -1,3 +1,4 @@
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import {
   changeTests,
@@ -47,8 +48,17 @@ export function testsLastPipeline(
         complete: true,
         summary: "Rounded totals per line instead of per invoice.",
         filesChanged: ["src/totals.ts", "tests/unit/totals.test.ts"],
-        commandsRun: [],
-        notes: [],
+        commandsRun: [
+          {
+            command: "bun test tests/unit/totals.test.ts",
+            result: "passed",
+            summary: "12 passed.",
+          },
+        ],
+        notes: [
+          `${KEPT_ENTRY_NOTE_PREFIX}failed check \`bun test tests/browser/invoice.test.ts\` (The browser did not start.)`,
+          "The old rounding helper stays for the archive import.",
+        ],
         limitations: [],
       },
     }),

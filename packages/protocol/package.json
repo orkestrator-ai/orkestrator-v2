@@ -11,6 +11,7 @@
     "./backend-startup": "./src/backend-startup.ts",
     "./node-transfers": "./src/node-transfers.ts",
     "./change-tests": "./src/change-tests.ts",
+    "./fix-report-entries": "./src/fix-report-entries.ts",
     "./test-gaps": "./src/test-gaps.ts",
     "./test-list-block": "./src/test-list-block.ts",
     "./test-results": "./src/test-results.ts",

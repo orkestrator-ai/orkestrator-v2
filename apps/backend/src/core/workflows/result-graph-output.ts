@@ -269,6 +269,13 @@ export const graphOutputKindDefinition: WorkflowResultKindDefinition = {
     if (!resultKind) return [];
     return workflowResultKindDefinition(resultKind).finalContent?.(value, {}) ?? [];
   },
+  fixReport: (slot) => {
+    const context = graphOutputContext(slot);
+    return (
+      context !== undefined &&
+      graphBuiltInType(context.artifactType)?.name === "address-findings-result"
+    );
+  },
   contextValidator: (value, slot) => {
     const context = graphOutputContext(slot);
     const provenance = context?.provenance;

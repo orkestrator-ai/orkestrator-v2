@@ -1,5 +1,13 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { STORAGE_COLLECTION_MARKER } from "@orkestrator/protocol/node/storage-database";
+import {
+  collectRefusedEntries,
+  droppedEntries,
+  isRefusedReportEntries,
+  keepDroppedEntries,
+  mergeRefusedEntries,
+  type RefusedReportEntry,
+} from "@orkestrator/protocol/fix-report-entries";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StructuredOutputProvider } from "@orkestrator/protocol/structured-output";
 import {
@@ -41,6 +49,7 @@ import { validateWorkflowResult } from "./result-contracts.js";
 import {
   WORKFLOW_RESULT_MAX_ISSUES as WORKFLOW_RESULT_ISSUE_LIMIT,
   WorkflowResultRegistry,
+  carriesFixReport,
   completeWorkflowResult,
   workflowResultKindDefinition,
   type WorkflowResultAcceptanceCheck,
@@ -138,6 +147,14 @@ interface StoredWorkflowResult extends WorkflowResultSlotInput {
   rejectedDigests: string[];
   /** First delivery attempt, used only for the acceptance-latency metric. */
   firstSubmissionAt?: string;
+  /**
+   * Fix reports only: the failed commands and limitations of refused reports
+   * that no accepted report accounts for. A superseded slot keeps them for the
+   * slot that takes its place.
+   */
+  refusedEntries?: RefusedReportEntry[];
+  /** The slot, not prepared yet, that takes over this one's {@link refusedEntries}. */
+  refusedEntriesHeir?: string;
 }
 
 /** What a mutation needs to know about an entry without parsing its row. */
@@ -146,6 +163,7 @@ interface IndexedEntry {
   settled: boolean;
   updatedAt: number;
   bytes: number;
+  refusedEntriesHeir?: string;
 }
 
 /**
@@ -180,6 +198,7 @@ function indexedEntry(entry: StoredWorkflowResult, bytes: number): IndexedEntry 
     settled: isSettled(entry.lifecycle),
     updatedAt: Date.parse(entry.updatedAt),
     bytes,
+    ...(entry.refusedEntriesHeir ? { refusedEntriesHeir: entry.refusedEntriesHeir } : {}),
   };
 }
 
@@ -238,6 +257,29 @@ function completedResultSizeError(
     nextAction: "correct",
     message: `The result exceeds the ${WORKFLOW_RESULT_MAX_BYTES}-byte limit after the backend fills in the review scope. Shorten the text in your report and try again.`,
   };
+}
+
+/** Remembers what blocks a refused Fix report. Returns whether anything changed. */
+function rememberRefusedEntries(entry: StoredWorkflowResult, refused: unknown): boolean {
+  if (!carriesFixReport(entry.kind, entry)) return false;
+  const before = entry.refusedEntries ?? [];
+  const after = collectRefusedEntries(before, refused);
+  if (serialize(before) === serialize(after)) return false;
+  entry.refusedEntries = after.length > 0 ? after : undefined;
+  return true;
+}
+
+/**
+ * The accepted value with the entries it dropped since a refusal. The notes
+ * are an addition to a value that is already accepted, so one that no longer
+ * fits beside them is stored as submitted rather than refused.
+ */
+function withDroppedEntries(entry: StoredWorkflowResult, accepted: unknown): unknown {
+  const kept = keepDroppedEntries(accepted, entry.refusedEntries ?? []);
+  if (kept === accepted) return accepted;
+  return completedResultSizeError(accepted, kept) || validateEntryResult(entry, kept).length > 0
+    ? accepted
+    : kept;
 }
 
 /** Validates the completed value that will be stored. */
@@ -416,6 +458,8 @@ function validStoredEntry(key: string, value: unknown): value is StoredWorkflowR
     typeof entry.createdAt === "string" &&
     typeof entry.updatedAt === "string" &&
     (entry.firstSubmissionAt === undefined || typeof entry.firstSubmissionAt === "string") &&
+    (entry.refusedEntries === undefined || isRefusedReportEntries(entry.refusedEntries)) &&
+    (entry.refusedEntriesHeir === undefined || typeof entry.refusedEntriesHeir === "string") &&
     Array.isArray(entry.rejectedDigests) &&
     entry.rejectedDigests.every(
       (candidate) => typeof candidate === "string" && /^[a-f0-9]{64}$/.test(candidate),
@@ -863,6 +907,7 @@ export class WorkflowResultService {
       throw new Error("Only graph output slots name their own result tool");
     // Built-in kinds own their schema; a graph output slot persists its port's.
     const persisted = definition.prepareSlot?.(input) ?? {};
+    const inherited = this.inheritedRefusedEntries(input.resultKey);
     this.mutateEntry<void>(input.resultKey, (existing) => {
       if (existing) {
         if (
@@ -908,6 +953,7 @@ export class WorkflowResultService {
         createdAt: now,
         updatedAt: now,
         rejectedDigests: [],
+        ...(inherited.length > 0 ? { refusedEntries: inherited } : {}),
       };
       this.metrics.recordAttempt({
         provider: input.provider,
@@ -935,7 +981,11 @@ export class WorkflowResultService {
       : "correcting";
   }
 
-  /** Validate one complete candidate without consuming its correction budget or changing state. */
+  /**
+   * Validate one complete candidate without consuming its correction budget or
+   * changing the slot's lifecycle. Only what blocks a refused Fix report is
+   * remembered ({@link rememberInvalidReport}).
+   */
   async validate(
     scope: WorkflowResultCallerScope,
     resultKey: string,
@@ -1033,6 +1083,7 @@ export class WorkflowResultService {
         }
         delivery.lastValidation = issues.length > 0 ? "invalid" : "valid";
         if (issues.length > 0) {
+          this.rememberInvalidReport(entry, completed);
           return {
             ok: false,
             error: {
@@ -1560,6 +1611,7 @@ export class WorkflowResultService {
             // A repeated delivery of the same invalid payload is one correction,
             // not two, so the budget and the metric both key on the digest.
             const distinctCorrection = !entry.rejectedDigests.includes(resultDigest);
+            rememberRefusedEntries(entry, completed);
             if (distinctCorrection) {
               entry.rejectedDigests.push(resultDigest);
               this.metrics.recordCorrection({ provider: entry.provider, kind: entry.kind });
@@ -1617,7 +1669,11 @@ export class WorkflowResultService {
             acceptedAt,
           };
           entry.lifecycle = "accepted";
-          entry.result = completed;
+          entry.result = withDroppedEntries(entry, completed);
+          // What it accounts for is settled; a slot that replaces this one
+          // before the result is read still owes the rest.
+          const dropped = droppedEntries(completed, entry.refusedEntries ?? []);
+          entry.refusedEntries = dropped.length > 0 ? dropped : undefined;
           entry.digest = resultDigest;
           entry.receipt = receipt;
           entry.updatedAt = acceptedAt;
@@ -1843,6 +1899,7 @@ export class WorkflowResultService {
         entry.expectedStoryId = undefined;
         entry.rejectedDigests = [];
         entry.firstSubmissionAt = undefined;
+        entry.refusedEntries = undefined;
         entry.updatedAt = consumedAt;
         this.metrics.recordConsumptionLatency(
           entry.kind,
@@ -1919,6 +1976,7 @@ export class WorkflowResultService {
         entry.expectedStoryId = undefined;
         entry.rejectedDigests = [];
         entry.firstSubmissionAt = undefined;
+        if (lifecycle === "cancelled") entry.refusedEntries = undefined;
         entry.updatedAt = new Date().toISOString();
         // The overwritten row may have held an accepted payload or context.
         return { result: undefined, entry, removesContent: true };
@@ -1936,8 +1994,60 @@ export class WorkflowResultService {
         },
       },
     );
+    if (lifecycle === "superseded" && successorResultKey)
+      this.carryRefusedEntries(resultKey, successorResultKey);
     // Wait for already-started writes before returning from the close request.
     if (work) await Promise.allSettled(work.publications);
+  }
+
+  /**
+   * Hands a superseded slot's refused entries to the slot that replaces it in
+   * the same session, so ending a turn after a refusal does not lose them. The
+   * successor may not be prepared yet; then the old row names it as its heir.
+   * Does nothing for a slot that is still live or has none.
+   */
+  carryRefusedEntries(resultKey: string, successorResultKey: string): void {
+    const previous = this.readEntry(resultKey);
+    if (previous?.lifecycle !== "superseded" || !previous.refusedEntries) return;
+    const entries = previous.refusedEntries;
+    const prepared = this.readEntry(successorResultKey);
+    if (!prepared) {
+      this.mutateEntry<void>(resultKey, (entry) => {
+        if (!entry) return { result: undefined };
+        entry.refusedEntriesHeir = successorResultKey;
+        return { result: undefined, entry };
+      });
+      return;
+    }
+    this.mutateEntry<void>(successorResultKey, (entry) => {
+      if (entry?.lifecycle !== "open") return { result: undefined };
+      entry.refusedEntries = mergeRefusedEntries(entries, entry.refusedEntries ?? []);
+      return { result: undefined, entry };
+    });
+  }
+
+  /** What the slots that name `resultKey` as their heir left to it. */
+  private inheritedRefusedEntries(resultKey: string): RefusedReportEntry[] {
+    let inherited: RefusedReportEntry[] = [];
+    for (const [key, indexed] of this.currentIndex(this.database)?.entries ?? []) {
+      if (indexed.refusedEntriesHeir !== resultKey) continue;
+      inherited = mergeRefusedEntries(inherited, this.readEntry(key)?.refusedEntries ?? []);
+    }
+    return inherited;
+  }
+
+  /**
+   * Remembers what a failed preflight listed: an agent that validates first and
+   * then drops an entry was refused all the same. Writes only when there is
+   * something new, and never changes the slot's lifecycle or its budget.
+   */
+  private rememberInvalidReport(seen: StoredWorkflowResult, refused: unknown): void {
+    if (!rememberRefusedEntries(seen, refused)) return;
+    this.mutateEntry<void>(seen.resultKey, (entry) =>
+      entry?.lifecycle === "open" && rememberRefusedEntries(entry, refused)
+        ? { result: undefined, entry }
+        : { result: undefined },
+    );
   }
 
   /**

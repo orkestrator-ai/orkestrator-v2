@@ -48,10 +48,12 @@ import { isGraphReviewConsolidationNode } from "./agent-builtins.js";
 import { graphAgentResultKey } from "./agent-state.js";
 import { reviewConsolidationProvenanceFields } from "../review/index.js";
 import {
+  carriesFixReport,
   graphOutputCombinedSchema,
   graphOutputPortIssues,
   graphOutputSlotInput,
   type GraphOutputStructuredPort,
+  RefusedReportMemory,
   splitGraphOutputCombined,
   validateRegisteredWorkflowResult,
   workflowResultRefusals,
@@ -66,6 +68,12 @@ const CONTRACT_CODES: ReadonlySet<string> = new Set([
   "duplicate_id",
   "inconsistent_value",
 ]);
+
+/**
+ * Refused Fix reports of structured-output turns. Shared, because a step
+ * builds its slots again on every pass; keyed by run, activation and port.
+ */
+const refusedReports = new RefusedReportMemory();
 
 /** Result issues in the repair prompt's vocabulary; other codes keep their name in the message. */
 export function graphAgentContractIssues(
@@ -434,9 +442,16 @@ export class GraphAgentResults {
         ...(input.toolName ? { toolName: input.toolName } : {}),
         ...(input.context ? { context: input.context } : {}),
       });
+      const fixReport = carriesFixReport("graph-output", input);
+      const reportKey = `${this.input.run.id}\0${this.input.activation.key}\0${output.port}`;
       if (portIssues.length > 0) {
+        if (fixReport) refusedReports.refused(reportKey, output.value);
         issues.push(...graphAgentContractIssues(graphOutputPortIssues(output.port, portIssues)));
-      } else value[output.port] = output.value;
+      } else {
+        value[output.port] = fixReport
+          ? refusedReports.accepted(reportKey, output.value)
+          : output.value;
+      }
     }
     if (issues.length > 0) {
       return { success: false, error: { message: "The result failed its contract.", issues } };

@@ -228,6 +228,9 @@ delegated the work. Its successor never sent that request, does not see it in
 dropped. The project coordinator keeps working, and the new main can ask it for
 its state with a [status question](#status-questions-from-orkestrator). A report
 still queued on a leaf is refused when it is collected, and leaves the outbox.
+The dialogs for closing the home conversation and for changing its agent say
+so (`mainCloseDescription` in `CoordinatorPanel.tsx`); a project coordinator's
+say that open delegations move.
 
 ### Status questions from Orkestrator
 

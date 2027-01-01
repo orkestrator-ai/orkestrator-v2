@@ -1202,7 +1202,10 @@ A notice about a new event starts one too. A sweep of older state does not: it
 waits for the next main, so finished work from long-closed conversations cannot
 wake a fresh coordinator after a restart. See
 [Who hears a notice](#who-hears-a-notice). With no main open, the toolbar action
-reads **Start Coordinator**.
+reads **Start Coordinator**. Orkestrator's home is the exception: it takes no
+mail but updates addressed to the conversation that asked for the work, so after
+a close the user opens its next main with Start Coordinator. Its close button,
+close dialog and empty pane say that instead.
 
 Reading a coordinator (`CoordinatorService.get`, so `get_project_coordinator`,
 the panel's view and every coordinator `read_messages`) repairs nothing and

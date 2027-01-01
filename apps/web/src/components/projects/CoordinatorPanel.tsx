@@ -1,10 +1,9 @@
-import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { coordinatorRuntimeId, ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { toast } from "sonner";
 import { LazyRestartBackendDialog } from "@/components/layout/LazyConfirmationDialogs";
 import { flushSync } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2, Pause, Play, Plus, RotateCcw } from "lucide-react";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { useCoordinatorActions } from "./useCoordinatorActions";
 import { useCoordinatorActiveTurn } from "./useCoordinatorActiveTurn";
 import { useCoordinatorGitActions } from "./useCoordinatorGitActions";
@@ -595,6 +594,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                     <CoordinatorConversationTab
                       key={id}
                       conversation={item}
+                      home={projectId === ORKESTRATOR_WORKSPACE_ID}
                       pane={pane}
                       layout={layout}
                       paneFocused={paneFocused}
@@ -725,13 +725,15 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                   : "Close the main conversation?"}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {pendingMainClose?.changeAgent
-                  ? `${pendingMainClose.keepAsSide ? "You can continue this conversation as a side agent. It keeps its history and can no longer launch workers." : pendingMainClose.title + " will close."} A new main conversation opens, where you choose its agent. Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`
-                  : `${pendingMainClose?.title ?? "The main conversation"} will close. The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it.${
-                      pendingMainClose && conversationById.get(pendingMainClose.id)?.agent
-                        ? " To choose the agent yourself, use Change agent instead."
-                        : ""
-                    }`}
+                {mainCloseDescription({
+                  home: projectId === ORKESTRATOR_WORKSPACE_ID,
+                  title: pendingMainClose?.title ?? "The main conversation",
+                  changeAgent: pendingMainClose?.changeAgent ?? false,
+                  keepAsSide: pendingMainClose?.keepAsSide ?? false,
+                  hasAgent: Boolean(
+                    pendingMainClose && conversationById.get(pendingMainClose.id)?.agent,
+                  ),
+                })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             {pendingMainClose?.changeAgent && (
@@ -773,6 +775,43 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
       </div>
     </CoordinatorPullRequestWatchProvider>
   );
+}
+
+/**
+ * What replacing the main conversation does to work it started. A project's
+ * open delegations move to the next main. Updates on work Orkestrator's home
+ * delegated do not: they go only to the conversation that asked, and not even
+ * there once it is a side agent (docs/architecture/agent-messaging.md,
+ * "Delegated work in Orkestrator"). Nor does a message start home's next main:
+ * home takes no mail but those updates, so the user starts it.
+ */
+function mainCloseDescription({
+  home,
+  title,
+  changeAgent,
+  keepAsSide,
+  hasAgent,
+}: {
+  home: boolean;
+  title: string;
+  changeAgent: boolean;
+  keepAsSide: boolean;
+  hasAgent: boolean;
+}): string {
+  const closing = keepAsSide
+    ? `You can continue this conversation as a side agent. It keeps its history and can no longer ${home ? "give work to projects" : "launch workers"}.`
+    : `${title} will close.`;
+  const opening = `${closing} A new main conversation opens, where you choose its agent.`;
+  if (home) {
+    const work = `Work already given to projects carries on, but its updates will not reach the new conversation${keepAsSide ? " or this one" : ""}. To find out how that work stands, ask the new conversation to check with each project.`;
+    return changeAgent
+      ? `${opening} ${work}`
+      : `${closing} To carry on, choose Start Coordinator. It opens a new main conversation, where you choose its agent. ${work}`;
+  }
+  const chooseAgent = hasAgent ? " To choose the agent yourself, use Change agent instead." : "";
+  return changeAgent
+    ? `${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`
+    : `${closing} The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it.${chooseAgent}`;
 }
 
 /**

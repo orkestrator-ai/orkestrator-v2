@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { tryLockProfile } from "./profile-lock.js";
+import { checkoutIsGone } from "./profile-ownership.js";
 import {
   developmentRootOfProfile,
   releaseAgentToolsPortClaims,
@@ -427,11 +428,13 @@ async function lastUsedAt(
 /**
  * Remove development profiles nobody can use any more.
  *
- * A profile is removed when the checkout it was created from no longer
- * exists, or, with `olderThanDays`, when it has not been started or stopped
- * within that window. Running profiles and directories whose `profile.json`
+ * A profile is removed when the checkout it was created from is gone
+ * (`checkoutIsGone`), or, with `olderThanDays`, when it has not been started or
+ * stopped within that window. What is left at the checkout's path is never
+ * touched. Running profiles and directories whose `profile.json`
  * does not describe them are kept. A valid sentinel is required except for
- * empty reset skeletons, which only the age rule can remove under a startup lock.
+ * empty reset skeletons, which only the age rule can remove. Each profile is
+ * judged and removed under its startup lock.
  */
 export async function pruneProfiles(options: PruneProfilesOptions = {}): Promise<PruneOutcome[]> {
   const roots = options.roots ?? defaultRuntimeProfileRoots();
@@ -462,6 +465,8 @@ export async function pruneProfiles(options: PruneProfilesOptions = {}): Promise
       keep("initialization or pruning in progress");
       continue;
     }
+    // Held until the profile is removed or kept: a start that reuses the name
+    // would otherwise write its new state into a directory being cleared.
     try {
       if (await isRemovedProfileSkeleton(profileRoot)) {
         // What a removal keeps so the name can boot containers again (see
@@ -488,47 +493,71 @@ export async function pruneProfiles(options: PruneProfilesOptions = {}): Promise
         }
         continue;
       }
-    } finally {
-      unlock();
-    }
 
-    let profile: RuntimeProfile;
-    try {
-      profile = await readProfile(path.join(profileRoot, "profile.json"));
-    } catch {
-      keep("profile.json is missing or invalid");
-      continue;
-    }
-    if (profile.id !== id || path.resolve(profile.profileRoot) !== profileRoot) {
-      keep("profile.json describes a different directory", profile);
-      continue;
-    }
-    try {
-      await readAndValidateSentinel(profile, roots);
-    } catch {
-      keep("sentinel is missing or does not match", profile);
-      continue;
-    }
-    const status = await readStatus(statusManifestPath(profile));
-    if (status && Object.values(isLive(status)).some(Boolean)) {
-      keep("running", profile);
-      continue;
-    }
-
-    const orphaned = !existsSync(profile.repositoryRoot);
-    let reason: string | null = orphaned ? "its checkout no longer exists" : null;
-    if (!reason && options.olderThanDays !== undefined) {
-      const idleDays = (now() - (await lastUsedAt(profile, status))) / DAY_MS;
-      if (idleDays > options.olderThanDays) reason = `unused for ${Math.floor(idleDays)} days`;
-    }
-    if (!reason) {
-      keep("in use", profile);
-      continue;
-    }
-    if (options.dryRun) {
+      let profile: RuntimeProfile;
       try {
-        if (!options.force) assertCleanWorktrees(await externalProfileWorktrees(profile), run);
-        outcomes.push({ id, action: "would-remove", reason });
+        profile = await readProfile(path.join(profileRoot, "profile.json"));
+      } catch {
+        keep("profile.json is missing or invalid");
+        continue;
+      }
+      if (profile.id !== id || path.resolve(profile.profileRoot) !== profileRoot) {
+        keep("profile.json describes a different directory", profile);
+        continue;
+      }
+      try {
+        await readAndValidateSentinel(profile, roots);
+      } catch {
+        keep("sentinel is missing or does not match", profile);
+        continue;
+      }
+      const status = await readStatus(statusManifestPath(profile));
+      if (status && Object.values(isLive(status)).some(Boolean)) {
+        keep("running", profile);
+        continue;
+      }
+
+      const orphaned = checkoutIsGone(profile.repositoryRoot);
+      let reason: string | null = orphaned ? "its checkout no longer exists" : null;
+      if (!reason && options.olderThanDays !== undefined) {
+        const idleDays = (now() - (await lastUsedAt(profile, status))) / DAY_MS;
+        if (idleDays > options.olderThanDays) reason = `unused for ${Math.floor(idleDays)} days`;
+      }
+      if (!reason) {
+        keep("in use", profile);
+        continue;
+      }
+      if (options.dryRun) {
+        try {
+          if (!options.force) assertCleanWorktrees(await externalProfileWorktrees(profile), run);
+          outcomes.push({ id, action: "would-remove", reason });
+        } catch (error) {
+          keptImages.add(profile.dockerImage);
+          outcomes.push({
+            id,
+            action: "failed",
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+        continue;
+      }
+      try {
+        const removal = await removeProfile(profile, {
+          keepToolchains: options.keepToolchains ?? false,
+          force: options.force,
+          roots,
+          run,
+          platform: options.platform,
+          keychainRoots: options.keychainRoots,
+        });
+        if (orphaned) orphanImages.add(profile.dockerImage);
+        outcomes.push({
+          id,
+          action: "removed",
+          reason,
+          ...(removal.branchesKept.length ? { branchesKept: removal.branchesKept } : {}),
+          ...(removal.keychainWarning ? { keychainWarning: removal.keychainWarning } : {}),
+        });
       } catch (error) {
         keptImages.add(profile.dockerImage);
         outcomes.push({
@@ -537,32 +566,8 @@ export async function pruneProfiles(options: PruneProfilesOptions = {}): Promise
           reason: error instanceof Error ? error.message : String(error),
         });
       }
-      continue;
-    }
-    try {
-      const removal = await removeProfile(profile, {
-        keepToolchains: options.keepToolchains ?? false,
-        force: options.force,
-        roots,
-        run,
-        platform: options.platform,
-        keychainRoots: options.keychainRoots,
-      });
-      if (orphaned) orphanImages.add(profile.dockerImage);
-      outcomes.push({
-        id,
-        action: "removed",
-        reason,
-        ...(removal.branchesKept.length ? { branchesKept: removal.branchesKept } : {}),
-        ...(removal.keychainWarning ? { keychainWarning: removal.keychainWarning } : {}),
-      });
-    } catch (error) {
-      keptImages.add(profile.dockerImage);
-      outcomes.push({
-        id,
-        action: "failed",
-        reason: error instanceof Error ? error.message : String(error),
-      });
+    } finally {
+      unlock();
     }
   }
 

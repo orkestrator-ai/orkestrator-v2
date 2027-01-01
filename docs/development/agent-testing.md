@@ -130,10 +130,11 @@ to within a second (flake
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
 If the checkout is deleted meanwhile, as when its environment is deleted, the
 supervisor stops and resets the profiles itself, because `mise run dev:stop`
-cannot start in a folder that is gone. Its `docker` and `git` commands then
-share the same 45 s a `dev:reset` gets; a profile whose reset runs over is
-reported and keeps its state folder, so a later `dev:reset` still finds its
-containers. If the supervisor is killed too, each
+cannot start in a folder that is gone. It does so as soon as `mise.toml`, which
+defines the tasks, is missing, also when other files are still there. Its
+`docker` and `git` commands then share the same 45 s a `dev:reset` gets; a
+profile whose reset runs over is reported and keeps its state folder, so a later
+`dev:reset` still finds its containers. If the supervisor is killed too, each
 profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
 then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
@@ -1382,7 +1383,7 @@ An agent-test profile stops itself in these cases
 | What is gone | Who notices | How soon it starts stopping |
 | --- | --- | --- |
 | The isolated runner that started it | The launcher, which gets the runner's PID and start in `ORKESTRATOR_AGENT_TEST_OWNER` | Two checks, 2 s apart |
-| The checkout (no `mise.toml` in it) | The launcher | The same |
+| The checkout ([what counts as gone](#stop-and-reset)) | The launcher | The same |
 | The launcher, killed before it stopped anything | `profile-guardian.ts`, a process the launcher starts and holds a pipe to | At once |
 
 The guardian stops what `status.json` names, so Vite and Electron start behind a
@@ -5514,8 +5515,18 @@ docker run --rm --network none --mount "type=bind,source=$HOME/Library/Applicati
 ```
 
 Profiles whose checkout has since been deleted are removed automatically the
-next time any profile starts. `mise run dev:prune --dry-run` lists what would
-go; `--older-than <days>` also removes stopped profiles idle for that long, and
+next time any profile starts. A checkout counts as gone when its folder does not
+exist, or when the folder has `output/agent-testing` but neither `.git` nor
+`mise.toml`: a browser suite that outlives its environment creates the folder
+again for its output. Any other folder without the two does not count as gone,
+such as an empty one or one with only a stray file, because an unmounted disk
+can look like that. Neither does a path that cannot be read, also when the
+reason is a folder above it. The same rule
+(`checkoutIsGone` in `apps/desktop/scripts/dev/profile-ownership.ts`) decides
+when a running profile [ends by itself](#a-profile-nobody-is-left-to-stop). A
+running or starting profile is never removed, and a recreated folder is left
+where it is: only the profile's own data goes.
+`mise run dev:prune --dry-run` lists what would go; `--older-than <days>` also removes stopped profiles idle for that long, and
 the empty directories a reset or prune left that long ago. `mise run
 disk:report` shows everything Orkestrator work leaves on disk and who cleans it
 ([disk-usage.md](disk-usage.md)).
@@ -5524,10 +5535,11 @@ Always stop a profile when browser or manual QA is finished, even after a failed
 test, and reset it too unless keeping its state is intentional and stated in the
 handoff.
 
-Startup and empty-skeleton pruning coordinate through per-profile locks in
-the development root's `.profile-locks` directory. Pruning skips a locked
-name; startup reports a busy name so it can be retried. A process crash can
-leave a lock behind. Remove that name's lock directory only after confirming
+Startup and pruning coordinate through per-profile locks in the development
+root's `.profile-locks` directory. Pruning holds a profile's lock from the
+moment it looks at the profile until it has kept or removed it. Pruning skips a
+locked name; startup reports a busy name so it can be retried. A process crash
+can leave a lock behind. Remove that name's lock directory only after confirming
 no startup or prune operation for it is still running.
 
 ## Troubleshooting

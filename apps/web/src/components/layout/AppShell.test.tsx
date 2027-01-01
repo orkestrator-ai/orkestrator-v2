@@ -17,6 +17,7 @@ import * as realSystemUsageIndicator from "./SystemUsageIndicator";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { environmentStore } from "@/stores/environmentStore";
 import { useActiveCoordinatorConversationStore } from "@/stores/activeCoordinatorConversationStore";
 import { configStore } from "@/stores/configStore";
 import { prMonitorStore } from "@/stores/prMonitorStore";
@@ -1070,6 +1071,68 @@ describe("AppShell", () => {
           windowScope.select(null);
         });
         leaf.dispose();
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "a phone drawer opened again stays when the project's own home arrives (another node: %s)",
+    (remote) => {
+      const windowScope = getWindowScope();
+      const nodeId = "bk_home-leaf" as BackendId;
+      const leaf = remote
+        ? windowScope.open({ role: "leaf", client: new FakeNodeClient({ nodeId }) })
+        : null;
+      const environments = (leaf ?? windowScope.commandScope()).store(environmentStore);
+      const before = environments.getState().environments;
+      const drawerShown = () =>
+        screen.queryByRole("dialog", { name: "Projects and environments" }) !== null;
+      const reopen = () => {
+        if (drawerShown())
+          fireEvent.click(
+            within(screen.getByRole("dialog", { name: "Projects and environments" })).getAllByRole(
+              "button",
+              { name: "Close projects and environments" },
+            )[0]!,
+          );
+        fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+        expect(drawerShown()).toBe(true);
+      };
+      try {
+        selectedEnvironmentId = null;
+        const { rerender } = renderInAppCommandScope(<AppShell>Workspace</AppShell>);
+        const show = (environmentId: string | null) => {
+          act(() => {
+            if (remote)
+              useRemoteWorkspaceStore.setState({
+                active: { nodeId, projectId: "project-1", environmentId },
+              });
+            else selectedEnvironmentId = environmentId;
+          });
+          rerender(<AppShell>Workspace</AppShell>);
+        };
+        show(null);
+        reopen();
+        // The store has the record before the home is selected (`ensureProjectHomeInStore`).
+        act(() =>
+          environments.setState({
+            environments: [
+              { id: "home-1", projectId: "project-1", projectHome: true },
+              { id: "worker-1", projectId: "project-1" },
+            ] as never,
+          }),
+        );
+        show("home-1");
+        expect(drawerShown()).toBe(true);
+
+        show(null);
+        reopen();
+        show("worker-1");
+        expect(drawerShown()).toBe(false);
+      } finally {
+        cleanup();
+        act(() => environments.setState({ environments: before }));
+        leaf?.dispose();
       }
     },
   );

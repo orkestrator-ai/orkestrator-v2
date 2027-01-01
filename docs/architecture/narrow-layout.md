@@ -25,6 +25,9 @@ The real iOS run of both is an item in the
   views keep receiving backend updates while another pane is visible.
 - A modal opened from inside the drawer must not stay trapped behind it.
   Dialog state that has to outlive the drawer must not live in a drawer row.
+- A choice closes the drawer and the tools. A selection the app makes by itself
+  to complete that choice does not close what the user opened since: a project's
+  home can arrive well after the project was tapped.
 - The title tooltip is the only way to read a truncated title by touch, so it
   opens and closes on touch alone, and dismissing it must not activate what is
   under it.

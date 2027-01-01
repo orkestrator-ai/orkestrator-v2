@@ -943,6 +943,73 @@ describe("MobileAppShellLayout", () => {
     expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
   });
 
+  describe("the home the app selects for a project just opened", () => {
+    const pending = { selectedProjectId: "project-2", selectedEnvironmentId: null };
+    const arrived = {
+      selectedProjectId: "project-2",
+      selectedEnvironmentId: "home-2",
+      selectedEnvironmentIsHome: true,
+    };
+    const drawerShown = () =>
+      screen.queryByRole("dialog", { name: "Projects and environments" }) !== null;
+    const openDrawer = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+
+    test("keeps a drawer the user opened again since (flake 0224)", () => {
+      const { rerender, props } = renderLayout({}, { keepInitialDrawerOpen: true });
+      rerender(<MobileAppShellLayout {...props} {...pending} />);
+      expect(drawerShown()).toBe(false);
+      openDrawer();
+      rerender(<MobileAppShellLayout {...props} {...arrived} />);
+      expect(drawerShown()).toBe(true);
+      // The user's next choice still closes it.
+      rerender(<MobileAppShellLayout {...props} {...pending} selectedProjectId="project-3" />);
+      expect(drawerShown()).toBe(false);
+    });
+
+    test("keeps the tools the user opened since", () => {
+      const { rerender, props } = renderLayout();
+      rerender(<MobileAppShellLayout {...props} {...pending} />);
+      fireEvent.click(screen.getByRole("button", { name: "Open tools" }));
+      rerender(<MobileAppShellLayout {...props} {...arrived} />);
+      expect(screen.getByRole("dialog", { name: "Tools" })).toBeTruthy();
+    });
+
+    test("closes the drawer the phone starts on, which the user did not open", () => {
+      const { rerender, props } = renderLayout(pending, { keepInitialDrawerOpen: true });
+      expect(drawerShown()).toBe(true);
+      rerender(<MobileAppShellLayout {...props} {...arrived} />);
+      expect(drawerShown()).toBe(false);
+    });
+
+    test("closes a reopened drawer for any other environment, or a home of another project", () => {
+      const { rerender, props } = renderLayout();
+      rerender(<MobileAppShellLayout {...props} {...pending} />);
+      openDrawer();
+      rerender(<MobileAppShellLayout {...props} {...arrived} selectedEnvironmentIsHome={false} />);
+      expect(drawerShown()).toBe(false);
+      rerender(<MobileAppShellLayout {...props} {...pending} />);
+      openDrawer();
+      rerender(<MobileAppShellLayout {...props} {...arrived} selectedProjectId="project-3" />);
+      expect(drawerShown()).toBe(false);
+    });
+
+    test("closes a reopened drawer when the same project is chosen again before its home is there", () => {
+      const { rerender, props } = renderLayout({ navigationRevision: 1 });
+      rerender(<MobileAppShellLayout {...props} {...pending} navigationRevision={2} />);
+      openDrawer();
+      rerender(<MobileAppShellLayout {...props} {...pending} navigationRevision={3} />);
+      expect(drawerShown()).toBe(false);
+    });
+
+    test("does not take a navigation record that was only dropped for a new choice", () => {
+      const { rerender, props } = renderLayout({ navigationRevision: 1 });
+      openDrawer();
+      rerender(<MobileAppShellLayout {...props} navigationRevision={undefined} />);
+      expect(drawerShown()).toBe(true);
+    });
+  });
+
   test("closes the drawer when the environment already shown is chosen again (restored after a reload)", () => {
     // A reload restores the selection (plan item 3006) and the drawer opens on
     // first load; choosing that row changes no selection (4006 smoke regression).

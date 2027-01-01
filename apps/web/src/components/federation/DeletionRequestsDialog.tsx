@@ -1,4 +1,5 @@
 import { useState, type MouseEvent } from "react";
+import { deletionWaitText } from "@orkestrator/protocol/environment-deletion-follow";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -24,62 +25,66 @@ import {
   type DeletionRow,
 } from "@/lib/portal/deletion-requests";
 import type { NodeActionRequestView } from "@/lib/portal/portal-store";
+import { deletionToast, LONG_DESCRIPTION } from "./deletion-toast";
 import { usePortalNodes, usePortalSelfId } from "./FederationProvider";
 
 type Dismiss = (request: NodeActionRequestView) => ActionRequestDecision | undefined;
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-/** A failure list can name every environment, so it scrolls inside the message. */
-const LONG_DESCRIPTION = "whitespace-pre-line max-h-[40dvh] overflow-y-auto";
+const place = (row: DeletionRow) => [row.projectName, row.nodeName].filter(Boolean).join(" · ");
 
 function outcomeLine({ row, status, reason }: DeletionOutcome): string {
-  const where = [row.projectName, row.nodeName].filter(Boolean).join(" · ");
   const why = reason ?? "No reason was given.";
-  return `“${row.name}” (${where}): ${status === "unknown" ? "not confirmed. " : ""}${why}`;
+  return `“${row.name}” (${place(row)}): ${status === "unknown" ? "not confirmed. " : ""}${why}`;
+}
+
+/** The title and the details of the message while something is still being deleted. */
+function progressText(review: DeletionReview, soFar: DeletionOutcome[]): [string, string] {
+  const machines = (outcomes: DeletionOutcome[]) =>
+    Array.from(new Set(outcomes.map(({ row }) => row.nodeName)));
+  const pending = soFar.filter(({ status }) => status === "pending");
+  const slow = machines(pending.filter(({ wait }) => wait?.deleting));
+  const unasked = machines(pending.filter(({ wait }) => !wait));
+  return [
+    slow.length
+      ? `Still deleting on ${slow.length > 2 ? plural(slow.length, "machine") : slow.join(" and ")}…`
+      : `Deleting ${plural(review.count, "environment")}…`,
+    [
+      `${soFar.length - pending.length} of ${soFar.length} finished.${unasked.length ? ` Waiting for ${unasked.join(", ")}.` : ""}`,
+      ...pending.flatMap(({ row, wait }) =>
+        wait ? [`“${row.name}” (${place(row)}): ${deletionWaitText(row.nodeName, wait)}`] : [],
+      ),
+      ...soFar.filter(({ status }) => status === "failed" || status === "unknown").map(outcomeLine),
+    ].join("\n"),
+  ];
 }
 
 /** One message follows the whole batch from start to end. */
 async function approveAll(review: DeletionReview, dismiss: Dismiss) {
-  const title = `Deleting ${plural(review.count, "environment")}…`;
-  const id = toast.loading(title);
+  const message = deletionToast();
+  message.progress(`Deleting ${plural(review.count, "environment")}…`);
   const outcomes = await approveDeletions(review, dismiss, (soFar) => {
-    const pending = soFar.filter((outcome) => outcome.status === "pending");
-    if (!pending.length) return;
-    const machines = Array.from(new Set(pending.map(({ row }) => row.nodeName)));
-    const undeleted = soFar.filter(({ status }) => status === "failed" || status === "unknown");
-    toast.loading(title, {
-      id,
-      descriptionClassName: LONG_DESCRIPTION,
-      description: [
-        `${soFar.length - pending.length} of ${soFar.length} finished. Waiting for ${machines.join(", ")}.`,
-        ...undeleted.map(outcomeLine),
-      ].join("\n"),
-    });
+    if (soFar.some(({ status }) => status === "pending"))
+      message.progress(...progressText(review, soFar));
   });
   if (!outcomes.length) {
-    toast.dismiss(id);
+    message.close();
     return;
   }
   const undeleted = outcomes.filter(({ status }) => status !== "deleted");
   const deleted = outcomes.length - undeleted.length;
   if (!undeleted.length) {
-    toast.success(`Deleted ${plural(deleted, "environment")}.`, { id, description: undefined });
+    message.end(toast.success, `Deleted ${plural(deleted, "environment")}.`);
     return;
   }
   const total = plural(outcomes.length, "environment");
-  const show = deleted ? toast.warning : toast.error;
-  show(
+  message.end(
+    deleted ? toast.warning : toast.error,
     undeleted.some(({ status }) => status === "unknown")
       ? `Confirmed the deletion of ${deleted} of ${total}`
       : `Deleted ${deleted} of ${total}`,
-    {
-      id,
-      description: undeleted.map(outcomeLine).join("\n"),
-      descriptionClassName: LONG_DESCRIPTION,
-      // It says what is left to do, so it stays until it is dismissed.
-      duration: Infinity,
-    },
+    undeleted.map(outcomeLine).join("\n"),
   );
 }
 
@@ -120,9 +125,7 @@ function DeletionList({
         >
           <div className="min-w-0">
             <div className="font-medium">{row.name}</div>
-            <div className="text-xs text-muted-foreground">
-              {[row.projectName, row.nodeName].filter(Boolean).join(" · ")}
-            </div>
+            <div className="text-xs text-muted-foreground">{place(row)}</div>
             {showReasons &&
               row.reasons.map((reason) => (
                 <div key={reason} className="mt-1 text-xs text-muted-foreground">

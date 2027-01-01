@@ -497,12 +497,14 @@ for (const decision of ["approve", "reject"]) {
       fireEvent.click(screen.getByRole("button", { name: "Delete 4 environments" }));
     } else fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(decisions).toHaveLength(3));
+    // An approved deletion is answered early and then followed.
+    const args = decision === "approve" ? { decision, detach: true } : { decision };
     for (const [node, requestId] of [
       [command, "same"],
       [leaf, "same"],
       [leaf, "batch"],
     ])
-      expect(decisions).toContainEqual({ node, args: { requestId, decision } });
+      expect(decisions).toContainEqual({ node, args: { requestId, ...args } });
     await waitFor(() => expect(screen.queryByTestId("deletion-requests") === null).toBe(true));
     expect(decisions).toHaveLength(3);
   });

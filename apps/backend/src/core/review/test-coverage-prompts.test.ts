@@ -77,8 +77,8 @@ const prompts = (testCoverage?: ReviewTestCoverageMode, focus: ReviewLens = lens
  */
 const ORIGINAL_DIGESTS = {
   single: "cd6daa4bb26127eb",
-  discovery: "6278505cad012fd8",
-  packaged: "24c9484b8978219b",
+  discovery: "34ba70935db54206",
+  packaged: "485392efd96c3cb6",
   worktree: "4a2f10e84a2b90bc",
   consolidation: "f85ad30125c3a549",
   lens: "335f7022af57a989",

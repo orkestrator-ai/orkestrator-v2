@@ -21,6 +21,7 @@ export const COORDINATOR_ENVIRONMENT_ACTIONS: ReadonlyMap<
   (input: JsonRecord) => EnvironmentTarget
 > = new Map([
   ["cancel_multi_review", (input) => ({ workflowId: input.workflowId, nodeId: input.nodeId })],
+  ["resume_multi_review", (input) => ({ workflowId: input.workflowId, nodeId: input.nodeId })],
   ["pause_build_pipeline", (input) => ({ pipelineId: input.pipelineId, nodeId: input.nodeId })],
   ["cancel_build_pipeline", (input) => ({ pipelineId: input.pipelineId, nodeId: input.nodeId })],
   ["resume_build_pipeline", (input) => ({ pipelineId: input.pipelineId, nodeId: input.nodeId })],
@@ -37,7 +38,6 @@ export const COORDINATOR_ENVIRONMENT_ACTIONS: ReadonlyMap<
   ["run_worker_command", named],
   ["set_worker_goal", named],
   ["pause_worker_goal", named],
-  ["clear_worker_goal", named],
   ["fork_worker", named],
   // A question only proposes an answer the user confirms; a plan is answered at once.
   ["answer_worker_question", (input) => (input.plan ? named(input) : {})],

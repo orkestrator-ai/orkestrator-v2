@@ -17,7 +17,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { COORDINATOR_CODEX_USER_SKILLS_DIR_ENV } from "@orkestrator/protocol/coordinator";
@@ -44,6 +44,16 @@ const LIVE = process.env.RUN_LIVE_CODEX_APP_SERVER === "1";
 const describeLive = LIVE ? describe : describe.skip;
 const CLIENT_INFO = { name: "orkestrator", title: "Orkestrator", version: "2.4.9" };
 const PROFILE = "coordinator-skills-live";
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/** The developer tools this Mac has; the second is what a Mac without Xcode uses. */
+const DEVELOPER_TOOLS = [
+  "/Applications/Xcode.app/Contents/Developer",
+  "/Library/Developer/CommandLineTools",
+].map((tools) => ({
+  tools,
+  here: process.platform === "darwin" && existsSync(join(tools, "usr", "bin", "git")),
+}));
 
 const CANARY = {
   user: "USER-CODEX-SKILL-CANARY",
@@ -58,6 +68,8 @@ interface Fixture {
   codexHome: string;
   workspace: string;
   userSkills: string;
+  /** The conversation's attachment directory, which the backend always makes. */
+  attachments: string;
   env: NodeJS.ProcessEnv;
   frames: Record<string, unknown>[];
   /** Commands the loopback model asks for, one per request; without any it hangs up. */
@@ -85,7 +97,9 @@ async function fixture(): Promise<Fixture> {
   const codexHome = join(root, "coordinator-codex-home");
   const workspace = join(root, "checkout");
   const userSkills = join(root, "account-codex-home", "skills");
+  const attachments = join(root, "attachments");
   await mkdir(codexHome, { recursive: true });
+  await mkdir(attachments);
   await mkdir(join(workspace, ".git"), { recursive: true });
   await writeFile(join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n");
   await writeFile(
@@ -177,6 +191,7 @@ async function fixture(): Promise<Fixture> {
     codexHome,
     workspace,
     userSkills,
+    attachments,
     env: {
       // The engine's child inherits this TMPDIR, and the profile's
       // temporary-directory denials depend on it, as in the bridge.
@@ -185,6 +200,7 @@ async function fixture(): Promise<Fixture> {
       CODEX_BRIDGE_PERMISSION_PROFILE: PROFILE,
       CODEX_BRIDGE_READABLE_RUNTIME_ROOT: dirname(codexPath),
       CWD: workspace,
+      [BRIDGE_ATTACHMENT_ROOT_ENV]: attachments,
       [COORDINATOR_CODEX_USER_SKILLS_DIR_ENV]: userSkills,
     },
     frames,
@@ -226,7 +242,7 @@ function coordinatorConfig(setup: Fixture): EngineTurnConfig {
   };
 }
 
-/** Turns the checkout into a repository with one commit. */
+/** Turns a folder into a repository with one commit. */
 async function commitFixture(workspace: string): Promise<void> {
   const git = (...args: string[]) => {
     const run = Bun.spawnSync(["git", "-C", workspace, ...args], {
@@ -242,12 +258,24 @@ async function commitFixture(workspace: string): Promise<void> {
     });
     expect(run.exitCode).toBe(0);
   };
-  await rm(join(workspace, ".git"), { recursive: true });
+  await rm(join(workspace, ".git"), { recursive: true, force: true });
   git("init", "--quiet");
   await writeFile(join(workspace, "notes.txt"), "GIT-GREP-CANARY\n");
   git("add", "notes.txt");
   git("commit", "--quiet", "-m", "COMMIT-CANARY");
 }
+
+/** The Git a coordinator's shell has to find with these developer tools. */
+async function expectedGit(tools: string, attachments: string): Promise<string> {
+  const git = await realpath(join(tools, "usr", "bin", "git"));
+  return git.startsWith("/Applications/") ? git : join(attachments, ".orkestrator-git", "git");
+}
+
+/**
+ * Prints which Git the shell finds. `git --exec-path` alone would not do: the
+ * stand-in `/usr/bin/git` starts the same Git and gives the same answer.
+ */
+const whichGit = (label: string) => `echo "${label}=$(command -v git)=$(git --exec-path)="`;
 
 /** Runs `setup.commands` as the model's own shell commands, in one turn. */
 async function runModelCommands(engine: AppServerEngine, setup: Fixture): Promise<string[]> {
@@ -378,6 +406,13 @@ describeLive("live coordinator skills", () => {
     try {
       await engine.start();
       const run = (...args: string[]) => exec(engine, ["git", ...args], setup.workspace);
+      if (DEVELOPER_TOOLS.some(({ here }) => here)) {
+        // Whichever tools this Mac has selected, it is not the stand-in.
+        const git = findCoordinatorGit(setup.env);
+        expect(git).toBeDefined();
+        const which = await exec(engine, ["/bin/sh", "-c", "command -v git"], setup.workspace);
+        expect(which.stdout).toBe(`${join(git!.directory, "git")}\n`);
+      }
       const log = await run("log", "-1", "--format=%s");
       expect(log).toMatchObject({ exitCode: 0, stdout: "COMMIT-CANARY\n" });
       const found = await run("grep", "-n", "GIT-GREP-CANARY");
@@ -396,53 +431,67 @@ describeLive("live coordinator skills", () => {
     }
   }, 180_000);
 
-  /** The developer tools this Mac has; the second is what a Mac without Xcode uses. */
-  const DEVELOPER_TOOLS = [
-    "/Applications/Xcode.app/Contents/Developer",
-    "/Library/Developer/CommandLineTools",
-  ];
-  for (const tools of DEVELOPER_TOOLS) {
-    const here = process.platform === "darwin" && existsSync(join(tools, "usr", "bin", "git"));
+  for (const { tools, here } of DEVELOPER_TOOLS) {
     test.skipIf(!here)(
       `macOS: commands run the Git of ${tools} without a lookup`,
       async () => {
         const setup = await fixture();
-        const attachments = join(setup.root, "attachments");
-        const home = join(setup.root, "home");
         const previousHome = process.env.HOME;
-        await mkdir(attachments);
-        await mkdir(join(home, ".config", "git"), { recursive: true });
-        // Holds back Codex's snapshot of the user's shell, which restores PATH for
-        // later commands: every command here has to do without it.
-        await writeFile(join(home, ".zshrc"), "sleep 8\n");
-        await writeFile(join(home, ".gitconfig"), "[user]\n\tname = HOME-CANARY\n");
-        await writeFile(join(home, ".config", "git", "ignore"), "HOME-CANARY\n");
-        await writeFile(join(home, ".config", "git", "attributes"), "HOME-CANARY text\n");
-        await commitFixture(setup.workspace);
-        await writeFile(join(setup.workspace, "notes.txt"), "CHANGED-CANARY\n");
-        // `xcode-select` takes the selection from this variable, so the test
-        // covers both tools without changing the machine's own selection.
-        Object.assign(setup.env, {
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-          DEVELOPER_DIR: tools,
-          [BRIDGE_ATTACHMENT_ROOT_ENV]: attachments,
-        });
-        setup.commands.push(
-          "git --exec-path",
-          "git status --short && git diff && git log -p -1 --format=%s && git grep -n CANARY",
-          "git blame notes.txt && git check-attr -a notes.txt && git --exec-path",
-          "/bin/sh -c 'git --exec-path'; /bin/bash -c 'git --exec-path'",
-          "cat ~/.gitconfig; cat ~/.config/git/ignore; cat ~/.config/git/attributes; echo read-done",
-          'touch "${PATH%%:*}/x" || echo write-refused',
-        );
-        // app-server inherits the process's own HOME.
-        process.env.HOME = home;
-        const engine = engineFor(setup, setup.codexPath);
+        let engine: AppServerEngine | undefined;
         try {
+          const home = join(setup.root, "home");
+          await mkdir(join(home, ".config", "git"), { recursive: true });
+          // Holds back Codex's snapshot of the user's shell, which restores PATH for
+          // later commands: every command here has to do without it.
+          await writeFile(join(home, ".zshrc"), "sleep 8\n");
+          await writeFile(join(home, ".gitconfig"), "[user]\n\tname = HOME-CANARY\n");
+          await writeFile(join(home, ".config", "git", "ignore"), "HOME-CANARY\n");
+          await writeFile(join(home, ".config", "git", "attributes"), "HOME-CANARY text\n");
+          await commitFixture(setup.workspace);
+          await writeFile(join(setup.workspace, "notes.txt"), "CHANGED-CANARY\n");
+          // A second repository, which names ignore and attributes files of its own.
+          const configured = join(setup.workspace, "configured");
+          await mkdir(configured);
+          await commitFixture(configured);
+          await writeFile(join(configured, "ignore"), "repository-ignored.txt\n");
+          await writeFile(join(configured, "attributes"), "notes.txt repository-attribute\n");
+          await writeFile(join(configured, "repository-ignored.txt"), "");
+          await appendFile(
+            join(configured, ".git", "config"),
+            `[core]\n\texcludesFile = ${configured}/ignore\n\tattributesFile = ${configured}/attributes\n`,
+          );
+          // A folder the user's shell profile adds: the backend asks the login shell
+          // for its PATH and starts the bridge with the answer. In the checkout,
+          // because a shell finds only what the profile lets it read.
+          const profileBin = join(setup.workspace, "profile-bin");
+          await mkdir(profileBin);
+          await writeFile(join(profileBin, "profile-tool"), "#!/bin/sh\necho PROFILE-TOOL-RAN\n");
+          await chmod(join(profileBin, "profile-tool"), 0o755);
+          // `xcode-select` takes the selection from this variable, so the test
+          // covers both tools without changing the machine's own selection.
+          Object.assign(setup.env, {
+            PATH: `${profileBin}:${SYSTEM_PATH}`,
+            DEVELOPER_DIR: tools,
+          });
+          setup.commands.push(
+            whichGit("first"),
+            "git status --short && git diff && git log -p -1 --format=%s && git grep -n CANARY",
+            `git blame notes.txt && git check-attr -a notes.txt && ${whichGit("later")}`,
+            `/bin/sh -c '${whichGit("sh")}'; /bin/bash -c '${whichGit("bash")}'; /bin/zsh -c '${whichGit("zsh")}'`,
+            "git -C configured status --short && git -C configured check-attr -a notes.txt",
+            "profile-tool",
+            "cat ~/.gitconfig; cat ~/.config/git/ignore; cat ~/.config/git/attributes; echo read-done",
+            'touch "${PATH%%:*}/x" || echo write-refused',
+          );
+          // app-server inherits the process's own HOME.
+          process.env.HOME = home;
+          engine = engineFor(setup, setup.codexPath);
           await engine.start();
           const outputs = await runModelCommands(engine, setup);
           expect(outputs).toHaveLength(setup.commands.length);
-          const [first, reads, more, shells, settings, write] = outputs as [
+          const [first, reads, later, shells, own, profile, settings, write] = outputs as [
+            string,
+            string,
             string,
             string,
             string,
@@ -450,16 +499,24 @@ describeLive("live coordinator skills", () => {
             string,
             string,
           ];
-          for (const output of [first, more, shells]) {
-            expect(output).toContain(join(tools, "usr", "libexec", "git-core"));
-          }
+          const git = await expectedGit(tools, setup.attachments);
+          const found = (label: string) =>
+            `${label}=${git}=${join(tools, "usr", "libexec", "git-core")}=`;
+          expect(first).toContain(found("first"));
+          expect(later).toContain(found("later"));
+          for (const shell of ["sh", "bash", "zsh"]) expect(shells).toContain(found(shell));
           expect(reads).toContain(" M notes.txt");
           expect(reads).toContain("+CHANGED-CANARY");
           expect(reads).toContain("COMMIT-CANARY");
-          for (const output of [first, reads, more, shells]) {
+          for (const output of [first, reads, later, shells, own]) {
             // `xcrun_db` and `xcodebuild` are the traces of a lookup.
             expect(output).not.toMatch(/xcrun|xcodebuild|warning|not permitted/);
           }
+          // The repository's own ignore and attributes settings still count.
+          expect(own).toContain("?? attributes");
+          expect(own).not.toContain("repository-ignored.txt");
+          expect(own).toContain("notes.txt: repository-attribute: set");
+          expect(profile).toContain("PROFILE-TOOL-RAN");
           expect(settings).toContain("read-done");
           expect(settings).not.toContain("HOME-CANARY");
           expect(settings.match(/Operation not permitted/g)).toHaveLength(3);
@@ -467,11 +524,45 @@ describeLive("live coordinator skills", () => {
         } finally {
           if (previousHome === undefined) delete process.env.HOME;
           else process.env.HOME = previousHome;
-          await engine.stop();
+          await engine?.stop();
           await setup.stop();
         }
       },
       200_000,
+    );
+
+    test.skipIf(!here)(
+      `macOS: an excluded PATH stays hidden from commands, which still run the Git of ${tools}`,
+      async () => {
+        const setup = await fixture();
+        let engine: AppServerEngine | undefined;
+        try {
+          await writeFile(
+            join(setup.codexHome, "config.toml"),
+            '[shell_environment_policy]\nexclude = ["PA*"]\n',
+          );
+          Object.assign(setup.env, {
+            CODEX_HOME: setup.codexHome,
+            PATH: `/private-sentinel/bin:${SYSTEM_PATH}`,
+            DEVELOPER_DIR: tools,
+          });
+          engine = engineFor(setup, setup.codexPath);
+          await engine.start();
+          const git = await expectedGit(tools, setup.attachments);
+          const shown = await exec(
+            engine,
+            ["/bin/sh", "-c", `echo "$PATH"; ${whichGit("sh")}`],
+            setup.workspace,
+          );
+          expect(shown.stdout).toBe(
+            `${dirname(git)}:${SYSTEM_PATH}\nsh=${git}=${join(tools, "usr", "libexec", "git-core")}=\n`,
+          );
+        } finally {
+          await engine?.stop();
+          await setup.stop();
+        }
+      },
+      180_000,
     );
   }
 });

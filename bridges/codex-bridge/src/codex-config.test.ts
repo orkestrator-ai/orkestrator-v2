@@ -286,14 +286,79 @@ describe("Codex app-server configuration", () => {
     );
   });
 
-  test("keeps a coordinator's Git from looking for the user's ignore and attributes files", () => {
-    expect(codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin")).toMatchObject({
-      "shell_environment_policy.set.GIT_CONFIG_COUNT": '"2"',
-      "shell_environment_policy.set.GIT_CONFIG_KEY_0": '"core.excludesFile"',
-      "shell_environment_policy.set.GIT_CONFIG_VALUE_0": '"/dev/null"',
-      "shell_environment_policy.set.GIT_CONFIG_KEY_1": '"core.attributesFile"',
-      "shell_environment_policy.set.GIT_CONFIG_VALUE_1": '"/dev/null"',
+  test("keeps a PATH the configuration excludes out of a coordinator's commands", async () => {
+    const home = await mkdtemp(join(tmpdir(), "codex-path-exclude-"));
+    const env = { ...COORDINATOR_ENV, CODEX_HOME: home, PATH: "/private-sentinel/bin:/usr/bin" };
+    const pathFor = async (pattern: string) => {
+      await writeFile(
+        join(home, "config.toml"),
+        `[shell_environment_policy]\nexclude = [${JSON.stringify(pattern)}]\n`,
+      );
+      return codexAppServerConfigOverrides(env, "darwin", {
+        directory: GIT_FOLDER,
+        launcher: false,
+      })["shell_environment_policy.set.PATH"];
+    };
+    try {
+      for (const pattern of ["PATH", "path", "PA*", "*", "?ATH"]) {
+        expect(await pathFor(pattern)).toBe(`"${GIT_FOLDER}:/usr/bin:/bin:/usr/sbin:/sbin"`);
+      }
+      // These cover other variables only: a pattern names the whole variable.
+      for (const pattern of ["PAT", "*_PATH", "P.*", "PATH?", "[P]ATH"]) {
+        expect(await pathFor(pattern)).toBe(`"${GIT_FOLDER}:/private-sentinel/bin:/usr/bin"`);
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("hides the user's ignore and attributes files from a coordinator's Git, and not the repository's", async () => {
+    const overrides = codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin");
+    const prefix = "shell_environment_policy.set.";
+    const set = Object.fromEntries(
+      Object.entries(overrides)
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => [key.slice(prefix.length), JSON.parse(value) as string]),
+    );
+    expect(set).toEqual({
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      XDG_CONFIG_HOME: "/dev/null",
     });
+
+    const root = await realpath(await mkdtemp(join(tmpdir(), "codex-git-settings-")));
+    try {
+      const home = join(root, "home");
+      const repository = join(root, "repository");
+      await mkdir(join(home, ".config", "git"), { recursive: true });
+      await mkdir(repository);
+      await writeFile(join(home, ".config", "git", "ignore"), "user-ignored.txt\n");
+      await writeFile(join(home, ".config", "git", "attributes"), "* user-attribute\n");
+      await writeFile(join(repository, "user-ignored.txt"), "");
+      await writeFile(join(repository, "repository-ignored.txt"), "");
+      await writeFile(join(repository, "ignore"), "repository-ignored.txt\n");
+      await writeFile(join(repository, "attributes"), "* repository-attribute\n");
+      const git = (...args: string[]) => {
+        const run = Bun.spawnSync(["git", "-C", repository, ...args], {
+          env: { PATH: process.env.PATH, HOME: home, ...set },
+        });
+        expect(run.stderr.toString()).toBe("");
+        expect(run.exitCode).toBe(0);
+        return run.stdout.toString();
+      };
+      git("init", "--quiet", "--initial-branch=main");
+      expect(git("status", "--short")).toContain("user-ignored.txt");
+      expect(git("check-attr", "-a", "ignore")).toBe("");
+
+      git("config", "core.excludesFile", join(repository, "ignore"));
+      git("config", "core.attributesFile", join(repository, "attributes"));
+      const status = git("status", "--short");
+      expect(status).toContain("user-ignored.txt");
+      expect(status).not.toContain("repository-ignored.txt");
+      expect(git("check-attr", "-a", "ignore")).toBe("ignore: repository-attribute: set\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("changes nothing about Git on Linux, or for a session that is no coordinator", () => {

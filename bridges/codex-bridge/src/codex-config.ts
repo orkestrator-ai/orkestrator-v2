@@ -28,7 +28,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 
 import type { CoordinatorGit } from "./coordinator-git.js";
-import { configuredShellExclusions } from "./shell-exclusions.js";
+import { configuredShellExclusions, shellExclusionsCover } from "./shell-exclusions.js";
 
 import { ORKESTRATOR_MCP_STARTUP_TIMEOUT_SEC } from "./engine/mcp-tool-availability.js";
 
@@ -855,21 +855,22 @@ export function codexAppServerConfigOverrides(
     overrides["shell_environment_policy.set.GIT_CONFIG_GLOBAL"] = JSON.stringify("/dev/null");
     overrides["shell_environment_policy.set.GIT_CONFIG_NOSYSTEM"] = JSON.stringify("1");
     if (platform === "darwin") {
-      // Without a setting, Git looks for the user's ignore and attributes files
-      // in their default place, and warns when the sandbox refuses one. Linux
-      // hides them instead, so Git finds nothing there and stays silent.
-      const empty = ["core.excludesFile", "core.attributesFile"];
-      overrides["shell_environment_policy.set.GIT_CONFIG_COUNT"] = JSON.stringify(
-        String(empty.length),
-      );
-      for (const [index, name] of empty.entries()) {
-        overrides[`shell_environment_policy.set.GIT_CONFIG_KEY_${index}`] = JSON.stringify(name);
-        overrides[`shell_environment_policy.set.GIT_CONFIG_VALUE_${index}`] =
-          JSON.stringify("/dev/null");
-      }
+      // Git also looks for the user's ignore and attributes files in their
+      // default place, and warns when the sandbox refuses one. Linux hides them
+      // instead, so Git finds nothing there and stays silent. Below a file there
+      // is nothing either, so this moves the default place to one that is always
+      // empty. Settings for the two files (`GIT_CONFIG_COUNT`) would outrank the
+      // repository's own. Other programs lose nothing: the profile refuses
+      // `~/.config` anyway.
+      overrides["shell_environment_policy.set.XDG_CONFIG_HOME"] = JSON.stringify("/dev/null");
       if (coordinatorGit) {
+        // Codex applies `set` after `exclude`, so a PATH the user's
+        // configuration withholds must not come back through this one.
+        const inherited = shellExclusionsCover(userExclusions, "PATH") ? undefined : env.PATH;
+        // The backend gave this process the PATH of the user's own login shell
+        // (`fix-path.ts`), so commands still find what their profile adds.
         overrides["shell_environment_policy.set.PATH"] = JSON.stringify(
-          [coordinatorGit.directory, env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin"].join(":"),
+          [coordinatorGit.directory, inherited || "/usr/bin:/bin:/usr/sbin:/sbin"].join(":"),
         );
         // macOS's login profile moves the system folders, and with them the
         // stand-in `/usr/bin/git`, to the front of PATH. Codex hides that only

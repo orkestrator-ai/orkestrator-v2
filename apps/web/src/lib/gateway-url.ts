@@ -85,6 +85,17 @@ export function isGatewayBrowserPreviewSupported(): boolean {
 }
 
 /**
+ * Whether this client is a web page in a browser rather than the desktop app.
+ * It opens pages with `window.open`, which a browser may block without any
+ * error, so what must be reached needs its address on screen as well.
+ */
+export function isBrowserClient(): boolean {
+  if (typeof window === "undefined") return false;
+  const gateway = window.orkestratorGateway;
+  return gateway?.enabled === true && gateway.desktop !== true;
+}
+
+/**
  * The node a device check is for: a node scope (its role says whether it is
  * the command node), a node id, or nothing for the window's command node.
  * Callers pass the scope they render in; code with no scope yet passes

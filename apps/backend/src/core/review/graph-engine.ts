@@ -53,8 +53,9 @@ import {
   multiReviewGraphInstructionValue,
 } from "./graph-template.js";
 import { projectMultiReviewGraphRun } from "./graph-projection.js";
+import { readGraphUnreadStop, unreadGraphActivation } from "./graph-unread.js";
 import { isSupervisedPhase } from "./scheduling.js";
-import type { GraphRunsStorage } from "../storage/index.js";
+import type { GraphEffectsStorage, GraphRunsStorage } from "../storage/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("review");
@@ -96,8 +97,11 @@ export class MultiReviewGraphEngineError extends Error {
 
 export interface MultiReviewGraphEngineDependencies {
   launches: Pick<GraphRunLaunchService, "launchInline">;
-  runs: Pick<GraphRunService, "get" | "cancel">;
-  storage: { graphRuns: Pick<GraphRunsStorage, "getGraphArtifact"> };
+  runs: Pick<GraphRunService, "get" | "cancel" | "restart">;
+  storage: {
+    graphRuns: Pick<GraphRunsStorage, "getGraphArtifact">;
+    graphEffects: Pick<GraphEffectsStorage, "listGraphEffects">;
+  };
 }
 
 function binding(selection: MultiReviewModelSelection): GraphModelBinding {
@@ -200,11 +204,24 @@ export class MultiReviewGraphEngine {
     await this.deps.runs.cancel(runId);
   }
 
+  /**
+   * Restarts the node that stopped because the environment did not answer about
+   * the tests (`review/graph-unread.ts`). A run that no longer stands there, as
+   * after a crash behind the restart, goes on as it is.
+   */
+  async resume(runId: string): Promise<void> {
+    const run = await this.deps.runs.get(runId);
+    if (!run) throw new MultiReviewGraphEngineError(`The graph run ${runId} no longer exists`);
+    const stopped = unreadGraphActivation(run);
+    if (stopped) await this.deps.runs.restart(runId, stopped.key);
+  }
+
   /** The record for the run's current revision (`review/graph-projection.ts`). */
-  project(workflow: MultiReviewWorkflow, run: GraphRun): Promise<MultiReviewWorkflow> {
-    return projectMultiReviewGraphRun(workflow, run, (artifactId) =>
-      this.deps.storage.graphRuns.getGraphArtifact(run.id, artifactId),
-    );
+  async project(workflow: MultiReviewWorkflow, run: GraphRun): Promise<MultiReviewWorkflow> {
+    const read = (artifactId: string) =>
+      this.deps.storage.graphRuns.getGraphArtifact(run.id, artifactId);
+    const unread = await readGraphUnreadStop(run, read, this.deps.storage.graphEffects);
+    return projectMultiReviewGraphRun(workflow, run, read, unread);
   }
 }
 

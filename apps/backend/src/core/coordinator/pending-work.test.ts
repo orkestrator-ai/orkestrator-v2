@@ -115,6 +115,25 @@ describe("readCoordinatorPendingWork", () => {
     expect(result).toEqual({ ...nothing, stopped: { builds: 2 } });
   });
 
+  test("a build that pauses again for the same reason is a wake again", async () => {
+    const paused = (retryAt: string) => ({
+      phase: "paused",
+      pauseCause: "supervisor",
+      error: "The environment did not answer",
+      validationRun: { id: "run-1", unread: { tries: 30, retryAt, exhausted: true } },
+    });
+    const { key } = buildPipelineStatus(paused(AT), "p")!;
+    const build = association("build-pipeline", "p", told(key));
+    expect(await read([build], { builds: { p: paused(AT) } })).toEqual({
+      ...nothing,
+      stopped: { builds: 1 },
+    });
+    expect(await read([build], { builds: { p: paused("2026-12-27T13:00:00.000Z") } })).toEqual({
+      ...nothing,
+      pending: { builds: 1 },
+    });
+  });
+
   test("a review counts while it runs, and not once it waits for a decision", async () => {
     const ready = { phase: "ready", consolidatedReport: { issues: [{ severity: "P1" }] } };
     const key = multiReviewStatus(ready, "r")!.key;
@@ -141,6 +160,47 @@ describe("readCoordinatorPendingWork", () => {
       (await read([association("multi-review", "r")], { reviews: { r: { phase: "paused" } } }))
         .stopped,
     ).toEqual({ reviews: 1 });
+  });
+
+  test("a review that stopped by itself is a wake until its stop was told", async () => {
+    const r = {
+      phase: "paused",
+      error: "The environment did not answer",
+      validationRun: { id: "run-1", unread: { tries: 30, retryAt: AT, exhausted: true } },
+    };
+    const status = multiReviewStatus(r, "r")!;
+    expect(status).toMatchObject({ state: "paused", tone: "attention", terminal: false });
+    expect(status.details.join(" ")).toContain("The environment did not answer");
+    const review = association("multi-review", "r");
+    const reported = association("multi-review", "r", told(status.key));
+    expect(await read([review], { reviews: { r } })).toEqual({
+      ...nothing,
+      pending: { reviews: 1 },
+    });
+    expect(await read([reported], { reviews: { r } })).toEqual({
+      ...nothing,
+      stopped: { reviews: 1 },
+    });
+    // Stopped once more after a resume, it is news again.
+    const later = {
+      id: "run-1",
+      unread: { tries: 30, retryAt: "2026-12-27T13:00:00.000Z", exhausted: true },
+    };
+    expect(multiReviewStatus({ ...r, validationRun: later }, "r")!.key).not.toBe(status.key);
+
+    // The same on another node.
+    const remote = { ...reported, nodeId: "node-1" };
+    const place = (value: unknown, item = remote) => {
+      const readings = new CoordinatorWorkReadings();
+      if (value) readings.note(item, { snapshot: value }, NOW);
+      return read([item], { readings });
+    };
+    expect((await place(r, { ...remote, statusNotice: undefined })).pending).toEqual({
+      reviews: 1,
+    });
+    expect((await place(r)).stopped).toEqual({ reviews: 1 });
+    expect((await place(undefined)).stopped).toEqual({ reviews: 1 });
+    expect((await place({ phase: "preparing" })).pending).toEqual({ reviews: 1 });
   });
 
   test("a review's reported PR session is no sure wake: its tab may end without a pull request", async () => {

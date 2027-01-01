@@ -236,6 +236,20 @@ export interface ReviewValidationOutput {
   stderr: ReviewValidationOutputStream | null;
 }
 
+/**
+ * The newest requests to start, read or stop a run got no answer. That says
+ * nothing about the run, so it is asked again (`review/validation-status.ts`
+ * in the backend). Kept on the run so that a restart goes on counting.
+ */
+export interface ReviewValidationUnread {
+  /** Requests in a row without an answer. */
+  tries: number;
+  /** When it is asked again. */
+  retryAt: string;
+  /** The limit is reached: nothing asks again until someone resumes. */
+  exhausted?: true;
+}
+
 /** Durable projection of an environment-owned process, independent of any agent session. */
 export interface ReviewValidationRun {
   id: string;
@@ -256,6 +270,8 @@ export interface ReviewValidationRun {
   environmentChangesOmitted?: number;
   /** What the worker has to say about the whole run, whatever its commands' results. */
   limitations?: string[];
+  /** Set while its state cannot be read; gone with the next answer. */
+  unread?: ReviewValidationUnread;
   results: ReviewValidationResult[];
 }
 
@@ -330,6 +346,13 @@ export function parseReviewValidationPlan(value: unknown): ReviewValidationPlan 
   return value;
 }
 
+const isUnread = (v: unknown): v is ReviewValidationUnread =>
+  object(v) &&
+  uint(v.tries) &&
+  Number(v.tries) > 0 &&
+  date(v.retryAt) &&
+  (v.exhausted === undefined || v.exhausted === true);
+
 export function isReviewValidationRun(value: unknown): value is ReviewValidationRun {
   if (
     !object(value) ||
@@ -348,6 +371,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       (!Number.isSafeInteger(value.environmentChangesOmitted) ||
         (value.environmentChangesOmitted as number) < 1)) ||
     (value.limitations !== undefined && !strings(value.limitations)) ||
+    (value.unread !== undefined && !isUnread(value.unread)) ||
     !Array.isArray(value.results) ||
     value.results.length !== value.plan.commands.length
   )

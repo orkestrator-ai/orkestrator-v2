@@ -65,6 +65,7 @@ import {
   type InteractiveAddressFindingsTurnOutcome,
 } from "./auto-pr.js";
 import { readHandedOverTestList } from "./test-step-prompts.js";
+import { askValidationRun } from "./validation-status.js";
 
 const log = createLogger("review");
 
@@ -357,10 +358,15 @@ export class MultiReviewTestStep {
   private async finishStopped(workflow: MultiReviewWorkflow): Promise<void> {
     const run = workflow.validationRun;
     if (run && (run.status === "planned" || run.status === "running")) {
-      workflow.validationRun = await this.host.invoke<ReviewValidationRun>(
-        "cancel_review_validation",
-        { environmentId: workflow.environmentId, run },
-      );
+      const { environmentId } = workflow;
+      const next = await askValidationRun({
+        run,
+        request: "cancel",
+        send: () => this.host.invoke("cancel_review_validation", { environmentId, run }),
+        environment: () => this.host.storage.getEnvironment(environmentId),
+      });
+      if (next === run) return;
+      workflow.validationRun = next;
       await this.host.save(workflow);
       if (["planned", "running"].includes(workflow.validationRun.status)) return;
     }
@@ -486,6 +492,7 @@ export class MultiReviewTestStep {
   private io(workflow: MultiReviewWorkflow): Parameters<typeof advanceChangeTests>[1] {
     return {
       invoke: this.host.invoke,
+      environment: () => this.host.storage.getEnvironment(workflow.environmentId),
       writeArtifact: async (environmentId, path, contents) => {
         const environment = await this.host.storage.getEnvironment(environmentId);
         if (!environment) throw new Error("The Test step's workspace is unavailable");

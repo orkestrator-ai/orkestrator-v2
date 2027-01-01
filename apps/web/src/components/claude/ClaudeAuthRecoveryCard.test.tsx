@@ -4,7 +4,9 @@
  * at most once per sign-in.
  */
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import { useEffect, type ReactNode } from "react";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { TerminalProvider, useTerminalContext } from "@/contexts";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { cleanupNodeScopes, renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -12,6 +14,16 @@ import {
   FOLLOW_UP_VERIFY_POLL_MS,
   FOLLOW_UP_VERIFY_TIMEOUT_MS,
 } from "./ClaudeAuthRecoveryCard";
+
+/** Registers a terminal opener, as the environment's pane does. */
+function TerminalTabHarness({ children }: { children: ReactNode }) {
+  const { setCreateTab } = useTerminalContext();
+  useEffect(() => {
+    setCreateTab(() => true);
+    return () => setCreateTab(null);
+  }, [setCreateTab]);
+  return children;
+}
 
 const nativeInvokeMock = nativeInvoke as ReturnType<typeof mock>;
 
@@ -93,6 +105,31 @@ async function signIn() {
   login = succeeded();
   await advance(1_500);
 }
+
+test("a terminal sign-in is offered only where its page opens for the user", async () => {
+  const previous = window.orkestratorGateway;
+  const terminal = { name: "Use a terminal instead" };
+  const show = () =>
+    renderInAppCommandScope(
+      <TerminalProvider>
+        <TerminalTabHarness>
+          <ClaudeAuthRecoveryCard error="Not logged in" />
+        </TerminalTabHarness>
+      </TerminalProvider>,
+    );
+  try {
+    window.orkestratorGateway = undefined;
+    const local = show();
+    expect(await screen.findByRole("button", terminal)).toBeTruthy();
+    local.unmount();
+    window.orkestratorGateway = { enabled: true, desktop: true };
+    show();
+    expect(await screen.findByRole("button", { name: "Sign in to Claude" })).toBeTruthy();
+    expect(screen.queryByRole("button", terminal) === null).toBe(true);
+  } finally {
+    window.orkestratorGateway = previous;
+  }
+});
 
 describe("a verified follow-up after a machine sign-in", () => {
   test("keeps asking until the container confirms, then retries once", async () => {

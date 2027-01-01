@@ -337,6 +337,16 @@ async function routeGlobal(
     await startLogin(response);
     return true;
   }
+  // Abandons the sign-in this bridge started, and nothing else: a stored login
+  // stays. Until it settled, the flow could still mint and store a key.
+  if (url.pathname === "/global/auth/login/cancel" && request.method === "POST") {
+    const cancelled = activeLogin;
+    activeLogin = null;
+    cancelled?.cancel();
+    if (cancelled) everySessionStateChanged();
+    json(response, 200, { cancelled: cancelled !== null });
+    return true;
+  }
   if (url.pathname === "/global/auth/logout" && request.method === "POST") {
     activeLogin?.cancel();
     activeLogin = null;
@@ -459,8 +469,10 @@ async function startLogin(response: ServerResponse): Promise<void> {
         everySessionStateChanged();
       });
   }
-  const loginUrl = await activeLogin.loginUrl.catch((error: unknown) => {
-    activeLogin = null;
+  const current = activeLogin;
+  const loginUrl = await current.loginUrl.catch((error: unknown) => {
+    // A cancelled flow fails late, when a newer one may hold the slot.
+    if (activeLogin === current) activeLogin = null;
     throw new HttpError(502, errorText(error));
   });
   json(response, 200, { url: loginUrl, loginUrl });

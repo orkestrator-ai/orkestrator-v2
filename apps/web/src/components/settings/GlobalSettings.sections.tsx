@@ -52,6 +52,7 @@ import { RendererDebugSettings } from "./RendererDebugSettings";
 import { appVersionSkew, BUNDLED_APP_VERSION, normalizeBackendVersion } from "@/lib/app-version";
 import { describeVersionReminder, versionClientKind } from "@/lib/version-reminder";
 import * as backend from "@/lib/backend";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { getGatewayBaseUrl, isRemoteGatewayConnection } from "@/lib/gateway-url";
 import { usePickHostPath } from "@/lib/host-path-picker";
 import {
@@ -2295,7 +2296,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
                     onClick={(event) => {
                       if (!isRemoteClient) {
                         event.preventDefault();
-                        void backend.openInBrowser(webClientStatus.url!);
+                        void openPageOrShowAddress(webClientStatus.url!);
                       }
                     }}
                     className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-primary hover:underline focus-hairline"

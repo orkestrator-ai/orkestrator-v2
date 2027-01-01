@@ -2079,6 +2079,18 @@ export interface NativeAgentSignInRoute {
 }
 
 /**
+ * Whether this machine runs Grok's, Pi's or Antigravity's sign-in for a client
+ * (`start_host_provider_login`) without opening a page itself. Only
+ * `get_agent_sign_in_status` answers it. Absent means the machine predates the
+ * field: an older Mac lets Grok open its page there.
+ */
+export interface NativeAgentHostSignIn {
+  available: boolean;
+  /** Why not, and where to sign in instead: fixed text, never a path or a value. */
+  reason?: string;
+}
+
+/**
  * The signed-in account a platform reports. Every field but `label` is
  * optional and absent when the provider does not say.
  */
@@ -2142,6 +2154,7 @@ export interface NativeAgentAuthStatus {
     method?: "api-key" | "oauth" | "subscription";
   }>;
   signIn?: NativeAgentSignInRoute;
+  hostSignIn?: NativeAgentHostSignIn;
   signOut?: boolean;
 }
 

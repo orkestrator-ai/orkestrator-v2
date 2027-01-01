@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { withContainerRuntimeCredential } from "../containers/index.js";
 import {
@@ -27,6 +28,7 @@ import {
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
 import { packageInstallInput } from "./package-install-input.js";
 import type { ReviewPreparationResult } from "./prompts.js";
+import { ValidationRunEndedError } from "./validation-status.js";
 
 // The per-test list a validation row expands to; read beside the output.
 export { readReviewValidationTests } from "./validation-tests-read.js";
@@ -283,7 +285,9 @@ export async function controlReviewValidation(
       : undefined;
   try {
     if (action === "start" && (await context.storage.getEnvironment(environmentId))?.worktreeMove)
-      throw new Error("Move recovery is pending. Restart Orkestrator before starting validation.");
+      throw new ValidationRunEndedError(
+        "Move recovery is pending. Restart Orkestrator before starting validation.",
+      );
     return await controlReviewValidationOnce(environmentId, value, action, context, options);
   } finally {
     release?.();
@@ -315,20 +319,33 @@ async function controlReviewValidationOnce(
   context: CommandContext,
   options: { resultId?: string; targetBranch?: string; targetCommit?: string },
 ): Promise<ReviewValidationRun> {
-  if (!isReviewValidationRun(value)) throw new Error("Invalid review validation run");
+  if (!isReviewValidationRun(value))
+    throw new ValidationRunEndedError("Invalid review validation run");
   const resultId =
     action === "stop-command" || action === "run-now"
       ? validationIdentity(options.resultId ?? "", "review validation result ID")
       : undefined;
   if (resultId !== undefined && !value.plan.commands.some((cmd) => cmd.id === resultId)) {
-    throw new Error("Review validation command is unavailable");
+    throw new ValidationRunEndedError("Review validation command is unavailable");
   }
   const environment = await context.storage.getEnvironment(environmentId);
-  if (!environment) throw new Error("Review validation environment is unavailable");
+  if (!environment)
+    throw new ValidationRunEndedError("Review validation environment is unavailable");
   const longCheck = value.id.startsWith("long-check-");
   if (action === "start" && longCheck) assertDetachedLongCheckPolicy(environment);
   if (action === "start" && (environment.status !== "running" || environment.deletionRequestedAt))
-    throw new Error("Review validation requires a running environment");
+    throw new ValidationRunEndedError("Review validation requires a running environment");
+  const local = environment.environmentType === "local";
+  const root = local ? environment.worktreePath : "/workspace";
+  const containerId = environment.containerId;
+  if (!root || (!local && !containerId))
+    throw new ValidationRunEndedError("Review validation workspace is unavailable");
+  /** Ends the run when work in its workspace failed because that is gone. */
+  const inWorkspace = <T>(work: Promise<T>): Promise<T> =>
+    work.catch(async (error: unknown) => {
+      const gone = await workspaceGone(local ? root : null, error);
+      throw gone ? new ValidationRunEndedError(gone, { cause: error }) : error;
+    });
   const runner = createEnvironmentCommandRunner(
     environment,
     context.runtime.environments.fence,
@@ -336,13 +353,13 @@ async function controlReviewValidationOnce(
     context.runtime.gitHubCli,
   );
   if (action === "start")
-    await ensureReviewPackageIsGitExcluded(
-      environment,
-      runner,
-      `.orkestrator/review-artifacts/${value.id}/state.json`,
+    await inWorkspace(
+      ensureReviewPackageIsGitExcluded(
+        environment,
+        runner,
+        `.orkestrator/review-artifacts/${value.id}/state.json`,
+      ),
     );
-  const root = environment.environmentType === "local" ? environment.worktreePath : "/workspace";
-  if (!root) throw new Error("Review validation workspace is unavailable");
   // The worker reads the change against this ref to decide which on-demand
   // suites apply. Without it every command runs as planned.
   if (
@@ -350,7 +367,7 @@ async function controlReviewValidationOnce(
     options.targetCommit !== undefined &&
     !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(options.targetCommit)
   ) {
-    throw new Error("Validation comparison must be a full commit SHA");
+    throw new ValidationRunEndedError("Validation comparison must be a full commit SHA");
   }
   const targetRef =
     action === "start"
@@ -385,25 +402,27 @@ async function controlReviewValidationOnce(
     timeoutMs:
       action === "cancel" || action === "stop-command" ? VALIDATION_STOP_TIMEOUT_MS : 20_000,
   };
-  const { stdout } =
-    environment.environmentType === "local"
-      ? await runCommand(resolveBunBinary(context), args, {
+  const { stdout } = await inWorkspace(
+    local
+      ? runCommand(resolveBunBinary(context), args, {
           ...transport,
           cwd: "/",
           env: withEnvironmentIsolation(process.env, isolation),
         })
-      : await runCommand(
-          "docker",
-          dockerValidationControlArgs(environment.containerId!, args, longCheck),
-          { ...transport, env: withEnvironmentIsolation(process.env) },
-        );
+      : runCommand("docker", dockerValidationControlArgs(containerId!, args, longCheck), {
+          ...transport,
+          env: withEnvironmentIsolation(process.env),
+        }),
+  );
   const next: unknown = JSON.parse(stdout);
   if (
     !isReviewValidationRun(next) ||
     next.id !== value.id ||
     JSON.stringify(next.plan) !== JSON.stringify(value.plan)
   ) {
-    throw new Error("Review validation returned an invalid or mismatched snapshot");
+    throw new ValidationRunEndedError(
+      "Review validation returned an invalid or mismatched snapshot",
+    );
   }
   return {
     ...next,
@@ -411,6 +430,33 @@ async function controlReviewValidationOnce(
       ? {}
       : { discoveryDurationMs: value.discoveryDurationMs }),
   };
+}
+
+/**
+ * Whether a step in the workspace failed because there is nothing left to run it in.
+ * Any other failure, a timeout above all, says nothing about the run.
+ */
+async function workspaceGone(worktree: string | null, error: unknown): Promise<string | undefined> {
+  if (worktree === null) {
+    // A step may say what it was for, with Docker's own words as the cause.
+    const cause = error instanceof Error ? error.cause : undefined;
+    const message = [error, cause]
+      .map((entry) => (entry instanceof Error ? entry.message : String(entry ?? "")))
+      .join("\n");
+    if (/No such container/i.test(message))
+      return "The environment's container no longer exists, so its tests cannot go on.";
+    // Docker says "is restarting" and "is paused" for one that comes back.
+    return /container \S+ is not running/i.test(message)
+      ? "The environment's container is not running, so its tests cannot go on."
+      : undefined;
+  }
+  return stat(worktree).then(
+    () => undefined,
+    (reason: NodeJS.ErrnoException) =>
+      reason.code === "ENOENT"
+        ? "The environment's worktree no longer exists, so its tests cannot go on."
+        : undefined,
+  );
 }
 
 /** `origin/<target branch>` for the environment's project, or undefined when unusable. */

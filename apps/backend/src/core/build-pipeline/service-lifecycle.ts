@@ -116,7 +116,7 @@ import {
   inspectCodeRewind,
   readWorktreeStatus,
 } from "./code-rewind.js";
-import { probeReviewWorktree } from "../review/index.js";
+import { forgetUnread, probeReviewWorktree } from "../review/index.js";
 import {
   applyBuildPipelineRestartSelection,
   pipelineRestartSlot,
@@ -790,6 +790,7 @@ export class BuildPipelineLifecycle {
           environmentId: pipeline.environmentId,
           run: pipeline.validationRun,
         });
+        forgetUnread(pipeline.validationRun);
         forgetSilentRunner(pipeline.changeTests);
       }
 
@@ -838,6 +839,11 @@ export class BuildPipelineLifecycle {
       delete candidate.pausedFromPhase;
       delete candidate.pauseCause;
       delete candidate.error;
+      if (candidate.validationRun?.unread?.exhausted) {
+        // Its tests could not be asked about and were left alone: go on with them.
+        forgetUnread(candidate.validationRun);
+        return;
+      }
       // Multi-model review resumes the panel it paused: only what the pause
       // interrupted runs again. There is no one reviewer session a generic resume
       // prompt could safely target.
@@ -1727,6 +1733,8 @@ export class BuildPipelineLifecycle {
         // The supervisor stops the run and seals its partial results; recording
         // the intent first means a restart in between still skips it.
         candidate.skippedValidationRunId = run.id;
+        // Not after the pause that an unanswered status read asked for.
+        forgetUnread(run);
         candidate.phase = phase;
         clearStageControlState(candidate);
         return;

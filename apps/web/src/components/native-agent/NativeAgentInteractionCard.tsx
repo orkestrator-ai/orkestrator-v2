@@ -1,5 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
-import { ExternalLink, Server, UserRound } from "lucide-react";
+import { Server, UserRound } from "lucide-react";
 import {
   AGENT_INTERACTION_HUMAN_REQUIRED_TEXT,
   agentInteractionSourceScopeLabel,
@@ -20,7 +20,7 @@ import { Input } from "@/components/ui/input";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { usePromptDeadline } from "@/hooks/usePromptDeadline";
 import { usePromptHold, type PromptHoldHandler } from "@/hooks/usePromptHold";
-import { openInBrowser } from "@/lib/backend";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
 import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { nativeAgentInteractionDraftKey, usePromptDraftField } from "@/stores/promptDraftStore";
 import { useInteractionResolver } from "@/components/native-agent/use-interaction-resolver";
@@ -520,19 +520,7 @@ export function NativeAgentInteractionCard({
         ) : null}
         {interaction.presentation.url ? (
           externalUrl ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="mt-3 gap-2"
-              onClick={() =>
-                void openInBrowser(externalUrl).catch(() =>
-                  setError("Could not open the authorization page."),
-                )
-              }
-            >
-              Open authorization page <ExternalLink className="size-3.5" />
-            </Button>
+            <SignInDetails url={externalUrl} openLabel="Open authorization page" className="mt-3" />
           ) : (
             <p className="mt-2 text-xs text-failure">The authorization URL is invalid.</p>
           )

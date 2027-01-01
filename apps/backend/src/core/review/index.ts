@@ -130,6 +130,15 @@ export {
   verifyValidationArtifacts,
   type WorkspaceFileHashFailure,
 } from "./validation-artifacts.js";
+export {
+  askValidationRun,
+  forgetUnread,
+  isUnreadMessage,
+  unreadPauseMessage,
+  type ValidationQuestion,
+  ValidationRunEndedError,
+  ValidationUnreadError,
+} from "./validation-status.js";
 export { readLostWorkerNote } from "./validation-worker-ends.js";
 export {
   REVIEW_WORKTREE_FINGERPRINT_TIMEOUT_MS,

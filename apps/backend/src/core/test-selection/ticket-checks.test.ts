@@ -185,7 +185,6 @@ describe("a command that only checks", () => {
     "npm run lint",
     "bun run --cwd apps/web typecheck",
     "mise run format:check",
-    "mise run test:logged -- --name web -- bun run --cwd apps/web typecheck",
     "cd web && eslint . && prettier --check .",
     "python3 -m mypy src",
     "uv run ruff check .",

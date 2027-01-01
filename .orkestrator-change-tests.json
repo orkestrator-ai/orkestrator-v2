@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "wrappers": [
+    "mise run test:logged -- --name {word} -- {command}",
+    "mise run test:logged -- --name {word} --show-output -- {command}",
+    "mise run test:logged --name {word} -- {command}",
+    "mise run test:logged -- {command}"
+  ],
   "runners": [
     {
       "files": [

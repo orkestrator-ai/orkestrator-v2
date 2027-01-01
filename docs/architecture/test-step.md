@@ -410,6 +410,66 @@ plan and a record to save.
    decides whether a command passed; the per-test results say which file a
    failure belongs to.
 
+### One suite in two forms
+
+The entries of a list are told apart by their text, but a suite is often named in
+two ways: by one step as `npm run e2e`, by another as
+`keep-log --name e2e -- npm run e2e`, which only saves the output. Both run the same
+suite, so it has **one entry and runs once**, and its result counts for each form.
+The same holds for a format, lint or type check.
+
+**A project declares its wrappers** in [its rules](#project-rules); Orkestrator knows
+none by itself:
+
+```json
+{ "wrappers": ["keep-log --name {word} -- {command}"] }
+```
+
+- `{command}` is the command it runs, and always the last word. `{word}` stands for
+  one free word, such as the name of a log. Everything else has to match word for word.
+- Declare only a command that changes nothing about what runs. One that adds load,
+  repeats, filters, retries or an environment setting is another command.
+- A wrapper with an option has to be declared with that option, as a rule of its own.
+
+**In doubt two commands are different, and both run.** A command is its own when it
+has anything more than a declared wrapper: another option in front of the command, an
+environment setting, shell syntax such as `&&`, `|`, `$` or `*`, or another
+program in between. So `keep-log -- under-load -- npm run e2e` is the same as
+`under-load -- npm run e2e`, and neither is `npm run e2e`. A project that declares
+nothing has every command as its own.
+
+What the one entry keeps:
+
+- **The form that runs** is the one the project's rules name (`checks`,
+  `documentation.checks`, `suites`, `fullSuite`, then on-demand suites), else the one
+  listed first.
+- **The strongest source and its reason**: the ticket or a step before a project
+  rule, and that before Orkestrator. A suite the ticket names in one form and a rule in
+  the other counts as asked for by the ticket.
+- **The other forms** (`otherForms`). The notes name them, and the results Fix, Verify
+  and the pull request read list them under `alsoCounted`, so none is called missing.
+
+`unwrapped` in `wrappers.ts` is the one place that compares commands. The full suite,
+static checks, on-demand rules, time limits, refused commands of a ticket and the
+comparison with the target branch before a merge all ask it. A refused command is
+refused in every form.
+
+**A stored list with both forms**, from an older version, is merged when it is next
+checked (`suite-forms.ts`):
+
+| The two entries | The one that is left |
+| --- | --- |
+| A failure at this commit, and anything else | Failed |
+| A pass, and a failure that no later run of that form answered | Runs again |
+| A pass that holds at this commit, and a form that never ran or gave no result | Passed |
+| Neither has a result | Waits for its run |
+
+An older version reads such a list as usual and ignores `otherForms`.
+
+**A change cannot take a test off its list with a wrapper.** When it edits the rules,
+a wrapper counts only where the merge base's rules declare it too. So a new wrapper
+merges nothing in the change that adds it.
+
 ### A named file that is not a test
 
 An agent can name a helper or sample data as a test. A runner that is given such a
@@ -795,6 +855,7 @@ that cannot be read is reported in the notes.
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
 | `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. Both lists need an entry: a rule without `when` would watch nothing, so the file is refused. A test named here follows its rules alone and is not added for searching a folder |
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
+| `wrappers[]` | Commands that run another one and change nothing about it, such as a logger, as `log-it --name {word} -- {command}`. A suite inside one is [the same suite](#one-suite-in-two-forms) |
 | `timeLimits[]` | A `command` as it is listed, or a runner's command with its `{files}`, and how many `minutes` it may run: 1 to 720. For a suite that is [too long for the default](#a-command-that-is-too-long) |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
@@ -803,7 +864,7 @@ apply too. A suite the ticket or an agent names runs whatever they say. The
 rules are a separate file because a validation worker ignores a scheduler file
 over 16 KiB. The branch's own copy is used, and the list says
 when the change edits it; an edit cannot waive the change's own tests
-([What a result settles](#what-a-result-settles)). This repository's rules are described in the
+([What a result settles](#what-a-result-settles)) or declare a wrapper for them. This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
 
 ## Running it
@@ -1631,6 +1692,19 @@ machine.
 - Refuse it: catches every empty run, but Orkestrator cannot count the tests of
   most runners, so most projects would always have a gap.
 - Accept it and say so (chosen): the entry reads that the number is unknown.
+
+**Which commands are the same suite is declared by the project.**
+- Read everything after the last ` -- ` as the suite, as three places did before: no
+  rule is needed, but a command that runs it under load counts as the suite too.
+- List the known loggers in Orkestrator: exact, but it fits one project and goes stale.
+- A `wrappers` rule that has to match word for word (chosen). A project that declares
+  none runs both forms.
+
+**A failure in one form outlives a pass in the other.**
+- Take the newest result: one run less, but two entries of an older list do not say
+  which result answers the other.
+- Keep the failure, or run the suite once more when it is from an earlier commit
+  (chosen).
 
 **Rules in their own file.**
 - Extend the scheduler file: one file, but it is close to the worker's 16 KiB

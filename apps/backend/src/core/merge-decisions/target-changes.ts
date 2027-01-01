@@ -17,6 +17,7 @@ import { createImportTracer } from "../import-tracing.js";
 import type { Environment } from "../models.js";
 import { matchesAny, parseChangeTestConfig } from "../test-selection/config.js";
 import { isDocumentationFile } from "../test-selection/index.js";
+import { unwrapped } from "../test-selection/wrappers.js";
 import { executeInEnvironment } from "../validation-failure-triage-service.js";
 
 export interface TargetChangeInput {
@@ -296,12 +297,13 @@ export function relevantTargetChange(
         return `The target branch changed ${used.file}, which the test ${used.by} uses.`;
     }
   }
-  const listed = new Set(commands);
   const config = parseChangeTestConfig(changes.config);
+  const suite = (command: string): string => unwrapped(command, config.wrappers);
+  const listed = new Set(commands.map(suite));
   // What both sides changed is documentation by now.
   const others = changes.changedFiles.filter((file) => !changes.shared.includes(file));
   for (const rule of [...config.suites, ...config.onDemand]) {
-    if (!listed.has(rule.command)) continue;
+    if (!listed.has(suite(rule.command))) continue;
     const file = others.find((entry) => matchesAny(entry, rule.when));
     if (file) return `The target branch changed ${file}, which \`${rule.command}\` covers.`;
   }

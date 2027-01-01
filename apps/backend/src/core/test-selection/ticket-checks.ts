@@ -13,6 +13,7 @@ import {
   sectionsFromTicketText,
   ticketSectionKeyForHeading,
 } from "@orkestrator/protocol/ticket-sections";
+import { unwrapped } from "./wrappers.js";
 
 export interface TicketCheckNote {
   text: string;
@@ -462,11 +463,8 @@ const CHECK_TOOLS =
 const CHECK_SCRIPTS =
   /^(?:lint|format|fmt|typecheck|type-check|types|check-types|check-format|prettier|eslint|tsc|typescript|mypy|ruff)$/;
 
-function isCheckPart(part: string): boolean {
-  let text = part.trim().replace(ENVIRONMENT, "");
-  // "test:logged -- --name x -- <command>" runs the command it wraps.
-  const wrapped = text.split(" -- ");
-  if (wrapped.length > 2) text = wrapped.at(-1)!.trim();
+function isCheckPart(part: string, wrappers: readonly string[]): boolean {
+  let text = unwrapped(part.trim().replace(ENVIRONMENT, ""), wrappers);
   if (/^cd\s+\S+$/.test(text)) return true;
   while (WRAPPERS.test(text)) text = text.replace(WRAPPERS, "");
   if (CHECK_TOOLS.test(text)) return true;
@@ -495,12 +493,15 @@ export function buildTicketChecks(
   });
 }
 
-/** Whether a command only formats, lints or type checks, so it tests no behaviour. */
-export function isCheckCommand(command: string): boolean {
+/**
+ * Whether a command only formats, lints or type checks, so it tests no
+ * behaviour. `wrappers` are those the project's rules declare.
+ */
+export function isCheckCommand(command: string, wrappers: readonly string[] = []): boolean {
   const parts = command.split(/&&|;|\n/).filter((part) => part.trim());
   return (
     parts.length > 0 &&
-    parts.every(isCheckPart) &&
+    parts.every((part) => isCheckPart(part, wrappers)) &&
     parts.some((part) => !/^\s*cd\s+\S+\s*$/.test(part))
   );
 }

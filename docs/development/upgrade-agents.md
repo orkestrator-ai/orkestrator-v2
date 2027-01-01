@@ -2795,7 +2795,10 @@ passed (55 tests in 21 files) after four changes the release forced.
   fold.
 - **Model list.** The model routes no longer wait for plugins, so the first
   read in a fresh location is empty for about 200 ms. An empty list is read
-  again after `awaitPlugins` (`readOpenCode2ModelCatalogue`).
+  again after `awaitPlugins` (`readOpenCode2ModelCatalogue`). Host work without
+  a session waits for the plugins before its first read
+  (`withOpenCode2HostDatabaseServer`), because the list can also be partial and
+  the integration routes answer the same way (measured on 2.6.6).
 - **Read-only boundary.** `experimental_image_generate` became
   `generate_image`, and `generate_video` is offered whenever a provider has a
   video model. 2.4.0 maps the old name only in configuration files, so a

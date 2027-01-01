@@ -6,9 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BackendRuntime } from "../backend-runtime.js";
 import type { CommandContext } from "../commands/context.js";
-import { withOpenCode2HostDatabaseServer } from "./host-database-server.js";
+import {
+  OPENCODE_LOAD_TIMEOUT_MESSAGE,
+  withOpenCode2HostDatabaseServer,
+} from "./host-database-server.js";
+import { createOpenCodeProviderLogin } from "./provider-login.js";
+import { refreshHostModelCatalog } from "../host-model-catalog/refresh.js";
 import { openCode2LegacyReconcileMarker } from "./credential-upgrade.js";
-import { FakeOpenCode2Server } from "./fake-server.test-support.js";
+import { FakeOpenCode2Server, fakeOpenCode2Model } from "./fake-server.test-support.js";
 import { openCode2ServerKey } from "./host-server-state.js";
 import { openCode2HostPaths } from "./server.js";
 import { StorageService } from "../storage/service.js";
@@ -59,7 +64,12 @@ function serveAs2x(
       fetch: (request) => {
         const url = new URL(request.url);
         if (url.pathname === "/api/info") return Response.json({ version: "2.2.6" });
-        return routes(url, request) ?? new Response(null, { status: 404 });
+        const answer = routes(url, request);
+        if (answer) return answer;
+        // Loaded unless the test's own routes say otherwise.
+        if (url.pathname === "/api/agent") return Response.json({ data: [] });
+        if (url.pathname === "/api/plugin") return Response.json({ data: [{ id: "builtin" }] });
+        return new Response(null, { status: 404 });
       },
     }),
   );
@@ -67,17 +77,21 @@ function serveAs2x(
 
 let onSpawn: (spawned: { args: string[] }) => void = serveAs2x;
 
+async function forward(fake: FakeOpenCode2Server, url: URL, request: Request): Promise<Response> {
+  const body = request.method === "GET" ? undefined : await request.text();
+  return fetch(`${fake.baseUrl}${url.pathname}${url.search}`, {
+    method: request.method,
+    headers: request.headers,
+    ...(body ? { body } : {}),
+  });
+}
+
 /** A spawned private server whose routes are a shared stateful fake's, counting credential writes. */
 function forwardTo(fake: FakeOpenCode2Server, writes: { count: number }) {
   return (spawned: { args: string[] }) =>
-    serveAs2x(spawned, async (url, request) => {
+    serveAs2x(spawned, (url, request) => {
       if (url.pathname === "/api/credential" && request.method === "POST") writes.count += 1;
-      const body = request.method === "GET" ? undefined : await request.text();
-      return fetch(`${fake.baseUrl}${url.pathname}${url.search}`, {
-        method: request.method,
-        headers: request.headers,
-        ...(body ? { body } : {}),
-      });
+      return forward(fake, url, request);
     });
 }
 
@@ -165,6 +179,42 @@ afterEach(async () => {
   await fs.rm(appRoot, { recursive: true, force: true });
 });
 
+const OWN_PROVIDERS = [
+  { id: "opencode", name: "OpenCode", methods: [{ type: "key", label: "API key" }] },
+  { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }] },
+];
+
+/**
+ * A private server as 2.2.7 and later start (measured on 2.6.6): it answers
+ * at once, with no providers and only some models, and lists its plugins only
+ * once everything has loaded, here on the `pluginReads`th read.
+ */
+function loadLate(fake: FakeOpenCode2Server, pluginReads: number) {
+  const { plugins } = fake;
+  const models = [
+    fakeOpenCode2Model("anthropic", "claude", []),
+    fakeOpenCode2Model("opencode", "zen", []),
+  ];
+  let reads = 0;
+  fake.plugins = [];
+  fake.providers = [];
+  fake.models = models.slice(0, 1);
+  fake.integrations = [];
+  onSpawn = (spawned) =>
+    serveAs2x(spawned, (url, request) => {
+      if (url.pathname === "/api/plugin") {
+        reads += 1;
+        fake.integrations = [{ id: "anthropic", name: "Anthropic", methods: [{ type: "key" }] }];
+        if (reads >= pluginReads) {
+          fake.plugins = plugins;
+          fake.models = models;
+          fake.integrations = [...fake.integrations, ...OWN_PROVIDERS];
+        }
+      }
+      return forward(fake, url, request);
+    });
+}
+
 describe("withOpenCode2HostDatabaseServer", () => {
   test("starts a private server on the host database, uses it and stops it", async () => {
     onSpawn = (spawned) =>
@@ -196,16 +246,17 @@ describe("withOpenCode2HostDatabaseServer", () => {
   });
 
   test("uses a running host server unless a private one is asked for", async () => {
-    recordRunning("env-1", 4242);
+    const running = fakeServer();
+    recordRunning("env-1", Number(new URL(running.baseUrl).port));
     const shared = await withOpenCode2HostDatabaseServer(context(), async (client) => client);
-    expect(shared.baseUrl).toBe("http://127.0.0.1:4242");
+    expect(shared.baseUrl).toBe(running.baseUrl);
     // The probe location, never the environment's worktree.
     expect(shared.directory).toBe(path.join(storage.getDataDir(), "model-catalog-probe"));
     expect(spawns).toEqual([]);
     const separate = await withOpenCode2HostDatabaseServer(context(), async (client) => client, {
       private: true,
     });
-    expect(separate.baseUrl).not.toBe("http://127.0.0.1:4242");
+    expect(separate.baseUrl).not.toBe(running.baseUrl);
     expect(spawns).toHaveLength(1);
   });
 
@@ -220,6 +271,8 @@ describe("withOpenCode2HostDatabaseServer", () => {
         const url = new URL(request.url);
         const directory = request.headers.get("x-opencode-directory");
         if (url.pathname === "/api/credential") return Response.json({ data: [] });
+        if (url.pathname === "/api/agent") return Response.json({ data: [] });
+        if (url.pathname === "/api/plugin") return Response.json({ data: [{ id: "builtin" }] });
         if (url.pathname !== "/api/model") return new Response(null, { status: 404 });
         directories.push(directory);
         const models = [{ id: "global-model", providerID: "global" }];
@@ -320,5 +373,86 @@ describe("withOpenCode2HostDatabaseServer", () => {
       "shutting down",
     );
     expect(spawns).toEqual([]);
+  });
+});
+
+describe("a server whose providers load late", () => {
+  const providerIds = (snapshot: { providers: Array<{ id: string }> }) =>
+    snapshot.providers.map((provider) => provider.id).sort();
+
+  test("the provider list is read once everything has loaded, never empty or partial", async () => {
+    loadLate(fakeServer(), 4);
+    const snapshot = await createOpenCodeProviderLogin().listProviders(context());
+    expect(providerIds(snapshot)).toEqual(["anthropic", "opencode", "opencode-go"]);
+  });
+
+  test("a running environment's server is waited for too: its probe location is fresh", async () => {
+    const fake = fakeServer();
+    loadLate(fake, 3);
+    onSpawn({ args: ["--port", "0"] });
+    recordRunning("env-1", servers.at(-1)!.port!);
+    const snapshot = await createOpenCodeProviderLogin().listProviders(context());
+    expect(providerIds(snapshot)).toEqual(["anthropic", "opencode", "opencode-go"]);
+    expect(spawns).toEqual([]);
+  });
+
+  test("a key is saved only once its provider is known", async () => {
+    const fake = fakeServer();
+    loadLate(fake, 3);
+    await createOpenCodeProviderLogin({ loginExportFile: () => undefined }).setApiKey(
+      context(),
+      "opencode-go",
+      STORE_KEY,
+    );
+    expect(fake.credentials.map((entry) => entry.integrationID)).toEqual(["opencode-go"]);
+  });
+
+  test("the model catalogue is not read while only some providers have loaded", async () => {
+    loadLate(fakeServer(), 3);
+    const catalog = await refreshHostModelCatalog(context(), "opencode");
+    expect(catalog.models.map((model) => (model as { id: string }).id).sort()).toEqual([
+      "anthropic/claude",
+      "opencode/zen",
+    ]);
+  });
+
+  test("signing out needs only the stored credentials, so it does not wait", async () => {
+    const fake = fakeServer();
+    fake.credentials.push({
+      id: "cred_go",
+      integrationID: "opencode-go",
+      label: "x",
+      active: true,
+      value: { type: "key", key: STORE_KEY },
+    });
+    loadLate(fake, Number.POSITIVE_INFINITY);
+    await createOpenCodeProviderLogin({ loginExportFile: () => undefined }).signOut(
+      context(),
+      "opencode-go",
+    );
+    expect(fake.credentials).toEqual([]);
+  });
+
+  test("a server that never finishes loading fails with a reason, unused and stopped", async () => {
+    loadLate(fakeServer(), Number.POSITIVE_INFINITY);
+    const use = mock(async () => undefined);
+    await expect(
+      withOpenCode2HostDatabaseServer(context(), use, { startTimeoutMs: 300 }),
+    ).rejects.toThrow(OPENCODE_LOAD_TIMEOUT_MESSAGE);
+    expect(use).not.toHaveBeenCalled();
+    expect(children[0]!.exited).toBe(true);
+    expect(runtime.localServers.processCount()).toBe(0);
+  });
+
+  test("the caller's abort ends the wait with its own reason", async () => {
+    loadLate(fakeServer(), Number.POSITIVE_INFINITY);
+    const controller = new AbortController();
+    const waiting = withOpenCode2HostDatabaseServer(context(), async () => undefined, {
+      private: true,
+      signal: controller.signal,
+    }).catch((error: unknown) => error);
+    controller.abort(new Error("Sign-in cancelled."));
+    expect(await waiting).toMatchObject({ message: "Sign-in cancelled." });
+    expect(runtime.localServers.processCount()).toBe(0);
   });
 });

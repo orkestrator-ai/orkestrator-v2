@@ -7,7 +7,7 @@
  * private OpenCode server, so it is read when the pane opens and after each
  * change, never polled.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { AlertCircle, Check, Loader2, LogOut, PlugZap, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,10 @@ import type {
   OpenCodeProviderAuthEntry,
   OpenCodeProviderAuthSnapshot,
 } from "@orkestrator/protocol/opencode-provider-auth";
+import {
+  ALWAYS_LISTED_OPENCODE_PROVIDERS,
+  openCodeProviderSignInButtonId,
+} from "@/lib/opencode-provider-rows";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
 
 const MAX_SEARCH_RESULTS = 12;
@@ -27,8 +31,23 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/**
+ * A backend from before 2027-01 reports OpenCode as connected without any
+ * login, because its free models need none. It cannot be told apart from an
+ * environment key there, so the row says what holds for both.
+ */
+function usableWithoutLogin(provider: OpenCodeProviderAuthEntry): boolean {
+  return (
+    provider.id === "opencode" &&
+    provider.connected &&
+    !provider.storedLogin &&
+    !provider.canRemoveStoredLogin
+  );
+}
+
 function describeState(provider: OpenCodeProviderAuthEntry): string {
   if (!provider.connected) return "Not signed in";
+  if (usableWithoutLogin(provider)) return "Usable without a stored login";
   if (!provider.storedLogin) return "Connected by environment or configuration";
   return "Signed in";
 }
@@ -37,6 +56,7 @@ function ProviderRow({
   provider,
   expanded,
   busy,
+  neededByModel,
   onToggle,
   onSignedIn,
   onSignOut,
@@ -44,11 +64,14 @@ function ProviderRow({
   provider: OpenCodeProviderAuthEntry;
   expanded: boolean;
   busy: boolean;
+  /** The default model, when it waits for this provider's sign-in. */
+  neededByModel?: string;
   onToggle: () => void;
   onSignedIn: () => void;
   onSignOut: () => void;
 }) {
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  const noteId = useId();
   return (
     <li
       aria-label={provider.label}
@@ -101,14 +124,16 @@ function ProviderRow({
           ) : (
             <>
               <Button
+                id={openCodeProviderSignInButtonId(provider.id)}
                 type="button"
                 size="sm"
                 variant={provider.connected ? "outline" : "default"}
                 disabled={busy}
                 aria-expanded={expanded}
+                aria-describedby={neededByModel ? noteId : undefined}
                 onClick={onToggle}
               >
-                {provider.connected ? "Sign in again" : "Sign in"}
+                {provider.connected && !usableWithoutLogin(provider) ? "Sign in again" : "Sign in"}
               </Button>
               {provider.storedLogin || provider.canRemoveStoredLogin ? (
                 <Button
@@ -131,6 +156,11 @@ function ProviderRow({
           )}
         </div>
       </div>
+      {neededByModel ? (
+        <p id={noteId} className="text-xs text-amber-300 [overflow-wrap:anywhere]">
+          The default model, {neededByModel}, needs this provider. Sign in to use it.
+        </p>
+      ) : null}
       {expanded ? (
         <OpenCodeProviderSignIn provider={provider} onSignedIn={onSignedIn} onCancel={onToggle} />
       ) : null}
@@ -138,10 +168,22 @@ function ProviderRow({
   );
 }
 
-export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void }) {
+export function OpenCodeProvidersSection({
+  onChanged,
+  onSnapshot,
+  needed,
+}: {
+  onChanged?: () => void;
+  /** Each provider list read, for the default-model warning further down the page. */
+  onSnapshot?: (snapshot: OpenCodeProviderAuthSnapshot) => void;
+  /** The provider the default model waits for; listed with that reason. */
+  needed?: { providerId: string; modelId: string };
+}) {
   const [snapshot, setSnapshot] = useState<OpenCodeProviderAuthSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Why the last read gave no list; a list read earlier stays on screen. */
+  const [listError, setListError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -155,18 +197,21 @@ export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void
       listOpenCodeProviderAuth(machine).then(
         (providers) => {
           setSnapshot(providers);
+          onSnapshot?.(providers);
           setError(null);
+          setListError(null);
           setLoading(false);
         },
         (cause: unknown) => {
-          setError(messageOf(cause));
+          setListError(messageOf(cause));
           setLoading(false);
         },
       ),
-    [machine],
+    [machine, onSnapshot],
   );
   const load = useCallback(async () => {
     setLoading(true);
+    setListError(null);
     await read();
     onChanged?.();
   }, [read, onChanged]);
@@ -179,17 +224,31 @@ export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void
   const pendingProviderId =
     login.progress.state === "pending" ? login.progress.providerId : undefined;
 
-  const listed = useMemo(
-    () =>
-      (snapshot?.providers ?? []).filter(
-        (provider) =>
-          provider.connected ||
-          provider.allowed ||
-          provider.id === expanded ||
-          provider.id === pendingProviderId,
+  // OpenCode always reports providers, so an empty list is an unfinished read:
+  // a backend from before 2027-01 reads it before OpenCode has loaded them.
+  const unfinished = snapshot?.providers.length === 0;
+  const neededProviderId = needed?.providerId;
+  const listed = useMemo(() => {
+    const providers = snapshot?.providers ?? [];
+    // Only what this OpenCode reports and can sign in to gets a row.
+    const own = ALWAYS_LISTED_OPENCODE_PROVIDERS.flatMap((id) =>
+      providers.filter(
+        (provider) => provider.id === id && (provider.connected || provider.methods.length > 0),
       ),
-    [snapshot, expanded, pendingProviderId],
-  );
+    );
+    return [
+      ...own,
+      ...providers.filter(
+        (provider) =>
+          !ALWAYS_LISTED_OPENCODE_PROVIDERS.includes(provider.id) &&
+          (provider.connected ||
+            provider.allowed ||
+            provider.id === neededProviderId ||
+            provider.id === expanded ||
+            provider.id === pendingProviderId),
+      ),
+    ];
+  }, [snapshot, expanded, pendingProviderId, neededProviderId]);
   const matches = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return [];
@@ -282,14 +341,25 @@ export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void
         </p>
       ) : null}
 
-      {!snapshot && loading ? (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Checking OpenCode providers…
+      {(!snapshot || unfinished) && loading ? (
+        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+          Loading OpenCode&apos;s providers… This can take up to a minute while OpenCode starts.
         </p>
       ) : null}
+      {!loading && (listError || unfinished) ? (
+        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+          <p className="flex min-w-0 items-start gap-2 text-failure">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            {listError ?? "OpenCode has not reported any provider yet. It may still be loading."}
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
 
-      {snapshot ? (
+      {snapshot && !unfinished ? (
         <>
           {listed.length > 0 ? (
             <ul className="space-y-2">
@@ -299,6 +369,7 @@ export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void
                   provider={provider}
                   expanded={expanded === provider.id || pendingProviderId === provider.id}
                   busy={busy || Boolean(pendingProviderId)}
+                  neededByModel={neededProviderId === provider.id ? needed?.modelId : undefined}
                   onToggle={() => toggle(provider)}
                   onSignedIn={() => signedIn(provider)}
                   onSignOut={() => void signOut(provider)}
@@ -316,7 +387,7 @@ export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void
                 aria-label="Find a provider to sign in to"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Sign in to another provider, e.g. anthropic"
+                placeholder="Search for another provider, e.g. anthropic"
                 className="h-8 pl-8 text-xs"
                 spellCheck={false}
                 autoComplete="off"

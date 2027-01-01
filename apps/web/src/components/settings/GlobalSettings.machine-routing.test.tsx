@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
@@ -136,6 +136,53 @@ test("home access defaults on, saves only to the selected machine and survives r
   cleanup();
   mount("coordinator", null);
   expect((await screen.findByRole("switch", { name })).getAttribute("aria-checked")).toBe("true");
+});
+
+test("the default model's provider is named, led to and signed in on the selected machine", async () => {
+  selected.global.openCodeModelProviders = ["anthropic"];
+  selected.global.agentSettings = {
+    ...selected.global.agentSettings,
+    platforms: {
+      ...selected.global.agentSettings?.platforms,
+      opencode: { model: "opencode-go/beam" },
+    },
+  };
+  const own = (id: string, label: string, signedIn = false) => ({
+    id,
+    label,
+    connected: signedIn,
+    storedLogin: signedIn,
+    allowed: false,
+    methods: [{ index: 0, type: "api" as const, label: "API key", prompts: [] }],
+  });
+  let signedIn = false;
+  const list = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async () => ({
+    providers: [own("opencode", "OpenCode"), own("opencode-go", "OpenCode Go", signedIn)],
+  }));
+  const save = spyOn(backend, "setOpenCodeProviderApiKey").mockImplementation(async () => {
+    signedIn = true;
+  });
+  const settings = spyOn(backend, "patchGlobalConfig");
+  mount("opencode");
+
+  const row = await screen.findByRole("listitem", { name: "OpenCode Go" });
+  expect(row.textContent).toContain("The default model, opencode-go/beam, needs this provider.");
+  const signIn = within(row).getByRole("button", { name: "Sign in" });
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in to OpenCode Go" }));
+  expect(document.activeElement).toBe(signIn);
+
+  fireEvent.click(signIn);
+  fireEvent.change(within(row).getByLabelText("OpenCode Go API key"), {
+    target: { value: "fixture-key" },
+  });
+  fireEvent.click(within(row).getByRole("button", { name: "Save key" }));
+  await within(row).findByText("Signed in");
+  expect(save).toHaveBeenCalledWith("opencode-go", "fixture-key", {}, "other");
+  expect(list.mock.calls.every(([machine]) => machine === "other")).toBe(true);
+  // The reason is gone, and which providers' models are offered was not touched.
+  expectDomAbsent(screen.queryByText(/needs this provider/));
+  expectDomAbsent(screen.queryByRole("button", { name: "Sign in to OpenCode Go" }));
+  expect(settings).not.toHaveBeenCalled();
 });
 
 test("remote DNS tests use the selected machine", async () => {

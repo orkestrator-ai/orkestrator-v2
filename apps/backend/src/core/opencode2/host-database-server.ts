@@ -21,6 +21,13 @@
  *   stops it, and only this child is ever signalled. A database that does
  *   not exist yet is created by it, importing the user's `auth.json` once
  *   (2.x behaviour).
+ * - **Either way `use` gets a server that has finished loading.** Since 2.2.7
+ *   every route answers with whatever has loaded so far (`awaitPlugins` in
+ *   `client.ts`): on 2.6.6 the first seconds have no or only some providers
+ *   and models, a key cannot be saved and a sign-in cannot start. A running
+ *   server is waited for too, because its probe location may be new. Work on
+ *   the stored credentials alone is right from the first answer and skips
+ *   the wait (`credentialsOnly`).
  * - **Either way the one-time reconcile of a preview-era database** with
  *   `auth.json` (`opencode2/credential-upgrade.ts`) runs before `use`, so the
  *   first sign-in listing or catalogue refresh after the upgrade sees the
@@ -48,6 +55,19 @@ import { OPENCODE2_HOST_READY_TIMEOUT_MS } from "./host-server.js";
 
 const log = createLogger("native-agent.opencode2");
 
+/** Starting a server and loading it, for work no one is waiting on. */
+const DEFAULT_START_TIMEOUT_MS = OPENCODE2_HOST_READY_TIMEOUT_MS + 30_000;
+
+/**
+ * The same for a request someone waits for. It ends before a command sent to
+ * a connected machine does (`NODE_INVOKE_TIMEOUT_MS`, 60 s), so the caller is
+ * told why instead of that the connection was lost.
+ */
+export const OPENCODE2_HOST_REQUEST_START_TIMEOUT_MS = 50_000;
+
+export const OPENCODE_LOAD_TIMEOUT_MESSAGE =
+  "OpenCode did not finish loading its providers in time. Try again.";
+
 /** The working directory of every short-lived host probe and private server. */
 export async function probeWorkingDirectory(context: CommandContext): Promise<string> {
   const directory = path.join(context.storage.getDataDir(), "model-catalog-probe");
@@ -63,6 +83,15 @@ export interface OpenCode2HostDatabaseServerOptions {
    * can be stopped or replaced at any time.
    */
   private?: boolean;
+  /**
+   * `use` touches only the stored credentials, which every server knows from
+   * its first answer, so it need not wait for the providers to load.
+   */
+  credentialsOnly?: boolean;
+  /** Bound on starting the server and loading its providers together. */
+  startTimeoutMs?: number;
+  /** Ends the wait for the server; `use` watches its own signal. */
+  signal?: AbortSignal;
 }
 
 export type WithOpenCode2HostDatabaseServer = <T>(
@@ -104,6 +133,23 @@ async function reconcileBeforeUse(context: CommandContext, client: OpenCode2Clie
   });
 }
 
+/** Wait until `client`'s location has loaded everything; throws when it has not by `deadline`. */
+async function awaitLoaded(
+  client: OpenCode2Client,
+  deadline: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const outcome = await client
+    .awaitPlugins({ timeoutMs: Math.max(1, deadline - Date.now()), signal, intervalMs: 50 })
+    .catch((error: unknown) => {
+      signal?.throwIfAborted();
+      // The bound also ends a request in flight, which then fails as unanswered.
+      if (Date.now() >= deadline) return "timeout" as const;
+      throw error;
+    });
+  if (outcome === "timeout") throw new Error(OPENCODE_LOAD_TIMEOUT_MESSAGE);
+}
+
 /** A running host 2.x server, else a private one on the same database, for `use`. */
 export async function withOpenCode2HostDatabaseServer<T>(
   context: CommandContext,
@@ -111,9 +157,11 @@ export async function withOpenCode2HostDatabaseServer<T>(
   options: OpenCode2HostDatabaseServerOptions = {},
 ): Promise<T> {
   const localServers = context.runtime.localServers;
+  const deadline = Date.now() + (options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
   if (!options.private) {
     const running = runningHostServerClient(localServers, await probeWorkingDirectory(context));
     if (running) {
+      if (!options.credentialsOnly) await awaitLoaded(running, deadline, options.signal);
       await reconcileBeforeUse(context, running);
       return use(running);
     }
@@ -157,12 +205,18 @@ export async function withOpenCode2HostDatabaseServer<T>(
     });
     try {
       await waitForOpenCode2Ready(client, {
-        timeoutMs: OPENCODE2_HOST_READY_TIMEOUT_MS,
+        timeoutMs: Math.min(OPENCODE2_HOST_READY_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
         isAlive: () => child.exitCode === null && child.signalCode === null,
+        signal: options.signal,
       });
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (Date.now() >= deadline) throw new Error(OPENCODE_LOAD_TIMEOUT_MESSAGE, { cause: error });
+      throw error;
     } finally {
       release();
     }
+    if (!options.credentialsOnly) await awaitLoaded(client, deadline, options.signal);
     await reconcileBeforeUse(context, client);
     return await use(client);
   } finally {

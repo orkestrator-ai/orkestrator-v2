@@ -83,6 +83,12 @@ export interface HostRestartReport {
   error?: string;
 }
 
+/** A reason as a sentence of its own: a system error ends without a full stop. */
+export function asSentence(reason: string): string {
+  const text = reason.trim();
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 export function isActiveHostRestart(job: Pick<HostRestartJob, "state"> | null | undefined) {
   return !!job && ACTIVE_STATES.has(job.state);
 }

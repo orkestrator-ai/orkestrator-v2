@@ -9,6 +9,7 @@ import {
   type HostUpdateDrain,
 } from "@orkestrator/protocol/host-maintenance";
 import {
+  asSentence,
   HOST_RESTART_RETURN_MS,
   isActiveHostRestart,
   isCancellableHostRestart,
@@ -72,7 +73,7 @@ export function describeMachineRestart(
   }
   if (job.state === "cancelled") return say("The restart was cancelled. Nothing was interrupted.");
   return say(
-    `It was not restarted: ${job.error ?? "the restart failed."}${byHandText(byHand)}`,
+    `It was not restarted: ${asSentence(job.error ?? "the restart failed")}${byHandText(byHand)}`,
     true,
   );
 }
@@ -258,8 +259,8 @@ export function MachineRestartSection({
               {snapshot?.worker
                 ? "Only the backend in the worker's container restarts; the container keeps running. "
                 : "The computer and its containers keep running. "}
-              A restart ends agent turns and terminals there. Agents and pipelines it interrupts go
-              on afterwards, as after an update.
+              A restart ends agent turns and terminals there. Build pipelines go on afterwards.
+              Other agents stay interrupted until you send them a message.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p

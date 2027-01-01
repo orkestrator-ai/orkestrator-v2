@@ -9,6 +9,7 @@ import {
   type HostRestartImpact,
 } from "@orkestrator/protocol/host-maintenance";
 import {
+  asSentence,
   HOST_RESTART_RETURN_MS,
   isActiveHostRestart,
   isCancellableHostRestart,
@@ -225,7 +226,10 @@ function afterAnswer(
   if (!job) return unconfirmed(previous, at);
   const { unconfirmedSince: _unconfirmedSince, ...entry } = previous;
   if (job.state === "failed") {
-    return fail(entry, `${job.error ?? "The restart failed."}${byHandSentence(entry.byHand)}`);
+    return fail(
+      entry,
+      `${asSentence(job.error ?? "The restart failed")}${byHandSentence(entry.byHand)}`,
+    );
   }
   if (job.state === "cancelled") return fail(entry, "The restart was cancelled.");
   // The same request again, after it was carried out.

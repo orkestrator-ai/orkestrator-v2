@@ -562,6 +562,19 @@ test("a machine that gives up waiting does not hold up the next one", async () =
   expect(asked).toEqual([BUILD, LAB]);
 });
 
+test("a system error and how to restart by hand are two sentences", async () => {
+  await restart([BUILD]);
+  const error = "EACCES: permission denied, mkdir '/data'";
+  machines.get(BUILD)!.host.report({
+    type: "restart",
+    jobId: jobOn(BUILD)!.id,
+    state: "failed",
+    error,
+  });
+  await later();
+  expect((await mails())[0]).toContain(`${error}. To restart it by hand: `);
+});
+
 test("machines that cannot be asked say why, and the others still restart", async () => {
   machines.get(BUILD)!.knowsRestart = false;
   machines.get(LAB)!.host.close();

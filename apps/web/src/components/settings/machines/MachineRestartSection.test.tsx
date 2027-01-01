@@ -113,6 +113,10 @@ test("a busy machine says what is interrupted and offers both ways; a lost answe
     ),
   );
   expect(dialog.getByRole("button", { name: "Restart when idle" })).toBeTruthy();
+  // Only pipelines go on by themselves.
+  expect(screen.getByRole("alertdialog").textContent).toContain(
+    "Build pipelines go on afterwards. Other agents stay interrupted until you send them a message.",
+  );
   await press(dialog.getByRole("button", { name: "Restart now" }));
   await waitFor(() =>
     expect(dialog.getByRole("alert").textContent).toContain("it is never restarted twice"),
@@ -326,6 +330,10 @@ test("the outcome is told for the process that runs now, and no longer after ano
     text: `It was not restarted: It did not become idle in the time given. To restart it by hand: ${BY_HAND}`,
     failed: true,
   });
+  // A system error ends without a full stop.
+  expect(at({ state: "failed", error: "EACCES: permission denied, mkdir '/data'" })?.text).toBe(
+    `It was not restarted: EACCES: permission denied, mkdir '/data'. To restart it by hand: ${BY_HAND}`,
+  );
   expect(at({ state: "failed" }, back)).toBeNull();
 });
 

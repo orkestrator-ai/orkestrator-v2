@@ -713,6 +713,9 @@ describe("the user confirms a restart that interrupts work", () => {
       );
       const dialog = await screen.findByTestId("machine-restart-request");
       expect(dialog.textContent).toContain("Restart Orkestrator now on 2 machines?");
+      expect(dialog.textContent).toContain(
+        "Build pipelines go on afterwards; other agents stay interrupted until you send them a message.",
+      );
       expect(
         [...dialog.querySelectorAll("li")].map((item) =>
           [...item.querySelectorAll("p")].map((line) => line.textContent),

@@ -65,8 +65,9 @@ export function MachineRestartApprovalDialog({
           </DialogTitle>
           <DialogDescription>
             {request.ownerName ? `The Coordinator on ${request.ownerName} asks. ` : ""}
-            Restarting now interrupts the work below; agents and pipelines go on afterwards, as
-            after an update. The computers and their containers keep running.
+            Restarting now interrupts the work below. Build pipelines go on afterwards; other agents
+            stay interrupted until you send them a message. The computers and their containers keep
+            running.
             {one ? "" : " The machines restart one after another."}
           </DialogDescription>
         </DialogHeader>

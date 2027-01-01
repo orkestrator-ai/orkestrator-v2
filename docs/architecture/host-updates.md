@@ -303,8 +303,10 @@ the user is not asked about them.
 
 Orkestrator on a machine can be restarted from any client, or by asking the
 coordinator. Only Orkestrator restarts: never the computer, Docker or a
-container. What the restart interrupts goes on afterwards as it does after an
-update, and host terminals end.
+container. Host terminals end, as after an update. Build pipelines go on
+afterwards. Any other agent that was working is marked as
+[interrupted](unread-attention.md#planned-stops) and goes on when it gets a
+message.
 
 **From Settings.** **Settings → Machines**, a machine's **Settings**, then
 **Restart…** ([`MachineRestartSection.tsx`](../../apps/web/src/components/settings/machines/MachineRestartSection.tsx)).

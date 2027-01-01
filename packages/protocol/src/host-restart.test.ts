@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  asSentence,
   isActiveHostRestart,
   isCancellableHostRestart,
   runHostRestart,
@@ -134,4 +135,13 @@ test("a restart can be cancelled until it begins", () => {
   expect(isActiveHostRestart(hostRestartJobFixture({ state: "restarting" }))).toBe(true);
   expect(isActiveHostRestart(hostRestartJobFixture({ state: "succeeded" }))).toBe(false);
   expect(isActiveHostRestart(null)).toBe(false);
+});
+
+test("a reason reads as one sentence", () => {
+  expect(asSentence("EACCES: permission denied, mkdir '/data'")).toBe(
+    "EACCES: permission denied, mkdir '/data'.",
+  );
+  expect(asSentence(" It did not become idle in the time given. ")).toBe(
+    "It did not become idle in the time given.",
+  );
 });

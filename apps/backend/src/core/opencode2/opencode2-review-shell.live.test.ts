@@ -38,8 +38,9 @@ import { OPENCODE2_FLAGS, writeOpenCode2HostConfig } from "./server.js";
  * (`review-shell-plugin.ts`). One server runs with the configuration a host
  * server is started with. The other has an empty plugin under the guard's id:
  * a reviewer's turn is refused without one, and this shows what the rules do
- * alone. Run with RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to the
- * pinned 2.x binary.
+ * alone. Run with RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to a copy of
+ * the pinned 2.x binary, as `bun test --cwd apps/backend ./src/core/opencode2/<file>`:
+ * the root `bunfig.toml` ignores `apps/backend/src`, so a path from the root runs no test.
  */
 const binary = process.env.OPENCODE2_CLI_PATH?.trim();
 const live = process.env.RUN_LIVE_OPENCODE2 === "1" && !!binary;

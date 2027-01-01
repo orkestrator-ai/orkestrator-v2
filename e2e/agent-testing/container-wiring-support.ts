@@ -32,23 +32,38 @@ export type Environment = {
   worktreePath?: string | null;
 };
 
-export function profileStatus(): Status {
+/** With `timeoutMs`, a `dev:status` that takes longer is ended and this throws. */
+export function profileStatus(timeoutMs?: number): Status {
   const command = spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
     cwd: repositoryRoot,
     encoding: "utf8",
+    // SIGKILL, because spawnSync waits on for a child that handles SIGTERM.
+    ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, killSignal: "SIGKILL" as const }),
   });
+  if (command.error) throw new Error(`dev:status failed: ${command.error.message}`);
   if (!command.stdout.trim()) throw new Error(command.stderr || "dev:status returned no manifest");
   return JSON.parse(command.stdout) as Status;
 }
 
-/** Calls a backend command with the owner token; keep traces off in callers. */
-export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  const status = profileStatus();
+/**
+ * Calls a backend command with the owner token; keep traces off in callers.
+ * `timeoutMs` bounds finding the profile and the request together.
+ */
+export async function invoke<T>(
+  command: string,
+  args: Record<string, unknown> = {},
+  { timeoutMs }: { timeoutMs?: number } = {},
+): Promise<T> {
+  const startedAt = Date.now();
+  const status = profileStatus(timeoutMs);
   const token = (JSON.parse(readFileSync(status.authFile!, "utf8")) as { token: string }).token;
   const response = await fetch(new URL("/__orkestrator/invoke", status.browserUrl!), {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ command, args }),
+    ...(timeoutMs === undefined
+      ? {}
+      : { signal: AbortSignal.timeout(Math.max(1, timeoutMs - (Date.now() - startedAt))) }),
   });
   const payload = (await response.json()) as { result?: T; error?: string };
   if (!response.ok || payload.error) throw new Error(payload.error ?? `${command} failed`);

@@ -59,6 +59,7 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "e2e/agent-testing/process-tree.test.ts",
   "e2e/agent-testing/profile-restart-args.test.ts",
   "e2e/agent-testing/published-backend-support.test.ts",
+  "e2e/agent-testing/recovery-copy-reads.test.ts",
   "e2e/agent-testing/refused-login-model.test.ts",
   "e2e/agent-testing/remote-bandwidth-meter.test.ts",
   "e2e/agent-testing/remote-bandwidth-qualification.test.ts",

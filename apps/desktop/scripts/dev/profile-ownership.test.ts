@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import { parseRuntimeStatusManifest } from "../../electron/runtime-profile.js";
 import type { RuntimeStatusManifest } from "../../electron/runtime-profile.js";
 import { recordedProcess } from "./lifecycle.js";
@@ -12,6 +13,7 @@ import { processMatches } from "./profile-io.js";
 import {
   checkoutIsGone,
   onStopSignals,
+  OWNERSHIP_POLL_MS,
   parseProfileOwner,
   profileOwner,
   spawnUntilRecorded,
@@ -76,30 +78,36 @@ describe("watching the owner and the checkout", () => {
   }
   function watch(owner: ReturnType<typeof profileOwner> | null, root: string) {
     const reasons: string[] = [];
+    const clock = new ManualClock();
     const stop = watchProfileOwnership({
       owner,
       checkout: root,
-      intervalMs: 10,
+      timers: clock,
       onLost: (reason) => reasons.push(reason),
     });
     cleanups.push(stop);
-    return { reasons, stop };
+    return { reasons, stop, clock, poll: (times = 1) => clock.advance(OWNERSHIP_POLL_MS * times) };
   }
 
   test("a live owner and checkout are left alone", async () => {
-    const { reasons } = watch(profileOwner(), await checkout());
-    await Bun.sleep(100);
+    const { reasons, poll } = watch(profileOwner(), await checkout());
+    expect(poll(10)).toBe(10);
     expect(reasons).toEqual([]);
   });
 
   test("an owner that exits is reported once", async () => {
     const child = spawn("sleep", ["60"], { stdio: "ignore" });
     cleanups.push(() => child.kill("SIGKILL"));
-    const { reasons } = watch(profileOwner(child.pid!), await checkout());
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const { reasons, poll, clock } = watch(profileOwner(child.pid!), await checkout());
     child.kill("SIGKILL");
-    await until(() => reasons.length > 0, "the exit is reported");
-    await Bun.sleep(50);
+    await exited;
+    poll();
+    // One miss may be an unreadable answer.
+    expect(reasons).toEqual([]);
+    poll(10);
     expect(reasons).toEqual(["The runner that started the profile has exited"]);
+    expect(clock.pendingCount()).toBe(0);
   });
 
   test("an owner that exited is reported before its parent reaps it", async () => {
@@ -113,29 +121,34 @@ describe("watching the owner and the checkout", () => {
         parent.stdout!.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8"))),
       ),
     );
-    const { reasons } = watch(profileOwner(pid), await checkout());
+    const { reasons, poll } = watch(profileOwner(pid), await checkout());
     process.kill(pid, "SIGKILL");
-    await until(() => reasons.length > 0, "the exit is reported");
+    await until(() => {
+      poll();
+      return reasons.length > 0;
+    }, "the exit is reported");
     expect(alive(pid)).toBe(true);
     expect(reasons).toEqual(["The runner that started the profile has exited"]);
   });
 
   test("a deleted checkout is reported, also when something creates its folder again", async () => {
     const root = await checkout();
-    const { reasons } = watch(null, root);
+    const { reasons, poll } = watch(null, root);
     await rm(path.join(root, "mise.toml"));
     expect(existsSync(root)).toBe(true);
     expect(checkoutIsGone(root)).toBe(true);
-    await until(() => reasons.length > 0, "the deletion is reported");
+    poll(2);
     expect(reasons).toEqual(["The profile's checkout was deleted"]);
   });
 
   test("nothing is reported once the watch has stopped", async () => {
     const root = await checkout();
-    const { reasons, stop } = watch(null, root);
-    stop();
+    const { reasons, stop, poll, clock } = watch(null, root);
     await rm(path.join(root, "mise.toml"));
-    await Bun.sleep(60);
+    poll();
+    stop();
+    expect(clock.pendingCount()).toBe(0);
+    poll(10);
     expect(reasons).toEqual([]);
   });
 });
@@ -161,7 +174,9 @@ describe("a child that waits until it is recorded", () => {
     let output = "";
     child.stdout!.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
     const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-    await Bun.sleep(200);
+    // The same shell without the gate, started later, has run to its end by now.
+    const ungated = spawn("/bin/sh", ["-c", "echo ran"], { stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise((resolve) => ungated.once("close", resolve));
     expect(output).toBe("");
     startRecorded(child);
     expect(await closed).toBe(3);
@@ -208,10 +223,11 @@ describe("the guardian", () => {
     await writeFile(
       script,
       `import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { startProfileGuardian } from ${JSON.stringify(path.join(import.meta.dir, "profile-ownership.ts"))};
 setInterval(() => { if (existsSync(${JSON.stringify(finish)})) process.exit(7); }, 20);
 let dismiss;
-for await (const line of console) {
+for await (const line of createInterface({ input: process.stdin })) {
   dismiss = startProfileGuardian(${JSON.stringify(statusPath)}, JSON.parse(line));
   console.log("guarded");
 }
@@ -229,6 +245,17 @@ dismiss?.();
         return guarded;
       },
     };
+  }
+
+  /** The guardian a launcher has started: its only child. */
+  function guardianOf(launcherPid: number): ReturnType<typeof profileOwner> {
+    const { stdout } = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+    const children = stdout
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter(([, parent]) => parent === launcherPid);
+    expect(children).toHaveLength(1);
+    return profileOwner(children[0]![0]!);
   }
 
   /** A manifest of these processes, checked as the guardian will: it ignores one it cannot parse. */
@@ -320,8 +347,11 @@ dismiss?.();
       const contents = JSON.stringify(status);
       await writeFile(statusPath, contents);
       await guard(record);
+      const guardian = guardianOf(launcher.pid!);
+      const guarding = () => processMatches(guardian.pid, guardian.startTime, guardian.identity);
+      expect(guarding()).toBe(true);
       launcher.kill("SIGKILL");
-      await Bun.sleep(1_500);
+      await until(() => !guarding(), "the guardian has finished");
       expect(Object.values(newer).map(alive)).toEqual([true, true, true]);
       expect(await readFile(statusPath, "utf8")).toBe(contents);
     },

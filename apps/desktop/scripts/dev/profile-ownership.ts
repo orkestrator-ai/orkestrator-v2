@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { IntervalTimers } from "@orkestrator/protocol/timers";
 import type { RuntimeStatusManifest } from "../../electron/runtime-profile.js";
 import { processIdentity, processMatches, processStartTime } from "./profile-io.js";
 
@@ -60,6 +61,11 @@ export const OWNERSHIP_POLL_MS = 2_000;
 /** Checks that must fail in a row, so one unreadable answer never stops a run. */
 const OWNERSHIP_MISSES = 2;
 
+const runtimeIntervals: IntervalTimers = {
+  setInterval: (callback, ms) => setInterval(callback, ms),
+  clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+};
+
 /**
  * Calls `onLost` once, with the reason, when the owner has exited or the
  * checkout is gone. Returns the function that stops watching.
@@ -69,10 +75,11 @@ export function watchProfileOwnership(options: {
   checkout: string;
   onLost: (reason: string) => void;
   intervalMs?: number;
+  timers?: IntervalTimers;
 }): () => void {
-  const { owner, checkout, onLost } = options;
+  const { owner, checkout, onLost, timers = runtimeIntervals } = options;
   let misses = 0;
-  const timer = setInterval(() => {
+  const timer = timers.setInterval(() => {
     const reason = checkoutIsGone(checkout)
       ? "The profile's checkout was deleted"
       : owner && !processMatches(owner.pid, owner.startTime, owner.identity)
@@ -80,10 +87,10 @@ export function watchProfileOwnership(options: {
         : null;
     misses = reason ? misses + 1 : 0;
     if (!reason || misses < OWNERSHIP_MISSES) return;
-    clearInterval(timer);
+    timers.clearInterval(timer);
     onLost(reason);
   }, options.intervalMs ?? OWNERSHIP_POLL_MS);
-  return () => clearInterval(timer);
+  return () => timers.clearInterval(timer);
 }
 
 /**

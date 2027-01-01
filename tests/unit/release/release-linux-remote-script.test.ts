@@ -26,7 +26,7 @@ import {
   parseBuilderState,
 } from "../../../scripts/release-linux-builders";
 import { REMOTE_SCRIPT_PATH } from "../../../scripts/release-linux-remote";
-import { waitForFileScript } from "../../helpers/fake-script-wait";
+import { shellWord, waitForFileScript } from "../../helpers/fake-script-wait";
 
 const VERSION = "9.9.9-beta";
 const OTHER_VERSION = "9.9.10-beta";
@@ -572,6 +572,45 @@ describe("release-linux-remote.sh", () => {
     const after = runScript(["build", CHECKOUT, head, VERSION], refusedHome);
     expect(after.exitCode, after.output).toBe(0);
     expect(claims()).toBe("");
+  }, 60_000);
+
+  test("two builders that claim in the same second with the same $RANDOM do not both build", async () => {
+    const other = otherBuilder();
+    const head = commit("second");
+    // Everything a claim is made from is the same for both: the second, and
+    // $RANDOM, which bash can seed alike in two scripts started together.
+    const sameNumbers = path.join(dir, "same-numbers.sh");
+    writeFileSync(sameNumbers, "unset RANDOM\nRANDOM=7\n");
+    stub("date", "echo 20270101T000000Z");
+    // Neither makes its claim before both have seen that there is none.
+    const both = [home, other.HOME!].map((owner) => path.join(owner, "claiming"));
+    stub(
+      "git",
+      [
+        'if [ "$1" = commit-tree ]; then',
+        '  : >"$HOME/claiming"',
+        ...both.map((file) => waitForFileScript(shellWord(file))),
+        "fi",
+        `exec ${shellWord(Bun.which("git")!)} "$@"`,
+      ].join("\n"),
+    );
+    const same = {
+      BASH_ENV: sameNumbers,
+      GIT_AUTHOR_DATE: "2027-01-01T00:00:00Z",
+      GIT_COMMITTER_DATE: "2027-01-01T00:00:00Z",
+      FAKE_BUILD_GATE: gate,
+    };
+    const starts = [same, { ...same, ...other }].map((env) =>
+      startScript(["build", CHECKOUT, head, VERSION], env),
+    );
+    const settled = (start: (typeof starts)[number]) =>
+      start.child.exitCode !== null || start.output().includes(STARTED);
+    await waitFor("both starts to build or be refused", () => starts.every(settled));
+    const building = starts.filter((start) => start.output().includes(STARTED));
+    expect(building.length, starts.map((start) => start.output()).join("\n")).toBe(1);
+    const refused = starts.find((start) => start !== building[0])!;
+    expect(refused.child.exitCode, refused.output()).toBe(5);
+    expect(refused.output()).toContain(`another machine or account claimed ${VERSION}`);
   }, 60_000);
 
   test("a claim left by a build that died is taken up by its own checkout only", async () => {

@@ -365,6 +365,8 @@ export async function confirmRestartWithCountdown(input: {
   version: string;
   restartAt: number;
   productName: string;
+  /** What to know about the install itself, where that takes a while. */
+  installAdvice?: string;
   window: unknown | null;
   signal?: AbortSignal;
   showMessageBox(
@@ -388,13 +390,14 @@ export async function confirmRestartWithCountdown(input: {
   const detail =
     `An update was requested from another device. ${input.productName} restarts in ${seconds} seconds to install it, ` +
     "which ends agent turns and terminals running on this computer. Containers keep running. " +
-    "Choose Postpone to keep working; the update then installs the next time you quit.";
+    "Choose Postpone to keep working; the update then installs the next time you quit." +
+    (input.installAdvice ? `\n\n${input.installAdvice} It then opens by itself.` : "");
   const external = input.signal ?? new AbortController().signal;
   if (external.aborted) return "cancelled";
   if (!input.window) {
     input.notify(
       `${input.productName} restarts in ${seconds} seconds`,
-      `Installing ${input.version}.`,
+      `Installing ${input.version}.${input.installAdvice ? ` ${input.installAdvice}` : ""}`,
     );
     await sleep(remainingMs, external);
     return external.aborted ? "cancelled" : "restart";

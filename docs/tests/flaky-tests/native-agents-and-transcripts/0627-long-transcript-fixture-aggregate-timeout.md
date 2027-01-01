@@ -98,3 +98,11 @@ cycle" check). Neither was applied; the owner passed alone after this change.
 - **Status:** `open`. Nothing in the test changed.
 - **Needed:** the time of a run without the limit under the same load, then a limit
   above it. Fewer cycles would weaken the check, as noted on 2026-11-06.
+
+## Recurrence (2026-12-31, macOS)
+
+macOS arm64, 18 cores, base `d2a95f4b3`, branch commit `c3dd4911d`, which does not
+touch the test or its scripts. A pipeline's Test step ran `mise run test:slow`
+three times. In the third the case was stopped by its limit (120,331 ms), with a load
+average of 66 just after the run; the file then passed alone in 13.8 s. The other
+two runs passed it. This is the same limit as above, and nothing in the test changed.

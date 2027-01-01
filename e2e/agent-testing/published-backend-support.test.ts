@@ -1,70 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 
-import {
-  FORBIDDEN_PORTS,
-  loopbackPortProbe,
-  publishedBackendEnvironment,
-  freeLoopbackPorts,
-  type LoopbackPortProbe,
-} from "./published-backend-support";
-
-/** A probe that offers `candidates` in order and records every bind. */
-function scriptedProbe(candidates: number[], taken: ReadonlySet<number> = new Set()) {
-  const bound: number[] = [];
-  const released: number[] = [];
-  let next = 0;
-  const probe: LoopbackPortProbe = {
-    candidate: () => candidates[next++ % candidates.length]!,
-    bind: async (port) => {
-      bound.push(port);
-      if (taken.has(port)) return null;
-      return async () => {
-        released.push(port);
-      };
-    },
-  };
-  return { probe, bound, released };
-}
-
-describe("free loopback ports", () => {
-  test("never binds a production port, and skips taken and repeated ones", async () => {
-    const { probe, bound, released } = scriptedProbe(
-      [34121, 34122, 45507, 21000, 21000, 21001, 21002],
-      new Set([21001]),
-    );
-    expect(await freeLoopbackPorts(2, probe)).toEqual([21000, 21002]);
-    expect(bound).toEqual([21000, 21001, 21002]);
-    for (const port of FORBIDDEN_PORTS) expect(bound).not.toContain(port);
-    // Every chosen port is held until all are chosen, then released.
-    expect(released.sort()).toEqual([21000, 21002]);
-  });
-
-  test("gives up, binding nothing, when only production ports are offered", async () => {
-    const { probe, bound } = scriptedProbe([...FORBIDDEN_PORTS]);
-    await expect(freeLoopbackPorts(1, probe, 30)).rejects.toThrow(
-      "No free loopback ports outside the production ports",
-    );
-    expect(bound).toEqual([]);
-  });
-
-  test("releases what it bound when it cannot find enough ports", async () => {
-    const { probe, released } = scriptedProbe([22000, 34121]);
-    await expect(freeLoopbackPorts(2, probe, 10)).rejects.toThrow();
-    expect(released).toEqual([22000]);
-  });
-
-  test("draws real candidates below the ephemeral ranges and outside the production ports", async () => {
-    for (let index = 0; index < 1_000; index++) {
-      const port = loopbackPortProbe.candidate();
-      expect(port).toBeGreaterThanOrEqual(20_000);
-      expect(port).toBeLessThanOrEqual(32_767);
-      expect(FORBIDDEN_PORTS.has(port)).toBe(false);
-    }
-    const ports = await freeLoopbackPorts(2);
-    expect(new Set(ports).size).toBe(2);
-  });
-});
+import { publishedBackendEnvironment } from "./published-backend-support";
 
 describe("published backend environment", () => {
   const home = "/run/root/backend/home";

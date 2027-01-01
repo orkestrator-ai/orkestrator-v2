@@ -1621,10 +1621,15 @@ into every command running alongside it.
 A test that needs a port binds port 0 in the component under test and reads the
 bound port back, or keeps its own probe server bound until the port's owner
 takes over. Binding port 0, closing the server and handing the number on lets
-another process take the port first; where a component cannot bind port 0
-itself, retry on `EADDRINUSE` with `retryOnAddressInUse`
-(`@orkestrator/protocol/testing/ports`). The `released-port-rebind` source
-guard refuses new instances ([linting.md](linting.md#source-guards)).
+another process take the port first. Where a component must be told its port
+before it starts, take the number from `freeLoopbackPort` or `freeLoopbackPorts`
+and call `releaseLoopbackPorts` in `afterEach`. They pick from 32000–32767,
+below the default ranges Linux and macOS assign ports from and above the blocks
+reserved for environments, and claim each port so that no other caller on the
+machine gets it until it is released or the process ends. Where the port has to
+come from the system's own range, retry on `EADDRINUSE` with
+`retryOnAddressInUse`. All are in `@orkestrator/protocol/testing/ports`. The
+`released-port-rebind` source guard refuses new instances ([linting.md](linting.md#source-guards)).
 
 `--parallel` isolates test files. A test that passes only after a sibling file
 has installed a mock or global is not self-contained and should be fixed. Do not

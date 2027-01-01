@@ -5,13 +5,13 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { freeLoopbackPort, releaseLoopbackPorts } from "@orkestrator/protocol/testing/ports";
 import {
   FIXTURE_IDENTITY_HEADER,
   FIXTURE_IDENTITY_PATH,
   FIXTURE_OUT_DIR_ENV,
 } from "../../e2e/fixture-server-identity";
 import { FIXTURE_SERVER_ENV } from "../../e2e/fixture-server-mode";
-import { freeLoopbackPort } from "../../scripts/loopback-network";
 import { KEEP_PRIVATE_TMPDIR_ENV, PRIVATE_TMPDIR_ENV } from "../private-tmpdir";
 import { PARENT_TMPDIR_ENV } from "../temp-sweep";
 
@@ -24,6 +24,7 @@ const servers: Server[] = [];
 
 afterEach(async () => {
   for (const server of servers.splice(0)) await close(server);
+  await releaseLoopbackPorts();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -255,6 +256,20 @@ describe.skipIf(process.platform === "win32")("component fixture startup", () =>
     });
     expect(result.exitCode, result.output).toBe(1);
     expect(result.output).toContain("Expected the fixture dev server for this checkout.");
+    expect(result.output).not.toContain(specMarker);
+  }, 120_000);
+
+  // What flake 11155 was: another program's server on the port that the test had
+  // picked. The port is taken here on purpose, between the pick and the start.
+  test("a port taken before the run starts is named in the error", async () => {
+    const root = tempRoot();
+    const port = await freeLoopbackPort();
+    const other = createServer((_request, response) => response.end("another program"));
+    servers.push(other);
+    await listen(other, port);
+    const result = await runPlaywright({ root, port });
+    expect(result.exitCode, result.output).toBe(1);
+    expect(result.output).toContain(`http://127.0.0.1:${port} is already used`);
     expect(result.output).not.toContain(specMarker);
   }, 120_000);
 

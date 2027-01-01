@@ -3,19 +3,23 @@
  *
  * "Find a free port, release it, then bind it" races every other process on
  * the machine: production Orkestrator, other worktrees' suites and this
- * suite's own parallel workers all allocate ephemeral ports. Two ways out:
+ * suite's own parallel workers all allocate ephemeral ports. Three ways out:
  *
  * - When the code under test can take an already-bound server, or binds port 0
  *   itself and reports what it got, nothing needs releasing: use
  *   `listenEphemeral` (or `Bun.serve({ port: 0 })`) and keep the server bound
  *   for the whole test. This is also how to hold a port taken on purpose.
  * - When the code under test must be given a fixed port number to bind later
- *   (a configured listener, a child process's flag), the gap cannot be closed.
- *   Pick the port inside `start` and wrap the whole start in
+ *   (a configured listener, a child process's flag), take it from
+ *   `freeLoopbackPort`: the OS hands those numbers to no other program, and
+ *   no other caller on the machine gets one while it is claimed.
+ * - When such a port must come from the OS's own range, the gap cannot be
+ *   closed. Pick the port inside `start` and wrap the whole start in
  *   `retryOnAddressInUse`, so a port lost to another process costs a retry
  *   with a fresh port instead of a failed test.
  */
-import { createServer, type Server } from "node:net";
+import { createSocket } from "node:dgram";
+import { connect, createServer, type Server } from "node:net";
 
 const ADDRESS_IN_USE_MESSAGES = [
   /\bEADDRINUSE\b/,
@@ -104,4 +108,143 @@ export async function listenEphemeral<S extends Server = Server>(
         server.close(() => resolve());
       }),
   };
+}
+
+/** The production gateway and Control MCP ports, and the host session's MCP port. */
+export const FORBIDDEN_PORTS: ReadonlySet<number> = new Set([34121, 34122, 45507]);
+
+/**
+ * Below the default ranges the OS assigns ports from (Linux 32768–60999, macOS
+ * 49152–65535), so no program that asks for "any port" is given one of these.
+ * Above 20000–31999, whose blocks Orkestrator reserves for environments
+ * (`ENVIRONMENT_PORT_RANGE_START` in the backend's `environments/isolation.ts`).
+ */
+export const LOOPBACK_PORT_RANGE = { first: 32_000, last: 32_767 } as const;
+
+/** Releases a claimed port for other callers. */
+type ReleaseClaim = () => Promise<void>;
+
+/**
+ * Where {@link freeLoopbackPorts} finds its candidates: a port number to try,
+ * and a claim on exactly that port, or null when it is taken or claimed.
+ */
+export interface LoopbackPortProbe {
+  candidate(): number;
+  claim(port: number): Promise<ReleaseClaim | null>;
+}
+
+/**
+ * Holds the UDP port of the same number. TCP and UDP ports are separate, so the
+ * server the port is meant for can still bind it, while a second claim is
+ * refused by the OS, from any process. The OS drops the claim when this
+ * process ends, however it ends, so no lock file is ever left behind.
+ */
+function claimUdpPort(port: number): Promise<ReleaseClaim | null> {
+  return new Promise((resolve, reject) => {
+    const socket = createSocket("udp4");
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      socket.close();
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(null);
+      else reject(error);
+    });
+    socket.bind({ port, address: "127.0.0.1", exclusive: true }, () => {
+      // A claim must not keep its process alive.
+      socket.unref();
+      resolve(() => new Promise<void>((done) => socket.close(() => done())));
+    });
+  });
+}
+
+function canBind(port: number): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(false);
+      else reject(error);
+    });
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
+/** macOS lets 127.0.0.1 be bound beside a listener on every address, so a bind alone misses one. */
+function answers(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1" });
+    const settle = (answered: boolean) => {
+      socket.destroy();
+      resolve(answered);
+    };
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+    // Neither accepted nor refused: something holds the port.
+    socket.setTimeout(1_000, () => settle(true));
+  });
+}
+
+export const loopbackPortProbe: LoopbackPortProbe = {
+  candidate: () =>
+    LOOPBACK_PORT_RANGE.first +
+    Math.floor(Math.random() * (LOOPBACK_PORT_RANGE.last - LOOPBACK_PORT_RANGE.first + 1)),
+  async claim(port) {
+    const release = await claimUdpPort(port);
+    if (!release) return null;
+    try {
+      if ((await canBind(port)) && !(await answers(port))) return release;
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    await release();
+    return null;
+  },
+};
+
+const claims = new Map<number, ReleaseClaim>();
+
+/**
+ * `count` distinct loopback ports nothing listens on, for a server that must be
+ * told its port before it starts. Each stays claimed until
+ * {@link releaseLoopbackPorts} or the end of this process, and until then no
+ * other caller of this function on the machine gets it. The caller keeps the
+ * process that asked alive while the port is in use.
+ *
+ * {@link FORBIDDEN_PORTS} are refused before anything binds them: the
+ * production ports are never bound, not even for a moment.
+ */
+export async function freeLoopbackPorts(
+  count: number,
+  probe: LoopbackPortProbe = loopbackPortProbe,
+  attempts = 200,
+): Promise<number[]> {
+  const chosen = new Map<number, ReleaseClaim>();
+  try {
+    for (let attempt = 0; attempt < attempts && chosen.size < count; attempt++) {
+      const port = probe.candidate();
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) continue;
+      if (FORBIDDEN_PORTS.has(port) || chosen.has(port) || claims.has(port)) continue;
+      const release = await probe.claim(port);
+      if (release) chosen.set(port, release);
+    }
+    if (chosen.size < count) throw new Error("No free loopback ports outside the production ports");
+  } catch (error) {
+    await Promise.all([...chosen.values()].map((release) => release()));
+    throw error;
+  }
+  for (const [port, release] of chosen) claims.set(port, release);
+  return [...chosen.keys()];
+}
+
+/** One port from {@link freeLoopbackPorts}. */
+export async function freeLoopbackPort(): Promise<number> {
+  const [port] = await freeLoopbackPorts(1);
+  return port!;
+}
+
+/** Ends this process's claims on `ports`, or on every port it claimed. Call it from `afterEach`. */
+export async function releaseLoopbackPorts(
+  ports: readonly number[] = [...claims.keys()],
+): Promise<void> {
+  const releases = ports.flatMap((port) => claims.get(port) ?? []);
+  for (const port of ports) claims.delete(port);
+  await Promise.all(releases.map((release) => release()));
 }

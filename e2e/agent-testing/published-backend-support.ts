@@ -1,7 +1,6 @@
 /**
  * A published `orkestrator` npm release running as a headless backend, for a
- * spec that needs one beside its own (create-environment-handoff-pairing.spec.ts),
- * and free loopback ports outside the production ones.
+ * spec that needs one beside its own (create-environment-handoff-pairing.spec.ts).
  *
  * Node, not Bun: Playwright runs the specs under Node. The backend's process
  * shape follows `scripts/two-node/harness.ts` (which needs Bun): its own
@@ -22,79 +21,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import net from "node:net";
 import path from "node:path";
 
+import { freeLoopbackPorts } from "@orkestrator/protocol/testing/ports";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
-
-/** The production gateway and Control MCP ports, and the host session's MCP port. */
-export const FORBIDDEN_PORTS: ReadonlySet<number> = new Set([34121, 34122, 45507]);
-
-/**
- * Where {@link freeLoopbackPorts} finds its candidates: a port number to try, and
- * a loopback bind of exactly that port that resolves to its release, or to
- * null when the port is taken.
- */
-export interface LoopbackPortProbe {
-  candidate(): number;
-  bind(port: number): Promise<(() => Promise<void>) | null>;
-}
-
-/**
- * Candidates are drawn from 20000–32767, below both Linux's (32768–60999) and
- * macOS's (49152–65535) ephemeral ranges, so an outgoing connection is not
- * handed one of them between the reservation and the backend's bind.
- */
-const LOOPBACK_PORT_RANGE = { first: 20_000, last: 32_767 } as const;
-
-export const loopbackPortProbe: LoopbackPortProbe = {
-  candidate: () =>
-    LOOPBACK_PORT_RANGE.first +
-    Math.floor(Math.random() * (LOOPBACK_PORT_RANGE.last - LOOPBACK_PORT_RANGE.first + 1)),
-  bind: (port) =>
-    new Promise((resolve, reject) => {
-      const server = net.createServer();
-      server.once("error", (error: NodeJS.ErrnoException) => {
-        if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(null);
-        else reject(error);
-      });
-      server.listen(port, "127.0.0.1", () =>
-        resolve(() => new Promise<void>((done) => server.close(() => done()))),
-      );
-    }),
-};
-
-/**
- * `count` distinct free loopback ports, none of them {@link FORBIDDEN_PORTS}.
- * A forbidden candidate is refused before anything binds it: the production
- * ports are never bound, not even for the moment a probe socket would hold
- * one. Each chosen port stays bound until all are chosen, then is released.
- */
-export async function freeLoopbackPorts(
-  count: number,
-  probe: LoopbackPortProbe = loopbackPortProbe,
-  attempts = 200,
-): Promise<number[]> {
-  const chosen: number[] = [];
-  const releases: Array<() => Promise<void>> = [];
-  try {
-    for (let attempt = 0; attempt < attempts && chosen.length < count; attempt++) {
-      const port = probe.candidate();
-      if (!Number.isInteger(port) || port < 1 || port > 65_535) continue;
-      if (FORBIDDEN_PORTS.has(port) || chosen.includes(port)) continue;
-      const release = await probe.bind(port);
-      if (!release) continue;
-      chosen.push(port);
-      releases.push(release);
-    }
-  } finally {
-    await Promise.all(releases.map((release) => release()));
-  }
-  if (chosen.length < count) {
-    throw new Error("No free loopback ports outside the production ports");
-  }
-  return chosen;
-}
 
 /** Inherited variables a backend may see; everything else is dropped. */
 const INHERITED = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ"];

@@ -821,13 +821,19 @@ test("ticket references show BMP and SVG images, preview, and the changed indica
   }
 });
 
-/** The page's time, `seconds` after the `building` fixture's Build step started. */
-async function setBuildElapsed(page: Page, seconds: number) {
-  await page.clock.setFixedTime(Date.parse("2026-10-26T09:00:30.000Z") + seconds * 1_000);
+/** When the fixture's steps started. The dates are fixed, so real time gives ever longer runs. */
+const STEP_STARTED_AT = {
+  Build: Date.parse("2026-10-26T09:00:30.000Z"),
+  Prepare: Date.parse("2026-10-26T09:10:40.000Z"),
+};
+
+/** Holds the page's time `seconds` after a step started. Its timers keep running. */
+async function setElapsed(page: Page, step: keyof typeof STEP_STARTED_AT, seconds: number) {
+  await page.clock.setFixedTime(STEP_STARTED_AT[step] + seconds * 1_000);
 }
 
 test("a running node keeps its whole title above its model and its clock", async ({ page }) => {
-  await setBuildElapsed(page, 12 * 60 + 5);
+  await setElapsed(page, "Build", 12 * 60 + 5);
   await page.goto("/pipeline-flow?scenario=building");
   const build = node(page, "Build");
   await expect(build).toHaveAttribute("data-flow-state", "running");
@@ -863,7 +869,7 @@ test("a running node keeps its whole title above its model and its clock", async
 
 test("a running node whose provider has not reported usage shows a dash", async ({ page }) => {
   // Long enough to read in hours and minutes.
-  await setBuildElapsed(page, 1_043 * 60 + 33);
+  await setElapsed(page, "Build", 1_043 * 60 + 33);
   await page.goto("/pipeline-flow?scenario=building&usage=none");
   const build = node(page, "Build");
   await expect(build.getByLabel("Build runtime and token usage")).toHaveText("17h 23m · —");
@@ -923,12 +929,15 @@ test("finished and running nodes share one face, and edges meet every node's cen
 });
 
 test("running package validation keeps Prepare and its display clock live", async ({ page }) => {
+  await setElapsed(page, "Prepare", 12 * 60 + 5);
   await page.goto("/pipeline-flow?scenario=validation");
   const prepare = node(page, "Prepare");
   await expect(prepare).toHaveAttribute("data-flow-state", "running");
   const runtime = prepare.getByLabel("Prepare runtime and token usage");
-  const before = await runtime.textContent();
-  await expect.poll(() => runtime.textContent()).not.toBe(before);
+  await expect(runtime).toHaveText("12m 5s · —");
+  // Only the view's own tick can pick up the new time.
+  await setElapsed(page, "Prepare", 12 * 60 + 6);
+  await expect(runtime).toHaveText("12m 6s · —");
 });
 
 test("the zoom level toggles between 100% and the whole pipeline in view", async ({ page }) => {

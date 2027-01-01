@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_ESSENTIAL_LOG_BOUNDS } from "@orkestrator/protocol/node/essential-log";
+import { RENDERER_ERROR_WINDOW_MS } from "../../apps/backend/src/core/renderer-error-recorder";
 import {
   ENTRY_ARRIVAL_MS,
   ENTRY_BUDGET_MS,
+  ERROR_WINDOW_MS,
+  EVENT_REFILL_MS,
   LOGGED_ERROR_BUDGET_MS,
   rendererErrorEntryProblems,
   rendererErrorUploadAnswer,
@@ -19,6 +22,11 @@ const ENTRY = {
   fingerprint: "0badf00d",
   route: "browser",
 };
+
+test("the copied limits are the backend's own", () => {
+  expect(EVENT_REFILL_MS).toBe(DEFAULT_ESSENTIAL_LOG_BOUNDS.eventRefillMs);
+  expect(ERROR_WINDOW_MS).toBe(RENDERER_ERROR_WINDOW_MS);
+});
 
 describe("rendererErrorEntryProblems", () => {
   test("accepts the five documented fields", () => {
@@ -69,8 +77,6 @@ describe("rendererErrorUploadAnswer", () => {
 });
 
 describe("waitForLoggedError", () => {
-  const REFILL_MS = DEFAULT_ESSENTIAL_LOG_BOUNDS.eventRefillMs;
-
   /** What becomes of one throw: its upload's answer, and its log entry. Absent means never. */
   interface Outcome {
     answer?: RendererErrorUploadAnswer;
@@ -166,10 +172,10 @@ describe("waitForLoggedError", () => {
     const { entry, throws, progress, endedAt } = await run((attempt, at) => ({
       answer: "accepted",
       answerAfterMs: attempt === 1 ? 0 : 10_000,
-      ...(at + 10_000 >= REFILL_MS ? { entry: { suppressed: attempt - 1 } } : {}),
+      ...(at + 10_000 >= EVENT_REFILL_MS ? { entry: { suppressed: attempt - 1 } } : {}),
     }));
     expect(entry?.fields?.suppressed).toBe(throws.length - 1);
-    expect(endedAt).toBeGreaterThanOrEqual(REFILL_MS);
+    expect(endedAt).toBeGreaterThanOrEqual(EVENT_REFILL_MS);
     expect(endedAt).toBeLessThan(ENTRY_BUDGET_MS);
     // The suite's runner stops a run that prints nothing for 5 minutes.
     const gaps = [...progress, endedAt].map((at, index, all) => at - (all[index - 1] ?? 0));

@@ -1,5 +1,11 @@
-import { DEFAULT_ESSENTIAL_LOG_BOUNDS } from "@orkestrator/protocol/node/essential-log";
-import { RENDERER_ERROR_WINDOW_MS } from "../../apps/backend/src/core/renderer-error-recorder";
+/**
+ * Two limits of the backend, copied: what a spec imports from outside this folder
+ * decides which changes start the whole browser suite. This module's unit test
+ * fails when a copy differs from `DEFAULT_ESSENTIAL_LOG_BOUNDS.eventRefillMs` or
+ * from `RENDERER_ERROR_WINDOW_MS` in apps/backend/src/core/renderer-error-recorder.ts.
+ */
+export const EVENT_REFILL_MS = 10 * 60_000;
+export const ERROR_WINDOW_MS = 60_000;
 
 /**
  * What a `renderer-errors` `error.recorded` entry may hold
@@ -85,11 +91,11 @@ export const ENTRY_ARRIVAL_MS = 90_000;
 export const RETHROW_INTERVAL_MS = 30_000;
 /**
  * From the accepted upload to the entry. The log writes 10 entries of one event,
- * then one per `eventRefillMs`, for every test in the profile together. After
+ * then one per `EVENT_REFILL_MS`, for every test in the profile together. After
  * earlier tests used those up, the next entry is written only once the log has
  * earned it (flake 11145).
  */
-export const ENTRY_BUDGET_MS = DEFAULT_ESSENTIAL_LOG_BOUNDS.eventRefillMs + ENTRY_ARRIVAL_MS;
+export const ENTRY_BUDGET_MS = EVENT_REFILL_MS + ENTRY_ARRIVAL_MS;
 /** The longest {@link waitForLoggedError} waits; a test's timeout has to allow for it. */
 export const LOGGED_ERROR_BUDGET_MS = UPLOAD_BUDGET_MS + ENTRY_BUDGET_MS;
 
@@ -139,10 +145,10 @@ export async function waitForLoggedError<Entry extends LoggedRendererError>(step
     if (answer === "accepted") break;
     // Not lost: an earlier test used up the backend's bound for this minute.
     const left = uploadDeadline - now();
-    if (left <= RENDERER_ERROR_WINDOW_MS) {
+    if (left <= ERROR_WINDOW_MS) {
       throw new Error("the backend's bound per minute kept dropping the error");
     }
-    await sleep(RENDERER_ERROR_WINDOW_MS);
+    await sleep(ERROR_WINDOW_MS);
   }
 
   const acceptedAt = now();

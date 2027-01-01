@@ -45,6 +45,9 @@
   waited 584 s for the refill and passed (11.1 minutes in all). In a fresh profile
   it passed in 1.2 minutes, without a wait. Both runs were of an earlier version,
   before the checks of the fingerprint and of the first upload were added.
+  With those checks it passed in the whole suite, last of its profile's 22 tests
+  (commit `06e6893b5`). The fingerprint is now worked out in the page by the app's
+  own module; no run of that version is recorded here.
 - **Not tested:** nothing was run on the host that failed, nor on macOS. The
   unit tests, not a browser run, show that an undocumented field and a lost upload
   fail the test and that a slow entry does not.

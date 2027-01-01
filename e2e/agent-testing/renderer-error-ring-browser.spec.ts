@@ -4,7 +4,6 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { createLazyLoadFailureDiagnostic } from "../../apps/web/src/lib/failure-diagnostic";
 import { invokeRequestBody, invokeResultOf } from "./invoke-request";
 import {
   LOGGED_ERROR_BUDGET_MS,
@@ -87,13 +86,6 @@ function records(text: string): EssentialRecord[] {
     });
 }
 
-/** The fingerprint the app gives a `TypeError` with this stack. */
-function typeErrorFingerprint(stack: string): string {
-  const error = new TypeError();
-  error.stack = stack;
-  return createLazyLoadFailureDiagnostic(error).fingerprint;
-}
-
 /** Collects the backend's answer to each of the tab's uploads that holds this error. */
 function collectUploadAnswers(page: Page, fingerprint: string): RendererErrorUploadAnswer[] {
   type Upload = { command?: string; args?: { entries?: { fingerprint?: unknown }[] } };
@@ -153,7 +145,12 @@ test("a browser tab sends its error ring to its backend's essential log, within 
     (message) => new TypeError(message),
     `${SECRET}-${randomUUID()}`,
   );
-  const fingerprint = typeErrorFingerprint(await synthetic.evaluate((error) => error.stack ?? ""));
+  // Worked out by the app's own module, as its error ring does.
+  const fingerprint = await synthetic.evaluate(async (error) => {
+    const modulePath = "/src/lib/failure-diagnostic.ts";
+    const { createLazyLoadFailureDiagnostic } = await import(modulePath);
+    return createLazyLoadFailureDiagnostic(error).fingerprint as string;
+  });
   const answers = collectUploadAnswers(page, fingerprint);
   const entry = await waitForLoggedError({
     throwError: () =>

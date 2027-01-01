@@ -835,3 +835,24 @@ made three Playwright calls for each module and slowed every page load on a busy
 host. [10725](../web-ui/10725-graph-node-click-outside-the-canvas.md) measured this
 same narrow case waiting 22.7 to 26.6 s for a page to appear, and replaced the route.
 The case stays open until it is repeated under load with the new route.
+
+## Recurrence on the new module route — 2027-01-01
+
+In `mise run test:agent:browser:isolated` (one worker per profile) on a Linux host,
+base `30259eb0c`, which has the new module route. The branch changes two other
+specs and no app code. `locator.click: Timeout 15000ms exceeded` on `Repository
+settings` at line 309. It was the only failure of the run. The owning file was not
+rerun alone.
+
+The trace rules out a slow page this time. In order:
+
+- the click on the project in the drawer ended after 0.4 s;
+- 55 ms later the drawer's toggle read `Open projects and environments`;
+- the click on that toggle succeeded after 0.6 s;
+- `Repository settings` was then not found for 15 s. The screenshot shows the
+  drawer closed and the project's Coordinator loaded.
+
+So the drawer was closed again, or never stayed open, after the test reopened it.
+That fits this record's first hypothesis: a selection that lands late closes the
+drawer a second time. What closed it is not proved. No test was changed: pull
+request #3211 is changing the owning file.

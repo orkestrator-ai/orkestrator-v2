@@ -252,6 +252,8 @@ export async function withService(
     assertEnvironmentQuiescent?: (environmentId: string) => Promise<void>;
     /** D3 across engines: the shared workspace-holder projection. */
     workspaceWriters?: (storage: StorageService) => WorkspaceWriters;
+    /** The login a step runs on, for a build that waits for an account. */
+    stepSignIn?: BuildPipelineServiceOptions["stepSignIn"];
     prepareLinearFiles?: BuildPipelineServiceOptions["prepareLinearFiles"];
     restoreLinearComment?: BuildPipelineServiceOptions["restoreLinearComment"];
     writeGitHubComment?: BuildPipelineServiceOptions["writeGitHubComment"];
@@ -483,6 +485,7 @@ export async function withService(
     environmentFence: options.environmentFence,
     assertEnvironmentQuiescent: options.assertEnvironmentQuiescent,
     ...(options.prepareLinearFiles ? { prepareLinearFiles: options.prepareLinearFiles } : {}),
+    ...(options.stepSignIn ? { stepSignIn: options.stepSignIn } : {}),
     ...(options.workspaceWriters ? { workspaceWriters: options.workspaceWriters(storage) } : {}),
     ...(options.resolveWorkerToolConnection
       ? { resolveWorkerToolConnection: options.resolveWorkerToolConnection }

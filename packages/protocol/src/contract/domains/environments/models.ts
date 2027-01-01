@@ -132,7 +132,15 @@ export const PrPipelineResultSchema = Schema.Struct({
   checkId: optionalString,
   reason: optionalString,
   since: optionalString,
-  tests: Schema.optional(Schema.Struct({ done: Schema.Finite, total: Schema.Finite })),
+  tests: Schema.optional(
+    Schema.Struct({
+      done: Schema.Finite,
+      total: Schema.Finite,
+      running: Schema.optional(Schema.Finite),
+      failed: Schema.optional(Schema.Finite),
+      now: Schema.optional(Schema.Struct({ name: Schema.String, since: optionalString })),
+    }),
+  ),
   retryAt: optionalString,
 });
 

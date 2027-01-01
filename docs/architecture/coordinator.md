@@ -2901,6 +2901,11 @@ current. Other nodes' rows carry `prState` and these fields but never a URL,
 since summaries do not. They are states and counts only, never check names
 or logs. While that setting is off, the fields also say `prChecksRequired: false`
 and `prPipelineStatus` (`passed`, `running`, `failed`, `untested` or `none`).
+While a merge waits for tests that run again, `get_environment` adds
+`prMergeTests`: `state` (`running`, `waiting` or `on-hold`), `startedAt`, the
+counts `done`, `running`, `left`, `total` and `failed`, and `now`, the test that
+has run longest with its `since`. A check that is held gives its `reason` and
+`retryAt`. `now.name` is the one test name these fields carry.
 Operator reads are unchanged.
 
 `requiredFailed` is GitHub's `isRequired`, which the PR monitor asks only
@@ -4787,6 +4792,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
 | Build pipeline | a stage `stalled` (`stallWarning`) | `settled` |
+| Build pipeline | `waiting` for a signed-in account: its step stopped because the account was signed out, and [it goes on by itself](agent-accounts.md#steps-that-go-on-by-themselves). Not terminal, so its end is still reported | always |
 | Build pipeline | a step of a pipeline it started has a plan waiting (`waiting`), keyed per plan request, with the step's address for `get_tab_state` | `settled` |
 | Build pipeline | `completed` (task, last verification, acceptance criteria, delivery), `failed` (error, acceptance criteria) | always |
 | Build pipeline | `cancelled` (task; the error only when stopping every agent could not be confirmed), keyed per cancel. Never reported as `failed`: it says the build was stopped on purpose, that a cancel the coordinator did not make itself is the user's decision, and not to restart, resume or rebuild it or start another build for the ticket unless the user asks. It offers only `get_build_pipeline` (to-do 7545 (retired) task 4, #2057) | always |

@@ -34,6 +34,7 @@ import { REVIEW_FANOUT_MAX_FINAL_USAGE_POLLS } from "@orkestrator/protocol/revie
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { randomUUID } from "node:crypto";
 import {
+  PromptRejectedError,
   ProviderUnavailableError,
   ProviderUnreachableError,
   type ProviderDispatchStatus,
@@ -90,6 +91,7 @@ import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
 import { pendingUsageLimitStop } from "./usage-limit-pending.js";
+import { describeProviderStop } from "./provider-stop.js";
 import {
   beginWorkflowArtifactTurn,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
@@ -295,7 +297,19 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         this.host.progress.forget(branch.providerSessionId);
       }
       branch.status = "failed";
-      branch.error = agentBranchErrorMessage(error).slice(0, 4_096);
+      branch.error = (
+        error instanceof PromptRejectedError && error.signInRequired
+          ? // The same words as a turn a signed-out account stopped, so the
+            // branch's stored error names that cause to its owner too.
+            describeProviderStop({
+              subject: `${this.host.wording.subject} session`,
+              agent: branch.agent,
+              failureReason: "authentication",
+              error: error.message,
+            }).message
+          : agentBranchErrorMessage(error)
+      ).slice(0, 4_096);
+      delete branch.providerRetryAfterMs;
       // Session allocation can precede authentication/attachment. Only an
       // accepted turn proves startup; keep this fact across continuation sends.
       classifyAgentBranchStartFailure(branch);
@@ -648,6 +662,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.agentStarted = true;
       branch.dispatchState = "sent";
       delete branch.error;
+      delete branch.providerRetryAfterMs;
       delete branch.startFailed;
       delete branch.idleResultPolls;
       host.pollGate?.clear(agentBranchPollScope(this.context, branch, "idle"));
@@ -694,7 +709,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       platform: efficiencyPlatform(branch.agent),
       elapsedMs: Date.now() - statusStarted,
     });
-    const { status, error: statusDetail, failureKind } = observation;
+    const { status, error: statusDetail, failureKind, failureReason, retryAfterMs } = observation;
     await host.assertFence();
     // Kept once seen: the turn's commands ran without the sandbox even if a
     // later read no longer says so. The owner names the boundary.
@@ -772,9 +787,19 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.error =
         status === "missing"
           ? `The ${host.wording.subject} session no longer exists`
-          : statusDetail
-            ? `The ${host.wording.subject} session failed: ${statusDetail}`
-            : `The ${host.wording.subject} session failed`;
+          : describeProviderStop({
+              subject: `${host.wording.subject} session`,
+              agent: branch.agent,
+              failureReason,
+              failureKind,
+              error: statusDetail,
+            }).message;
+      // How long the provider asked to wait, for an owner that tries again.
+      if (status !== "missing" && retryAfterMs !== undefined && retryAfterMs > 0) {
+        branch.providerRetryAfterMs = Math.ceil(retryAfterMs);
+      } else {
+        delete branch.providerRetryAfterMs;
+      }
       host.branchFailed?.(branch, "provider");
       await this.commits.commit();
       return "continue";
@@ -808,8 +833,16 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     }
     // A pending idle decision that ends in stop still reads the result below:
     // a report the turn submitted before the limit stays acceptable.
+    // So does every other ended turn: the result tool keeps what was submitted
+    // outside the session, so a later error, or a session that is gone, does
+    // not undo it.
     if ((failedTurn && !usageLimitResend && !limitPending) || status === "missing") {
-      return failSession();
+      const kept =
+        branch.resultTransport === "tool-v1"
+          ? await host.readResult?.<unknown>(requestId)
+          : undefined;
+      await host.assertFence();
+      if (kept?.ok !== true) return failSession();
     }
     if (status === "idle" && settling && !limitPending && (await host.beforeResult?.(branch)))
       return "continue";

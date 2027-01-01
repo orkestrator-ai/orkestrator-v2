@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { pullRequestStateFromNotice } from "@orkestrator/protocol/coordinator";
 import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import {
+  coordinatorMergeTests,
   coordinatorPrFields,
   failedRequiredChecksMessage,
   prHeldReason,
@@ -239,6 +240,53 @@ describe("coordinator environment PR fields", () => {
         ),
       ).prChecks,
     ).toEqual({ passed: 1, failed: 2, requiredFailed: 2, pending: 0, total: 3 });
+  });
+
+  test("a merge that waits for repeated tests says how far they are", () => {
+    const since = "2027-01-01T10:00:00.000Z";
+    const check = {
+      status: "running",
+      prUrl: URL,
+      source: "merge-check",
+      reason: "The affected tests are running.",
+      since,
+      tests: { done: 4, total: 9, running: 2, failed: 1, now: { name: "src/a.test.ts", since } },
+    };
+    const mergeTests = (result: unknown, required = false) =>
+      coordinatorMergeTests(
+        prReadingFrom(
+          { prUrl: URL, prState: "open", prPipelineResult: result },
+          { prRequireChecks: required },
+        ),
+      );
+    expect(mergeTests(check)).toEqual({
+      prMergeTests: {
+        state: "running",
+        startedAt: since,
+        done: 4,
+        running: 2,
+        left: 3,
+        total: 9,
+        failed: 1,
+        now: { name: "src/a.test.ts", since },
+        reason: check.reason,
+      },
+    });
+    // A check that waits for room, one on hold, and one of an older machine.
+    expect(mergeTests({ ...check, tests: undefined })).toMatchObject({
+      prMergeTests: { state: "waiting", reason: check.reason },
+    });
+    expect(
+      mergeTests({ ...check, status: "failed", held: true, retryAt: since }).prMergeTests,
+    ).toMatchObject({ state: "on-hold", retryAt: since });
+    expect(mergeTests({ ...check, tests: { done: 4, total: 9 } }).prMergeTests).toMatchObject({
+      done: 4,
+      left: 5,
+    });
+    // Nothing waits: GitHub's checks decide, it ended, or the build itself still runs.
+    expect(mergeTests(check, true)).toEqual({});
+    expect(mergeTests({ ...check, status: "passed" })).toEqual({});
+    expect(mergeTests({ ...check, source: "build-pipeline" })).toEqual({});
   });
 
   test("another node's row vouches only while that node is connected and current", () => {

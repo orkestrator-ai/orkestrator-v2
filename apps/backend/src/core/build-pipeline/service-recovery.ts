@@ -78,7 +78,9 @@ import {
   type AgentInteractionRequest,
   type AgentInteractionResolutionJournalEntry,
 } from "@orkestrator/protocol/agent-interactions";
+import { pipelineAccountWait } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { needsBuildTerminalReconciliation } from "./scheduling.js";
+import { laterBuildTookOver } from "./provider-recovery.js";
 import { recordVerdictInKeyInformation } from "./key-information.js";
 import {
   MAX_STRUCTURED_REPORT_REPAIR_PROMPT_BYTES,
@@ -934,6 +936,8 @@ export class BuildPipelineRecovery {
 
   async reconcileTerminalState(pipeline: BuildPipeline): Promise<void> {
     if (pipeline.phase !== "complete" && pipeline.phase !== "failed") return;
+    // Not over yet: this build goes on by itself once an account works.
+    if (pipelineAccountWait(pipeline)) return;
     if (!pipeline.source) return;
     if (pipeline.source.type === "kanban") {
       if (pipeline.completionCommentStatus === "posted") return;
@@ -1118,7 +1122,8 @@ export class BuildPipelineRecovery {
    * (`kanban-merge-closure.ts`) instead of moving it back to review or
    * backlog, one that ends after its pull request closed without merging
    * sends it to the backlog (there is nothing left to review), and a ticket
-   * already done is never reopened by a build ending.
+   * already done is never reopened by a build ending. A failed build leaves the
+   * ticket to a later build of it.
    */
   private async terminalTicketStatus(
     pipeline: BuildPipeline,
@@ -1138,6 +1143,13 @@ export class BuildPipelineRecovery {
     }
     if (task.status === "done") return undefined;
     if (environment?.prState === "closed" && environment.prUrl) return "backlog";
+    // A build that waited for an account can end long after another one took its
+    // ticket over; the ticket's column is then that build's.
+    if (
+      status === "backlog" &&
+      (await laterBuildTookOver(this.ctx.storage, pipeline, { environment: false }))
+    )
+      return undefined;
     return status;
   }
 

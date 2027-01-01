@@ -26,6 +26,9 @@ const ON_DEMAND_MODULES = [
   "components/HostUpdateBanner.tsx",
   "components/agent-mail/AgentMailFullNotice.tsx",
   "components/BackendVersionReminder.tsx",
+  "components/federation/CoordinatorAccountSwitchNotices.tsx",
+  // Reads the SSH prompts still open when it mounts.
+  "components/settings/machines/NodeSshPromptDialog.tsx",
   // The approval dialogs read what is pending when they mount.
   "components/federation/ApprovalDialogs.tsx",
   "components/federation/FileTransfersDialog.tsx",
@@ -329,6 +332,13 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 796 modules and 6,877,308 bytes, so both budgets went down.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
+ * The provider recovery branch on main at bb403120e measured 805 modules and
+ * 6,955,517 bytes, over the bytes. Its own additions stay: they check the build
+ * records the stores read at startup. Loading the coordinator account switch
+ * notices and the SSH prompt of this node's tunnels (about 8 KB) with the
+ * window's observers left 802 modules and 6,947,745 bytes, under the unchanged
+ * budget: the prompt reads what is open when it mounts, and a switch stays
+ * listed in Settings.
  * The stop reasons branch on main at eedb54fee measured 805 modules and
  * 6,954,396 bytes, over the bytes. Loading the message on opening an
  * environment with unread work, and the tab naming it reads (about 13 KB),

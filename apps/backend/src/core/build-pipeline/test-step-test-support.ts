@@ -458,6 +458,7 @@ export async function withNewOrderBuild(
   repo: FakeRepository,
   run: (build: NewOrderBuild) => Promise<void>,
   overrides: Parameters<typeof startInput>[0] = {},
+  options: Pick<NonNullable<Parameters<typeof withService>[1]>, "stepSignIn"> = {},
 ): Promise<void> {
   await withService(
     async (service, storage, provider) => {
@@ -496,6 +497,6 @@ export async function withNewOrderBuild(
         },
       });
     },
-    { defaultTestOrder: true, intercept: repo.intercept },
+    { ...options, defaultTestOrder: true, intercept: repo.intercept },
   );
 }

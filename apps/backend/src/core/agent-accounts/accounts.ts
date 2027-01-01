@@ -1,5 +1,5 @@
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -145,6 +145,34 @@ async function readLoginState(
     return claudeAccountLoginState(await readClaudeCredentialsFor(context, home), claudeJson);
   }
   return codexAccountLoginState(await readCodexAuthFor(context, home));
+}
+
+/**
+ * When an account was last signed in or renewed, as its login says: Claude's
+ * token expiry, Codex's last refresh. A login that says neither, such as a Codex
+ * API key, is told from its successor by a digest. Never a token. `null` without
+ * a login.
+ */
+export async function readAgentLoginStamp(
+  context: CommandContext,
+  platform: AgentAccountPlatform,
+  accountId: string | undefined,
+): Promise<string | number | null> {
+  const home = accountId ? homeFor(context, platform, accountId) : undefined;
+  const raw =
+    platform === "claude"
+      ? await readClaudeCredentialsFor(context, home)
+      : await readCodexAuthFor(context, home);
+  let login: { claudeAiOauth?: { expiresAt?: unknown }; last_refresh?: unknown } | null;
+  try {
+    login = JSON.parse(raw ?? "null") as typeof login;
+  } catch {
+    return null;
+  }
+  const stamp = platform === "claude" ? login?.claudeAiOauth?.expiresAt : login?.last_refresh;
+  if (typeof stamp === "number" || typeof stamp === "string") return stamp;
+  const own = platform === "claude" ? login?.claudeAiOauth : login;
+  return own ? createHash("sha256").update(JSON.stringify(own)).digest("hex").slice(0, 32) : null;
 }
 
 function usageIdentityOf(

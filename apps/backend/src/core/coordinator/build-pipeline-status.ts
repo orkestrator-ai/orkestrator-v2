@@ -20,6 +20,7 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
+import { pipelineAccountWait } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { isChangeTestState } from "@orkestrator/protocol/change-tests";
 import { buildTestResults, testResultsLine } from "@orkestrator/protocol/test-results";
 import { isDeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
@@ -28,6 +29,7 @@ import {
   criteriaNoticeLines,
   sessionPhaseForBuildPhase,
 } from "../build-pipeline/index.js";
+import { providerAccountLabel } from "../provider-stop.js";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { boundedLine, PLAN_WAITING_HINT } from "./waiting-status.js";
 import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
@@ -158,6 +160,24 @@ export function buildPipelineStatus(
       terminal: true,
       headline: "was cancelled",
       details: [...task, ...unconfirmed, BUILD_CANCELLED_NOTICE],
+      tools: [read],
+      mode: "off",
+    };
+  }
+  const accountWait = pipelineAccountWait(snapshot);
+  if (accountWait) {
+    // It goes on by itself, so its later results are still followed.
+    return {
+      key: `account-wait:${hash(accountWait.since)}`,
+      state: "waiting",
+      tone: "attention",
+      terminal: false,
+      headline: `stopped: the ${providerAccountLabel(accountWait.agent)} account is signed out`,
+      details: [
+        ...task,
+        ...errorLine,
+        "Do not restart it: the step goes on by itself, with its work kept, once the machine moves to another account or the user signs in.",
+      ],
       tools: [read],
       mode: "off",
     };

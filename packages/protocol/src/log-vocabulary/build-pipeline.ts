@@ -43,6 +43,12 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
         "The network access chosen for a new build could not be remembered for its project; the build still runs.",
       "completion-notes.publish-failed":
         "A finished pipeline's notes tab could not be added to the layout; the run stays complete.",
+      "step.retry-waiting":
+        "A provider stopped a build's step for a reason that can pass; the step is tried again after the logged delay.",
+      "step.account-continued":
+        "A build whose step stopped on a signed-out account went on by itself: its machine has another login to use.",
+      "step.login-unread":
+        "The login a waiting build step would use could not be read; it is asked for again.",
       "workspace.waiting": "A pipeline is waiting for its workspace; written once per reason.",
       "ticket-launch-relay.answer-failed":
         "A command node could not answer a leaf's relayed ticket launch; the leaf hands it out again on reconnect.",

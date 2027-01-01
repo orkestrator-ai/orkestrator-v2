@@ -23,6 +23,7 @@
  * the backend, bounded by per-command timeouts, and recoverable after a
  * restart from the state file it keeps in the workspace.
  */
+import { pipelineAccountWait } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { randomUUID } from "node:crypto";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
@@ -634,7 +635,9 @@ export class BuildPipelineLongChecks {
       const at = new Date(now).toISOString();
       try {
         const command =
-          pipeline.phase === "failed" || pipeline.phase === "complete"
+          // A build that goes on once an account works keeps its checks.
+          (pipeline.phase === "failed" && !pipelineAccountWait(pipeline)) ||
+          pipeline.phase === "complete"
             ? "cancel_review_validation"
             : check.run.status === "planned" && isActiveBuildPhase(pipeline.phase)
               ? "start_review_validation"

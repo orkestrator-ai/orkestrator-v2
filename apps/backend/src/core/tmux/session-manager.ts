@@ -1,4 +1,4 @@
-import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import { tmuxTabPreventsPlanMode } from "./plan-mode.js";
 import { CLAUDE_NO_PLAN_MODE_ARG } from "@orkestrator/protocol/terminal-agent-launch";
 import { createHash } from "node:crypto";
 import { reviewTailLine } from "./review-tail.js";
@@ -504,9 +504,7 @@ export class TmuxSession {
           launchFastMode,
           thinkingDisplay,
           agentMcpConfigPath,
-          interactionModePreventsPlanMode(
-            (await context.storage.getEnvironment(this.environmentId))?.interactionMode,
-          ),
+          await tmuxTabPreventsPlanMode(context.storage, this.environmentId, this.tabId),
         );
         const runtimePrefix =
           this.backend.kind === "container"

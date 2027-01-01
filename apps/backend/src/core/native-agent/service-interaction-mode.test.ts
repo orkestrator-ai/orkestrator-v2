@@ -17,6 +17,7 @@ import { AmbiguousPromptDispatchError, type ProviderStatus } from "../agent-prov
 import { signInResendRequestId } from "./sign-in-resend.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
 import { NativeAgentService } from "./service.js";
+import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { StorageService } from "../storage/service.js";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -338,12 +339,16 @@ describe("startup launch interaction mode", () => {
     },
   );
 
-  test("every turn in a Task environment keeps the agent out of plan mode, whoever sends it", async () => {
-    for (const [interactionMode, guarded] of [
-      ["task", true],
-      ["interactive", undefined],
-      [undefined, undefined],
+  test("who sent a turn and the environment's kind decide whether the agent may plan", async () => {
+    for (const [interactionMode, sender, guarded] of [
+      ["task", "person", true],
+      ["task", "automation", true],
+      ["interactive", "person", undefined],
+      ["interactive", "automation", undefined],
+      [undefined, "person", undefined],
+      [undefined, "automation", true],
     ] as const) {
+      const byPerson = sender === "person";
       const { provider, send } = providerStub({ agent: "claude" });
       await withService({ interactionMode }, { provider }, async ({ service, storage }) => {
         const identity = {
@@ -351,16 +356,80 @@ describe("startup launch interaction mode", () => {
           agent: "claude" as const,
           logicalSessionKey: "env-env-1:manual",
         };
-        await service.dispatchPrompt({ ...identity, requestId: "first", prompt: "Start" });
-        await service.dispatchPrompt({ ...identity, requestId: "follow-up", prompt: "Carry on" });
-        // Queued work, such as a scheduled job's prompt or mail, takes the same path.
+        const mark = byPerson ? { userInteraction: true } : {};
+        await service.dispatchPrompt({ ...identity, ...mark, requestId: "first", prompt: "Start" });
+        await service.dispatchPrompt({
+          ...identity,
+          ...mark,
+          requestId: "follow-up",
+          prompt: "Carry on",
+        });
+        // Queued work, such as a scheduled job's prompt, takes the same path.
         await storage.savePromptQueue(`claude\0${identity.logicalSessionKey}`, "env-1", [
-          { id: "queued", text: "Later", preserveSessionMode: true },
+          {
+            id: "queued",
+            text: "Later",
+            preserveSessionMode: true,
+            ...(byPerson ? { fromPerson: true } : {}),
+          },
         ]);
         await service.drainPromptQueueForSession(identity);
         expect(send).toHaveBeenCalledTimes(3);
         for (const call of send.mock.calls)
           expect((call[2] as { preventPlanMode?: boolean }).preventPlanMode).toBe(guarded);
+        // The record a resend or restart continues from says the same.
+        const session = await storage.getNativeAgentSession(
+          nativeAgentSessionStorageKey("env-1", "claude", identity.logicalSessionKey),
+        );
+        expect(session?.lastDispatchedTurn?.preventPlanMode).toBe(guarded);
+      });
+    }
+  });
+
+  test("automated work asked to plan by name is not guarded", async () => {
+    const { provider, send } = providerStub({ agent: "claude" });
+    await withService({}, { provider }, async ({ service }) => {
+      const identity = {
+        environmentId: "env-1",
+        agent: "claude" as const,
+        logicalSessionKey: "env-env-1:manual",
+      };
+      const sent = async (input: Record<string, unknown>) => {
+        await service.dispatchPrompt({
+          ...identity,
+          prompt: "Work",
+          requestId: crypto.randomUUID(),
+          ...input,
+        });
+        return (send.mock.calls.at(-1)![2] as { preventPlanMode?: boolean }).preventPlanMode;
+      };
+      expect(await sent({ mode: "plan" })).toBeUndefined();
+      expect(await sent({ mode: "build" })).toBe(true);
+    });
+  });
+
+  test("a queued request a person made through a card or a page note is theirs; any other is not", async () => {
+    for (const [origin, guarded] of [
+      [{ kind: "web-annotation", requestId: "queued", bodyHash: "hash" }, undefined],
+      [{ kind: "rich-interaction", interactionId: "card", receiptId: "receipt" }, undefined],
+      [undefined, true],
+    ] as const) {
+      const { provider, send } = providerStub({ agent: "claude" });
+      await withService({}, { provider }, async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:manual",
+        };
+        await service.dispatchPrompt({ ...identity, requestId: "first", prompt: "Start" });
+        await storage.savePromptQueue(`claude\0${identity.logicalSessionKey}`, "env-1", [
+          { id: "queued", requestId: "queued", text: "Later", ...(origin ? { origin } : {}) },
+        ]);
+        await service.drainPromptQueueForSession(identity);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect((send.mock.calls[1]![2] as { preventPlanMode?: boolean }).preventPlanMode).toBe(
+          guarded,
+        );
       });
     }
   });
@@ -575,6 +644,44 @@ describe("startup launch interaction mode", () => {
               : "This environment was opened for interactive work",
           );
           expect((await storage.getEnvironment("env-1"))?.initialPrompt).toBe("Fix the login bug");
+        },
+      );
+    },
+  );
+
+  test.each([
+    ["terminal", "with work to do", "Fix the login bug", true],
+    ["terminal", "waiting for a person", undefined, false],
+    ["tmux", "with work to do", "Fix the login bug", true],
+    ["tmux", "waiting for a person", undefined, false],
+  ] as const)(
+    "a %s launch without a kind, %s, decides plan mode by who it works for",
+    async (surface, _name, initialPrompt, guarded) => {
+      const launches: Array<Record<string, unknown> | undefined> = [];
+      const invoke: Invoke = async <T>(command: string, args?: Record<string, unknown>) => {
+        expect(command).toBe("launch_terminal_job");
+        launches.push(args);
+        return { status: "started" } as T;
+      };
+      const { provider } = providerStub();
+      await withService(
+        {
+          pendingAgentLaunch: true,
+          defaultAgent: "claude",
+          ...(surface === "tmux"
+            ? { claudeMode: "native", claudeNativeBackend: "tmux" }
+            : { claudeMode: "terminal" }),
+          ...(initialPrompt ? { initialPrompt } : {}),
+        },
+        { provider, invoke },
+        async ({ service }) => {
+          await service.reconcileInitialLaunch("env-1");
+          expect(launches).toHaveLength(1);
+          expect(
+            surface === "tmux"
+              ? launches[0]?.preventPlanMode === true
+              : String(launches[0]?.data).includes("--disallowedTools=EnterPlanMode"),
+          ).toBe(guarded);
         },
       );
     },

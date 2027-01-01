@@ -37,6 +37,7 @@ import {
 import { usageLimitFailure, type TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { NativeAgentDispatchOutcome } from "@orkestrator/protocol/native-agent";
+import { continuedTurnFields } from "./plan-mode-guard.js";
 import {
   currentUsageLimitStop,
   usageLimitResetIsAhead,
@@ -720,7 +721,7 @@ export class NativeAgentUsageLimitResumes {
         requestId,
         requireProviderSessionId: stop.providerSessionId,
         ...(turn.mode ? { mode: turn.mode } : {}),
-        ...(turn.preventPlanMode ? { preventPlanMode: true } : {}),
+        ...continuedTurnFields(turn),
       },
       // Under the session's lease: a message or Stop that got here first is
       // already in what this reads.

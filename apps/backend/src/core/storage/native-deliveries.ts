@@ -828,7 +828,8 @@ export class NativeAgentDeliveries {
               // unguarded and never get its own dispatch, so it waits for one.
               if (
                 message.preventPlanMode === true &&
-                session.lastDispatchedTurn?.preventPlanMode !== true
+                (session.lastDispatchedTurn?.preventPlanMode !== true ||
+                  session.lastDispatchedTurn.mode === "plan")
               ) {
                 throw new Error(
                   "This automated request runs as its own Build turn once the current turn ends",

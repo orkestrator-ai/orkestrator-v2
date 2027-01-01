@@ -1372,6 +1372,10 @@ export class AgentMailService {
                 prompt: carrier,
                 requestId,
                 allowProviderCommands: false,
+                // Mail the user wrote is their turn; any other mail is automated.
+                ...(batched.every((entry) => entry.from.kind === "user")
+                  ? { queuedByPerson: true }
+                  : {}),
                 ...(statusQuestion ? { statusQuestion } : {}),
               }),
         );

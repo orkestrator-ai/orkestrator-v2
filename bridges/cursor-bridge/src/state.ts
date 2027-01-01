@@ -444,8 +444,8 @@ export interface SessionState {
   /** Fingerprint of the MCP connection the attached SDK agent was built with. */
   attachedMcpKey?: string;
   /**
-   * The current turn must not enter plan mode by itself (a Task environment or
-   * an unattended workflow). Never set for a turn a person sends in Plan.
+   * The current turn must not enter plan mode by itself (a Task environment, or a
+   * turn no person sent). Never set for a turn a person sends in Plan.
    * Runtime-only: every prompt states it.
    */
   preventPlanMode?: boolean;

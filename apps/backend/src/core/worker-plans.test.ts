@@ -886,45 +886,48 @@ describe("through the real session lease", () => {
       expect(stub.send).not.toHaveBeenCalled();
     });
 
-  test("a coordinator's prompt with no mode builds in a Task tab the person left in Plan", async () => {
-    await startReal("claude");
-    await world.storage.updateEnvironment(workerId, { interactionMode: "task" });
-    // Each prompt opens a delegation; the ones before it are over.
-    commands.set("assert_coordinator_delegation_available", async () => ({ available: true }));
-    commands.set("open_coordinator_delegation", async () => ({ opened: true }));
-    const key = sessionKey(workerId, "claude");
-    expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
-    const send = (extra: Record<string, unknown> = {}) =>
-      mcp.callCoordinatorTool(scope, "send_prompt_to_tab", {
-        requestId: `prompt-${++request}`,
-        environmentId: workerId,
-        tabId: TAB,
-        prompt: "Now fix the tests",
-        ...extra,
+  test.each(["task", undefined] as const)(
+    "a coordinator's prompt with no mode builds in a tab the person left in Plan (kind: %s)",
+    async (interactionMode) => {
+      await startReal("claude");
+      await world.storage.updateEnvironment(workerId, { interactionMode });
+      // Each prompt opens a delegation; the ones before it are over.
+      commands.set("assert_coordinator_delegation_available", async () => ({ available: true }));
+      commands.set("open_coordinator_delegation", async () => ({ opened: true }));
+      const key = sessionKey(workerId, "claude");
+      expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
+      const send = (extra: Record<string, unknown> = {}) =>
+        mcp.callCoordinatorTool(scope, "send_prompt_to_tab", {
+          requestId: `prompt-${++request}`,
+          environmentId: workerId,
+          tabId: TAB,
+          prompt: "Now fix the tests",
+          ...extra,
+        });
+      const sent = await send();
+      expect({ isError: sent.isError, text: sent.isError ? sent.text : "" }).toEqual({
+        isError: false,
+        text: "",
       });
-    const sent = await send();
-    expect({ isError: sent.isError, text: sent.isError ? sent.text : "" }).toEqual({
-      isError: false,
-      text: "",
-    });
-    expect(stub.send).toHaveBeenCalledTimes(1);
-    expect(stub.send.mock.calls[0]![2]).toMatchObject({ mode: "build", preventPlanMode: true });
+      expect(stub.send).toHaveBeenCalledTimes(1);
+      expect(stub.send.mock.calls[0]![2]).toMatchObject({ mode: "build", preventPlanMode: true });
 
-    // The person's own choice is still there, and still plans.
-    expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
-    await service.dispatchIntent({
-      ...identity("claude"),
-      prompt: "Plan the next part",
-      requestId: "person",
-      userInteraction: true,
-    });
-    expect(stub.send.mock.calls[1]![2]).toMatchObject({ mode: "plan" });
+      // The person's own choice is still there, and still plans.
+      expect((await world.storage.getNativeAgentSession(key))?.controls?.mode).toBe("plan");
+      await service.dispatchIntent({
+        ...identity("claude"),
+        prompt: "Plan the next part",
+        requestId: "person",
+        userInteraction: true,
+      });
+      expect(stub.send.mock.calls[1]![2]).toMatchObject({ mode: "plan" });
 
-    // Elsewhere a prompt without a mode keeps the tab's own.
-    await world.storage.updateEnvironment(workerId, { interactionMode: "interactive" });
-    await send();
-    expect(stub.send.mock.calls[2]![2]).toMatchObject({ mode: "plan" });
-  });
+      // In an Interactive environment a prompt without a mode keeps the tab's own.
+      await world.storage.updateEnvironment(workerId, { interactionMode: "interactive" });
+      await send();
+      expect(stub.send.mock.calls[2]![2]).toMatchObject({ mode: "plan" });
+    },
+  );
 
   test("a queued message no person sent leaves the plan with the coordinator", async () => {
     await startReal("cursor");

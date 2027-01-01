@@ -17,10 +17,8 @@ import {
 } from "@orkestrator/protocol/native-terminal-rows";
 import { nativeTerminalMessages } from "./terminal-messages.js";
 import { asRecord } from "../agent-provider-runtime.js";
-import {
-  interactionModePreventsPlanMode,
-  withEnvironmentInteraction,
-} from "@orkestrator/protocol/environment-interaction";
+import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
+import { withPlanModeGuard } from "./plan-mode-guard.js";
 import {
   tabInitialPromptRequestId,
   STARTUP_AGENT_TAB_ID,
@@ -1965,6 +1963,12 @@ export class NativeAgentPromptDispatch {
         );
         return result.session;
       }
+      input = withPlanModeGuard(input, {
+        environment: home,
+        lastTurn: session.lastDispatchedTurn,
+        failureRetry,
+        commandName: commandPlan.allowProviderCommands ? commandPlan.commandName : undefined,
+      });
       /*
        * Attach the provider before the at-most-once window opens.
        *
@@ -2237,12 +2241,10 @@ export class NativeAgentPromptDispatch {
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
                 mode,
-                // Every turn in a Task environment, whoever sent it. A turn a
-                // person set to Plan by hand still plans: the provider body
-                // drops the guard when `mode` is `plan`.
-                ...(input.preventPlanMode || interactionModePreventsPlanMode(home?.interactionMode)
-                  ? { preventPlanMode: true }
-                  : {}),
+                // Decided by `withPlanModeGuard`. A tab a person set to Plan by
+                // hand still plans: the provider body drops the guard when
+                // `mode` is `plan`.
+                ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(reviewOptions
                   ? {
                       readOnly: true,

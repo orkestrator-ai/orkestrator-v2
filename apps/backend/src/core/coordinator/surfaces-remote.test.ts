@@ -184,13 +184,18 @@ for (const [tabType, options, expected] of [
     "claude",
     { prompt: "Inspect tests", model: "sonnet", reasoningEffort: "high" },
     {
-      data: 'claude --dangerously-skip-permissions --model "sonnet" --effort "high" "Inspect tests"\n',
+      data: 'claude --dangerously-skip-permissions --model "sonnet" --effort "high" --disallowedTools=EnterPlanMode "Inspect tests"\n',
     },
   ],
   [
     "claude-tmux",
     { prompt: "Inspect tests", model: "sonnet", reasoningEffort: "high" },
-    { initialPrompt: "Inspect tests", model: "sonnet", reasoningEffort: "high" },
+    {
+      initialPrompt: "Inspect tests",
+      model: "sonnet",
+      reasoningEffort: "high",
+      preventPlanMode: true,
+    },
   ],
   [
     "codex",
@@ -253,6 +258,36 @@ for (const [tabType, options, expected] of [
     expect(launch).toHaveBeenCalledTimes(2);
   });
 }
+
+test("a coordinator's terminal may plan only in an Interactive environment", async () => {
+  await leaf.updateGlobalConfig({
+    ...(await leaf.loadConfig()).global,
+    experimentalTmux: true,
+  });
+  const launch = mock(async (_args: Record<string, unknown>) => ({
+    tabId: "agent-terminal",
+    status: "started",
+  }));
+  commands.set("launch_terminal_job", launch);
+  for (const interactionMode of ["interactive", "task", undefined] as const) {
+    await leaf.updateEnvironment(workerId, { interactionMode });
+    for (const tabType of ["claude", "claude-tmux"] as const) {
+      const result = await tool("launch_terminal", {
+        requestId: `plan-${interactionMode}-${tabType}`,
+        environmentId: workerId,
+        tabType,
+        prompt: "Inspect tests",
+      });
+      expect(result.isError).toBe(false);
+      const sent = launch.mock.calls.at(-1)![0];
+      expect(
+        tabType === "claude"
+          ? String(sent.data).includes("--disallowedTools=EnterPlanMode")
+          : sent.preventPlanMode === true,
+      ).toBe(interactionMode !== "interactive");
+    }
+  }
+});
 
 test("a remote claude-tmux terminal is refused while the worker's node has tmux mode off", async () => {
   const launch = mock(async () => ({ tabId: "agent-terminal", status: "started" }));

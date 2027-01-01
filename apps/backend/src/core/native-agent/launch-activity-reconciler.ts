@@ -76,7 +76,7 @@ import {
 } from "@orkestrator/protocol/initial-prompt-attachments";
 import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import {
-  interactionModePreventsPlanMode,
+  turnPreventsPlanMode,
   withEnvironmentInteraction,
 } from "@orkestrator/protocol/environment-interaction";
 import { EvidencePositionAgreement, readActivityGroup } from "./activity-reads.js";
@@ -2235,6 +2235,12 @@ export class NativeAgentLaunchActivityReconciler {
         // The interaction mode is told to the agent, never saved into the
         // stored prompt: that is the user's own text.
         prompt = withEnvironmentInteraction(prompt, environment.interactionMode);
+        // With a prompt the agent starts on work by itself. Without one it waits
+        // for a person, whose tab this then is.
+        const preventPlanMode = turnPreventsPlanMode({
+          interactionMode: environment.interactionMode,
+          byPerson: !prompt,
+        });
         if (agent === "claude" && claudeNativeBackend === "tmux") {
           await this.invoke("launch_terminal_job", {
             requestId: "startup-" + launchGeneration,
@@ -2245,6 +2251,7 @@ export class NativeAgentLaunchActivityReconciler {
             model,
             reasoningEffort,
             fastMode,
+            ...(preventPlanMode ? { preventPlanMode } : {}),
             activateTab: "setup-handoff",
           });
         } else {
@@ -2255,7 +2262,7 @@ export class NativeAgentLaunchActivityReconciler {
             model,
             reasoningEffort,
             fastMode,
-            preventPlanMode: interactionModePreventsPlanMode(environment.interactionMode),
+            preventPlanMode,
           });
           if (!command) throw new Error(`${agent} does not support terminal launch`);
           await this.invoke("launch_terminal_job", {

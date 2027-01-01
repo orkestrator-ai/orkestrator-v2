@@ -711,6 +711,22 @@ describe("steering around an automated Build request", () => {
     });
   });
 
+  test("a turn that ran in Plan is not a guarded one, whatever its record asked for", async () => {
+    await fixture(async ({ service, storage, perform }) => {
+      // Automated mail into a tab a person set to Plan: the turn plans.
+      await storage.dispatchNativeAgentPromptOnce(key, "active-turn", async () => ({
+        dispatched: true as const,
+        mode: "plan" as const,
+        preventPlanMode: true,
+      }));
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, resolve);
+      await expect(
+        service.steerQueuedPrompt({ ...identity, messageId: resolve.id }),
+      ).rejects.toThrow("runs as its own Build turn");
+      expect(perform).not.toHaveBeenCalled();
+    });
+  });
+
   test("ordinary text steered into a guarded turn keeps the guard for a resend", async () => {
     await fixture(async ({ service, storage, perform }) => {
       await activeTurn(storage, true);

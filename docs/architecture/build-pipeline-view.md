@@ -63,8 +63,9 @@ tab. The old PIPELINE stage list (`PipelineStageRail`) is gone.
   into a terminal follow that CLI's interaction settings.
   A Task environment's agent also never switches itself into plan mode, on the
   opening turn or a later one, whoever sent it; a person can still choose Plan
-  in the tab ([agent-engines.md](agent-engines.md#plan-mode-and-task-environments)).
-  Starting a Task in plan mode is refused.
+  in the tab. Starting a Task in plan mode is refused. In an environment without
+  a mode, a pipeline's included, the same holds for every turn no person sent
+  ([agent-engines.md](agent-engines.md#plan-mode-and-unattended-turns)).
   Environments created without a mode receive no frame.
 
 The New environment dialog offers "Pipeline", "Task" and "Interactive" and

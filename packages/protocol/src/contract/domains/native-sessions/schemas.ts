@@ -482,6 +482,8 @@ export const SignInResendSchema = openRecord({
   reasoningEffort: optionalString,
   mode: Schema.optional(ConversationModeSchema),
   preventPlanMode: optionalBoolean,
+  /** A person sent the refused prompt, so its resend is theirs too. */
+  userInteraction: optionalBoolean,
   fastMode: optionalBoolean,
   subAgent: optionalString,
   includeLocalSettings: optionalBoolean,

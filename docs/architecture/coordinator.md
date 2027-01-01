@@ -3264,32 +3264,44 @@ A prompt environment a coordinator launches has a kind, the same
 
 | Kind | Use it for | Plan mode | Questions |
 | --- | --- | --- | --- |
-| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn | None to the user. It may still message its coordinator, end its turn and carry on when answered |
+| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn, a person's included | None to the user. It may still message its coordinator, end its turn and carry on when answered |
 | Interactive | Work that should ask the user, or be planned and agreed first | Allowed; the coordinator can read, accept or return the plan | Allowed |
 
-- **The rule belongs to the environment.** Every prompt sent there carries the
-  `preventPlanMode` guard (`interactionModePreventsPlanMode`, applied in
-  `native-agent/prompt-dispatch.ts`): the opening one, a later prompt, a job, a
-  scheduled prompt and mail. It holds whoever created the environment. How each
-  agent keeps to it is in
-  [agent-engines.md](agent-engines.md#plan-mode-and-task-environments).
+- **Work a coordinator sends never stops on a plan, except in an Interactive
+  environment.** Every Build turn a coordinator, a schedule, a workflow or
+  another agent sends carries the `preventPlanMode` guard: an opening prompt, a
+  later prompt, a job, a worker command, mail, and the resends and queued copies
+  of each. That covers pipeline environments, whose pipeline may have finished,
+  and environments with no kind. In a Task a person's turns carry it too. The
+  rule is `turnPreventsPlanMode`; how it is applied and how each agent keeps to
+  it is in [agent-engines.md](agent-engines.md#plan-mode-and-unattended-turns).
+- **A delegated job is told as well.** Where its turn is guarded, the prompt
+  `launch_job` writes says to work without plan mode, as a Task's opening prompt
+  does.
+- **Terminal tabs.** `launch_terminal` starts Claude without the tool that enters
+  plan mode under the same rule, and a tmux tab keeps that through restarts.
 - **A person still can.** The guard stops only the agent's own switch. A turn
   whose mode a person set to Plan in the tab plans as before.
 - **Task and plan together are refused.** `conversationMode: "plan"` with a Task
   launch, or a plan-mode job or prompt sent to a Task environment, fails before
-  anything starts and says plan mode needs an Interactive environment.
-- **A coordinator's prompt there builds.** `send_prompt_to_tab` with no
-  `conversationMode` asks for Build in a Task environment, so it never takes the
-  Plan a person left selected in that tab. Their choice stays for their own
-  prompts. In other environments it uses the tab's mode.
-- **No kind, no change.** Environments made before this, by the CLI without a
-  kind, or by a pipeline have none and behave as they did.
+  anything starts and says plan mode needs an Interactive environment. In a
+  pipeline environment or one with no kind, `conversationMode: "plan"` still
+  plans.
+- **A coordinator's prompt builds unless it asks to plan.** `send_prompt_to_tab`
+  with no `conversationMode`, and `run_worker_command` for anything but `/plan`,
+  ask for Build outside Interactive environments, so they never take the Plan a
+  person left selected in that tab. Their choice stays for their own prompts. In
+  an Interactive environment both use the tab's mode. OpenCode has profiles
+  instead of a mode, so outside a Task its tab keeps its own. Mail names no mode:
+  in a tab a person set to Plan it still plans.
 - **Other machines.** A node that predates the kinds would ignore them, so a
   launch or fork there is refused, before anything runs, with the advice to
   update it (hello capability `coordinator-worker-plans`). So are `launch_job`
   and `send_prompt_to_tab` into a Task environment there, because that node
   sends no guard with them. Mail is not refused: a worker that waits for a reply
-  would be stranded.
+  would be stranded. In a pipeline environment or one with no kind nothing is
+  refused: a node that predates the rule accepts the work and lets its agent
+  plan, as it did before.
 
 ### The context block
 

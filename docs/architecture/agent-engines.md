@@ -1817,18 +1817,45 @@ No bridge reads the old per-bridge policy environment variables
 (`CURSOR_BRIDGE_SANDBOX`, `PI_BRIDGE_REQUIRE_APPROVAL` and the rest); the
 backend policy is the only source.
 
-### Plan mode and Task environments
+### Plan mode and unattended turns
 
-A Task environment's agent works alone, so no turn sent to it may end in a plan
-nobody is there to approve. `interactionModePreventsPlanMode`
-(`packages/protocol/src/environment-interaction.ts`) is the one place that ties
-the environment's kind to the guard, and the backend adds `preventPlanMode` to
-every Build turn it sends there: the first prompt, later prompts, queued and
-scheduled ones, resends and a coordinator's messages. A coordinator's `/plan` worker command is refused
-there. Build-pipeline and review
-turns that change files carry it whatever the environment. A turn a person
-sends in Plan never carries it, so switching a tab to Plan by hand works in
-either kind.
+No Build turn may end in a plan nobody is there to approve, so who sent the turn
+decides whether its agent may switch itself to plan mode. `turnPreventsPlanMode`
+(`packages/protocol/src/environment-interaction.ts`) is the one rule:
+
+| Environment | A turn a person sent | Any other turn |
+| --- | --- | --- |
+| Task | guarded | guarded |
+| Interactive | may plan | may plan |
+| No kind: a pipeline's, one made by the CLI without a kind, or an older one | may plan | guarded |
+
+"Any other turn" is one from a coordinator, a schedule, a workflow, another
+agent's mail, a goal's next step or the public CLI. `withPlanModeGuard`
+(`native-agent/plan-mode-guard.ts`) applies the rule once, where every native
+prompt is dispatched, and adds `preventPlanMode` to the turn. It counts a turn
+as a person's only when it is marked as one: `userInteraction` for the composer,
+and `fromPerson` in the queue, which becomes `queuedByPerson`. Messages the app
+queues, page notes, decisions on a card and mail the user wrote count too. A new
+path that sends a person's own words must set a mark, or its turn is guarded.
+
+- **Turns asked to plan are not guarded**: `mode: "plan"`, a tab a person set to
+  Plan, and `/plan` outside a Task environment. A coordinator's `/plan` worker
+  command is refused in a Task.
+- **A follow-up nobody typed keeps the guard of the turn it continues.** The
+  guard is saved with the parked dispatch, the turn's record and a prompt held
+  for a sign-in. Resends after a usage limit or a sign-in, recovery of a turn
+  that stopped and Retry read it from there, as they read who sent the turn. A
+  turn the agent starts when its background work ends runs under the guard of
+  the turn before it.
+- **A guarded prompt that names no mode is a Build turn.** The bridges put a tab
+  whose agent had switched itself to plan mode back in Build first.
+- **Build-pipeline, Resolve and review turns** that change files ask for the
+  guard themselves, in every kind of environment.
+- **Terminal and tmux tabs** take the rule when their CLI starts, so it depends
+  on who opened the tab. A tab a coordinator opened, and a startup launch with a
+  prompt, are guarded outside Interactive environments. A tmux tab saves that
+  (`preventPlanMode` on the tab), so a restart keeps it. Work sent later into a
+  tab a person opened cannot add the guard.
 
 Only the agent's own switch is stopped, and each agent stops it in its own way:
 

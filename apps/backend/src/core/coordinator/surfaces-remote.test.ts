@@ -652,6 +652,27 @@ test("a reviewer's transcript tab opens on the review's node", async () => {
   });
 });
 
+test("open_multi_review opens the Address Findings session only when asked, never with a reviewer", async () => {
+  const workflow = await readyReview();
+  const both = await tool("open_multi_review", {
+    workflowId: workflow.id,
+    reviewerId: "reviewer-a",
+    addressFindings: true,
+  });
+  expect(both.isError).toBe(true);
+  expect(both.text).toContain("not both");
+  // This review has no such session yet, which only that surface reports.
+  const session = await tool("open_multi_review", {
+    workflowId: workflow.id,
+    addressFindings: true,
+  });
+  expect(session.isError).toBe(true);
+  expect(session.text).toMatch(/Address Findings/);
+  const root = await tool("open_multi_review", { workflowId: workflow.id });
+  expect(root.isError).toBe(false);
+  expect(root.structuredContent).toMatchObject({ outcome: "opened" });
+});
+
 test("a custom Address Findings on another node starts once, adopts the review, and survives a lost answer", async () => {
   const workflow = await readyReview();
   // The node's supervisor takes the handoff and delivers it before the answer is lost.

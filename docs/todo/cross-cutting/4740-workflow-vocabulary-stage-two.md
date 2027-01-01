@@ -104,7 +104,7 @@ Updated 2026-11-26 against `main` at `f80c75e10`: task 6 no longer waits; 8304 (
 
 ### 6. Rename the two coordinator backend commands
 
-**Problem.** The coordinator tools are now `open_multi_review_address_findings` and `custom_address_multi_review`, but the backend registry commands behind them keep their former names, `open_coordinator_multi_review_fix` and `custom_fix_coordinator_multi_review_action` (`packages/protocol/src/contract/domains/coordinator/commands-project.ts`). Their arguments already use the new field names (`addressFindingsModel`).
+**Problem.** The coordinator tools are now `open_multi_review` with `addressFindings` and `custom_address_multi_review`, but the backend registry commands behind them keep their former names, `open_coordinator_multi_review_fix` and `custom_fix_coordinator_multi_review_action` (`packages/protocol/src/contract/domains/coordinator/commands-project.ts`). Their arguments already use the new field names (`addressFindingsModel`).
 
 **Context.** Only Orkestrator itself calls these commands: the Control MCP tools in `apps/backend/src/core/control-mcp/review-actions.ts` and node routing in `nodes/node-routing.ts`. A rename is a removal to the contract CI job (`mise run contract:ci`), which fails until the coordinator domain is bumped and a register or Retired row in `docs/architecture/version-compatibility.md` names the removed command.
 

@@ -24,7 +24,8 @@ import {
  * "Coordinators"). A coordinator on a command node can:
  * - list the connected nodes, each machine's version, OS and load;
  * - read a file, diff and test results of an environment on another node;
- * - ask the user to delete one or more environments in one review.
+ * - ask the user to delete one or more environments in one review;
+ * - restart Orkestrator on a machine the user asked to restart.
  *
  * Everything else a coordinator does on another node goes through the
  * ordinary tools with nodeId (launch_environment, start_environment,
@@ -34,8 +35,8 @@ import {
  * and environment.
  *
  * Each node's copy of the coordinator's project is matched by repository
- * identity. In leaf mode every tool here refuses: coordination belongs to
- * the command node above.
+ * identity. In leaf mode the tools here refuse anything but this machine itself:
+ * coordination belongs to the command node above.
  */
 
 type JsonRecord = Record<string, unknown>;
@@ -218,7 +219,12 @@ export function registerNodeTools(
   server: McpServer,
   invoke: ControlMcpInvoker,
   scope: NodeToolScope,
-  options: { machineLoadTimeoutMs?: number; diagnosticsTimeoutMs?: number } = {},
+  options: {
+    machineLoadTimeoutMs?: number;
+    diagnosticsTimeoutMs?: number;
+    /** Set only for a scheduled call (`CoordinatorControlScope.turnOrigin`). */
+    turnOrigin?: string | undefined;
+  } = {},
 ): void {
   const { status, ownRepository, nodeTarget, mailbox } = createNodeTargets(invoke, scope);
 
@@ -438,6 +444,32 @@ export function registerNodeTools(
   );
 
   server.registerTool(
+    "restart_nodes",
+    {
+      title: "Restart Orkestrator on machines",
+      description:
+        "Restart Orkestrator, never the computer, on machines, one after another. Only when the user asked for or agreed to it in this turn. Idle machines restart at once, others when their work ends. A message reports the outcome; the same requestId again only reads it.",
+      inputSchema: toolInput(
+        Schema.Struct({
+          nodeIds: list(nodeIdSchema, { min: 1, max: 32 }),
+          requestId: str({ trim: true, min: 1, max: 200 }),
+          now: Schema.optionalKey(
+            describe(Schema.Boolean, "Do not wait for running work; the user must confirm."),
+          ),
+        }),
+      ),
+      annotations: { ...WRITE, destructiveHint: true },
+    },
+    async (input) =>
+      result(
+        await invoke<JsonRecord>("restart_coordinator_machines", {
+          scope: { ...scope, turnOrigin: options.turnOrigin },
+          input,
+        }),
+      ),
+  );
+
+  server.registerTool(
     "request_environment_deletion",
     {
       title: "Ask the user to confirm deleting environments",
@@ -528,4 +560,5 @@ export const NODE_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, string]> = 
   ["get_node_diagnostics", "environments"],
   ["read_node_environment", "environments"],
   ["request_environment_deletion", "environments"],
+  ["restart_nodes", "environments"],
 ];

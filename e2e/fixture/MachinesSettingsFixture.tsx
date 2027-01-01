@@ -220,10 +220,70 @@ function maintenance(nodeId: string) {
   const job = fleetJobs[nodeId] ?? null;
   return {
     ...snapshot(fleetMode ? (FLEET_VERSIONS[nodeId] ?? "2.25.0") : "2.25.0", "2.26.0"),
-    revision: job ? 3 : 2,
+    revision: restartMode ? ++maintenanceRevision : job ? 3 : 2,
     job,
+    ...(restartMode === "old" ? {} : { restart: restartStatus() }),
     ...maintenanceOverrides,
   };
+}
+
+// `?restart=idle|busy|old|by-hand`: whether the other machine can restart, and
+// what runs there. A restart asked with "now" takes two reads to come back.
+const restartMode = new URLSearchParams(window.location.search).get("restart");
+const restartBusy = restartMode === "busy";
+const BEFORE_RESTART = "2026-12-31T08:15:00.000Z";
+let restartStartedAt = BEFORE_RESTART;
+let restartJob: Record<string, unknown> | null = null;
+let restartReads = 0;
+let maintenanceRevision = 10;
+
+function restartStatus() {
+  if (restartJob?.state === "restarting" && ++restartReads > 1) {
+    restartStartedAt = "2027-01-01T09:30:00.000Z";
+    restartJob = {
+      ...restartJob,
+      state: "succeeded",
+      startedAt: restartStartedAt,
+      version: "2.25.0",
+    };
+  }
+  const byHand = restartMode === "by-hand";
+  return {
+    available: !byHand,
+    reason: byHand
+      ? "It was started by hand, and nothing would start it again, so it keeps running."
+      : null,
+    byHand: byHand
+      ? "It was started by hand: stop that process and start it again with the same command."
+      : "Quit the Orkestrator app on that machine and open it again.",
+    startedAt: restartStartedAt,
+    job: restartJob,
+  };
+}
+
+function restartCommand(command: string, nodeId: string, args?: Record<string, unknown>) {
+  const at = new Date().toISOString();
+  restartJob =
+    command === "cancel_host_restart"
+      ? { ...restartJob, state: "cancelled", completedAt: at }
+      : {
+          id: "restart-job",
+          requestId: args?.requestId,
+          state: args?.drain === "when-idle" && restartBusy ? "waiting-for-idle" : "restarting",
+          drain: args?.drain,
+          idleDeadline:
+            args?.drain === "when-idle" ? new Date(Date.now() + 86_400_000).toISOString() : null,
+          fromStartedAt: restartStartedAt,
+          fromVersion: "2.25.0",
+          startedAt: null,
+          version: null,
+          error: null,
+          requestedAt: at,
+          updatedAt: at,
+          completedAt: null,
+        };
+  const job = restartJob;
+  return { job, snapshot: maintenance(nodeId) };
 }
 
 function requestUpdate(nodeId: string, args: Record<string, unknown> | undefined) {
@@ -303,11 +363,13 @@ function startFleetUpdate(args: Record<string, unknown> | undefined) {
 }
 
 function restartImpact(nodeId: string) {
-  const impact = FLEET_IMPACT[nodeId] ?? { workingAgents: 0, terminals: 0 };
+  const impact = restartBusy
+    ? { workingAgents: 2, terminals: 3 }
+    : (FLEET_IMPACT[nodeId] ?? { workingAgents: 0, terminals: 0 });
   return {
     ...impact,
     waitingAgents: 0,
-    activePipelines: 0,
+    activePipelines: restartBusy ? 1 : 0,
     containerTerminals: 0,
     hostServers: 0,
     measuredAt: new Date().toISOString(),
@@ -320,6 +382,8 @@ function routed(command: string, nodeId: string, args?: Record<string, unknown>)
     return maintenance(nodeId);
   if (command === "request_host_update") return requestUpdate(nodeId, args);
   if (command === "get_host_restart_impact") return restartImpact(nodeId);
+  if (command === "request_host_restart" || command === "cancel_host_restart")
+    return restartCommand(command, nodeId, args);
   if (machineMode) {
     if (command === "get_node_diagnostics") {
       if (linkRefused)

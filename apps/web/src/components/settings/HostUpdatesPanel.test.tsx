@@ -17,7 +17,8 @@ import {
 } from "../../../../../tests/mocks/sonner";
 import { connectedHostClient } from "@/test/host-maintenance-client";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
-import { HostUpdatesPanel, describeHostUpdateJob, describeRestartImpact } from "./HostUpdatesPanel";
+import { HostUpdatesPanel, describeHostUpdateJob } from "./HostUpdatesPanel";
+import { describeRestartImpact } from "./restart-impact";
 import { useHostMaintenance } from "./useHostMaintenance";
 
 function UpdatesSettings() {

@@ -14,6 +14,7 @@ import {
   parseWorkerQuestionAnswers,
   type WorkerQuestionRelay,
 } from "@orkestrator/protocol/worker-question-relay";
+import type { MachineRestarts } from "./machine-restarts.js";
 import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-message";
 
 /**
@@ -55,6 +56,10 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  *   project home, the user's own checkout, when the coordinator has sent it
  *   nothing in the last three hours. The coordinator's reason is the
  *   request's `reason`; declining sends nothing.
+ * - `restart-machines`: restart Orkestrator on one or more machines
+ *   (`machine-restarts.ts`). Only one that interrupts running work waits for
+ *   the user; any other is recorded already approved (`startApproved`),
+ *   because their own message asked for it, and waits for idle instead.
  *
  * Requests hold names, identifiers and status flags, never file contents or values;
  * the exceptions are an AGENTS.md proposal's entries, which are the
@@ -66,8 +71,8 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  * An approved `update-agents-md` request keeps the user's final entries and
  * the pull request it opened, and one a backend restart interrupted, or whose
  * merge still waits, is run again (`resumeInterrupted`); its executor is
- * idempotent per request. An
- * approved deletion a restart interrupted is never sent again: its executor
+ * idempotent per request. So is a `restart-machines` request, which may
+ * restart this very backend. An approved deletion a restart interrupted is never sent again: its executor
  * only asks what became of the writes that were in flight, and `load` settles
  * one that had none from the saved progress. Either way the outcome is saved
  * and then mailed once: the record says that its mail is owed
@@ -99,10 +104,14 @@ export type NodeActionKind =
   | "update-agents-md"
   | "switch-agent-account"
   | "answer-worker-question"
-  | "message-project-home";
+  | "message-project-home"
+  | "restart-machines";
 
 /** Kinds whose approved, unfinished runs are resumed after a restart. */
-const RESUMABLE_KINDS: ReadonlySet<NodeActionKind> = new Set(["update-agents-md"]);
+const RESUMABLE_KINDS: ReadonlySet<NodeActionKind> = new Set([
+  "update-agents-md",
+  "restart-machines",
+]);
 
 export interface NodeActionTarget {
   nodeId: string;
@@ -158,6 +167,8 @@ export interface NodeActionRequest {
   workerQuestion?: WorkerQuestionRelay;
   /** `message-project-home`: the message held for the user's approval. */
   projectHomeMessage?: ProjectHomeMessage;
+  /** `restart-machines`: each target's progress, and whether running work is interrupted. */
+  machineRestarts?: MachineRestarts;
   /**
    * Ran without a decision because the user granted it in advance: in
    * Settings (`standing-grant`), or in their own turn on the self-timer that
@@ -287,13 +298,11 @@ export interface NodeActionExecutorHooks {
   pullRequest(pullRequest: ApprovedPullRequest): Promise<void>;
   /** An earlier run may have written already: a deletion must only ask, never send. */
   interrupted: boolean;
+  /** Persist how far each machine's restart is. */
+  machineRestarts(restarts: MachineRestarts): Promise<void>;
 }
 
-export type NodeActionExecutor = (
-  request: NodeActionRequest,
-  approval: NodeActionApproval,
-  hooks: NodeActionExecutorHooks,
-) => Promise<{
+export interface NodeActionExecutorOutcome {
   code: string;
   message: string;
   url?: string;
@@ -301,11 +310,19 @@ export type NodeActionExecutor = (
   deletions?: DeletionResult[];
   /** What the request acts on had already gone; nothing was done. */
   stale?: boolean;
+  /** It finished without doing all it was asked to. */
+  failed?: boolean;
   /** Not finished: it stays approved and runs again after this long. */
   retryAfterMs?: number;
   /** The backend is stopping: it stays approved as last saved, and the next start goes on. */
   stopped?: boolean;
-}>;
+}
+
+export type NodeActionExecutor = (
+  request: NodeActionRequest,
+  approval: NodeActionApproval,
+  hooks: NodeActionExecutorHooks,
+) => Promise<NodeActionExecutorOutcome>;
 
 /** Bounded, validated approval choices; unknown fields are dropped. */
 export function parseNodeActionApproval(value: unknown): NodeActionApproval {
@@ -504,6 +521,7 @@ export class NodeActionRequests {
     agentsMd?: NodeActionRequest["agentsMd"];
     workerQuestion?: NodeActionRequest["workerQuestion"];
     projectHomeMessage?: NodeActionRequest["projectHomeMessage"];
+    machineRestarts?: NodeActionRequest["machineRestarts"];
     askedBecause?: string;
   }): Promise<NodeActionRequest> {
     if (input.requestId !== undefined && (!input.requestId.trim() || input.requestId.length > 256))
@@ -543,6 +561,7 @@ export class NodeActionRequests {
       ...(input.projectHomeMessage
         ? { projectHomeMessage: structuredClone(input.projectHomeMessage) }
         : {}),
+      ...(input.machineRestarts ? { machineRestarts: structuredClone(input.machineRestarts) } : {}),
       ...(input.askedBecause ? { askedBecause: input.askedBecause.slice(0, 500) } : {}),
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + NODE_ACTION_REQUEST_TTL_MS).toISOString(),
@@ -551,6 +570,41 @@ export class NodeActionRequests {
     this.requests = this.retain([...this.requests, request]);
     await this.persist();
     return request;
+  }
+
+  /**
+   * Record a restart the user's own message asked for, already approved, and
+   * begin it. Only for one that interrupts nothing: it waits for idle. The
+   * outcome is mailed, as after an approval. A `requestId` already used
+   * returns that request as it is.
+   */
+  async startApproved(input: {
+    requestId: string;
+    targets: NodeActionTarget[];
+    requestedBy: NodeActionRequest["requestedBy"];
+    machineRestarts: MachineRestarts;
+  }): Promise<NodeActionRequest> {
+    if (input.machineRestarts.now) throw new Error("Interrupting work needs the user's approval.");
+    await this.ensureLoaded();
+    const existing = this.requests.find((request) => request.requestId === input.requestId);
+    if (existing) return structuredClone(existing);
+    const at = new Date(this.now()).toISOString();
+    const request: NodeActionRequest = {
+      ...structuredClone(input),
+      kind: "restart-machines",
+      createdAt: at,
+      expiresAt: at,
+      resolvedAt: at,
+      state: "approved",
+    };
+    this.requests = this.retain([...this.requests, request]);
+    try {
+      await this.persist();
+    } catch (error) {
+      this.requests = this.requests.filter((entry) => entry !== request);
+      throw error;
+    }
+    return this.execute(request, {});
   }
 
   /**
@@ -878,6 +932,10 @@ export class NodeActionRequests {
               await this.persist();
             },
             interrupted,
+            machineRestarts: async (restarts) => {
+              request.machineRestarts = structuredClone(restarts);
+              await this.persist();
+            },
           });
           if (outcome.stopped) return structuredClone(request);
           if (outcome.retryAfterMs !== undefined) {
@@ -890,7 +948,7 @@ export class NodeActionRequests {
           }
           request.state = outcome.outcomeUnknown
             ? "outcome-unknown"
-            : outcome.deletions?.some((entry) => entry.status !== "deleted")
+            : outcome.failed || outcome.deletions?.some((entry) => entry.status !== "deleted")
               ? "failed"
               : outcome.stale
                 ? "stale"
@@ -1095,6 +1153,8 @@ export function describeNodeAction(
             `${request.workerQuestion?.tabName ? `in tab “${request.workerQuestion.tabName}” ` : ""}of “${names(target)}” on ${target.nodeName}`,
         )
         .join(", ")}`;
+    case "restart-machines":
+      return `Restart Orkestrator on ${request.targets.map((target) => target.nodeName).join(", ")}`;
     case "message-project-home":
       return `Send a coordinator message to the project home ${request.targets
         .map((target) => `“${names(target)}” on ${target.nodeName}`)

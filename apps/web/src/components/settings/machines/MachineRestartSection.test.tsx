@@ -1,0 +1,246 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { HostMaintenanceSnapshot } from "@orkestrator/protocol/host-maintenance";
+import { HOST_RESTART_RETURN_MS, type HostRestartJob } from "@orkestrator/protocol/host-restart";
+import {
+  hostMaintenanceSnapshotFixture as snapshot,
+  hostRestartJobFixture as restartJob,
+  hostRestartStatusFixture as restartStatus,
+  hostUpdateJobFixture as updateJob,
+} from "@orkestrator/protocol/testing/host-maintenance-fixtures";
+import { invoke } from "@/lib/native/backend";
+import { describeMachineRestart, MachineRestartSection } from "./MachineRestartSection";
+import type { MachineEntry } from "./machine-list";
+
+const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+const BY_HAND = "Quit the Orkestrator app on that machine and open it again.";
+const machine: MachineEntry = {
+  key: "node:bk_leaf",
+  role: "node",
+  nodeId: "bk_leaf",
+  maintenance: true,
+  name: "Leaf",
+  colorToken: undefined,
+  address: null,
+  via: "HTTPS",
+  connected: true,
+  statusText: "Connected",
+  current: false,
+};
+const idle = {
+  workingAgents: 0,
+  waitingAgents: 0,
+  activePipelines: 0,
+  terminals: 0,
+  hostServers: 0,
+  measuredAt: "t",
+};
+
+afterEach(() => {
+  cleanup();
+  mock.restore();
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(() => Promise.resolve());
+});
+
+/** A machine whose state is `current`, and what it was asked. */
+function host(
+  current: HostMaintenanceSnapshot,
+  impact: unknown = idle,
+  answer: (command: string, args: Record<string, unknown>) => Partial<HostRestartJob> = () => ({}),
+) {
+  const state = { current };
+  const asked: Array<[string, Record<string, unknown>]> = [];
+  invokeMock.mockImplementation(async (_command: string, routed: Record<string, unknown>) => {
+    const command = String(routed.command);
+    const args = (routed.args ?? {}) as Record<string, unknown>;
+    if (command === "get_host_maintenance") return { outcome: "ok", result: state.current };
+    if (command === "get_host_restart_impact") {
+      if (impact instanceof Error) throw impact;
+      return { outcome: "ok", result: impact };
+    }
+    asked.push([command, args]);
+    const job = restartJob(answer(command, args));
+    state.current = {
+      ...state.current,
+      revision: state.current.revision + 1,
+      restart: restartStatus({ job }),
+    };
+    return { outcome: "ok", result: { job, snapshot: state.current } };
+  });
+  return { state, asked };
+}
+
+/** Renders the section and lets its first read arrive. */
+async function show(
+  initial: HostMaintenanceSnapshot | null = null,
+  entry: MachineEntry = machine,
+): Promise<void> {
+  await act(async () => {
+    render(<MachineRestartSection machine={entry} initial={initial} />);
+  });
+}
+
+async function press(button: HTMLElement): Promise<void> {
+  await act(async () => {
+    fireEvent.click(button);
+  });
+}
+
+async function open() {
+  await show();
+  const button = screen.getByRole("button", { name: "Restart Orkestrator on Leaf" });
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  await press(button);
+  return within(await screen.findByRole("alertdialog"));
+}
+
+test("a busy machine says what is interrupted and offers both ways; a lost answer is asked again with the same key", async () => {
+  let lost = true;
+  const { asked } = host(
+    snapshot({ restart: restartStatus() }),
+    { ...idle, workingAgents: 2, activePipelines: 1 },
+    () => {
+      if (!lost) return { state: "restarting" };
+      lost = false;
+      throw new Error("The connection was lost.");
+    },
+  );
+  const dialog = await open();
+  await waitFor(() =>
+    expect(dialog.getByTestId("machine-restart-impact").textContent).toContain(
+      "2 agents working · 1 build pipeline",
+    ),
+  );
+  expect(dialog.getByRole("button", { name: "Restart when idle" })).toBeTruthy();
+  await press(dialog.getByRole("button", { name: "Restart now" }));
+  await waitFor(() =>
+    expect(dialog.getByRole("alert").textContent).toContain("it is never restarted twice"),
+  );
+  await press(dialog.getByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+  expect(asked.map(([command, args]) => [command, args.drain])).toEqual([
+    ["request_host_restart", "now"],
+    ["request_host_restart", "now"],
+  ]);
+  expect(asked[0]![1].requestId).toEqual(expect.any(String));
+  expect(asked[1]![1].requestId).toBe(asked[0]![1].requestId as string);
+  expect(screen.getByRole("status").textContent).toContain("Restarting.");
+});
+
+test("an idle machine has one button, which still never interrupts work that began since", async () => {
+  const { asked } = host(snapshot({ restart: restartStatus() }));
+  const dialog = await open();
+  const button = await dialog.findByRole("button", { name: "Restart" });
+  expect(dialog.queryByRole("button", { name: "Restart now" }) === null).toBe(true);
+  await press(button);
+  await waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]![1].drain).toBe("when-idle");
+});
+
+test("work that cannot be read is treated as running", async () => {
+  host(snapshot({ restart: restartStatus() }), new Error("no answer"));
+  const dialog = await open();
+  await dialog.findByText(/Work may be running/);
+  expect(dialog.getByRole("button", { name: "Restart now" })).toBeTruthy();
+});
+
+test("a waiting restart can be cancelled", async () => {
+  const waiting = restartJob({ state: "waiting-for-idle", drain: "when-idle" });
+  const { asked } = host(
+    snapshot({ restart: restartStatus({ job: waiting }) }),
+    idle,
+    (command) => ({ state: command === "cancel_host_restart" ? "cancelled" : "requested" }),
+  );
+  await show();
+  await press(await screen.findByRole("button", { name: "Cancel restart" }));
+  await waitFor(() => expect(asked).toEqual([["cancel_host_restart", { jobId: waiting.id }]]));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toContain("cancelled"));
+});
+
+test("a machine that does not come back says so, with how to restart it by hand", async () => {
+  const timers: Array<() => void> = [];
+  const real = globalThis.setTimeout.bind(globalThis);
+  spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay?: number) => {
+    if (delay !== HOST_RESTART_RETURN_MS) return real(callback, delay);
+    timers.push(callback);
+    return 0;
+  }) as typeof setTimeout);
+  const restarting = snapshot({
+    restart: restartStatus({ job: restartJob({ state: "restarting" }) }),
+  });
+  invokeMock.mockImplementation(() => Promise.reject(new Error("offline")));
+  await show(restarting);
+  expect(screen.getByRole("status").textContent).toContain("when it is back");
+  act(() => timers.forEach((fire) => fire()));
+  expect(screen.getByRole("status").textContent).toBe(
+    `It has not come back in 10 minutes. To restart it by hand: ${BY_HAND}`,
+  );
+});
+
+test.each([
+  [
+    "older",
+    snapshot({ version: "2.20.0" }),
+    true,
+    "It runs Orkestrator 2.20.0, which cannot be restarted from here.",
+  ],
+  [
+    "started by hand",
+    snapshot({
+      restart: restartStatus({
+        available: false,
+        reason: "Nothing would start it again.",
+        byHand: "Start it again.",
+      }),
+    }),
+    true,
+    "Nothing would start it again. To restart it by hand: Start it again.",
+  ],
+  [
+    "updating",
+    snapshot({ restart: restartStatus(), job: updateJob() }),
+    true,
+    "An update is in progress",
+  ],
+  [
+    "disconnected",
+    snapshot({ restart: restartStatus() }),
+    false,
+    `It is not connected, so it cannot be restarted from here. To restart it by hand: ${BY_HAND}`,
+  ],
+])("a machine that is %s says why and offers nothing", async (_name, current, reachable, text) => {
+  host(current);
+  await show(current, { ...machine, maintenance: reachable });
+  expect(screen.getByTestId("machine-restart-unavailable").textContent).toContain(text);
+  expect(
+    screen.getByRole("button", { name: "Restart Orkestrator on Leaf" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+const at = (job: Partial<HostRestartJob>, startedAt?: string) =>
+  describeMachineRestart(
+    restartStatus({ job: restartJob(job), ...(startedAt ? { startedAt } : {}) }),
+    { answering: true, overdue: false },
+  );
+
+test("the outcome is told for the process that runs now, and no longer after another start", () => {
+  const back = "2026-10-16T12:01:00.000Z";
+  const done = { state: "succeeded", startedAt: back, version: "2.22.0" } as const;
+  expect(at(done, back)?.text).toMatch(/^It is back: running since .* on version 2\.22\.0\.$/);
+  expect(at(done, "2026-10-17T12:00:00.000Z")).toBeNull();
+  const failed = at({ state: "failed", error: "It did not become idle in the time given." });
+  expect(failed).toEqual({
+    text: `It was not restarted: It did not become idle in the time given. To restart it by hand: ${BY_HAND}`,
+    failed: true,
+  });
+  expect(at({ state: "failed" }, back)).toBeNull();
+});
+
+test("a request whose machine stopped answering is not told as waiting", () => {
+  const status = restartStatus({ job: restartJob({ state: "requested" }) });
+  const text = (answering: boolean) =>
+    describeMachineRestart(status, { answering, overdue: false })?.text;
+  expect(text(true)).toBe("Restarts in a few seconds.");
+  expect(text(false)).toContain("It does not answer now");
+});

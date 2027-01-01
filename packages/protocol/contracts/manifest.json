@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1249,
-    "defined": 1249,
+    "commands": 1252,
+    "defined": 1252,
     "untyped": 0,
     "events": 51
   },
@@ -918,6 +918,15 @@
       "argsDigest": "sha256:5af38bccc9b9e0ea419f9bb30d745c4a251cbad22c8982a20452c72a2e4d4973",
       "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
+    "cancel_host_restart": {
+      "domain": "system",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": ["jobId"],
+      "argsDigest": "sha256:06e4d2cdbd5701b6f262b66fd8f65235804672ae4b91b696a70265f1ef60d25f",
+      "resultDigest": "sha256:263f30c3cdb74ce7fa1d56429ac75a59fa4a116f936d5879f19cf9d15126111c"
+    },
     "cancel_host_update": {
       "domain": "system",
       "since": 1,
@@ -925,7 +934,7 @@
       "read": false,
       "critical": ["jobId"],
       "argsDigest": "sha256:23dd7eeb8da8a4150a15ccb1226e95c382d02dbf7247b2dab64c92a9d78e4861",
-      "resultDigest": "sha256:57d14b058dc52e14c838019603fc226fcf134b3fc2ccec7c2f44a38b6084635b"
+      "resultDigest": "sha256:31878532d72bc491b61f112ab96e9fea82c861026a40bbe68a42ec04b6428be9"
     },
     "cancel_mcp_apply": {
       "domain": "mcp",
@@ -4325,7 +4334,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:970afb9bf08a7c1ca3ed9586215d5e22404d1ac98a57d26ea57d140d63139346",
-      "resultDigest": "sha256:df66df8bec205ae124c7659988d3fe246d103aa8e7bb4dc0a7be38270d82d248"
+      "resultDigest": "sha256:da290e8ce8c30090fda034fb0b9ff3576143a25eb3061384013e6d27b61c0201"
     },
     "get_host_provider_login": {
       "domain": "accounts",
@@ -8268,6 +8277,15 @@
       "argsDigest": "sha256:7498dc6c5c15ffb636835ac013ad9735efdfbb1febe4f3972932fb659d0a80ac",
       "resultDigest": "sha256:2237372612186b0b60670ec4c8c768bbbe9974342ea4966ceffd41180f3c58da"
     },
+    "request_host_restart": {
+      "domain": "system",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": ["drain", "requestId"],
+      "argsDigest": "sha256:e0a273fceaef4a1970d186ebe78db6bac61c2c8669999b28087aee5aa2da94a1",
+      "resultDigest": "sha256:263f30c3cdb74ce7fa1d56429ac75a59fa4a116f936d5879f19cf9d15126111c"
+    },
     "request_host_update": {
       "domain": "system",
       "since": 1,
@@ -8275,7 +8293,7 @@
       "read": false,
       "critical": ["drain", "version"],
       "argsDigest": "sha256:08e5be0cd843348b30a8d345a4675faf71134079969a7beea249ce2cc33e6b2a",
-      "resultDigest": "sha256:57d14b058dc52e14c838019603fc226fcf134b3fc2ccec7c2f44a38b6084635b"
+      "resultDigest": "sha256:31878532d72bc491b61f112ab96e9fea82c861026a40bbe68a42ec04b6428be9"
     },
     "request_host_update_check": {
       "domain": "system",
@@ -8284,7 +8302,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
-      "resultDigest": "sha256:df66df8bec205ae124c7659988d3fe246d103aa8e7bb4dc0a7be38270d82d248"
+      "resultDigest": "sha256:da290e8ce8c30090fda034fb0b9ff3576143a25eb3061384013e6d27b61c0201"
     },
     "rerun_github_project_workflow_run": {
       "domain": "pull-requests",
@@ -8438,6 +8456,15 @@
       "critical": [],
       "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
       "resultDigest": "sha256:a8fb490ba0940723e570260e0ac5b32d7c261400c240e435114c3ec7a4f9d1f2"
+    },
+    "restart_coordinator_machines": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
+      "resultDigest": "sha256:a889bd04575054249200f8930720aec8dd3bfdd6e0338a4f5ec0246d6fdbdee9"
     },
     "restart_multi_review_reviewer": {
       "domain": "multi-review",
@@ -9479,7 +9506,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:42d3b46027cef9b0ba3ae200c86b35a42b89f1cd1516b5c7e8a8f7ae4f8d45e3",
-      "resultDigest": "sha256:df66df8bec205ae124c7659988d3fe246d103aa8e7bb4dc0a7be38270d82d248"
+      "resultDigest": "sha256:da290e8ce8c30090fda034fb0b9ff3576143a25eb3061384013e6d27b61c0201"
     },
     "set_kanban_task_label": {
       "domain": "kanban",

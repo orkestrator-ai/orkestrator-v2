@@ -165,6 +165,8 @@ describe("CO-01/LM-02 node tools in leaf mode", () => {
     });
     expect([...tools.keys()].sort()).toEqual(NODE_TOOL_CAPABILITIES.map(([name]) => name).sort());
     for (const [name, handler] of tools) {
+      // A machine may always restart itself; its command refuses any other here.
+      if (name === "restart_nodes") continue;
       await expect(
         handler({
           nodeId: "bk_leaf",
@@ -176,7 +178,6 @@ describe("CO-01/LM-02 node tools in leaf mode", () => {
           tabId: "t",
         }),
       ).rejects.toThrow(/leaf mode, controlled by Office desktop/);
-      void name;
     }
   });
 });

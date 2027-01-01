@@ -153,7 +153,10 @@ export function registerCoordinatorWorkflowTools(
     coordinatorId: coordinatorScope.coordinatorId,
     conversationId: coordinatorScope.conversationId,
   };
-  registerNodeTools(server, invoke, nodeToolScope);
+  registerNodeTools(server, invoke, nodeToolScope, {
+    // A scheduled call stands for no turn of the user's, whatever runs meanwhile.
+    turnOrigin: coordinatorScope.turnOrigin,
+  });
   registerNodeFileTools(server, invoke, nodeToolScope);
   const schedules = coordinatorScheduleBackend(invoke, coordinatorScope);
   registerScheduleTools(server, "coordinator", () => schedules);

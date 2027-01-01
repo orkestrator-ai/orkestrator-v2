@@ -769,6 +769,8 @@ Coordinators run on the top-level command node only. A coordinator can:
   confirmation naming every environment, project and machine in a batch.
   Use one `request_environment_deletion` with `targets` for multiple workers
   ([coordinator.md](coordinator.md#multiple-machines)).
+- **Restart Orkestrator on machines only when the user asks**
+  ([coordinator.md](coordinator.md#restarting-orkestrator-on-a-machine)).
 - **Message** agents in environments on every connected node, and receive
   their messages. Mail addresses are node-qualified; the command node
   delivers the coordinator's messages to the leaf and collects replies.

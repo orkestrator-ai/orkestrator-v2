@@ -109,6 +109,10 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2027-01-01: 115,260 bytes with both that and get_node_diagnostics, which took
 // `heartbeats` and also answers how Orkestrator is set up on a machine
 // (docs/architecture/command-nodes.md, "How Orkestrator is set up on a machine").
+// 2027-01-01: 109 tools and 115,348 bytes with restart_nodes
+// (docs/architecture/coordinator.md, "Restarting Orkestrator on a machine").
+// open_multi_review_address_findings became open_multi_review with
+// `addressFindings` to make room for it.
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

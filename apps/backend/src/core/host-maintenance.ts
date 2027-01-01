@@ -27,6 +27,21 @@ import {
   type HostUpdaterReportedJobState,
   type HostWorkerStatus,
 } from "@orkestrator/protocol/host-maintenance";
+import {
+  isActiveHostRestart,
+  type HostRestartJob,
+  type HostRestartReport,
+} from "@orkestrator/protocol/host-restart";
+import {
+  cancelRestartJob,
+  keepRestartJob,
+  newRestartJob,
+  normalizeRestartJobs,
+  reportedRestartJob,
+  restartStatus,
+  settledRestartJob,
+  type HostRestartFacts,
+} from "./host-restart-jobs.js";
 import type { BackendEmit } from "./backend-emit.js";
 import type { StorageDatabase } from "./storage/index.js";
 import { openBackendDatabase } from "./storage/stores.js";
@@ -73,6 +88,8 @@ interface HostMaintenanceDocument {
   updateChannel: HostUpdateChannel | null;
   /** Public outcomes pinned until their receipts durably settle; admission is bounded. */
   retained: Record<string, HostTask | HostUpdateJob>;
+  /** Restart requests, newest first; kept so that one sent again never restarts twice. */
+  restarts: HostRestartJob[];
 }
 
 /** Which reported states may follow which; anything else is ignored. */
@@ -181,6 +198,7 @@ function normalizeDocument(value: unknown): HostMaintenanceDocument {
     ghChannel: "pinned",
     updateChannel: null,
     retained: {},
+    restarts: [],
   };
   if (!isRecord(value) || value.version !== 1) return empty;
   if (isRecord(value.retained) && Object.keys(value.retained).length > MAX_RETAINED_OUTCOMES) {
@@ -248,6 +266,7 @@ function normalizeDocument(value: unknown): HostMaintenanceDocument {
           }),
         )
       : {},
+    restarts: normalizeRestartJobs(value.restarts),
   };
 }
 
@@ -276,6 +295,8 @@ export class HostMaintenanceService {
   private initialized = false;
   private readinessSettled = false;
   private startupJobId: string | null = null;
+  private startupRestartId: string | null = null;
+  private readonly startedAt: string;
   private readonly now: () => number;
   private readonly newId: () => string;
   private readers: HostMaintenanceReaders;
@@ -290,6 +311,10 @@ export class HostMaintenanceService {
       now?: () => number;
       newId?: () => string;
       readers?: HostMaintenanceReaders;
+      /** How this backend runs, for restarts. Without it none can be asked for. */
+      restart?: HostRestartFacts;
+      /** When this process started; this service's creation without it. */
+      startedAt?: string;
       /** Read once at startup; the standalone launcher writes it after a rollback. */
       rollbackEvidence?: () => HostRollbackEvidence | null;
       /** Called after every check report, for example to fetch the release's pins. */
@@ -299,6 +324,7 @@ export class HostMaintenanceService {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? (() => `hostupd-${randomUUID()}`);
     this.readers = options.readers ?? {};
+    this.startedAt = options.startedAt ?? new Date(this.now()).toISOString();
     // The desktop executor announces itself; nothing else needs to.
     this.executorReady = options.updater !== "desktop";
   }
@@ -384,6 +410,7 @@ export class HostMaintenanceService {
     if (this.initialized) return;
     this.update((document) => {
       this.startupJobId = document.job?.id ?? null;
+      this.startupRestartId = document.restarts[0]?.id ?? null;
       let changed = false;
       if (document.updateChannel === null) {
         document.updateChannel = this.defaultUpdateChannel;
@@ -419,11 +446,19 @@ export class HostMaintenanceService {
   markReady(): void {
     if (this.readinessSettled) return;
     this.update((document) => {
+      const restart = document.restarts[0];
+      const restarted = restart?.id === this.startupRestartId && isActiveHostRestart(restart);
+      if (restart && restarted)
+        document.restarts[0] = settledRestartJob(restart, {
+          at: this.iso(),
+          startedAt: this.startedAt,
+          version: this.options.version,
+        });
       const job = document.job;
-      if (!job || job.id !== this.startupJobId || !isActiveHostUpdateJob(job)) return false;
+      if (!job || job.id !== this.startupJobId || !isActiveHostUpdateJob(job)) return restarted;
       // The helper can still be at work around this backend, and can still put
       // the previous one back. Its own report settles this job.
-      if (job.helper && job.state === "restarting") return false;
+      if (job.helper && job.state === "restarting") return restarted;
       this.settleFromEvidence(document, job);
       return true;
     });
@@ -581,6 +616,17 @@ export class HostMaintenanceService {
       ghChannel: document.ghChannel,
       updateChannel: document.updateChannel ?? this.defaultUpdateChannel,
       ...this.workerStatus(check),
+      ...(this.options.restart
+        ? {
+            restart: restartStatus({
+              facts: this.options.restart,
+              updater,
+              executorReady: this.executorReady,
+              startedAt: this.startedAt,
+              job: document.restarts[0] ?? null,
+            }),
+          }
+        : {}),
     };
   }
 
@@ -697,6 +743,7 @@ export class HostMaintenanceService {
     let created: HostUpdateJob | null = null;
     let active: HostUpdateJob | null = null;
     this.update((document) => {
+      if (isActiveHostRestart(document.restarts[0])) return false;
       if (document.job && isActiveHostUpdateJob(document.job)) {
         active = document.job;
         return false;
@@ -724,7 +771,9 @@ export class HostMaintenanceService {
     if (!created) {
       throw new HostMaintenanceError(
         "busy",
-        `An update is already in progress (${(active as HostUpdateJob | null)?.state ?? "active"})`,
+        active
+          ? `An update is already in progress (${(active as HostUpdateJob).state})`
+          : "A restart is already in progress",
       );
     }
     return created;
@@ -764,6 +813,84 @@ export class HostMaintenanceService {
     return result!;
   }
 
+  /**
+   * Records a request to restart Orkestrator without updating it. One restart
+   * or update runs at a time. The same `requestId` again answers with the job
+   * it made, also after the restart.
+   */
+  requestRestart(input: {
+    requestId: string;
+    drain?: HostUpdateDrain;
+    maxWaitSeconds?: number;
+  }): HostRestartJob {
+    const requested = newRestartJob(input, {
+      id: this.newId(),
+      nowMs: this.now(),
+      startedAt: this.startedAt,
+      version: this.options.version,
+    });
+    if ("refusal" in requested) {
+      throw new HostMaintenanceError("invalid-input", requested.refusal);
+    }
+    let answer: HostRestartJob | null = null;
+    let refusal: HostMaintenanceError | null = null;
+    this.update((document) => {
+      answer = document.restarts.find((job) => job.requestId === input.requestId) ?? null;
+      if (answer) return false;
+      const status = this.snapshotOf(document).restart;
+      if (!status?.available) {
+        refusal = new HostMaintenanceError(
+          "unsupported",
+          status?.reason ?? "This backend does not know how to restart itself.",
+        );
+        return false;
+      }
+      if (isActiveHostRestart(document.restarts[0])) {
+        refusal = new HostMaintenanceError("busy", "A restart is already in progress");
+        return false;
+      }
+      if (document.job && isActiveHostUpdateJob(document.job)) {
+        refusal = new HostMaintenanceError(
+          "busy",
+          `An update is in progress (${document.job.state}); it restarts Orkestrator itself`,
+        );
+        return false;
+      }
+      answer = requested.job;
+      document.restarts = keepRestartJob(document.restarts, requested.job);
+      return true;
+    });
+    if (refusal) throw refusal;
+    return answer!;
+  }
+
+  /** Cancels a restart that has not begun. */
+  cancelRestart(jobId: string): HostRestartJob {
+    let result: HostRestartJob | null = null;
+    let refusal: HostMaintenanceError | null = null;
+    this.update((document) => {
+      const outcome = cancelRestartJob(document.restarts[0], jobId, this.iso());
+      if ("refusal" in outcome) {
+        refusal = new HostMaintenanceError(outcome.code, outcome.refusal);
+        return false;
+      }
+      result = outcome.job;
+      document.restarts[0] = result;
+      return true;
+    });
+    if (refusal) throw refusal;
+    return result!;
+  }
+
+  private reportRestart(report: HostRestartReport): HostMaintenanceSnapshot {
+    return this.update((document) => {
+      const next = reportedRestartJob(document.restarts[0], report, this.iso());
+      if (!next) return false;
+      document.restarts[0] = next;
+      return true;
+    });
+  }
+
   /** Applies what the executor reports. Stale or out-of-order reports are ignored. */
   report(report: HostUpdaterReport): HostMaintenanceSnapshot {
     if (report.type === "ready") {
@@ -772,6 +899,7 @@ export class HostMaintenanceService {
       // Bump the revision so clients holding an "unavailable" snapshot refresh.
       return this.update(() => true);
     }
+    if (report.type === "restart") return this.reportRestart(report);
     if (report.type === "check") {
       const pending = this.load().checkRequest;
       if (report.channel && report.channel !== this.updateChannel()) return this.snapshot();

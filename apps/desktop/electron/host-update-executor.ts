@@ -9,6 +9,7 @@ import {
   type HostUpdateJob,
   type HostUpdaterReport,
 } from "@orkestrator/protocol/host-maintenance";
+import { runHostRestart, type HostRestartJob } from "@orkestrator/protocol/host-restart";
 import type { AutoUpdateController, UpdateCheckReport } from "./auto-update.js";
 import {
   createLogger,
@@ -73,7 +74,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * through the app's updater, and reports each step back. A job is handled at
  * most once per process, and stops at its next step once the backend records
  * it cancelled (an open countdown closes). Installing quits this app, and the
- * next backend settles the job from the version it starts on.
+ * next backend settles the job from the version it starts on. A restart that
+ * is not an update is carried out the same way, without a countdown dialog.
  */
 export function createHostUpdateExecutor(options: {
   channel: HostUpdaterChannel;
@@ -86,8 +88,17 @@ export function createHostUpdateExecutor(options: {
   }): Promise<RestartDecision>;
   /** Runs just before installing, for example to mark the relaunch unattended. */
   beforeInstall?: (input: { jobId: string; version: string }) => Promise<void>;
+  /**
+   * Restarts the app without an update. Runs once the restart is on record;
+   * it only has to begin quitting.
+   */
+  restartApp?: (input: { jobId: string }) => Promise<void>;
   now?: () => number;
   restartDelayMs?: number;
+  /** The short wait before a restart that is not an update. */
+  plainRestartDelayMs?: number;
+  /** How long an app that was told to restart may still be there. */
+  restartStuckMs?: number;
   idlePollMs?: number;
   reportRetryMs?: number;
   log?: Pick<Logger<LogEventOf<"updater">>, "info" | "warn">;
@@ -103,6 +114,7 @@ export function createHostUpdateExecutor(options: {
   let lastCheck: UpdateCheckReport | null = null;
   let updateChannel: HostMaintenanceSnapshot["updateChannel"] | null = null;
   let handledJobId: string | null = null;
+  let handledRestartId: string | null = null;
   let revision = -1;
   let ready = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -275,6 +287,43 @@ export function createHostUpdateExecutor(options: {
     }
   }
 
+  function runRestart(job: HostRestartJob, signal: AbortSignal): Promise<void> {
+    return runHostRestart({
+      job,
+      signal,
+      isIdle: async () => {
+        const impact = (await channel.snapshot().catch(() => null))?.impact;
+        return impact !== undefined && isHostIdle(impact);
+      },
+      report: async (report) => {
+        const recorded = (await sendCritical(report, signal))?.restart?.job;
+        return recorded?.id === job.id ? recorded.state : null;
+      },
+      restart: async () => {
+        if (!options.restartApp) throw new Error("This app cannot restart itself");
+        await options.restartApp({ jobId: job.id });
+      },
+      sleep,
+      now,
+      delayMs: options.plainRestartDelayMs,
+      idlePollMs,
+      stuckMs: options.restartStuckMs,
+    }).finally(() => running.delete(job.id));
+  }
+
+  function reconcileRestart(job: HostRestartJob | null | undefined): void {
+    if (!job) return;
+    if (job.state === "cancelled") {
+      running.get(job.id)?.abort();
+      return;
+    }
+    if (job.state !== "requested" || handledRestartId === job.id) return;
+    handledRestartId = job.id;
+    const controller = new AbortController();
+    running.set(job.id, controller);
+    void runRestart(job, controller.signal);
+  }
+
   function reconcile(snapshot: HostMaintenanceSnapshot): void {
     if (!started || !ready || snapshot.revision < revision) return;
     revision = snapshot.revision;
@@ -291,6 +340,7 @@ export function createHostUpdateExecutor(options: {
         log.warn("remote.check-failed", { error: formatLogError(error, { stack: false }) }),
       );
     }
+    reconcileRestart(snapshot.restart?.job);
     const job = snapshot.job;
     if (!job) return;
     if (job.state === "cancelled") {

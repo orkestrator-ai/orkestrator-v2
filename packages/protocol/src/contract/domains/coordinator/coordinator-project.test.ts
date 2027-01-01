@@ -75,6 +75,7 @@ const NAMES = [
   "list_coordinator_open_work",
   "list_coordinator_worker_commands",
   "list_project_root_changes",
+  "list_stopped_coordinators",
   "merge_coordinator_pr",
   "open_coordinator_browser",
   "open_coordinator_delegation",

@@ -32,6 +32,8 @@ export interface AlertSource {
       }
     /** A deleted environment whose files could not all be removed; only this list has it. */
     | { kind: "deletion"; environmentId: string; failedAt: string }
+    /** A coordinator told to keep going that is no longer woken; a new time is a new stop. */
+    | { kind: "coordinator"; projectId: string; stoppedAt: string }
     | {
         kind: "error" | "question" | "finished";
         projectId: string;
@@ -101,6 +103,8 @@ export interface AttentionReads {
   automations?: AttentionRead;
   /** Deletions that did not finish. */
   deletions?: AttentionRead;
+  /** Coordinators that stopped before their standing instruction was done. */
+  coordinators?: AttentionRead;
   unavailable: UnavailableMachine[];
 }
 
@@ -109,6 +113,7 @@ export const UNREAD_ATTENTION: AttentionReads = {
   accounts: { loading: true, failed: [] },
   automations: { loading: true, failed: [] },
   deletions: { loading: true, failed: [] },
+  coordinators: { loading: true, failed: [] },
   unavailable: [],
 };
 
@@ -142,15 +147,17 @@ function slot(source: AlertSource) {
         ? [source.nodeId, t.kind, t.noticeId]
         : t.kind === "deletion"
           ? [source.nodeId, t.kind, t.environmentId]
-          : [
-              source.nodeId,
-              t.projectId,
-              t.environmentId,
-              t.kind,
-              t.tabId,
-              t.cause ?? null,
-              ...(t.request ? [t.request] : []),
-            ],
+          : t.kind === "coordinator"
+            ? [source.nodeId, t.kind, t.projectId]
+            : [
+                source.nodeId,
+                t.projectId,
+                t.environmentId,
+                t.kind,
+                t.tabId,
+                t.cause ?? null,
+                ...(t.request ? [t.request] : []),
+              ],
   );
 }
 
@@ -160,6 +167,7 @@ function identity(source: AlertSource): string | undefined {
   if (t.kind === "account") return undefined;
   if (t.kind === "automation") return t.noticeId;
   if (t.kind === "deletion") return t.failedAt;
+  if (t.kind === "coordinator") return t.stoppedAt;
   if (t.kind === "finished") return t.finishedAt;
   return t.kind === "question" ? (t.request ?? t.interactionId) : t.failureAt;
 }
@@ -171,6 +179,8 @@ function sameOccurrence(previous: AlertSource, next: AlertSource) {
   // The slot already carries the notice's own id.
   if (a.kind === "automation" || b.kind === "automation") return true;
   if (a.kind === "deletion" || b.kind === "deletion") return identity(previous) === identity(next);
+  if (a.kind === "coordinator" || b.kind === "coordinator")
+    return identity(previous) === identity(next);
   // A partial registry response may still lack the pending request. Enrich
   // the existing alert when it arrives, retaining any click or dismissal.
   return a.kind === "question"
@@ -226,6 +236,8 @@ function validRow(row: WindowAlert): boolean {
     );
   if (t?.kind === "deletion")
     return typeof t.environmentId === "string" && typeof t.failedAt === "string";
+  if (t?.kind === "coordinator")
+    return typeof t.projectId === "string" && typeof t.stoppedAt === "string";
   return (
     (t?.kind === "question" || t?.kind === "error" || t?.kind === "finished") &&
     typeof t.environmentId === "string" &&

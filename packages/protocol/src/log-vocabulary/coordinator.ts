@@ -15,6 +15,14 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "The main coordinator marked the standing instruction finished.",
       "standing-instruction.cleared":
         "The user cleared the standing instruction they saw, or dismissed one that had ended.",
+      "standing-instruction.needs-user":
+        "The main coordinator said that everything left under the standing instruction needs the user.",
+      "standing-wake.sent":
+        "An idle coordinator with an active standing instruction was woken (`attempt`: which one in a row without new work).",
+      "standing-wake.stopped":
+        "No more wakes are sent for a standing instruction until something changes, and the user's alerts say so (`reason`: `no-new-work` or `wake-budget`).",
+      "standing-wake.failed":
+        "One idle coordinator could not be looked at or woken; the next pass, a minute later, tries again.",
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
       "pr.merge-request-kept":
         "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",

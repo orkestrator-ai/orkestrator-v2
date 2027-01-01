@@ -126,6 +126,21 @@ export const CoordinatorActivitySnapshotSchema = Schema.Struct({
   lastUserPromptAt: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
+/** Coordinators no longer woken under an active standing instruction. */
+export const StoppedCoordinatorsSchema = Schema.Array(
+  openRecord({
+    projectId: Schema.String,
+    projectName: Schema.String,
+    conversationId: Schema.String,
+    /** When the wakes stopped (ISO); a new time is a new stop. */
+    stoppedAt: Schema.String,
+    /** A `StandingWakeStopReason`; a newer backend may name another. */
+    reason: Schema.String,
+    /** How many wakes in a row started no new work. */
+    wakes: Schema.Number,
+  }),
+);
+
 /** `CoordinatorLaunchOverridesSnapshot`; `remoteOverrides` rows name their node. */
 export const CoordinatorLaunchOverridesSnapshotSchema = Schema.Struct({
   overrides: Schema.Array(

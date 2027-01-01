@@ -6,9 +6,10 @@
  * (docs/architecture/coordinator.md, "Standing work").
  *
  * It grants no permission. One record per main conversation; a new one replaces
- * the old. The fields the backend's later wake of an idle coordinator needs are
- * stored here: whether it is active, since when (`savedAt`), and from which
+ * the old. It says whether it is active, since when (`savedAt`), and from which
  * user message (`sourceTurnStartedAt`, the start of the turn the user began).
+ * While it is active the backend wakes the coordinator when nothing else will
+ * (`coordinator-standing-wake.ts`).
  *
  * Browser-safe.
  */

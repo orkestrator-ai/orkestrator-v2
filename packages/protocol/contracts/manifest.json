@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1245,
-    "defined": 1245,
+    "commands": 1246,
+    "defined": 1246,
     "untyped": 0,
     "events": 51
   },
@@ -6766,6 +6766,15 @@
       "argsDigest": "sha256:72810e732c5dca4652c3af1b980e163477ba787d0855d34415b0b69a398fe81f",
       "resultDigest": "sha256:0b6f378ae3df37a35e6ec2c01904a9807143c26696198baeaa250006ee823ab3"
     },
+    "list_stopped_coordinators": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
+      "resultDigest": "sha256:7e2d6907144f8833371be9c5a00d2ab5360534711e038d1003cb88cb5f75776d"
+    },
     "list_tab_actions": {
       "domain": "native-sessions",
       "since": 6,
@@ -9308,7 +9317,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
-      "resultDigest": "sha256:a2222b971714d4e9d5f7bd290654865f98608995fd812702f032bc1250f5a182"
+      "resultDigest": "sha256:e3184f532ca4ed25826bca94f7d51279f5768250b9a625b14facaa52666d4da1"
     },
     "set_coordinator_worker_goal": {
       "domain": "coordinator",

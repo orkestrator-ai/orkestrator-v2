@@ -35,6 +35,7 @@ const FILTER_FOR_KIND: Record<
   question: "questions",
   error: "failures",
   deletion: "failures",
+  coordinator: "failures",
   account: "accounts",
   automation: "automations",
   finished: "finished",
@@ -73,7 +74,10 @@ export interface AttentionOrigin {
   tabId: string;
 }
 
-type EnvironmentTarget = Extract<WindowAlert["target"], { projectId: string }>;
+type EnvironmentTarget = Extract<
+  WindowAlert["target"],
+  { projectId: string; environmentId: string }
+>;
 
 /** The alert is about an environment the window can open. */
 export function inEnvironment(target: WindowAlert["target"]): target is EnvironmentTarget {
@@ -84,7 +88,8 @@ export function inEnvironment(target: WindowAlert["target"]): target is Environm
  * Opening the row can reach a tab: it names one, or an agent's wait will once
  * the owner's registry answers. Setup approval, an environment's own failure
  * and work no tab owns would open the environment alone, what an automation
- * reported opens in a dialog, and an unfinished deletion has nothing to open.
+ * reported opens in a dialog, a stopped coordinator opens its project, and an
+ * unfinished deletion has nothing to open.
  */
 export function leadsToTab({ target }: WindowAlert): boolean {
   if (!inEnvironment(target)) return false;
@@ -143,9 +148,10 @@ export function countAttention(rows: readonly WindowAlert[]): AttentionCounts {
 /**
  * The environments behind {@link needsUserNow}, each once however many of its
  * agents wait. An account belongs to a machine rather than an environment, an
- * automation reports something without an environment waiting, and an
- * environment whose deletion did not finish is gone, so none of them is one. Keys name the machine by its real id, so two windows that
- * reach one environment by different routes report the same key.
+ * automation reports something without an environment waiting, a coordinator
+ * belongs to a project, and an environment whose deletion did not finish is
+ * gone, so none of them is one. Keys name the machine by its real id, so two
+ * windows that reach one environment by different routes report the same key.
  */
 export function environmentsNeedingUser(
   rows: readonly WindowAlert[],

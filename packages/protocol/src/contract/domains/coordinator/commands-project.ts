@@ -58,6 +58,7 @@ import {
   MultiReviewActionResultSchema,
   NullableCoordinatorEnvironmentSchema,
   NullableCoordinatorSnapshotSchema,
+  StoppedCoordinatorsSchema,
   PipelineStepRestartSchema,
   ProjectBaseBranchTipSchema,
   ProjectBaseContainmentSchema,
@@ -1325,7 +1326,8 @@ export const sendApprovedProjectHomeMessageCommand = defineCommand({
  * The project coordinator's own save or finish of its standing instruction
  * (`standing_instruction` in its tools). Internal: it trusts the scope its
  * caller names and checks, in the handler, that a save came in a turn the user
- * started. Finishing is allowed in any turn.
+ * started. Finishing is allowed in any turn, and so is saying that everything
+ * left needs the user.
  */
 export const setCoordinatorStandingInstructionCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1338,7 +1340,7 @@ export const setCoordinatorStandingInstructionCommand = defineCommand({
     input: optionalUnknown,
   }),
   result: Schema.Struct({
-    outcome: Schema.Literals(["saved", "finished", "none"]),
+    outcome: Schema.Literals(["saved", "finished", "waiting", "none"]),
     summary: Schema.optionalKey(Schema.String),
     endsAt: Schema.optionalKey(Schema.String),
     endsWhen: Schema.optionalKey(Schema.String),
@@ -1369,6 +1371,22 @@ export const clearCoordinatorStandingInstructionCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * Every project coordinator on this machine that is no longer woken although
+ * its standing instruction is active, for the alerts list. Content-free: the
+ * user's words stay in the coordinator's view.
+ */
+export const listStoppedCoordinatorsCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "list_stopped_coordinators",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  result: StoppedCoordinatorsSchema,
+  critical: [],
+});
+
 /** The project part of `COORDINATOR_COMMANDS`. */
 export const COORDINATOR_PROJECT_COMMANDS = [
   ensureProjectCoordinatorCommand,
@@ -1388,6 +1406,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   convertCoordinatorToSideAgentCommand,
   setCoordinatorStandingInstructionCommand,
   clearCoordinatorStandingInstructionCommand,
+  listStoppedCoordinatorsCommand,
   pauseProjectCoordinatorCommand,
   resumeProjectCoordinatorCommand,
   getProjectGitStatusCommand,

@@ -4,6 +4,7 @@ import {
   parseStandingInstruction,
   standingInstructionEndTold,
 } from "@orkestrator/protocol/coordinator-standing-instruction";
+import { standingWakeNotice } from "@orkestrator/protocol/coordinator-standing-wake";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import { readStandingInstructionNotice } from "../coordinator/context-reads.js";
 import type { CommandContext, CommandHandler } from "./context.js";
@@ -315,6 +316,74 @@ describe("finishing and clearing", () => {
     await clear();
     expect((await main()).standingInstruction).toBeUndefined();
     expect(readStandingInstructionNotice(await main(), Date.now())).toBeNull();
+  });
+});
+
+describe("saying that everything left needs the user", () => {
+  const needsUser = (text?: string) =>
+    run<{ outcome: string }>("set_coordinator_standing_instruction", {
+      scope,
+      input: { action: "needs_user", ...(text === undefined ? {} : { text }) },
+    });
+  const notice = async () => standingWakeNotice(await main(), Date.now())?.notice;
+
+  test("any turn may say it; it stands for that turn and leaves the instruction active", async () => {
+    await save();
+    await mainConversation({ lastTurnOrigin: "mail" });
+    expect(await needsUser("Merge the five ready pull requests.")).toEqual({ outcome: "waiting" });
+    expect(await notice()).toMatchObject({
+      kind: "needs-user",
+      text: "Merge the five ready pull requests.",
+    });
+    expect((await stored())?.endedAt).toBeUndefined();
+
+    await mainConversation({ lastTurnStartedAt: new Date(Date.now() + 1_000).toISOString() });
+    expect(await notice()).toBeUndefined();
+  });
+
+  test("keeps the count of wakes, and needs an active instruction and words", async () => {
+    expect(await needsUser("Merge them.")).toEqual({ outcome: "none" });
+    await save();
+    await expect(needsUser()).rejects.toThrow(/text/);
+    await expect(needsUser("x".repeat(501))).rejects.toThrow(/text/);
+    const { id } = (await stored())!;
+    await mainConversation({ standingWake: { instructionId: id, attempts: 2 } });
+    await needsUser("Merge them.");
+    expect((await main()).standingWake).toMatchObject({ instructionId: id, attempts: 2 });
+  });
+});
+
+describe("the coordinators that stopped", () => {
+  const listed = () => run<Array<Record<string, unknown>>>("list_stopped_coordinators", {});
+
+  test("are listed with the reason and none of the user's words, until something changes", async () => {
+    await save();
+    const { id } = (await stored())!;
+    const at = new Date().toISOString();
+    expect(await listed()).toEqual([]);
+    await mainConversation({
+      standingWake: {
+        instructionId: id,
+        attempts: 3,
+        stopped: { at, reason: "no-new-work", wakes: 3 },
+      },
+    });
+    const rows = await listed();
+    expect(rows).toEqual([
+      {
+        projectId: world.projectId,
+        projectName: expect.any(String),
+        conversationId: scope.conversationId,
+        stoppedAt: at,
+        reason: "no-new-work",
+        wakes: 3,
+      },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("backlog");
+
+    // A changed instruction starts again.
+    await save({ text: "Build everything, and the docs." });
+    expect(await listed()).toEqual([]);
   });
 });
 

@@ -2,6 +2,7 @@ export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator
 import type { AgentMailMessageSummary } from "./agent-mail.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 import type { CoordinatorStandingInstruction } from "./coordinator-standing-instruction.js";
+import type { CoordinatorStandingWake } from "./coordinator-standing-wake.js";
 
 /** Reserved coordinator owner outside the UUID namespace of registered projects. */
 export const ORKESTRATOR_WORKSPACE_ID = "orkestrator:home";
@@ -184,6 +185,12 @@ export interface CoordinatorConversation {
    * only. Read it through `parseStandingInstruction`; an older backend ignores it.
    */
   standingInstruction?: CoordinatorStandingInstruction;
+  /**
+   * The backend's wakes of this conversation while that instruction is active
+   * and nothing else would wake it. Read it through `parseStandingWake`; an
+   * older backend ignores it.
+   */
+  standingWake?: CoordinatorStandingWake;
   /** What an older backend stored instead. Never read; every turn clears it. */
   requestedMergeUrl?: string;
   lastTurnStartedAt?: string;

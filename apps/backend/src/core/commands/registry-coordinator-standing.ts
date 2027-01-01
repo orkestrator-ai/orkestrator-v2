@@ -1,15 +1,18 @@
 /**
  * A main coordinator's standing instruction: what the coordinator saves and
- * finishes through its tool, and what the user clears from the coordinator's
- * view (docs/architecture/coordinator.md, "Standing work").
+ * finishes through its tool, what the user clears from the coordinator's view,
+ * and which coordinators are no longer woken for theirs
+ * (docs/architecture/coordinator.md, "Standing work").
  *
  * Only a turn the user started may save or change one. Mail, a status message
- * and a timer cannot, because their text is untrusted. Any turn may finish it.
+ * and a timer cannot, because their text is untrusted. Any turn may finish it,
+ * or say that everything left needs the user.
  * Nothing here grants a permission, and nothing logs the user's words.
  */
 import { randomUUID } from "node:crypto";
 import {
   clearCoordinatorStandingInstructionCommand,
+  listStoppedCoordinatorsCommand,
   setCoordinatorStandingInstructionCommand,
 } from "@orkestrator/protocol/contract/domains/coordinator";
 import {
@@ -27,6 +30,13 @@ import {
   standingInstructionState,
   type CoordinatorStandingInstruction,
 } from "@orkestrator/protocol/coordinator-standing-instruction";
+import {
+  parseStandingWake,
+  STANDING_NEEDS_USER_MAX_CHARS,
+  standingWakeNotice,
+  standingWakeTurn,
+  type CoordinatorStandingWake,
+} from "@orkestrator/protocol/coordinator-standing-wake";
 import { createLogger } from "@orkestrator/protocol/logger";
 import {
   hostTimeZone,
@@ -142,7 +152,10 @@ function endsAtOf(
   };
 }
 
-type StandingChange = { next: CoordinatorStandingInstruction | undefined } | null;
+type StandingChange = {
+  next: CoordinatorStandingInstruction | undefined;
+  wake?: CoordinatorStandingWake;
+} | null;
 
 /** Changes this conversation's instruction in one step of the store. */
 async function changeInstruction(
@@ -161,7 +174,13 @@ async function changeInstruction(
     return {
       ...workspace,
       conversations: workspace.conversations.map((item) =>
-        item.id === conversation.id ? { ...item, standingInstruction: result.next } : item,
+        item.id === conversation.id
+          ? {
+              ...item,
+              standingInstruction: result.next,
+              ...(result.wake ? { standingWake: result.wake } : {}),
+            }
+          : item,
       ),
     };
   });
@@ -191,7 +210,28 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
         ? { outcome: "finished" as const, summary: current.summary }
         : { outcome: "none" as const };
     }
-    if (args.action !== "save") throw new Error('action must be "save" or "finish".');
+    if (args.action === "needs_user") {
+      // Any turn may say it: it only holds the backend's own wakes.
+      if (!activeStandingInstruction(main.standingInstruction, now))
+        return { outcome: "none" as const };
+      const text = boundedText(args.text, "text", STANDING_NEEDS_USER_MAX_CHARS);
+      const noted = await changeInstruction(context, caller, (conversation) => {
+        const stored = activeStandingInstruction(conversation.standingInstruction, Date.now());
+        const turn = standingWakeTurn(conversation);
+        if (!stored || !turn) return null;
+        const wake = parseStandingWake(conversation.standingWake, stored.id);
+        return {
+          next: stored,
+          wake: {
+            ...(wake ?? { instructionId: stored.id, attempts: 0 }),
+            needsUser: { turn, at: new Date().toISOString(), text },
+          },
+        };
+      });
+      if (noted) log.info("standing-instruction.needs-user", { ...caller });
+      return { outcome: noted ? ("waiting" as const) : ("none" as const) };
+    }
+    if (args.action !== "save") throw new Error('action must be "save", "finish" or "needs_user".');
 
     // The same gate as the notes' save: the user's own turn, still running.
     if (
@@ -260,6 +300,31 @@ export function registerCoordinatorStandingInstructionCommands(register: Command
       ...end,
       ...(endsWhen ? { endsWhen } : {}),
     };
+  });
+
+  register(listStoppedCoordinatorsCommand, async (_args, { storage }) => {
+    const [workspaces, projects] = await Promise.all([
+      storage.coordinators.listCoordinatorWorkspaces(),
+      storage.loadProjects(),
+    ]);
+    const names = new Map(projects.map((project) => [project.id, project.name]));
+    const now = Date.now();
+    return workspaces.flatMap((workspace) => {
+      const main = coordinatorMainConversation(workspace);
+      const notice = main && standingWakeNotice(main, now)?.notice;
+      const projectName = names.get(workspace.projectId);
+      if (!main || projectName === undefined || notice?.kind !== "stopped") return [];
+      return [
+        {
+          projectId: workspace.projectId,
+          projectName,
+          conversationId: main.id,
+          stoppedAt: notice.at,
+          reason: notice.reason,
+          wakes: notice.wakes,
+        },
+      ];
+    });
   });
 
   register(

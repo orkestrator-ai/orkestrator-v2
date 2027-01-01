@@ -4,6 +4,7 @@ import {
   CircleCheck,
   CircleHelp,
   MessageCircleQuestion,
+  Repeat,
   Trash2,
   Unplug,
   UserRoundX,
@@ -56,6 +57,7 @@ const icons = {
   automation: CalendarClock,
   finished: CircleCheck,
   deletion: Trash2,
+  coordinator: Repeat,
 };
 
 function AlertRow({
@@ -138,6 +140,7 @@ function ReadNotices({
   failedAccounts,
   failedAutomations,
   failedDeletions,
+  failedCoordinators,
   partial,
   unavailable,
 }: {
@@ -145,6 +148,7 @@ function ReadNotices({
   failedAccounts: string[];
   failedAutomations: string[];
   failedDeletions: string[];
+  failedCoordinators: string[];
   partial: string[];
   unavailable: string[];
 }) {
@@ -152,7 +156,8 @@ function ReadNotices({
     failedEnvironments.length > 0 ||
     failedAccounts.length > 0 ||
     failedAutomations.length > 0 ||
-    failedDeletions.length > 0;
+    failedDeletions.length > 0 ||
+    failedCoordinators.length > 0;
   return (
     <>
       {failed && (
@@ -174,6 +179,11 @@ function ReadNotices({
           )}
           {failedDeletions.length > 0 && (
             <p>Could not check for unfinished deletions on {named(failedDeletions, "machines")}.</p>
+          )}
+          {failedCoordinators.length > 0 && (
+            <p>
+              Could not check for stopped coordinators on {named(failedCoordinators, "machines")}.
+            </p>
           )}
           <Button
             size="sm"
@@ -258,21 +268,26 @@ export function AlertsView() {
   const automations =
     filter === "automations" || filter === "needs-you" ? reads.automations : undefined;
   const deletions = filter === "failures" || filter === "needs-you" ? reads.deletions : undefined;
+  const coordinators =
+    filter === "failures" || filter === "needs-you" ? reads.coordinators : undefined;
   const loading =
     !!environments?.loading ||
     !!accounts?.loading ||
     !!automations?.loading ||
-    !!deletions?.loading;
+    !!deletions?.loading ||
+    !!coordinators?.loading;
   const failedEnvironments = environments?.failed ?? [];
   const failedAccounts = accounts?.failed ?? [];
   const failedAutomations = automations?.failed ?? [];
   const failedDeletions = deletions?.failed ?? [];
+  const failedCoordinators = coordinators?.failed ?? [];
   const partial = environments?.partial ?? [];
   const incomplete =
     failedEnvironments.length > 0 ||
     failedAccounts.length > 0 ||
     failedAutomations.length > 0 ||
-    failedDeletions.length > 0;
+    failedDeletions.length > 0 ||
+    failedCoordinators.length > 0;
   const unavailable = new Set<string | null>(reads.unavailable.map(({ nodeId }) => nodeId));
   // A machine the user switched off is mentioned only where it has something listed.
   const missing = reads.unavailable.filter(
@@ -295,6 +310,7 @@ export function AlertsView() {
           failedAccounts={failedAccounts}
           failedAutomations={failedAutomations}
           failedDeletions={failedDeletions}
+          failedCoordinators={failedCoordinators}
           partial={partial}
           unavailable={missing.map(({ name }) => name)}
         />

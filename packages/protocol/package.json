@@ -43,6 +43,7 @@
     "./ticket-sections": "./src/ticket-sections.ts",
     "./ticket-sync": "./src/ticket-sync.ts",
     "./agent-platforms": "./src/agent-platforms.ts",
+    "./agent-tools": "./src/agent-tools.ts",
     "./agent-settings": "./src/agent-settings.ts",
     "./node/application-logging": "./src/node/application-logging.ts",
     "./node/bounded-line-splitter": "./src/node/bounded-line-splitter.ts",

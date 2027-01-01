@@ -60,9 +60,9 @@ export function createHostMaintenanceApi(client: BackendClient) {
     return system().cancel_host_update(jobId ? { jobId } : {});
   }
 
-  /** Reinstalls whatever of the host's pinned toolchain is missing or broken. */
-  async function startHostToolchainRepair(): Promise<HostTask> {
-    return system().start_host_toolchain_repair(noArgs);
+  /** Installs whatever of the host's pinned toolchain is missing or broken. */
+  async function startHostToolchainRepair(machine?: AccountMachine): Promise<HostTask> {
+    return systemOn(machine).start_host_toolchain_repair({});
   }
 
   /** Pulls the release container image matching the backend. */

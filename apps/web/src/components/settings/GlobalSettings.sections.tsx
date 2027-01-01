@@ -122,6 +122,7 @@ import { ReviewLensPresetsEditor } from "./agent/ReviewLensPresetsEditor";
 import { MultiReviewEngineSetting } from "./agent/MultiReviewEngineSetting";
 import { ReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
+import { ManagedToolSection } from "./agent/ManagedToolSection";
 import { PlanUsageSection } from "./PlanUsageSection";
 import { AgentAccountsSection } from "./AgentAccountsSection";
 import { AgentSignInCard } from "./AgentSignInCard";
@@ -703,6 +704,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
 
   const [accountStatusToken, setAccountStatusToken] = useState(0);
   const accountsChanged = useCallback(() => setAccountStatusToken((token) => token + 1), []);
+  const [toolInstalls, setToolInstalls] = useState(0);
 
   const renderPlatform = (
     platform: AgentPlatform,
@@ -711,34 +713,54 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   ) => (
     <SettingsPageLayout title={AGENT_PLATFORM_LABELS[platform]}>
       <SettingField setting={`${platform}.sign-in`} className="space-y-8">
-        {/* Read without a session, so it is there before any environment runs it. */}
-        {enabledAgentPlatforms.includes(platform) ? (
-          <AgentSignInCard
-            key={`sign-in-${platform}`}
-            platform={platform}
-            reloadToken={planUsageRefreshToken + accountStatusToken}
-          >
-            {signInControls}
-          </AgentSignInCard>
-        ) : (
-          signInControls
-        )}
-        {/* Platforms with accounts show usage on each account instead. */}
-        {isAgentAccountPlatform(platform) ? (
-          <AgentAccountsSection
-            key={`accounts-${platform}`}
-            platform={platform}
-            onAccountsChanged={accountsChanged}
-            reloadToken={planUsageRefreshToken}
-          />
-        ) : (PLAN_USAGE_PLATFORMS as readonly AgentPlatform[]).includes(platform) ? (
-          <PlanUsageSection
-            key={platform}
-            platform={platform}
-            reloadToken={planUsageRefreshToken}
-          />
-        ) : null}
-        {platform === "opencode" ? <OpenCodeProvidersSection onChanged={accountsChanged} /> : null}
+        <ManagedToolSection
+          platform={platform}
+          enabled={(global.enabledAgentPlatforms ?? ["claude", "codex", "opencode"]).includes(
+            platform,
+          )}
+          onInstalled={() => {
+            accountsChanged();
+            setToolInstalls((count) => count + 1);
+            // The saved list stays when this cannot read a new one (not signed in yet).
+            void refresh(platform).catch(() => undefined);
+          }}
+        >
+          {(missing) => (
+            <>
+              {/* Read without a session, so it is there before any environment runs it.
+                  Only Pi can sign in without its tool. */}
+              {missing && platform !== "pi" ? null : enabledAgentPlatforms.includes(platform) ? (
+                <AgentSignInCard
+                  key={`sign-in-${platform}`}
+                  platform={platform}
+                  reloadToken={planUsageRefreshToken + accountStatusToken}
+                >
+                  {signInControls}
+                </AgentSignInCard>
+              ) : (
+                signInControls
+              )}
+              {/* Platforms with accounts show usage on each account instead. */}
+              {isAgentAccountPlatform(platform) ? (
+                <AgentAccountsSection
+                  key={`accounts-${platform}`}
+                  platform={platform}
+                  onAccountsChanged={accountsChanged}
+                  reloadToken={planUsageRefreshToken + toolInstalls}
+                />
+              ) : (PLAN_USAGE_PLATFORMS as readonly AgentPlatform[]).includes(platform) ? (
+                <PlanUsageSection
+                  key={platform}
+                  platform={platform}
+                  reloadToken={planUsageRefreshToken + toolInstalls}
+                />
+              ) : null}
+              {platform === "opencode" && !missing ? (
+                <OpenCodeProvidersSection onChanged={accountsChanged} />
+              ) : null}
+            </>
+          )}
+        </ManagedToolSection>
       </SettingField>
       <AgentPlatformPane
         platform={platform}

@@ -9,6 +9,7 @@ import {
   installPinnedToolchains,
   planToolchainInstall,
   resolveToolchainSelection,
+  toolsInBinDir,
 } from "./install.js";
 import type { EnsurePinnedToolchainsOptions, PinnedToolchainResult } from "./manager.js";
 import { PINNED_TOOL_VERSIONS, PINNED_TOOLCHAIN_VERSIONS, type ToolchainName } from "./manifest.js";
@@ -111,6 +112,32 @@ describe("resolveToolchainSelection", () => {
       resolveToolchainSelection({ dataDir: directory, tools: ["grok", "nope"] }),
     ).rejects.toThrow("Unknown tool: nope");
   });
+});
+
+test("keeps a running backend's tools beside the enabled platforms'", async () => {
+  const directory = await dataDir({ global: { enabledAgentPlatforms: ["claude"] } });
+  expect(await resolveToolchainSelection({ dataDir: directory, keep: ["codex", "gh"] })).toEqual({
+    tools: ["claude", "codex", "gh"],
+    source: "config",
+  });
+  const { ensure, calls } = fakeEnsure();
+  const result = await installPinnedToolchains({ dataDir: directory, keep: ["codex"], ensure });
+  expect(calls[0]!.artifacts?.map((artifact) => artifact.name).sort()).toEqual([
+    "claude",
+    "codex",
+    "gh",
+  ]);
+  // Kept at this release's pin, like every other tool.
+  expect(result.versions.codex).toBe(PINNED_TOOLCHAIN_VERSIONS.codex);
+});
+
+test("lists the pinned tools a directory has, and nothing else in it", async () => {
+  const directory = await dataDir();
+  for (const name of ["codex", "gh", "opencode", "notes.txt"]) {
+    await writeFile(path.join(directory, name), "");
+  }
+  expect(await toolsInBinDir(directory)).toEqual(["codex", "gh"]);
+  expect(await toolsInBinDir(path.join(directory, "absent"))).toEqual([]);
 });
 
 describe("planToolchainInstall", () => {

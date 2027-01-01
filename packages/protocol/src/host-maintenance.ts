@@ -442,3 +442,22 @@ export function isHostMaintenanceSnapshot(value: unknown): value is HostMaintena
   }
   return true;
 }
+
+/**
+ * The tools a finished repair installed that this backend still does not use.
+ * A backend switches to the new set by itself; it asks for a restart only when
+ * it cannot, as one from before that did whenever a tool was added. The task is
+ * kept across restarts, so a tool the backend has by now is not listed.
+ */
+export function toolsWaitingForRestart(
+  snapshot: Pick<HostMaintenanceSnapshot, "tasks" | "tools">,
+): string[] {
+  const repair = snapshot.tasks["toolchain-repair"];
+  if (repair?.state !== "succeeded" || repair.result?.restartRequired !== true) return [];
+  const { versions } = repair.result;
+  const installed = isRecord(versions) ? Object.keys(versions) : [];
+  const managed = new Set(
+    snapshot.tools?.filter((tool) => tool.source === "managed").map((tool) => tool.name),
+  );
+  return installed.filter((name) => !managed.has(name));
+}

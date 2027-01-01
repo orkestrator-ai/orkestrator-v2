@@ -1,4 +1,9 @@
+import path from "node:path";
 import type { BrowserWindow } from "electron";
+import {
+  HOST_MAINTENANCE_EVENT,
+  isHostMaintenanceSnapshot,
+} from "@orkestrator/protocol/host-maintenance";
 import { PRODUCT_NAME } from "./app-constants.js";
 import { AGENT_TEST_OMITTED_TOOLS_ENV, type RuntimeFlavor } from "./runtime-profile.js";
 import type {
@@ -103,6 +108,49 @@ export function withoutOmittedSupportTools(
   return artifacts.filter(
     (artifact) => !(isSupportToolName(artifact.name) && omitted.has(artifact.name)),
   );
+}
+
+/** One activated set of tools: its directory and the pins it holds. */
+export interface ToolchainSetInUse {
+  binDir: string;
+  artifacts: readonly ToolchainArtifact[];
+}
+
+/**
+ * Which set the Local backend uses. It starts on the one this launch prepared,
+ * and its own install or repair can move it to another while it runs
+ * (`host-maintenance-tasks.ts`). Feed it every backend event; the later full
+ * check then covers the set that is really in use.
+ *
+ * The backend keeps its last repair across restarts, so one that started before
+ * `since` belongs to an earlier run and says nothing about this backend.
+ */
+export function trackToolchainSetInUse(
+  initial: ToolchainSetInUse,
+  since: number = Date.now(),
+): {
+  current(): ToolchainSetInUse;
+  handleEvent(event: string, payload: unknown): void;
+} {
+  let current = initial;
+  return {
+    current: () => current,
+    handleEvent(event, payload) {
+      if (event !== HOST_MAINTENANCE_EVENT || !isHostMaintenanceSnapshot(payload)) return;
+      const repair = payload.tasks?.["toolchain-repair"];
+      if (repair?.state !== "succeeded" || !(Date.parse(repair.startedAt) >= since)) return;
+      const { activeSet, versions } = repair.result ?? {};
+      // A digest, never a path: the directory is always beside the first one.
+      if (typeof activeSet !== "string" || !/^[0-9a-f]{64}$/.test(activeSet)) return;
+      if (activeSet === path.basename(current.binDir)) return;
+      if (typeof versions !== "object" || versions === null) return;
+      const names = new Set(Object.keys(versions));
+      current = {
+        binDir: path.join(path.dirname(initial.binDir), activeSet),
+        artifacts: pinnedToolchainArtifacts().filter((artifact) => names.has(artifact.name)),
+      };
+    },
+  };
 }
 
 /** Verify the live activation and leave failed versions for startup repair. */

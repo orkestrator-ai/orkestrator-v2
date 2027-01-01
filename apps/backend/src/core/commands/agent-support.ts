@@ -16,6 +16,7 @@ import type { Environment } from "../models.js";
 import type { AgentExtensionId, ExtensionCommandRunner } from "../extension-discovery.js";
 import { dockerExec } from "./container-exec.js";
 import type { AcpLocalServerKind } from "../local-server-runtime.js";
+import { AgentToolMissingError } from "../agent-tool-missing.js";
 import { ACP_TOOLCHAIN_NAMES } from "../acp-provider-launch.js";
 import type { CommandContext } from "./context.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
@@ -379,7 +380,7 @@ export function resolveCodexBinary(context: ManagedBinaryContext): string {
 export function resolveOpenCode2Binary(context: ManagedBinaryContext): string {
   const managed = resolveManagedBinary(context, "opencode2");
   if (managed) return managed;
-  throw new Error("OpenCode is not installed yet. Restart Orkestrator to finish downloading it.");
+  throw new AgentToolMissingError("opencode");
 }
 
 export function resolveClaudeBinary(context: CommandContext): string {
@@ -406,8 +407,9 @@ export function resolvePiBinary(context: CommandContext): string {
  *
  * Neither falls back to a PATH lookup. A platform enabled from Settings
  * after startup can make `which` succeed for an executable this backend
- * generation never activated, so availability reporting and bridge startup
- * both go through the managed toolchain.
+ * never activated, so availability reporting and bridge startup both go
+ * through the managed toolchain, which an install from Settings adds to while
+ * the backend runs (`host-maintenance-tasks.ts`).
  */
 export function resolveManagedAcpBinary(
   context: CommandContext,
@@ -430,7 +432,7 @@ export function resolveAgentBinary(context: CommandContext, agent: AgentExtensio
   if (agent === "grok") {
     const managed = resolveManagedAcpBinary(context, agent);
     if (!managed) {
-      throw new Error("Grok Build is not installed in this backend's toolchain.");
+      throw new AgentToolMissingError("grok");
     }
     return managed;
   }

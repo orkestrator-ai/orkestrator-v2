@@ -94,6 +94,7 @@ import {
   createToolchainProgressController,
   preparePinnedToolchains,
   runPeriodicToolchainFullCheck,
+  trackToolchainSetInUse,
   schedulePeriodicToolchainFullCheck,
   withoutOmittedSupportTools,
 } from "./toolchain-startup.js";
@@ -1677,6 +1678,10 @@ async function startApplication(): Promise<void> {
     permissionGate?.dispose();
     return;
   }
+  // Before the backend starts, so its events move this on.
+  const toolchainSet = toolchainBinDir
+    ? trackToolchainSetInUse({ binDir: toolchainBinDir, artifacts })
+    : null;
   if (!noLocalChild)
     toolchainLog.info("prepare.ready", {
       durationMs: Math.round(performance.now() - toolchainStartedAt),
@@ -1770,6 +1775,7 @@ async function startApplication(): Promise<void> {
       onDatabaseUpgrade: (progress) => startupConnection.setUpgrade(progress),
       onEvent: (event, payload) => {
         hostUpdates?.handleEvent(event, payload);
+        toolchainSet?.handleEvent(event, payload);
         liveLogPolicy.onEvent(event, payload);
         if (connectionManager) connectionManager.handleLocalEvent(event, payload);
       },
@@ -1814,7 +1820,7 @@ async function startApplication(): Promise<void> {
   registerIpc();
   void keepAwake.restore();
   const weeklyCheck =
-    toolchainFullCheckDeferred && toolchainBinDir
+    toolchainFullCheckDeferred && toolchainSet
       ? schedulePeriodicToolchainFullCheck({
           onQuit: (cancel) => {
             app.once("will-quit", cancel);
@@ -1825,9 +1831,8 @@ async function startApplication(): Promise<void> {
           check: (signal) =>
             runPeriodicToolchainFullCheck({
               dataDir,
-              binDir: toolchainBinDir,
+              ...toolchainSet.current(),
               ensure: ensurePinnedToolchains,
-              artifacts,
               signal,
               logError: (error) =>
                 toolchainLog.error("prepare.failed", { error: formatLogError(error) }),

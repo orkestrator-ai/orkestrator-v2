@@ -68,14 +68,19 @@ export { isToolchainName };
  * An explicit list names tools; a configuration names platforms, and a
  * platform brings every tool `agentPlatformForToolchain` assigns it, so an
  * enabled `opencode` installs `opencode2`.
+ *
+ * `keep` adds tools to whatever was chosen: a running backend that moves to the
+ * new set passes the ones it has, so the move never takes one away.
  */
 export async function resolveToolchainSelection(options: {
   dataDir: string;
   tools?: readonly string[];
+  keep?: readonly ToolchainName[];
 }): Promise<ToolchainSelection> {
   const known = Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[];
+  const keep = new Set(options.keep);
   const withSupportTools = (chosen: (name: ToolchainName) => boolean) =>
-    known.filter((name) => chosen(name) || isSupportToolName(name));
+    known.filter((name) => chosen(name) || keep.has(name) || isSupportToolName(name));
   if (options.tools !== undefined) {
     if (options.tools.length === 0) throw new Error("At least one tool must be selected");
     const unknown = options.tools.filter((tool) => !isToolchainName(tool));
@@ -98,6 +103,8 @@ export interface InstallToolchainOptions {
   dataDir: string;
   /** Overrides the configuration; names from `PINNED_TOOL_VERSIONS`. */
   tools?: readonly string[];
+  /** Installed as well, whatever was selected: the tools a running backend already has. */
+  keep?: readonly ToolchainName[];
   platform?: NodeJS.Platform;
   architecture?: string;
   fetchImpl?: EnsurePinnedToolchainsOptions["fetchImpl"];
@@ -130,7 +137,10 @@ export interface InstallToolchainResult extends ToolchainSelection {
 
 /** What `installPinnedToolchains` would fetch, without touching the network or disk. */
 export async function planToolchainInstall(
-  options: Pick<InstallToolchainOptions, "dataDir" | "tools" | "platform" | "architecture">,
+  options: Pick<
+    InstallToolchainOptions,
+    "dataDir" | "tools" | "keep" | "platform" | "architecture"
+  >,
 ): Promise<ToolchainSelection & { artifacts: readonly ToolchainArtifact[] }> {
   const selection = await resolveToolchainSelection(options);
   const chosen = new Set<string>(selection.tools);
@@ -143,7 +153,8 @@ export async function planToolchainInstall(
 /**
  * Install the pinned toolchain for the selected tools and point `bin/current` at
  * it. Safe to run repeatedly and while a backend is running: verified installs
- * are reused, and the running process keeps the executables it resolved.
+ * are reused, and this never changes what another process uses. A backend that
+ * runs it itself (the host toolchain repair) moves to the returned `binDir`.
  */
 export async function installPinnedToolchains(
   options: InstallToolchainOptions,
@@ -188,9 +199,12 @@ export async function installPinnedToolchains(
 
 /** The pinned tools the set `bin/current` points at provides right now. */
 async function toolsInCurrent(rootDir: string): Promise<ToolchainName[]> {
-  const entries: string[] = await readdir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK)).catch(
-    () => [],
-  );
+  return toolsInBinDir(path.join(rootDir, "bin", CURRENT_TOOLCHAIN_LINK));
+}
+
+/** The pinned tools `binDir` has an entry for; none when it cannot be read. */
+export async function toolsInBinDir(binDir: string): Promise<ToolchainName[]> {
+  const entries: string[] = await readdir(binDir).catch(() => []);
   return (Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[]).filter((tool) =>
     entries.includes(tool),
   );

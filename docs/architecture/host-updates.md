@@ -535,12 +535,13 @@ before the launcher rolled it back does not get its database restored.
 
 | Task | What it does | Takes effect |
 | --- | --- | --- |
-| `toolchain-repair` | Reinstalls missing or corrupt pinned binaries through the shared manager, under its install lock. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once when the set is unchanged. `restartRequired` when the enabled platforms changed. |
+| `toolchain-repair` | Installs missing or corrupt pinned binaries through the shared manager, under its install lock. Settings offers it as **Install** on a provider whose tool is missing, and as **Repair agent tools**. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once, for what starts afterwards ([below](#when-a-new-set-of-tools-takes-effect)). |
 | `image-update` | Pulls `ghcr.io/orkestrator-ai/orkestrator-v2:<backend version>`, requires `compatible`, and tags it as the configured image. Lists environments whose container runs another image. Also started (or joined) automatically by `ensureEnvironmentImage` when a container create finds the default image missing, before it takes an admission slot; a custom `--docker-image` is never pulled. The image panel in Settings → Docker offers the same download. | New environments. Rebuild existing ones from their environment menu. |
 | `gh-update` | `latest`: downloads the newest `gh` release, checks it against GitHub's published `gh_<v>_checksums.txt`, probes `--version`, and installs it under `toolchains/gh-latest/<v>`. `pinned`: goes back to the managed pin. Unqualified. | At once (`runtime.gitHubCli`, this backend's `GitHubCliSelection`). Re-applied at startup from the stored channel. |
 
-- **One task of each kind runs at a time.** A task that a restart cuts short is
-  marked failed at startup.
+- **One task of each kind runs at a time.** A second start is refused as
+  `busy`, whichever client asks. A task that a restart cuts short is marked
+  failed at startup.
 - **The next release's pins.** After a check finds a newer release, the backend
   fetches that release's `toolchain-pins.json` asset, which
   [`release-desktop.ts`](../../scripts/release-desktop.ts) uploads with every
@@ -553,7 +554,55 @@ before the launcher rolled it back does not get its database restored.
   `FORCE_AUTOUPDATE_PLUGINS=1` so the user's plugins still update. A `claude`
   on PATH is the user's own and is left alone.
 
+### When a new set of tools takes effect
+
+Each set of tools has its own directory, `toolchains/bin/<digest>`. A repair
+that adds a tool therefore makes a new directory, and the running backend moves
+to it by itself (`startToolchainRepair` in
+[`host-maintenance-tasks.ts`](../../apps/backend/src/core/host-maintenance-tasks.ts)):
+
+- **What starts next uses it.** Every agent, terminal and check resolves its
+  tool from `CommandContext.toolchainBinDir` when it starts, and the repair sets
+  that. Nothing may keep its own copy of the directory. The backend then
+  downloads the model list of each platform whose tool was missing and drops its
+  cached capability inventory.
+- **What already runs keeps its program.** The old directory stays, and this
+  process holds the leases on the old versions until it exits, so they are not
+  pruned.
+- **It adds and never removes.** The set is the enabled platforms' tools plus
+  every tool the running set has (`keep`), all at this release's pins. A
+  disabled platform's tool is left out at the next start, not before.
+- **A failure changes nothing.** The manager activates a set only once all of it
+  verified; the backend then checks that no running tool is lacking before it
+  moves.
+- **`restartRequired` is the exception.** It is true only when the backend did
+  not move, because the new set lacked a tool it has. A backend from before this
+  behaviour also reports it whenever a tool was added. Clients show it as a
+  needed restart (`toolsWaitingForRestart`) until the tool is in use; the task
+  outlives the restart, so they compare it with the tools' status.
+- **The desktop app follows.** The task's `activeSet` names the set in use, by
+  digest only. `trackToolchainSetInUse` reads it, so the app's later full check
+  covers that set and not the one it started with.
+- **An explicit `--toolchain-bin-dir` wins again at the next start.** A backend
+  given a directory outside its data directory uses the installed set until it
+  restarts.
+
+`orkestrator toolchain install` runs in another process, so a running backend
+does not notice it.
+
+An agent, terminal tab or model list that needs a missing tool fails with the
+code `agent-tool-missing` and its platform
+([registered codes](version-compatibility.md#registered-error-codes)). The
+message (`missingAgentToolMessage`) names the Settings section with the button.
+OpenCode, Grok and Antigravity never use a copy on `PATH`.
+
 ## UI
+
+**A provider's own section in Settings** shows its tool on the machine chosen
+there (`ManagedToolSection.tsx`): installed with its version, or not installed
+with an **Install** button, the running task's step, or why it failed with
+**Try again**. It reads the tool's stated `source`, and uses the same command,
+and so the same permission, as the repair.
 
 **Settings → Machines** lists every machine; a machine's **Updates** button
 turns red when its Orkestrator has an update, an agent tool is missing,

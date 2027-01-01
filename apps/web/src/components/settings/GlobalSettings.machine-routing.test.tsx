@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import type { HostTask } from "@orkestrator/protocol/host-maintenance";
+import { hostMaintenanceSnapshotFixture } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import * as backend from "@/lib/backend";
+import * as coordinatedPoll from "@/lib/coordinated-poll";
 import { configStore } from "@/stores/configStore";
 import { AccountMachineProvider } from "./account-machine";
 import { MachineConfigProvider } from "./settings-config";
@@ -336,4 +339,54 @@ test("a switch saves without the debounce while a typed field still waits for it
       { unset: [], machine: "other" },
     ),
   );
+});
+
+test("a provider's Install button acts on the machine Settings shows, and its sections follow", async () => {
+  selected.global.enabledAgentPlatforms = ["opencode"];
+  let source: "missing" | "managed" = "missing";
+  let task: HostTask | undefined;
+  const polls: Array<() => unknown> = [];
+  spyOn(coordinatedPoll, "startCoordinatedPoll").mockImplementation(({ read: poll }) => {
+    polls.push(poll);
+    return () => undefined;
+  });
+  const read = spyOn(backend, "getHostMaintenance").mockImplementation(async () =>
+    hostMaintenanceSnapshotFixture({
+      tasks: task ? { "toolchain-repair": task } : {},
+      tools: [{ name: "opencode2", pinnedVersion: "2.6.6", source, installedVersion: null }],
+    }),
+  );
+  const repair = spyOn(backend, "startHostToolchainRepair").mockImplementation(async () => {
+    source = "managed";
+    task = {
+      id: "repair-1",
+      kind: "toolchain-repair",
+      state: "succeeded",
+      stage: null,
+      error: null,
+      result: { restartRequired: false, versions: {} },
+      startedAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:00:00.000Z",
+    };
+    return task;
+  });
+  const providers = spyOn(backend, "listOpenCodeProviderAuth").mockImplementation(async () => {
+    if (!task) throw new Error("read while the tool is missing");
+    return { providers: [] } as never;
+  });
+  mount("opencode");
+  const install = await screen.findByRole("button", { name: "Install: OpenCode" });
+  expectDomAbsent(screen.queryByRole("region", { name: "OpenCode sign-in" }));
+  providers.mockClear();
+  fireEvent.click(install);
+  await screen.findByText("Checking the installed tool…");
+  await act(async () => {
+    await polls.at(-1)?.();
+  });
+  expect(await screen.findByText(/installed and checked on Selected/)).toBeDefined();
+  expect(repair).toHaveBeenCalledWith("other");
+  expect(read.mock.calls.every((call) => call[1] === "other")).toBe(true);
+  // Provider sign-in is read for that machine now that it can answer.
+  await waitFor(() => expect(providers).toHaveBeenCalledWith("other"));
 });

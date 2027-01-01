@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Container, Loader2, Wrench } from "lucide-react";
 import { toast } from "sonner";
-import type {
-  HostImageStatus,
-  HostMaintenanceSnapshot,
-  HostTask,
-  HostTaskKind,
-  HostToolStatus,
+import {
+  toolsWaitingForRestart,
+  type HostImageStatus,
+  type HostMaintenanceSnapshot,
+  type HostTask,
+  type HostTaskKind,
+  type HostToolStatus,
 } from "@orkestrator/protocol/host-maintenance";
 import {
   AlertDialog,
@@ -94,6 +95,7 @@ export function HostDependencySettings({
 
   const tools = snapshot.tools ?? [];
   const repairNeeded = tools.some((tool) => tool.source !== "managed");
+  const waiting = toolsWaitingForRestart(snapshot);
   const image = snapshot.image;
 
   return (
@@ -145,6 +147,11 @@ export function HostDependencySettings({
           <p className="text-sm text-muted-foreground">Tool status is not available.</p>
         )}
         <TaskStatus task={tasks["toolchain-repair"]} />
+        {waiting.length > 0 && (
+          <p role="status" className="text-sm text-amber-500">
+            Restart Orkestrator on this machine to use {waiting.join(", ")}.
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant={repairNeeded ? "default" : "outline"}

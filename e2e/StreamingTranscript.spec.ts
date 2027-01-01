@@ -1,5 +1,13 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
-import { scrollDiagnostics, startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
+import { expect, test, type Page } from "@playwright/test";
+import { correctionsOver, scrollQuiet, tailSettled } from "./scroll-quiet";
+import { slowEveryFrame } from "./slow-frames";
+import {
+  LAYOUT_ANIMATIONS,
+  scrollDiagnostics,
+  startAnchorProbe,
+  stopAnchorProbe,
+  waitForAnchorSamples,
+} from "./transcript-anchor-probe";
 
 declare global {
   interface Window {
@@ -29,34 +37,6 @@ async function distanceFromBottom(page: Page) {
   return page
     .locator(scrollerSelector)
     .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
-}
-
-/**
- * Resolves once the list has shown its latest row at an unchanged size for
- * eight consecutive frames. A list being opened first shows estimated rows and
- * shrinks as it measures them: a release given then is taken back when the
- * browser clamps the offset to the shorter list (flakes 0207 and 0631). Eight
- * frames alone did not say whether that was over.
- */
-async function tailSettled(scroller: Locator) {
-  await scroller.evaluate(
-    (element) =>
-      new Promise<void>((resolve) => {
-        let height = -1;
-        let quietFrames = 0;
-        const frame = () => {
-          const end = element.scrollHeight - element.clientHeight;
-          const atTail =
-            element.querySelector("[data-chat-message-index]") !== null &&
-            end - element.scrollTop < 2;
-          quietFrames = atTail && element.scrollHeight === height ? quietFrames + 1 : 0;
-          height = element.scrollHeight;
-          if (quietFrames >= 8) resolve();
-          else requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
-      }),
-  );
 }
 
 async function releaseStickyScroll(page: Page) {
@@ -326,55 +306,229 @@ test("a real wheel after a history jump is never pulled back", async ({ page }) 
   await page.getByRole("button", { name: "Scroll to tool history" }).click();
   await scroller.hover();
   await page.mouse.wheel(0, 240);
-  await waitForFrames(page, 10);
+  // Until the wheel's own animation is over, not for ten frames: WebKit's takes
+  // longer than that, and every run that measured sooner found the list still
+  // moving, 1 to 5 px short of where it came to rest (flake 10971).
+  await scrollQuiet(scroller);
   const afterWheel = await scroller.evaluate((element) => element.scrollTop);
+  const { writes } = await scrollDiagnostics(scroller);
   await page.waitForTimeout(1_000);
   expect(await scroller.evaluate((element) => element.scrollTop)).toBeCloseTo(afterWheel, 0);
+  // Nor did the cancelled jump write again.
+  expect((await scrollDiagnostics(scroller)).writes).toBe(writes);
 });
 
-test("a detached reader holds their place through a reflow in either direction", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1200, height: 900 });
+for (const slowFrames of [false, true]) {
+  test(`a detached reader holds their place through a reflow in either direction${slowFrames ? " in slow frames" : ""}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.goto("/streaming-transcript?long=1");
+    await releaseStickyScroll(page);
+    await page.getByRole("button", { name: "Scroll to tool history" }).click();
+    const scroller = page.locator(scrollerSelector);
+    await expect
+      .poll(async () => (await scrollDiagnostics(scroller)).lastOutcome)
+      .toMatch(/converged|clamped/);
+    const part = await page
+      .locator('[data-chat-message-index="40"] [data-transcript-part-id]')
+      .first()
+      .getAttribute("data-transcript-part-id");
+    // The rows above the reader, whose re-wrapping is what moves them.
+    const heightsAbove = () =>
+      scroller.evaluate((element) =>
+        Object.fromEntries(
+          Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]"))
+            .filter((row) => Number(row.dataset.chatMessageIndex) < 40)
+            .map((row) => [row.dataset.chatMessageIndex!, row.getBoundingClientRect().height]),
+        ),
+      );
+    if (slowFrames) await slowEveryFrame(page);
+    await waitForFrames(page, 12);
+    for (const width of [420, 1200]) {
+      const before = await heightsAbove();
+      await startAnchorProbe(scroller, part!, LAYOUT_ANIMATIONS);
+      await page.setViewportSize({ width, height: 900 });
+      // Frames, not time: 800 ms held fewer than ten slow ones. Not every frame is
+      // sampled, so it also waits for the samples the checks below need (flake 10971).
+      await waitForFrames(page, 40);
+      await waitForAnchorSamples(scroller, 12);
+      const probe = await stopAnchorProbe(scroller);
+      // Not vacuous: the rows above that stayed mounted really re-wrapped.
+      const after = await heightsAbove();
+      const changed = Object.keys(before)
+        .filter((index) => index in after)
+        .reduce((total, index) => total + Math.abs(after[index]! - before[index]!), 0);
+      expect(changed).toBeGreaterThan(40);
+      expect(probe.count).toBeGreaterThan(10);
+      expect(probe.missing).toBe(0);
+      expect(probe.maxError).toBeLessThanOrEqual(3);
+    }
+    await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(100);
+  });
+}
+
+// The spacer that stands for the rows above the rendered window is as tall as
+// they are. Built from rounded heights it was not, and every window change moved
+// the reader by the difference, with no scroll to correct it (flake 10971).
+test("rows that leave the rendered window take their exact height with them", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto("/streaming-transcript?long=1");
   await releaseStickyScroll(page);
-  await page.getByRole("button", { name: "Scroll to tool history" }).click();
   const scroller = page.locator(scrollerSelector);
-  await expect
-    .poll(async () => (await scrollDiagnostics(scroller)).lastOutcome)
-    .toMatch(/converged|clamped/);
-  const part = await page
-    .locator('[data-chat-message-index="40"] [data-transcript-part-id]')
-    .first()
-    .getAttribute("data-transcript-part-id");
-  // The rows above the reader, whose re-wrapping is what moves them.
-  const heightsAbove = () =>
-    scroller.evaluate((element) =>
-      Object.fromEntries(
-        Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]"))
-          .filter((row) => Number(row.dataset.chatMessageIndex) < 40)
-          .map((row) => [row.dataset.chatMessageIndex!, row.getBoundingClientRect().height]),
-      ),
-    );
-  await waitForFrames(page, 12);
-  for (const width of [420, 1200]) {
-    const before = await heightsAbove();
-    await startAnchorProbe(scroller, part!);
-    await page.setViewportSize({ width, height: 900 });
-    await page.waitForTimeout(800);
-    const probe = await stopAnchorProbe(scroller);
-    // Not vacuous: the rows above that stayed mounted really re-wrapped.
-    const after = await heightsAbove();
-    const changed = Object.keys(before)
-      .filter((index) => index in after)
-      .reduce((total, index) => total + Math.abs(after[index]! - before[index]!), 0);
-    expect(changed).toBeGreaterThan(40);
-    expect(probe.count).toBeGreaterThan(10);
-    expect(probe.missing).toBe(0);
-    expect(probe.maxError).toBeLessThanOrEqual(3);
-  }
-  await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(100);
+  const windowAbove = () =>
+    scroller.evaluate((element) => {
+      const rows = Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+      const list = rows[0]!.parentElement!;
+      return {
+        spacer: parseFloat(getComputedStyle(list).paddingTop),
+        heights: rows.map((row) => row.getBoundingClientRect().height),
+        // How far down the list the mounted rows are measured, from the top of
+        // the first (the list's own top while nothing is above it).
+        measured:
+          rows.at(-1)!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top,
+      };
+    });
+  await scroller.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
+  await expect.poll(async () => (await windowAbove()).spacer).toBe(0);
+  await scrollQuiet(scroller);
+  await expect.poll(async () => (await windowAbove()).heights.length).toBeGreaterThan(5);
+  const { heights } = await windowAbove();
+  // Not vacuous: rounding these rows would change their total.
+  const leaving = heights.slice(0, 5);
+  const exact = leaving.reduce((total, height) => total + height, 0);
+  const rounded = leaving.reduce((total, height) => total + Math.round(height), 0);
+  expect(Math.abs(rounded - exact)).toBeGreaterThan(0.5);
+  // Past the 400 px kept rendered above the viewport, by less than a sixth row.
+  const target = exact + 400 + heights[5]! / 2;
+  // Only into rows that are measured: each row past them stands for 320 px until
+  // it mounts and measures about a quarter of that.
+  await expect.poll(async () => (await windowAbove()).measured).toBeGreaterThan(target);
+  // And only once Virtuoso has dropped the "up" direction of the scrolls above.
+  // Sooner, it took this scroll for an upward one and moved the list back by
+  // 696 px for the rows that came into view below (flake 10971). The patch ended
+  // that; the cases below scroll down inside that time.
+  await correctionsOver(scroller);
+  await scroller.evaluate((element, top) => element.scrollTo({ top, behavior: "instant" }), target);
+  await expect.poll(async () => (await windowAbove()).spacer).toBeGreaterThan(0);
+  await scrollQuiet(scroller);
+  expect(Math.abs((await windowAbove()).spacer - exact)).toBeLessThan(0.1);
 });
+
+/** How long Virtuoso keeps its scroll direction after a correction of its own. */
+const DIRECTION_HOLD_MS = 200;
+
+/**
+ * Scrolls up until the list corrects its offset for a row that mounted above,
+ * then `down` px down, `framesAfter` frames later.
+ */
+async function turnAfterCorrection(
+  page: Page,
+  { down, framesAfter, slowFrames }: { down: number; framesAfter: number; slowFrames: boolean },
+) {
+  await page.goto("/streaming-transcript?long=1");
+  await releaseStickyScroll(page);
+  const scroller = page.locator(scrollerSelector);
+  // Among rows that were never mounted, with the jump's own corrections over.
+  await scroller.evaluate((element) =>
+    element.scrollTo({ top: element.scrollHeight / 2, behavior: "instant" }),
+  );
+  await correctionsOver(scroller);
+  if (slowFrames) await slowEveryFrame(page);
+  return scroller.evaluate(
+    async (element, { down, framesAfter }) => {
+      const rows = () => Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+      const index = (row: HTMLElement | undefined) => Number(row!.dataset.index);
+      const top = (row: HTMLElement) =>
+        row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      const correct = element.scrollBy.bind(element);
+      let correctedAt = 0;
+      const corrected = new Promise<void>((resolve) => {
+        element.scrollBy = ((options: ScrollToOptions) => {
+          correct(options);
+          correctedAt = performance.now();
+          resolve();
+        }) as typeof element.scrollBy;
+      });
+      // Rows mount 400 px above the viewport, each as 320 px until it is
+      // measured. End 80 px into the one above the first: it mounts, and its
+      // correction (about 230 px) reaches the one above it.
+      const firstAtRest = index(rows()[0]);
+      element.scrollTop += top(rows()[0]!) - 320 + 80 + 400;
+      await corrected;
+      const firstCorrected = index(rows()[0]);
+      // The rows are where the reader left them: read one in the middle now.
+      const read = rows().find((row) => top(row) > element.clientHeight / 2)!;
+      const readTop = top(read);
+      for (let frame = 0; frame < framesAfter; frame += 1)
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      const sinceCorrection = performance.now() - correctedAt;
+      const lastBefore = index(rows().at(-1));
+      const from = element.scrollTop;
+      element.scrollTop += down;
+      const moved = element.scrollTop - from;
+      return {
+        readIndex: index(read),
+        expectedTop: readTop - moved,
+        moved,
+        sinceCorrection,
+        mountedAbove: firstAtRest - firstCorrected,
+        firstCorrected,
+        lastBefore,
+      };
+    },
+    { down, framesAfter },
+  );
+}
+
+// Virtuoso corrects the offset when rows above measure shorter than estimated,
+// and keeps the "up" direction for 200 ms after it. A reader who scrolled down
+// in that time was moved by what the rows below them lost as well (flake 10971).
+// Going down 900 px mounts rows below that are not measured yet. Going down
+// 60 px mounts none, but the correction has just mounted one above that is owed
+// a correction of its own: it may not be dropped because the reader turned.
+for (const { frames, slowFrames } of [
+  { frames: "normal frames", slowFrames: false },
+  { frames: "slow frames", slowFrames: true },
+]) {
+  for (const { when, framesAfter } of [
+    { when: "at once", framesAfter: 0 },
+    { when: "a frame later", framesAfter: 1 },
+  ]) {
+    for (const down of [60, 900]) {
+      test(`a reader who scrolls ${down} px down ${when} after an upward correction stays there, in ${frames}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1024, height: 900 });
+        let turn = await turnAfterCorrection(page, { down, framesAfter, slowFrames });
+        // A frame that took longer than the hold says nothing about it: turn again.
+        while (turn.sinceCorrection >= DIRECTION_HOLD_MS)
+          turn = await turnAfterCorrection(page, { down, framesAfter, slowFrames });
+        // Not vacuous: one row mounted above, and the scroll down was whole.
+        expect(turn.mountedAbove).toBe(1);
+        expect(turn.moved).toBe(down);
+        const scroller = page.locator(scrollerSelector);
+        await correctionsOver(scroller);
+        const rest = await scroller.evaluate((element, readIndex) => {
+          const rows = Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+          const read = rows.find((row) => Number(row.dataset.index) === readIndex);
+          return {
+            top: read
+              ? read.getBoundingClientRect().top - element.getBoundingClientRect().top
+              : null,
+            first: Number(rows[0]!.dataset.index),
+            last: Number(rows.at(-1)!.dataset.index),
+          };
+        }, turn.readIndex);
+        expect(rest.top, "the row read before the turn is still mounted").not.toBeNull();
+        // WebKit's whole-pixel offsets round each correction.
+        expect(Math.abs(rest.top! - turn.expectedTop)).toBeLessThan(2);
+        if (down === 900) expect(rest.last).toBeGreaterThan(turn.lastBefore);
+        else expect(rest.first).toBeLessThan(turn.firstCorrected);
+      });
+    }
+  }
+}
 
 test("a follower stays at the latest row through a reflow", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });

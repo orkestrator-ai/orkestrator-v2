@@ -1522,6 +1522,51 @@ describe("PrMonitorService", () => {
     expect(harness.emitted).toEqual([]);
   });
 
+  test("an environment that awaits its pull request is watched, and clients hear of it once found", async () => {
+    const harness = createHarness();
+    harness.setDetect(async () => null);
+    const awaiting = target({ awaitingPr: true });
+    harness.service.sync([awaiting]);
+    expect(harness.service.observationPolicy("env-1")).toBe("awaiting-pr");
+    expect(harness.pendingDelays()).toEqual([60_000]);
+    await harness.fireNext();
+    // An agent's turn end and another reconciliation leave the search in place.
+    harness.service.probe(target());
+    await harness.fireNext();
+    harness.service.sync([awaiting]);
+    expect(harness.emitted).toEqual([]);
+    expect(harness.pendingDelays()).toEqual([60_000]);
+
+    harness.setDetect(async () => detection());
+    await harness.fireNext();
+    expect(harness.calls.persist).toHaveLength(1);
+    expect(harness.transitions()).toHaveLength(1);
+    expect(harness.service.observationPolicy("env-1")).toBe("open");
+  });
+
+  test("the search ends with its reason, and outlives a pending intent", async () => {
+    const harness = createHarness();
+    harness.setDetect(async () => null);
+    harness.service.sync([target({ awaitingPr: true })]);
+    // A client or a workflow asks for one check: announced, and then withdrawn again.
+    harness.service.requestMode(target(), "normal");
+    await harness.fireNext();
+    expect(harness.service.revisionedSnapshot().entries).toEqual([]);
+    expect(harness.service.observationPolicy("env-1")).toBe("awaiting-pr");
+
+    harness.service.requestMode(target(), "create-pending");
+    expect(harness.service.observationPolicy("env-1")).toBe("create-pending");
+    harness.service.requestMode(target(), "normal");
+    await harness.fireNext();
+    expect(harness.service.observationPolicy("env-1")).toBe("awaiting-pr");
+    expect(harness.service.revisionedSnapshot().entries).toEqual([]);
+
+    // The pipeline runs again and records its own pull request.
+    harness.service.sync([target()]);
+    expect(harness.service.trackedIds()).toEqual([]);
+    expect(harness.pendingDelays()).toEqual([]);
+  });
+
   test("a target change does not announce a provisional probe that finds nothing", async () => {
     const harness = createHarness();
     let resolveFirst!: (value: PrDetection | null) => void;

@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "wrappers": [
+    "mise run test:logged -- --name {word} -- {command}",
+    "mise run test:logged -- --name {word} --show-output -- {command}",
+    "mise run test:logged --name {word} -- {command}",
+    "mise run test:logged -- {command}"
+  ],
   "runners": [
     {
       "files": [
@@ -389,6 +395,11 @@
       ],
       "files": ["apps/desktop/scripts/dev/isolated-browser.test.ts"],
       "reason": "It starts the isolated browser run and searches its specs"
+    },
+    {
+      "when": ["apps/desktop/scripts/dev/profile-guardian.ts"],
+      "files": ["apps/desktop/scripts/dev/profile-ownership.test.ts"],
+      "reason": "It starts the guardian by its path, as a launcher does"
     },
     {
       "when": [

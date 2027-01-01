@@ -704,6 +704,11 @@ export const EnvironmentSnapshotRowSchema = Schema.Struct({
   buildActive: Schema.optional(Schema.Literal(true)),
   agentMailUnread: optionalNumber,
   agentMailFailed: Schema.optional(Schema.Literal(true)),
+  /**
+   * Only with `includeCheckoutBranch`: the branch its checkout is on now, or the
+   * recorded one while the checkout cannot be read.
+   */
+  checkoutBranch: optionalString,
 }).annotate({ identifier: "EnvironmentSnapshotRow" });
 export type EnvironmentSnapshotRow = typeof EnvironmentSnapshotRowSchema.Type;
 

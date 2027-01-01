@@ -167,6 +167,9 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
   They import the group through its `index.ts`, which the scan does not look
   behind. `tests/unit/change-test-rules.test.ts` fails when one is missing from
   the rule.
+- `wrappers` declares `mise run test:logged`, so a suite listed with and without it
+  runs once ([One suite in two forms](../architecture/test-step.md#one-suite-in-two-forms)).
+  `test:contention` adds load and is not declared: a suite under it is another command.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the
   ticket or a step lists by name runs whatever its rule says.
@@ -565,6 +568,21 @@ ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name browser-webkit -- 
 The native datalist popup spec is skipped on alternate engines, as are
 CDP touch-input cases. Engine checks use `browserName`, independently of the
 viewport project name.
+
+`mise run test:browser:files` needs no library prefix for WebKit. On Linux x64,
+outside CI, with `ORKESTRATOR_E2E_BROWSER=webkit` and no `PLAYWRIGHT_BROWSERS_PATH`
+set, `scripts/playwright-browsers-env.ts` checks whether the installed WebKit
+resolves its libraries. If it does not (Arch and other distributions Playwright
+does not support, where every launch says "Host system is missing dependencies"),
+it prepares the private copy `scripts/playwright-webkit-host-libs.ts` makes (about
+25 MB the first time, nothing system-wide) and the run uses it for that run only.
+Chromium, Firefox, macOS, CI, other processors, a machine whose WebKit starts, a
+machine without WebKit, and a `PLAYWRIGHT_BROWSERS_PATH` you set all run exactly
+as before. When the copy cannot be made the task fails, naming the missing
+libraries and `mise run test:preview:webkit-libs`. `test:browser` and
+`test:browser:public-files` do not use it; for those, or a direct `bunx playwright`
+command, prefix `eval "$(mise run test:preview:webkit-libs)" &&`
+(`tests/unit/playwright-browsers-env.test.ts` covers the choice).
 
 Playwright's WebKit has no `moveBefore`, so it exercises the stable-host
 `appendChild` fallback natively. It runs on the host, so it does not stand in

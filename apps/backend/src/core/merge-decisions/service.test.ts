@@ -166,6 +166,37 @@ describe("commits the pipeline did not test", () => {
     expect(harness.pipelines[0]!.changeTests!.headRef).toBe(sha("a"));
   });
 
+  test.each(["passed", "failed"] as const)(
+    "a suite and a check an older version stored in two forms each run once: %s",
+    async (outcome) => {
+      const logged = (command: string) => `keep-log --name x -- ${command}`;
+      harness.repo.rules = JSON.stringify({ wrappers: ["keep-log --name {word} -- {command}"] });
+      harness.repo.outcomes.set("npm run e2e", outcome);
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([
+            testItem("npm run e2e", { kind: "command" }),
+            testItem(logged("npm run e2e"), { kind: "command" }),
+            testItem(logged("bun run lint"), { kind: "check" }),
+          ]),
+        }),
+      ];
+      harness.monitored = sha("b");
+      await harness.decide(sha("b"));
+      const check = await harness.finishCheck();
+      const first = new Set(harness.repo.ran.map(({ command }) => command));
+      expect([...first].toSorted()).toEqual([logged("bun run lint"), "npm run e2e"]);
+      expect(check?.tests?.items.map(({ target, otherForms }) => [target, otherForms])).toEqual([
+        ["npm run e2e", [logged("npm run e2e")]],
+        [logged("bun run lint"), ["bun run lint"]],
+      ]);
+      if (outcome === "passed") {
+        expect(harness.repo.ran).toHaveLength(2);
+        expect(check).toMatchObject({ outcome: "passed" });
+      } else expect(check?.outcome).not.toBe("passed");
+    },
+  );
+
   test("a check goes on after a restart", async () => {
     affected();
     await harness.decide(sha("b"));
@@ -971,6 +1002,36 @@ describe("a target branch that moved", () => {
     expect(shown).toContain("fatal: unable to access");
     for (const secret of ["someone", "hunter2", token, "c29tZW9uZTpwYXNz"])
       expect(shown).not.toContain(secret);
+  });
+
+  test("Git works on the pull request's branch, whatever branch is recorded", async () => {
+    for (const ownCommit of [true, false]) {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.environment.branch = "old";
+      harness.headBranch = "feature";
+      if (ownCommit) relevant();
+      affected();
+      expect(await harness.decide(ownCommit ? sha("a") : sha("b"))).toMatchObject({
+        kind: "testing",
+      });
+      expect(harness.check).toMatchObject({ headBranch: "feature", updateTarget: ownCommit });
+      expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+      expect([...harness.usedBranches]).toEqual(["feature"]);
+      // Auto-merge asks without naming the branch: the check knows it.
+      harness.headBranch = undefined;
+      harness.usedBranches.clear();
+      await harness.decide(harness.check!.headSha);
+      expect(harness.usedBranches.has("old")).toBe(false);
+      expect(harness.environment.branch).toBe("old");
+    }
+    harness.service.stop();
+    harness = new MergeHarness();
+    relevant();
+    harness.headBranch = "feature";
+    await harness.decide();
+    // The record names it already.
+    expect(harness.check).not.toHaveProperty("headBranch");
   });
 
   test("a branch that was reset to before that merge is decided anew", async () => {

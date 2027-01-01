@@ -55,6 +55,17 @@ describe("a recorded process identity", () => {
     expect(matchesOn(linuxHost(BOOT_SECONDS, START_TICKS, rebooted))).toBe(false);
   });
 
+  test("does not name a process that has exited and was not reaped yet", () => {
+    const zombie: ProcessStartSources = {
+      platform: "linux",
+      readText: (file) => RECORDED_HOST.readText(file).replace(") S ", ") Z "),
+    };
+    // Signal 0, the start time and the identity all still answer for it.
+    expect(processIdentity(process.pid, zombie)).toBe(recordedIdentity());
+    expect(matchesOn(zombie)).toBe(false);
+    expect(processMatches(process.pid, recordedStart(), undefined, zombie)).toBe(false);
+  });
+
   test("an identity that cannot be read now matches nothing", () => {
     const unreadable: ProcessStartSources = {
       platform: "linux",

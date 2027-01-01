@@ -652,11 +652,12 @@ export function registerPullRequestCommands(
    * One-shot PR discovery for an environment whose agent just ended a turn.
    *
    * `PrMonitorRuntime.sync` only polls environments that already have a stored
-   * PR or a pending mode, so an agent that runs `gh pr create` itself would
-   * otherwise never be discovered — and giving every environment a standing
-   * timer to catch that would cost a `gh` call per environment per interval
-   * forever. Probing the working→idle edge instead costs one call per completed
-   * turn, and a probe that finds nothing leaves no entry and emits nothing.
+   * PR, a pending mode or a build pipeline that stopped before it had one, so
+   * an agent that runs `gh pr create` itself would otherwise never be
+   * discovered — and giving every environment a standing timer to catch that
+   * would cost a `gh` call per environment per interval forever. Probing the
+   * working→idle edge instead costs one call per completed turn, and a probe
+   * that finds nothing leaves no entry and emits nothing.
    *
    * Internal: driven by the backend's own agent-idle edge (see
    * `OrkestratorBackend`'s `onActivityTransition` wiring), never by a renderer.

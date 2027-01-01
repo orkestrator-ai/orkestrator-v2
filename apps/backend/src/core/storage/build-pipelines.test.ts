@@ -71,6 +71,38 @@ describe("StorageService build pipelines", () => {
     });
   });
 
+  test("names the environments whose newest pipeline stopped before it had a pull request", async () => {
+    await withStorage(async (storage) => {
+      const stopped = { phase: "failed", failureContext: { phase: "creating-pr" } };
+      const paused = { phase: "paused", pausedFromPhase: "creating-pr" };
+      const save = (id: string, environmentId: string, change: object, createdAt = "2026-12-01") =>
+        storage.saveBuildPipeline(id, "proj-1", environmentId, 1, { id, createdAt, ...change });
+      const environment = (await storage.getEnvironment("e1"))!;
+      for (const id of [
+        "stopped",
+        "paused",
+        "running",
+        "failed-before",
+        "cancelled",
+        "push-only",
+        "built-again",
+      ])
+        await storage.addEnvironment({ ...environment, id, name: id });
+      await save("p1", "stopped", stopped);
+      await save("p2", "paused", paused);
+      await save("p3", "running", { phase: "creating-pr" });
+      await save("p4", "failed-before", { ...stopped, failureContext: { phase: "reviewing" } });
+      await save("p5", "cancelled", { ...stopped, cancelledAt: "2026-12-02T00:00:00.000Z" });
+      await save("p6", "push-only", { ...stopped, delivery: { policy: "push-no-pr" } });
+      await save("p7", "built-again", stopped);
+      await save("p8", "built-again", { phase: "complete" }, "2026-12-02");
+      expect([...(await storage.environmentsAwaitingPullRequest())].sort()).toEqual([
+        "paused",
+        "stopped",
+      ]);
+    });
+  });
+
   test("lists only one environment's pipelines in one project", async () => {
     await withStorage(async (storage) => {
       await storage.saveBuildPipeline("p1", "proj-1", "e1", 1, snapshot());

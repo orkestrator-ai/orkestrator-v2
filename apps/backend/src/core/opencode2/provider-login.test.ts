@@ -347,6 +347,33 @@ describe("normalizeOpenCodeProviderAuth", () => {
   });
 });
 
+describe("OpenCode's own provider without a login", () => {
+  const rows = [{ id: "opencode", name: "OpenCode", methods: [{ type: "key" }] }];
+  const own = (apiKey?: string) => [
+    { id: "opencode", name: "OpenCode", activation: "enabled", settings: { apiKey } },
+  ];
+  const read = (integrationRows: unknown, providerRows: unknown) =>
+    normalizeOpenCodeProviderAuth(integrationRows, providerRows, []).providers[0];
+
+  test("enabled for its free models only, it is not connected", () => {
+    // As 2.6.6 reports it on a machine where nothing was ever signed in.
+    expect(read(rows, own("public"))).toMatchObject({ connected: false, storedLogin: false });
+  });
+
+  test("a key from configuration, the environment or a login connects it", () => {
+    expect(read(rows, own(SECRET_KEY))).toMatchObject({ connected: true, storedLogin: false });
+    const env = [{ ...rows[0], connections: [{ type: "env", name: "OPENCODE_API_KEY" }] }];
+    expect(read(env, own("public"))).toMatchObject({ connected: true, storedLogin: false });
+    const stored = [{ ...rows[0], connections: [{ type: "credential", id: "cred" }] }];
+    expect(read(stored, own("public"))).toMatchObject({ connected: true, storedLogin: true });
+  });
+
+  test("the shared word means nothing for another provider", () => {
+    const other = [{ id: "local", name: "Local", settings: { apiKey: "public" } }];
+    expect(read([], other)).toMatchObject({ id: "local", connected: true });
+  });
+});
+
 describe("OpenCode provider login", () => {
   test("lists providers through one server", async () => {
     const { login, servers } = harness();
@@ -602,6 +629,24 @@ describe("OpenCode provider login", () => {
     stop.resolve();
     await until(() => openCodeProviderLoginProgress(context).state === "idle");
     expect(exportLogins).not.toHaveBeenCalled();
+    await harness().login.signOut(context, "openai");
+  });
+
+  test("cancelling while the server is still starting ends that wait", async () => {
+    const { login } = harness({
+      // A server that never gets ready: only the caller's signal ends the wait.
+      withServer: (_context, _use, options) =>
+        new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        }),
+    });
+    const { operationId } = login.startOAuth(context, { providerId: "openai", method: 3 });
+    expect(login.cancel(context, operationId).state).toBe("pending");
+    await until(() => openCodeProviderLoginProgress(context).state === "idle");
+    expect(fake.calls).toEqual([]);
+    // The reservation went with it, so another login change can start.
     await harness().login.signOut(context, "openai");
   });
 

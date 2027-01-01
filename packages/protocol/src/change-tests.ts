@@ -31,6 +31,8 @@ export const CHANGE_TEST_LIMITS = Object.freeze({
   note: 600,
   /** Files a split suite names; one with more waits for every file on the list. */
   splitFiles: 200,
+  /** Other commands for its suite an entry names. */
+  otherForms: 10,
   /** Failing tests an entry keeps by name; one with more is judged as a whole. */
   failures: 100,
   /** Tests a Fix session may say cannot run here, and the length of a name in it. */
@@ -359,6 +361,12 @@ export interface ChangeTestItem {
   detail?: string;
   /** The suite entry whose run includes this file, so it is not run on its own. */
   coveredBy?: string;
+  /**
+   * Other commands on the list that run the same suite, inside a wrapper the
+   * project's rules declare or without it. They do not run: this entry's result
+   * counts for them.
+   */
+  otherForms?: string[];
   /** The files that failed in this suite and are entries of their own (`splitSuiteDetail`). */
   failedFiles?: string[];
   /** Every failure in it also happens without the change, on the target branch. */
@@ -753,6 +761,13 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(value.detail, (entry) => text(entry, limits.note)) &&
     optional(value.coveredBy, (entry) => filled(entry, 64)) &&
     optional(
+      value.otherForms,
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length <= limits.otherForms &&
+        entry.every((form) => filled(form, limits.command)),
+    ) &&
+    optional(
       value.failedFiles,
       (entry) =>
         Array.isArray(entry) &&
@@ -987,6 +1002,11 @@ export function isSkippedTestFile(item: ChangeTestItem): boolean {
 
 const SPLIT_SUITE = "Every test passed except in ";
 
+/** Whether files that failed in a suite marked as passed are entries of their own. */
+export function isSplitSuite(item: ChangeTestItem): boolean {
+  return item.kind === "command" && item.detail?.startsWith(SPLIT_SUITE) === true;
+}
+
 /** What a failed suite says once the files that failed in it are entries of their own. */
 export function splitSuiteDetail(files: number): string {
   return `${SPLIT_SUITE}${files} ${files === 1 ? "file" : "files"}, listed separately.`;
@@ -1000,7 +1020,7 @@ export function splitSuiteDetail(files: number): string {
  */
 export function suitePassedWhole(state: ChangeTestState, item: ChangeTestItem): boolean {
   if (item.status !== "passed") return false;
-  if (item.kind !== "command" || !item.detail?.startsWith(SPLIT_SUITE)) return true;
+  if (!isSplitSuite(item)) return true;
   const own = item.failedFiles && new Set(item.failedFiles);
   return state.items.every(
     (entry) =>

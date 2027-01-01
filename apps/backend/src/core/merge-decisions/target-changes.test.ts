@@ -4,7 +4,12 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { createRequire } from "node:module";
 import { commit, git, TemporaryRepositories } from "./git-test-support.js";
-import { relevantTargetChange, scanTargetChanges, TARGET_CHANGE_SCRIPT } from "./target-changes.js";
+import {
+  relevantTargetChange,
+  scanTargetChanges,
+  TARGET_CHANGE_SCRIPT,
+  type TargetChanges,
+} from "./target-changes.js";
 
 const repositories = new TemporaryRepositories();
 afterAll(() => repositories.removeAll());
@@ -58,6 +63,23 @@ describe("what the target branch changed", () => {
     const changes = scan({ [file]: file === "package.json" ? '{"name":"new"}' : "export {};\n" });
     expect(changes.used).toMatchObject({ file, use });
     expect(relevantTargetChange(changes, [])).toContain(reason);
+  });
+});
+
+describe("a suite that cleared the pull request", () => {
+  test("covers the same files inside a wrapper the project declares", () => {
+    const changes: TargetChanges = {
+      ...scan({ "src/other.ts": "export const other = 2;\n" }),
+      config: {
+        rules: JSON.stringify({
+          wrappers: ["keep-log -- {command}"],
+          suites: [{ when: ["src/**"], command: "npm run e2e" }],
+        }),
+        scheduler: null,
+      },
+    };
+    expect(relevantTargetChange(changes, ["keep-log -- npm run e2e"])).toContain("src/other.ts");
+    expect(relevantTargetChange(changes, ["under-load -- npm run e2e"])).toBeNull();
   });
 });
 

@@ -20,6 +20,9 @@
  * every check the ticket names, and a requested entry runs for every change. A
  * ticket's command that cannot run as written, or that comes from an outside
  * issue and is not plainly a test, is on the list as a gap from the start.
+ *
+ * A suite has one entry, also when it is named inside a wrapper the project's
+ * rules declare (`wrappers.ts`, `suite-forms.ts`).
  */
 import {
   CHANGE_TEST_LIMITS,
@@ -39,10 +42,11 @@ import { recordGap } from "./gaps.js";
 import { lackingOnMachine, MISSED_GROUPS_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
+  changeTestConfigFor,
   commandRunnerFor,
+  editedRuleFiles,
   matchesAny,
   parseChangeTestConfig,
-  SCHEDULER_RULES_FILE,
   type ChangeTestConfig,
 } from "./config.js";
 import { commandCovers, filesCommandFits, fullSuiteCovers } from "./command-coverage.js";
@@ -55,9 +59,11 @@ import {
   type SelectedTest,
 } from "./selection.js";
 import { leftOutSuiteNote, MAX_TIMED_OUT_RUNS, suiteFailureReason } from "./settle.js";
+import { mergeSuiteForms, nameForm, separateForms, strengthOf } from "./suite-forms.js";
 import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
-import { isRoutineTestCommand } from "./ticket-trust.js";
+import { insideRepository, isRoutineTestCommand } from "./ticket-trust.js";
+import { freeWordsOf, unwrapped } from "./wrappers.js";
 
 const DOCUMENTATION = [
   "**/*.md",
@@ -80,6 +86,8 @@ export const NO_TEST_FILES_COMMAND_PROBLEM =
 const TICKET_REASON = "The ticket asks for it.";
 const EXTERNAL_COMMAND =
   "it comes from an outside issue, and is neither a command the project declares nor plainly a test";
+/** Said of a refused command that ran and failed before it was refused. */
+const FAILED_EARLIER = "An earlier run of it failed.";
 /** Refused commands of one ticket that get an entry of their own. */
 const MAX_REFUSED = 20;
 const NO_FILE_COMMAND = "Not run: the project does not say how to run this file on its own.";
@@ -99,8 +107,6 @@ const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 /** One spelling per command. `./gradlew` and `gradlew` are two programs. */
 const commandKey = (command: string): string => command.replace(/\s+/g, " ").trim();
-/** What a refusal goes by: another spelling of a refused command stays refused. */
-const refusalKey = (command: string): string => commandKey(command).replace(/^\.\//, "");
 const short = (sha: string | undefined): string => (sha ?? "an earlier commit").slice(0, 9);
 
 function names(files: readonly string[], shown = 5): string {
@@ -139,12 +145,15 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
  * Marks each earlier result that no longer holds at the scanned commit. An
  * unfinished or failing entry, or a file that skipped itself, always runs
  * again; a passed one only when a commit since its run could change its result.
+ * `requested` are the suites someone asked for by name: a project's rule for one
+ * of them no longer says for which files alone it runs.
  */
 function carryResults(
   items: ChangeTestItem[],
   scan: ChangeTestScan,
   config: ChangeTestConfig,
   strict: boolean,
+  requested: ReadonlySet<string>,
 ): ChangeTestItem[] {
   return items.map((item) => {
     if (item.status === "pending" || !item.headRef) return { ...item, status: "pending" };
@@ -203,11 +212,19 @@ function carryResults(
       );
     }
     if (since.changedFiles.length === 0) return item;
-    const rule = [...config.suites, ...config.onDemand].find(
-      (entry) => entry.command === item.target,
+    const suite = unwrapped(item.target, config.wrappers);
+    const rules = [...config.suites, ...config.onDemand].filter(
+      (entry) => unwrapped(entry.command, config.wrappers) === suite,
     );
-    if (item.addedBy === "project-rule" && item.kind === "command" && rule) {
-      const match = since.changedFiles.find((file) => matchesAny(file, rule.when));
+    if (
+      item.addedBy === "project-rule" &&
+      item.kind === "command" &&
+      rules.length > 0 &&
+      !requested.has(suite)
+    ) {
+      const match = since.changedFiles.find((file) =>
+        rules.some((rule) => matchesAny(file, rule.when)),
+      );
       return match ? again(`A later commit changed ${match}, which this suite covers.`) : item;
     }
     const relevant =
@@ -330,15 +347,17 @@ export function checkTestList(input: {
   const handovers = input.state.handovers ?? [];
   const newest = handovers.at(-1);
   const submittedBy = newest?.by ?? "fix";
-  const config = parseChangeTestConfig(scan.config);
+  const config = changeTestConfigFor(scan);
+  /** The suite a command runs: the same for it and for its form inside a declared wrapper. */
+  const suiteIn = (command: string): string => unwrapped(command, config.wrappers);
+  /** What a refusal goes by: another spelling or form of a refused command stays refused. */
+  const refusalKey = (command: string): string => commandKey(suiteIn(command)).replace(/^\.\//, "");
   const limits = CHANGE_TEST_LIMITS;
   const changed = scan.changedFiles.map((file) => file.path);
   const deleted = new Set(
     scan.changedFiles.filter((file) => file.deleted).map((file) => file.path),
   );
-  const editedRules = changed.filter(
-    (file) => file === CHANGE_TEST_RULES_FILE || file === SCHEDULER_RULES_FILE,
-  );
+  const editedRules = editedRuleFiles(scan);
   const editsRules = editedRules.length > 0;
   // Edited rules cannot declare their own change documentation.
   const documentationOnly =
@@ -365,12 +384,21 @@ export function checkTestList(input: {
           ...(config.documentation?.checks ?? []),
           ...[...config.suites, ...config.onDemand].map((rule) => rule.command),
           ...(config.fullSuite ? [config.fullSuite.command] : []),
-        ],
+        ].map(suiteIn),
   );
   const outside = (command: string): boolean =>
-    ticket?.external === true && !declaredCommands.has(command) && !isRoutineTestCommand(command);
+    ticket?.external === true &&
+    !declaredCommands.has(suiteIn(command)) &&
+    !isRoutineTestCommand(command) &&
+    !isRoutineTestCommand(suiteIn(command));
+  // One the ticket names in a form that runs as well is not refused.
+  const allowed = new Set(
+    (ticket?.commands ?? []).filter((command) => !outside(command)).map(suiteIn),
+  );
   const refusedChecks: TicketCheckNote[] = [
-    ...(ticket?.refused ?? []),
+    ...(ticket?.refused ?? []).filter(
+      ({ text, command }) => !allowed.has(suiteIn(command ?? text)),
+    ),
     ...(ticket?.commands ?? [])
       .filter(outside)
       .map((command) => ({ text: command, why: EXTERNAL_COMMAND })),
@@ -379,7 +407,7 @@ export function checkTestList(input: {
   // refused, whoever else names it and as what, unless the project declares it.
   const denied = new Set(refusedChecks.map(({ text, command }) => refusalKey(command ?? text)));
   const isDenied = (command: string): boolean =>
-    denied.has(refusalKey(command)) && !declaredCommands.has(command);
+    denied.has(refusalKey(command)) && !declaredCommands.has(suiteIn(command));
 
   const handedOver = handovers.reduce(
     (merged, { list }) => mergeSubmissions(merged, list),
@@ -399,7 +427,11 @@ export function checkTestList(input: {
   // A listed file that is not there cannot pass by being absent.
   const missing = new Set(scan.missing);
   const relisted = new Set(
-    handovers.flatMap(({ list }) => list.tests.map((test) => `${test.kind}\0${test.target}`)),
+    handovers.flatMap(({ list }) =>
+      list.tests.map(({ kind, target }) =>
+        kind === "file" ? `${kind}\0${target}` : `${kind}\0${suiteIn(target)}`,
+      ),
+    ),
   );
   const unrunnable = new Map<string, string[]>();
   const cannotRun = (file: string, why: string): void => {
@@ -446,7 +478,7 @@ export function checkTestList(input: {
   };
   // Suites whose failed file goes off the list without a pass of its own.
   const reopened = new Set<string>();
-  const kept = input.state.items.filter((item) => {
+  const retained = input.state.items.filter((item) => {
     if (item.kind === "file" && deleted.has(item.target)) {
       dropNote(item.target, "was deleted by the change");
       return false;
@@ -461,7 +493,8 @@ export function checkTestList(input: {
       cannotRun(item.target, why);
       return false;
     }
-    if (relisted.has(`${item.kind}\0${item.target}`)) return true;
+    const named = item.kind === "file" ? item.target : suiteIn(item.target);
+    if (relisted.has(`${item.kind}\0${named}`)) return true;
     if (newest && isUnusableEntry(item, missing, strict)) return false;
     // A file whose failure this commit still has to answer for is not gone: a
     // suite reported it under a name the repository does not know.
@@ -480,13 +513,126 @@ export function checkTestList(input: {
     }
     return true;
   });
-  const earlier = carryResults(kept, scan, config, strict).map((item) =>
-    item.kind === "command" &&
-    item.status === "passed" &&
-    reopened.has(suiteFailureReason(item.target))
-      ? runAgain(item, "A test file that failed in it is not in the repository.")
-      : item,
+  // A format, lint or type check shows nothing about behaviour, wherever it is listed.
+  const isCheck = (command: string): boolean =>
+    config.checks.some((check) => suiteIn(check) === suiteIn(command)) ||
+    isCheckCommand(command, config.wrappers);
+  let nextId = input.state.items.reduce(
+    (highest, item) => Math.max(highest, Number(item.id.slice(1)) || 0),
+    0,
   );
+  const newId = (): string => {
+    nextId += 1;
+    return `t${nextId}`;
+  };
+  const kept = separateForms({
+    items: retained,
+    suiteIn,
+    kindOf: (item, form) =>
+      item.kind === "check" || (strict && isCheck(form)) ? "check" : "command",
+    inTicket: (form) =>
+      !ticket || ticket.commands.some((command) => suiteIn(command) === suiteIn(form)),
+    newId,
+    runAgain,
+  });
+  // Every suite asked for by name, now or earlier, in whatever form.
+  const requestedSuites = new Set(
+    [
+      ...kept
+        .filter((item) => item.kind !== "file" && strengthOf(item) === 2)
+        .map((item) => item.target),
+      ...(ticket?.commands ?? []),
+      ...(ticket?.fullSuite ? [config.fullSuite?.command, submission.fullSuiteCommand] : []),
+      ...(strict
+        ? handovers.flatMap(({ list }) => [
+            ...list.tests.filter((test) => test.kind === "command").map((test) => test.target),
+            ...list.checks,
+          ])
+        : []),
+    ].flatMap((command) => (command ? [suiteIn(command)] : [])),
+  );
+  const results = carryResults(kept, scan, config, strict, requestedSuites).map((item, index) => {
+    const stored = kept[index]!;
+    // Without the ticket nothing says that a command it refused may run now.
+    if (!ticket && isRefusedTicketCheck(stored)) return { stored, item: { ...stored } };
+    return {
+      stored,
+      item:
+        item.kind === "command" &&
+        item.status === "passed" &&
+        reopened.has(suiteFailureReason(item.target))
+          ? runAgain(item, "A test file that failed in it is not in the repository.")
+          : item,
+    };
+  });
+  // What an earlier check refused is judged anew below, and what is refused now
+  // never waits for a run, whatever form or entry of an older list it is in.
+  const isBarred = ({ stored, item }: (typeof results)[number]): boolean =>
+    item.kind !== "file" &&
+    ticket !== undefined &&
+    (isRefusedTicketCheck(stored) || (item.status === "pending" && isDenied(item.target)));
+  const barred = results.filter(isBarred);
+  const carried = results.filter((result) => !isBarred(result));
+  const failedEarlier = (item: ChangeTestItem): boolean =>
+    item.caused === true ||
+    (item.status === "failed" && !isPreExistingChangeTestFailure(item)) ||
+    item.detail?.includes(FAILED_EARLIER) === true;
+  const failedBarred = new Set(
+    barred
+      .filter(({ stored }) => failedEarlier(stored))
+      .map(({ stored }) => refusalKey(stored.target)),
+  );
+  /**
+   * One entry for each file and suite. The older rules tell a check from a
+   * command, except where a wrapper can give the same check two forms.
+   */
+  const keyOf = (kind: ChangeTestItem["kind"], target: string): string => {
+    if (kind === "file") return `file\0${target}`;
+    const shared = strict || (config.wrappers.length > 0 && isCheck(target));
+    return `${shared ? "command" : kind}\0${suiteIn(target)}`;
+  };
+  // An outside issue may not choose where a wrapper writes, so such a form of it
+  // runs without the wrapper.
+  const unsafeForms = new Set(
+    ticket?.external
+      ? ticket.commands.filter(
+          (command) => !freeWordsOf(command, config.wrappers).every(insideRepository),
+        )
+      : [],
+  );
+  /**
+   * The form of a suite to run: the one the project's rules name, else the first
+   * one listed. The worker leaves out a form that the scheduler file restricts to
+   * other files, unless it was asked for, so that one is no choice then, whichever
+   * rule names it.
+   */
+  const formToRun = (targets: readonly string[], item: Partial<ChangeTestItem>): string => {
+    const suite = suiteIn(targets[0]!);
+    const asked = strict && strengthOf({ addedBy: "orkestrator", ...item }) === 2;
+    const runs = (command: string): boolean =>
+      asked ||
+      config.restricted.every(
+        (rule) => rule.command !== command || changed.some((file) => matchesAny(file, rule.when)),
+      );
+    const ruled = [
+      ...config.checks,
+      ...(config.documentation?.checks ?? []),
+      ...config.suites.map((rule) => rule.command),
+      ...(config.fullSuite ? [config.fullSuite.command] : []),
+      ...config.onDemand.map((rule) => rule.command),
+    ].filter((command) => suiteIn(command) === suite);
+    const listed = targets.map((target) => (unsafeForms.has(target) ? suite : target));
+    return ruled.find(runs) ?? listed.find(runs) ?? listed[0]!;
+  };
+  const { items: earlier, replaced } = mergeSuiteForms({
+    items: carried.map(({ item }) => item),
+    stored: carried.map(({ stored }) => stored),
+    keyOf: (item) => keyOf(item.kind, item.target),
+    formToRun,
+    // By the older rules a check that is listed as a test stands for one.
+    isCheck: (command) => strict && isCheck(command),
+    runAgain,
+  });
   const requested = (item: ChangeTestItem): boolean =>
     item.ticket === true || isChangeTestHandoverStep(item.addedBy);
   // What failed inside a requested suite stands on its own entry while the
@@ -501,40 +647,81 @@ export function checkTestList(input: {
           (item.kind === "file" || item.status !== "skipped") &&
           !isPreExistingChangeTestFailure(item),
       )
-      .map((item) => item.id),
+      .map((item) => replaced.get(item.id) ?? item.id),
   );
   const items = documentationOnly
     ? earlier.filter(
         (item) => item.kind === "check" || (strict && (requested(item) || owed.has(item.id))),
       )
     : earlier;
-  const known = new Map(items.map((item) => [`${item.kind}\0${item.target}`, item]));
-  let nextId = input.state.items.reduce(
-    (highest, item) => Math.max(highest, Number(item.id.slice(1)) || 0),
-    0,
-  );
+  const known = new Map(items.map((item) => [keyOf(item.kind, item.target), item]));
   /** The entry that reports each refused command. */
   const refused = new Map<string, ChangeTestItem>();
+  /** Runs a suite the on-demand rules had left out. */
+  const wake = (item: ChangeTestItem, rerunReason = "A step asked for it by name."): void => {
+    item.status = "pending";
+    item.rerunReason = rerunReason;
+    delete item.detail;
+  };
+  /** Marks an entry as the ticket's, which the on-demand rules leave out no longer. */
+  const askedByTicket = (item: ChangeTestItem): void => {
+    item.ticket = true;
+    if (item.status === "skipped") wake(item, "The ticket asks for it by name.");
+  };
+  /** Puts the entry of an earlier refusal back on the list, to be refused again. */
+  const unbar = (target: string): ChangeTestItem | undefined => {
+    const found = barred.find(({ item }) => item.kind === "command" && item.target === target);
+    if (!found) return undefined;
+    const item = { ...found.item };
+    items.push(item);
+    return item;
+  };
   const add = (
     kind: ChangeTestItem["kind"],
     target: string,
     addedBy: ChangeTestSource,
     reason: string,
   ): ChangeTestItem => {
-    const key = `${kind}\0${target}`;
-    const existing =
-      (kind !== "file" && isDenied(target) ? refused.get(refusalKey(target)) : undefined) ??
-      known.get(key);
+    const key = keyOf(kind, target);
+    const denies = kind !== "file" && isDenied(target);
+    // A refusal is an entry of its own: an older list may hold a result of the
+    // same suite in another form, and that stays for as long as it holds.
+    const existing = denies
+      ? (refused.get(refusalKey(target)) ??
+        items.find((item) => item.kind === "command" && item.target === target) ??
+        unbar(target))
+      : known.get(key);
     if (existing) {
+      if (!denies && existing.target !== target) {
+        if (strengthOf({ addedBy }) > strengthOf(existing)) {
+          existing.addedBy = addedBy;
+          if (reason) existing.reason = clip(reason, limits.reason);
+          if (strict && isChangeTestHandoverStep(addedBy) && existing.status === "skipped") {
+            wake(existing);
+          }
+        } else if (
+          isChangeTestHandoverStep(addedBy) &&
+          !isChangeTestHandoverStep(existing.addedBy)
+        ) {
+          // The ticket's entry is this step's as well, should the forms part again.
+          existing.addedBy = addedBy;
+        }
+        nameForm(items, existing, target, formToRun([existing.target, target], existing));
+      }
       // Asked for by name it is a requested entry, whatever listed it first, and
       // the project's on-demand rules no longer leave it out.
       if (strict && kind !== "file" && isChangeTestHandoverStep(addedBy) && !requested(existing)) {
         existing.addedBy = addedBy;
-        if (existing.status === "skipped") {
-          existing.status = "pending";
-          existing.rerunReason = "A step asked for it by name.";
-          delete existing.detail;
-        }
+        if (existing.status === "skipped") wake(existing);
+      }
+      // Listed as a check before, and named as the test it is now.
+      if (
+        !denies &&
+        kind === "command" &&
+        existing.kind === "check" &&
+        !(strict && isCheck(target))
+      ) {
+        existing.kind = "command";
       }
       // A test the project asks for is not one of Orkestrator's own finds, also
       // when the search found it first: a long list drops those that have not run.
@@ -549,15 +736,15 @@ export function checkTestList(input: {
       }
       return existing;
     }
-    nextId += 1;
     const item: ChangeTestItem = {
-      id: `t${nextId}`,
+      id: newId(),
       kind,
       target,
       addedBy,
       reason: clip(reason, limits.reason),
       status: "pending",
     };
+    if (kind !== "file" && !denies) nameForm(items, item, target, formToRun([target], item));
     items.push(item);
     known.set(key, item);
     return item;
@@ -570,9 +757,6 @@ export function checkTestList(input: {
       !(file.endsWith(".py") && scan.traced?.includes("python")) &&
       !(file.endsWith(".rs") && scan.traced?.includes("rust")),
   );
-  // A format, lint or type check shows nothing about behaviour, wherever it is listed.
-  const isCheck = (command: string): boolean =>
-    config.checks.includes(command) || isCheckCommand(command);
   // A static check cannot stand for the full suite either.
   const suiteOf = (...commands: Array<string | null | undefined>): string | null =>
     commands.find((command) => command && !(strict && (isCheck(command) || isDenied(command)))) ??
@@ -583,12 +767,8 @@ export function checkTestList(input: {
     submission.fullSuiteCommand,
     ...handovers.map(({ list }) => list.fullSuiteCommand),
   ].flatMap((command) => (command ? [command] : []));
-  const fullSuites = new Set(suiteCommands.map(commandKey));
-  /** Also as `test:logged -- … -- <command>`, which runs the same suite. */
-  const isFullSuite = (command: string): boolean =>
-    [...fullSuites].some(
-      (full) => commandKey(command) === full || commandKey(command).endsWith(` -- ${full}`),
-    );
+  const fullSuites = new Set(suiteCommands.map((command) => commandKey(suiteIn(command))));
+  const isFullSuite = (command: string): boolean => fullSuites.has(commandKey(suiteIn(command)));
   const suiteChange: SuiteRequestChange = {
     files: changed,
     dependencies: scan.dependencyFiles ?? [],
@@ -651,7 +831,7 @@ export function checkTestList(input: {
       const why = `The ticket asks for the full suite: “${ticket.fullSuite}”`;
       if (suiteCommand) {
         const item = listed[0] ?? add("command", suiteCommand, "orkestrator", why);
-        item.ticket = true;
+        askedByTicket(item);
         item.reason = clip(why, limits.reason);
         notes.push(clip(why, limits.note));
       } else {
@@ -734,7 +914,7 @@ export function checkTestList(input: {
     for (const item of listed) {
       if (item.ticket || item.status !== "pending") continue;
       items.splice(items.indexOf(item), 1);
-      known.delete(`${item.kind}\0${item.target}`);
+      known.delete(keyOf(item.kind, item.target));
     }
     notes.push(
       clip(
@@ -876,13 +1056,17 @@ export function checkTestList(input: {
     const target = clip(text, limits.command);
     const item = add("command", target, "orkestrator", TICKET_REASON);
     for (const command of commands) refused.set(refusalKey(command), item);
+    const failed =
+      failedEarlier(item) ||
+      [target, ...commands].some((command) => failedBarred.has(refusalKey(command)));
     item.ticket = true;
+    delete item.otherForms;
     delete item.rerunReason;
     delete item.runId;
     delete item.commandId;
     item.status = "unfinished";
     item.headRef = scan.head;
-    item.detail = clip(`Not run: ${why}.`, limits.note);
+    item.detail = clip(`Not run: ${why}.${failed ? ` ${FAILED_EARLIER}` : ""}`, limits.note);
     recordGap(item);
   }
   for (const command of ticket?.commands ?? []) {
@@ -892,11 +1076,13 @@ export function checkTestList(input: {
       .flatMap(({ by, list }) =>
         list.tests.map((test) => ({ by, target: test.target, reason: test.reason })),
       )
-      .find((test) => test.target === command);
+      .find((test) => suiteIn(test.target) === suiteIn(command));
     const item = add(kind, command, agents?.by ?? "orkestrator", agents?.reason ?? "");
     if (!item.ticket) {
-      item.ticket = true;
+      askedByTicket(item);
       item.reason = clip(`${TICKET_REASON} ${item.reason}`.trim(), limits.reason);
+      // Asked for, it runs in the form of an on-demand rule too.
+      nameForm(items, item, item.target, formToRun([item.target], item));
     }
   }
   // What an earlier check left out stays named, until the file is gone or a rule
@@ -920,7 +1106,7 @@ export function checkTestList(input: {
             !strict &&
             rule &&
             !changed.some((file) => matchesAny(file, rule.when)) &&
-            !known.has(`command\0${test.target}`)
+            !known.has(keyOf("command", test.target))
           ) {
             // The worker would skip it, so it cannot stand for a test.
             leftOut.push(test.target);
@@ -998,35 +1184,42 @@ export function checkTestList(input: {
     : projectDecides
       ? projectChecks
       : handedChecks.filter((check) => !documentationOnly || DOCUMENTATION_CHECK.test(check));
-  const wanted = new Set(checks);
+  const wanted = new Set(checks.map(suiteIn));
   // A rule may name a static check for the files it watches.
   if (strict && !documentationOnly) {
     for (const rule of [...config.suites, ...config.onDemand]) {
       if (isCheck(rule.command) && changed.some((file) => matchesAny(file, rule.when))) {
-        wanted.add(rule.command);
+        wanted.add(suiteIn(rule.command));
       }
     }
   }
-  const baseChecks = new Set([
-    ...(baseConfig?.checks ?? []),
-    ...(baseConfig?.documentation?.checks ?? []),
-    ...(baseConfig ? [...baseConfig.suites, ...baseConfig.onDemand] : []).map(
-      (rule) => rule.command,
-    ),
-  ]);
+  const baseChecks = new Set(
+    [
+      ...(baseConfig?.checks ?? []),
+      ...(baseConfig?.documentation?.checks ?? []),
+      ...(baseConfig ? [...baseConfig.suites, ...baseConfig.onDemand] : []).map(
+        (rule) => rule.command,
+      ),
+    ].map(suiteIn),
+  );
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    if (item.kind !== "check" || wanted.has(item.target)) continue;
+    if (item.kind !== "check" || wanted.has(suiteIn(item.target))) continue;
     // Nor can the change's own edit of the rules drop a check that blocks it.
-    const ruledOut = owed.has(item.id) && baseChecks.has(item.target);
-    if (!strict || !(requested(item) || ruledOut)) items.splice(index, 1);
+    const ruledOut = owed.has(item.id) && baseChecks.has(suiteIn(item.target));
+    if (!strict || !(requested(item) || ruledOut)) {
+      items.splice(index, 1);
+      known.delete(keyOf(item.kind, item.target));
+    }
   }
   for (const check of checks) {
     const by = strict
-      ? handovers.findLast(({ list }) => list.checks.includes(check))?.by
+      ? handovers.findLast(({ list }) =>
+          list.checks.some((entry) => suiteIn(entry) === suiteIn(check)),
+        )?.by
       : undefined;
     // Listed as a test already, so it does not run twice.
-    if (strict && (isDenied(check) || known.has(`command\0${check}`))) {
+    if (strict && (isDenied(check) || known.get(keyOf("command", check))?.kind === "command")) {
       if (by) add("command", check, by, "");
       continue;
     }
@@ -1237,6 +1430,16 @@ export function checkTestList(input: {
       else delete item.waived;
     }
   }
+  for (const { target, otherForms } of items) {
+    if (!otherForms) continue;
+    const forms = otherForms.map((form) => `\`${form}\``).join(" and ");
+    notes.push(
+      clip(
+        `\`${target}\` was also listed as ${forms}. That is the same suite, so it has one entry, and its result counts for each.`,
+        limits.note,
+      ),
+    );
+  }
   const how = howListed(items, selected.tests);
   if (how) notes.unshift(clip(how, limits.note));
   const correctionOpen = !named || needsFilesCommand.size > 0;
@@ -1361,8 +1564,8 @@ function coveringCommand(
       );
     }
     return isFullSuite(item.target)
-      ? fullSuiteCovers(item.target, file)
-      : commandCovers(item.target, file) === true;
+      ? fullSuiteCovers(unwrapped(item.target, config.wrappers), file)
+      : commandCovers(unwrapped(item.target, config.wrappers), file) === true;
   });
 }
 

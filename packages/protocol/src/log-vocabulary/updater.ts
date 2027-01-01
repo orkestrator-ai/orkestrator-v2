@@ -11,6 +11,26 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
       downloaded: "An update finished downloading.",
       "release.not-ready":
         "The newest release has no update files for this platform yet, so the check uses the one before it.",
+      "install.completed":
+        "The first start of the version an update installed on macOS, with `fromVersion` and `toVersion`.",
+      "install.failed": {
+        description:
+          "One attempt of macOS's installer (ShipIt) to install an update failed, even if a later one succeeded. `errorDomain` and `errorCode` are the installer's (`none` and absent when it gave no error, for example because it stopped), and `reason` is the cause, which the user is told if the update did not install.",
+        essential: true,
+        fields: {
+          errorDomain: "label",
+          errorCode: "number",
+          reason: "label",
+          fromVersion: "label",
+          toVersion: "label",
+        },
+      },
+      "install.notice-failed":
+        "The macOS message about an update being installed could not be shown.",
+      "install.prompt-failed":
+        "The message about an update that did not install could not be shown.",
+      "install.record-failed":
+        "The update about to be installed could not be recorded, so a failure would not be reported.",
       "library.message":
         "One line from electron-updater. Error-event echoes and differential-download fallbacks are warnings. Debug output, including the differential download plan, is off by default.",
       "helper-update.settled":

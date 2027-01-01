@@ -3356,7 +3356,7 @@ loopback fake model (`auto-pipeline-fake-model.ts`), so nothing logs in and
 nothing is billed. The profiles must be fresh: reset them before each run.
 
 ```bash
-FLAGS="--fixture --headless --no-agent-credentials --agent-platforms pi"
+FLAGS="--fixture --headless --no-agent-credentials --no-host-seed --agent-platforms pi"
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
   mise run dev:test --profile fts-cmd $FLAGS    # own terminal
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \

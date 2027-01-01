@@ -660,6 +660,9 @@ AppImage. `app-update.yml` is only embedded by the release configs, so local
 
 It checks 30 seconds after launch and every 6 hours, downloads in the
 background, then asks the user to restart. "Later" installs on the next quit.
+On macOS the update installs after the app has quit; opening the app meanwhile
+is described in
+[host-updates.md](../architecture/host-updates.md#if-the-app-is-reopened-during-a-macos-install).
 **Orkestrator AI → Check for Updates…** (**Help → Check for Updates…** on
 Windows and Linux) runs a check on demand.
 

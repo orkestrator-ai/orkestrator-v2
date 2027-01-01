@@ -521,6 +521,14 @@ export const IOS_GROUP_TIMEOUT_MS = 60 * 60 * 1_000;
  * {@link DEFAULT_TEST_NO_PROGRESS_TIMEOUT_MS} without output.
  */
 export const BROWSER_SUITE_TIMEOUT_MS = 90 * 60 * 1_000;
+/**
+ * Each group of a slow-tier run. On a busy 18-core Mac the default deadline cut
+ * off the workspace and root groups in three of three runs on 2026-12-31, with
+ * tests still passing: the backend had finished 249, 134 and 41 of its 280 slow
+ * files. A stuck group still ends after {@link DEFAULT_TEST_NO_PROGRESS_TIMEOUT_MS}
+ * without output.
+ */
+export const SLOW_TIER_GROUP_TIMEOUT_MS = 90 * 60 * 1_000;
 
 /** The group `test:logged` runs its command as, with a longer deadline where that command needs one. */
 export function loggedCommandGroup(name: string, command: string, args: string[]): TestGroup {
@@ -1674,7 +1682,11 @@ export function buildConcurrentGroups(
         env: { [ALLOW_MISSING_PROTOCOL_BINARY_ENV]: "1" },
       },
   ];
-  return groups.filter((group): group is TestGroup => Boolean(group));
+  return groups
+    .filter((group): group is TestGroup => Boolean(group))
+    .map((group) =>
+      tier === "slow" ? { ...group, timeoutMs: SLOW_TIER_GROUP_TIMEOUT_MS } : group,
+    );
 }
 
 /**

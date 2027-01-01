@@ -761,7 +761,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         sessionId,
         toolMode
           ? `${prompt}\n\n${workflowResultInstruction(resultKind, requestId, {
-              capability: agentMcp?.workflowResultCapability,
+              keyless: agentMcp?.sessionBound,
             })}`
           : prompt,
         {

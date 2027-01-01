@@ -124,17 +124,12 @@ describe("ownership and scope", () => {
   });
 
   test("workflow-result credentials cannot use artifact tools", async () => {
-    for (const scope of [
+    const result = await h.call(
+      "create_artifact",
+      { requestKey: key(), draft: chartDraft },
       { ...SHARED, workflowResultKey: crypto.randomUUID() },
-      { ...SHARED, workflowResultBroker: true },
-    ]) {
-      const result = await h.call(
-        "create_artifact",
-        { requestKey: key(), draft: chartDraft },
-        scope,
-      );
-      expect(result.error.code).toBe("policy_denied");
-    }
+    );
+    expect(result.error.code).toBe("policy_denied");
   });
 });
 

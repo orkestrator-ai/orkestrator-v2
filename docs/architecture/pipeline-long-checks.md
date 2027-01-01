@@ -23,7 +23,7 @@ pipeline owns it from then on.
 (`apps/backend/src/core/build-pipeline/long-check-tools.ts`, names in
 `PIPELINE_LONG_CHECK_TOOL_NAMES`) are listed on the same connections as the key
 information tools: to a credential whose environment a build pipeline owns, on
-the general agent server, the OpenCode broker and a stage turn's
+the general agent server and a stage turn's
 workflow-result server (not on graph-output or subork turns).
 
 - **`start_long_check`** takes a `name`, an optional `criterion` ID from the ticket snapshot,

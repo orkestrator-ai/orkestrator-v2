@@ -96,9 +96,7 @@ function harness(
       return policy;
     },
     agentMcp: async () =>
-      agent === "opencode"
-        ? { ...CONNECTION, token: "broker", workflowResultCapability: "signed-attempt" }
-        : CONNECTION,
+      agent === "opencode" ? { ...CONNECTION, sessionBound: true as const } : CONNECTION,
     async save() {},
     async assertFence() {},
     async reviewerPrompt() {
@@ -151,8 +149,7 @@ describe("reviewer turns' artifact authority", () => {
     expect(h.sends[0]?.artifactGrant).toBe("oag1.grant-for-review-request");
     expect(h.sends[0]?.agentMcp).toEqual({
       ...CONNECTION,
-      token: "broker",
-      workflowResultCapability: "signed-attempt",
+      sessionBound: true,
     });
   });
 

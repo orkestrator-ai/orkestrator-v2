@@ -232,7 +232,7 @@ export const CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA = reportSchemaWithScope(
 
 /**
  * Accepts full reports from saved prompts and reduced reports from scoped slots.
- * The OpenCode broker publishes this schema for every slot. The service still
+ * A scoped slot publishes the reduced schema and accepts this one. The service still
  * requires the lists if the slot has no merged scope.
  */
 export const CONSOLIDATED_REVIEW_ANY_SLOT_JSON_SCHEMA = reportSchemaWithScope(

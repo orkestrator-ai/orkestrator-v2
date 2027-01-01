@@ -14,9 +14,9 @@
  * A workflow turn has no tab-scoped credential, so it always needs a grant,
  * and the grant reaches the agent the way its provider can carry it:
  *
- *  - OpenCode keeps its environment-wide `orkestrator` registration beside
- *    the workflow-result broker, so the grant travels as the prompt's trusted
- *    system instruction (`artifactGrant`), exactly as a native OpenCode turn.
+ *  - OpenCode connects its session to the attempt's own workflow-result
+ *    server, and the grant becomes an artifact-only server beside it
+ *    (`opencode2/turn-connections.ts`).
  *  - The HTTP bridges replace their `orkestrator` server with the attempt's
  *    restricted workflow-result server in tool mode. The grant is added to
  *    that connection as `agentMcp.artifacts`, and the bridge adds a second,

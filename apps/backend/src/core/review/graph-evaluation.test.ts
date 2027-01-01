@@ -452,7 +452,6 @@ function rendered(fixture: CaseRun): string {
     actions: fixture.node.grantedActions,
     enforcement: policy.enforcement,
     resultKeys: results.keys("request-1"),
-    resultTools: "port",
     targetBranch: TARGET_BRANCH,
   });
 }

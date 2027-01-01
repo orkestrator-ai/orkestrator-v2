@@ -95,12 +95,6 @@ export interface WorkflowResultKindDefinition {
   schema(slot: WorkflowResultSlotView): JsonSchema;
   /** The schema a provider sees (tool input, structured output). Defaults to {@link schema}. */
   providerSchema?(slot: WorkflowResultSlotView): JsonSchema;
-  /**
-   * The schema a surface that serves every slot of the kind publishes (the
-   * OpenCode broker's one tool per kind). It must accept whatever any slot's
-   * {@link providerSchema} accepts. Defaults to {@link schema} with no slot.
-   */
-  anySlotSchema?(): JsonSchema;
   /** The submission tool. */
   toolName(slot: WorkflowResultSlotView): string;
   /** The read-only validation tool. */
@@ -233,12 +227,6 @@ export function completeWorkflowResult(
   slot: WorkflowResultSlotView = {},
 ): unknown {
   return workflowResultKindDefinition(kind).complete?.(value, slot) ?? value;
-}
-
-/** The schema a surface serving every slot of a kind publishes (`anySlotSchema`). */
-export function workflowResultAnySlotSchema(kind: WorkflowResultKind): JsonSchema {
-  const definition = workflowResultKindDefinition(kind);
-  return definition.anySlotSchema?.() ?? definition.schema({});
 }
 
 /** The schema a provider sees for a slot. */

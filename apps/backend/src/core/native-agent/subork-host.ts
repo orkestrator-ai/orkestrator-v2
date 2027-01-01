@@ -17,7 +17,6 @@ import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-ag
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { ReviewContractValidationIssue } from "@orkestrator/protocol/structured-review";
 import {
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   workflowResultInstruction,
   workflowResultToolName,
   type WorkflowResultSubmissionState,
@@ -43,6 +42,7 @@ import { resolveEnvironmentExecutionPolicy } from "./execution-policy.js";
 import type { RecordUsageTurnsInput } from "../usage-history-store.js";
 import type { PersistedSuborkBatch, PersistedSuborkBranch } from "../storage/index.js";
 import {
+  commitValidatedResultText,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
   lastAssistantText,
   type WorkflowResultService,
@@ -265,12 +265,9 @@ export class SuborkBranchHost implements AgentBranchHost<PersistedSuborkBranch> 
     requestId: string,
     agentMcp: AgentToolConnection | undefined,
   ): string {
-    const capability = agentMcp?.workflowResultCapability;
-    return workflowResultInstruction(
-      SUBORK_RESULT_KIND,
-      requestId,
-      capability ? { capability } : {},
-    );
+    return workflowResultInstruction(SUBORK_RESULT_KIND, requestId, {
+      keyless: agentMcp?.sessionBound,
+    });
   }
 
   resultTurn(_branch: PersistedSuborkBranch, requestId: string): AgentBranchResultTurn {
@@ -410,8 +407,14 @@ export class SuborkBranchHost implements AgentBranchHost<PersistedSuborkBranch> 
     delete branch.latestAction;
   }
 
-  commitNudgeText(_branch: PersistedSuborkBranch, requestId: string, digest: string): string {
-    return `Your answer already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so it is not sent again.`;
+  commitNudgeText(branch: PersistedSuborkBranch, requestId: string, digest: string): string {
+    return commitValidatedResultText({
+      subject: "Your answer",
+      provider: branch.agent,
+      submitTool: SUBMIT_TOOL,
+      resultKey: requestId,
+      digest,
+    });
   }
 
   /** The whole of what a subork is told, and the only place its prompt comes from. */

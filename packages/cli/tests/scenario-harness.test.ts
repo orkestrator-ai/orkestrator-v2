@@ -202,13 +202,13 @@ test("a scenario budget shorter than the command's limit kills the command at th
 test("a helper command settles at its own exit while a descendant still holds its output", async () => {
   // Output goes to files read after the exit, so nothing waits for an
   // end-of-stream that a lost event or a lingering descendant can withhold.
-  // The descendant lives until the test removes its directory.
+  // The descendant lives until the test removes its directory, or three minutes.
   const directory = await mkdtemp(path.join(os.tmpdir(), "ork-cli-harness-capture-"));
   try {
     const result = await runCommand([
       "sh",
       "-c",
-      'printf out; printf err >&2; (while [ -d "$0" ]; do sleep 0.05; done) & exit 3',
+      'printf out; printf err >&2; (n=0; while [ -d "$0" ] && [ "$n" -lt 3600 ]; do n=$((n+1)); sleep 0.05; done) & exit 3',
       directory,
     ]);
     expect(result).toEqual({ code: 3, stdout: "out", stderr: "err" });

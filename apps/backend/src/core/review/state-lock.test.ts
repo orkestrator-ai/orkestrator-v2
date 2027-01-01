@@ -34,7 +34,8 @@ async function holder() {
       `const fs = require("node:fs");
        (${withStateLock.toString()})(require, ${JSON.stringify(directory)}, 5000, () => {
          fs.writeFileSync(${JSON.stringify(held)}, "");
-         for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+         const end = Date.now() + 180_000; // Should this test end without killing it.
+         while (Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
        });`,
     ],
     { stdin: "ignore", stdout: "ignore", stderr: "inherit" },

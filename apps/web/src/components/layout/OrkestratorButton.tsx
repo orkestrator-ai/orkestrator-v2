@@ -2,6 +2,7 @@ import { useStore } from "zustand";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { Button } from "@/components/ui/button";
 import { useWindowScope } from "@/lib/node-scope/providers";
+import type { SpokenText } from "@/lib/federation/aggregate";
 import { noteDrawerNavigation } from "@/lib/mobile-shell";
 import { uiStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,7 @@ export function OrkestratorButton({
 }: {
   sidebar?: boolean;
   compact?: boolean;
-  subtitle?: string;
+  subtitle?: SpokenText;
   /**
    * Show the name as a native title. An icon-only instance needs a visible
    * label: the compact sidebar row and the phone header have no tooltip of
@@ -40,7 +41,7 @@ export function OrkestratorButton({
         active && "bg-accent text-accent-foreground",
       )}
       aria-label="Orkestrator"
-      aria-description={fullRow ? subtitle : undefined}
+      aria-description={fullRow ? subtitle?.spoken : undefined}
       aria-pressed={active}
       title={nativeTitle ? "Orkestrator" : undefined}
       onClick={() => {
@@ -64,7 +65,7 @@ export function OrkestratorButton({
           <span className="truncate">Orkestrator</span>
           {fullRow && subtitle && (
             <span className="truncate text-[11px] leading-4 font-normal text-muted-foreground">
-              {subtitle}
+              {subtitle.text}
             </span>
           )}
         </span>

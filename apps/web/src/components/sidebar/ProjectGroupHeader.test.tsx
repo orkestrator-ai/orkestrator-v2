@@ -19,7 +19,7 @@ function Header({
       projectName="Checkout"
       accessibleLabel="Open Checkout"
       label="This computer"
-      card={{ environmentCount: 0, runningCount: 0, openHint: "Open project" }}
+      card={{ environmentCount: 0, activeCount: 0, runningCount: 0, openHint: "Open project" }}
       highlighted={false}
       ariaCurrent={undefined}
       sortable={false}

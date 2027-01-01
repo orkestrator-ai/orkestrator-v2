@@ -10,6 +10,7 @@ import {
   createAutoUpdateController,
   isAutoUpdateSupported,
   type AutoUpdateEnvironment,
+  type AutoUpdateOptions,
   type UpdaterLike,
   type UpdateCheckReport,
   type UpdateCheckResult,
@@ -53,6 +54,7 @@ function createHarness(
   checkResult: UpdateCheckResult | Error | null = {},
   installAppImage?: () => boolean,
   currentVersion = "2.19.9",
+  macInstall?: AutoUpdateOptions["macInstall"],
 ) {
   const listeners = new Map<string, (arg: never) => void>();
   let channel: string | null = null;
@@ -97,6 +99,7 @@ function createHarness(
     log,
     onCheckResult,
     installAppImage,
+    macInstall,
   });
   const emit = (event: string, arg: unknown) => listeners.get(event)?.(arg as never);
   return { updater, showMessageBox, controller, emit, log, onCheckResult };
@@ -597,3 +600,170 @@ test.each(["metadata", "download", "failure"] as const)(
     ]);
   },
 );
+
+describe("the separate macOS installer", () => {
+  const FAILURE = { fromVersion: "2.19.9", toVersion: "2.20.0", reason: "app-reopened" } as const;
+  function macHarness(failure: typeof FAILURE | null = null, checkResult: UpdateCheckResult = {}) {
+    const macInstall = {
+      isInstalling: mock(() => false),
+      recordDownloaded: mock((_version: string) => undefined),
+      // As the real one: the same failure until it is settled.
+      findFailure: mock(() => failure),
+      settleFailure: mock(() => void (failure = null)),
+    };
+    return { macInstall, ...createHarness(checkResult, undefined, undefined, macInstall) };
+  }
+  const detail = (call: unknown[] | undefined) =>
+    (call?.[1] as { detail: string } | undefined)?.detail;
+
+  test("the restart prompt says how long it takes and not to reopen the app", async () => {
+    const { emit, showMessageBox, macInstall } = macHarness();
+    emit("update-downloaded", { version: "2.20.0" });
+    await flush();
+    expect(detail(showMessageBox.mock.calls[0])).toContain("several minutes");
+    expect(detail(showMessageBox.mock.calls[0])).toContain("do not reopen Orkestrator AI");
+    expect(macInstall.recordDownloaded).toHaveBeenCalledWith("2.20.0");
+  });
+
+  test("the prompt elsewhere is as it was", async () => {
+    const { emit, showMessageBox } = createHarness();
+    emit("update-downloaded", { version: "2.20.0" });
+    await flush();
+    expect(detail(showMessageBox.mock.calls[0])).toBe(
+      "Restart to finish updating. Choose Later to install it the next time you quit — " +
+        "running agent sessions are not interrupted until then.",
+    );
+  });
+
+  test("never prepares an update while one is being installed", async () => {
+    const { controller, updater, macInstall, showMessageBox } = macHarness();
+    macInstall.isInstalling.mockReturnValue(true);
+    await controller.checkSilently();
+    await expect(controller.stageForRemote()).rejects.toThrow("still being installed");
+    await controller.checkNow();
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(detail(showMessageBox.mock.calls[0])).toContain("still being installed");
+  });
+
+  test("a failed install is explained, and Try Again prepares it again", async () => {
+    const { controller, updater, showMessageBox } = macHarness(FAILURE);
+    await controller.reportFailedInstall();
+    expect(showMessageBox.mock.calls[0]?.[1]).toMatchObject({
+      message: "Orkestrator AI 2.20.0 was not installed",
+      detail: expect.stringContaining("opened while the update was being installed"),
+      buttons: ["Try Again", "Later"],
+    });
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  test("Later leaves it, and nothing is said when nothing failed", async () => {
+    const later = macHarness(FAILURE);
+    later.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+    await later.controller.reportFailedInstall();
+    expect(later.updater.checkForUpdates).not.toHaveBeenCalled();
+    const fine = macHarness();
+    await fine.controller.reportFailedInstall();
+    expect(fine.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  test("a remote update closes an unanswered failure message", async () => {
+    const { controller, showMessageBox } = macHarness(FAILURE, { isUpdateAvailable: false });
+    const answer = deferred<{ response: number; checkboxChecked: boolean }>();
+    showMessageBox.mockImplementationOnce((_window, options) => {
+      const { signal } = options as { signal: AbortSignal };
+      signal.addEventListener("abort", () =>
+        answer.resolve({ response: 1, checkboxChecked: false }),
+      );
+      return answer.promise;
+    });
+    const reported = controller.reportFailedInstall();
+    await flush();
+    expect(await controller.stageForRemote()).toEqual({ status: "up-to-date" });
+    await reported;
+    expect(showMessageBox).toHaveBeenCalledTimes(1);
+    // Closed, not answered: the next start says it again.
+    showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+    await controller.reportFailedInstall();
+    expect(showMessageBox).toHaveBeenCalledTimes(2);
+    await controller.reportFailedInstall();
+    expect(showMessageBox).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failure that comes up during a remote update is kept for the next start", async () => {
+    const { controller, updater, showMessageBox, macInstall } = macHarness(FAILURE);
+    const check = deferred<UpdateCheckResult>();
+    spyOn(updater, "checkForUpdates").mockReturnValueOnce(check.promise);
+    const staging = controller.stageForRemote();
+    await controller.reportFailedInstall();
+    expect(showMessageBox).not.toHaveBeenCalled();
+    expect(macInstall.settleFailure).not.toHaveBeenCalled();
+    check.resolve({ isUpdateAvailable: false });
+    await staging;
+  });
+
+  test("a failure message that cannot be shown is kept for the next start", async () => {
+    const { controller, log, showMessageBox, macInstall } = macHarness(FAILURE);
+    showMessageBox.mockRejectedValueOnce(new Error("no window"));
+    await controller.reportFailedInstall();
+    expect(log.warn).toHaveBeenCalledWith("install.prompt-failed", expect.anything());
+    expect(macInstall.settleFailure).not.toHaveBeenCalled();
+    showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+    await controller.reportFailedInstall();
+    expect(showMessageBox).toHaveBeenCalledTimes(2);
+    expect(macInstall.settleFailure).toHaveBeenCalledTimes(1);
+  });
+
+  test("Try Again settles even when its own error message cannot be shown", async () => {
+    const { controller, log, updater, showMessageBox } = macHarness(FAILURE);
+    spyOn(updater, "checkForUpdates").mockRejectedValueOnce(new Error("offline"));
+    showMessageBox
+      .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+      .mockRejectedValueOnce(new Error("no window"));
+    await controller.reportFailedInstall();
+    expect(showMessageBox).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenCalledWith("install.prompt-failed", expect.anything());
+  });
+
+  // macOS shows the second message once the first is closed.
+  test.each([
+    ["Later", 1],
+    ["Try Again", 0],
+  ] as const)(
+    "an update prepared while the failure message is open asks once to restart (%s)",
+    async (_button, response) => {
+      jest.useFakeTimers();
+      const { controller, emit, updater, showMessageBox } = macHarness(FAILURE, {
+        isUpdateAvailable: true,
+      });
+      const failureAnswer = deferred<{ response: number; checkboxChecked: boolean }>();
+      const restartAnswer = deferred<{ response: number; checkboxChecked: boolean }>();
+      showMessageBox
+        .mockReturnValueOnce(failureAnswer.promise)
+        .mockReturnValueOnce(restartAnswer.promise);
+      try {
+        controller.start();
+        const reported = controller.reportFailedInstall();
+        await flush();
+        jest.advanceTimersByTime(30_000);
+        emit("update-downloaded", { version: "2.20.0" });
+        await flush();
+        expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+        const messages = () => showMessageBox.mock.calls.map(([, options]) => options.message);
+        expect(messages()).toEqual([
+          "Orkestrator AI 2.20.0 was not installed",
+          "Orkestrator AI 2.20.0 is ready to install",
+        ]);
+        failureAnswer.resolve({ response, checkboxChecked: false });
+        await reported;
+        expect(messages()).toHaveLength(2);
+        expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+        expect(updater.quitAndInstall).not.toHaveBeenCalled();
+        restartAnswer.resolve({ response: 0, checkboxChecked: false });
+        await flush();
+        expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
+      } finally {
+        controller.stop();
+      }
+    },
+  );
+});

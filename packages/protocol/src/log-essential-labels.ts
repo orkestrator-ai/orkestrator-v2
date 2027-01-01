@@ -1,6 +1,7 @@
 import { AUTO_SWITCH_REASONS } from "./agent-account-auto-switch.js";
 import { isBackendExitCause } from "./backend-exit.js";
 import { shippedLogArea } from "./log-vocabulary/index.js";
+import { MAC_INSTALL_ERROR_DOMAINS, MAC_INSTALL_FAILURE_REASONS } from "./mac-install-failure.js";
 import {
   isRendererErrorBoundary,
   isRendererErrorClass,
@@ -388,6 +389,12 @@ export function isEssentialLabel(
     field === "exitCause"
   )
     return isBackendExitCause(value);
+  if (area === "updater" && event === "install.failed") {
+    if (field === "errorDomain") return MAC_INSTALL_ERROR_DOMAINS.has(value);
+    if (field === "reason")
+      return (MAC_INSTALL_FAILURE_REASONS as readonly string[]).includes(value);
+    if (field === "fromVersion" || field === "toVersion") return VERSION.test(value);
+  }
   if (area === "desktop" && event === "startup.failed" && field === "step")
     return value === "gateway";
   return false;

@@ -1,0 +1,59 @@
+<testsuites id="" name="" tests="5" failures="1" skipped="2" errors="0" time="0.4383600000000001">
+<testsuite name="a.spec.ts" timestamp="2026-12-31T21:22:32.099Z" hostname="" tests="2" failures="1" skipped="1" time="0.003" errors="0">
+<testcase name="in order › a 1" classname="a.spec.ts" time="0.003">
+<properties>
+<property name="serial" value="">
+</property>
+</properties>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|test-results/a-in-order-a-1/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  a.spec.ts:3:3 › in order › a 1 ───────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | test.describe.serial("in order", () => {
+    > 3 |   test("a 1", () => { expect(1).toBe(2); });
+        |                                 ^
+      4 |   test("a 2", () => {});
+      5 | });
+      6 |
+        at /work/shelf/a.spec.ts:3:33
+
+    Error Context: test-results/a-in-order-a-1/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="in order › a 2" classname="a.spec.ts">
+<properties>
+<property name="serial" value="">
+</property>
+</properties>
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+<testsuite name="b.spec.ts" timestamp="2026-12-31T21:22:32.099Z" hostname="" tests="2" failures="0" skipped="1" time="0" errors="0">
+<testcase name="b 1" classname="b.spec.ts" time="0">
+</testcase>
+<testcase name="b 2" classname="b.spec.ts">
+<properties>
+<property name="skip" value="">
+</property>
+</properties>
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+<testsuite name="c.spec.ts" timestamp="2026-12-31T21:22:32.099Z" hostname="" tests="1" failures="0" skipped="0" time="0" errors="0">
+<testcase name="c 1" classname="c.spec.ts" time="0">
+</testcase>
+</testsuite>
+</testsuites>

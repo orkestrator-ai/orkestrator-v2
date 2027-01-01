@@ -1000,6 +1000,10 @@ says whether one is armed, and `restore()` reports any it drops. The
 `GlobalSettings`, `PersistentTerminal`, `AddProjectDialog` and desktop
 `BackendProcess` suites use it.
 
+- Never use a fixed date as "the future" or "just now" against the real clock:
+  the test fails on every branch once the date passes. Use fixed dates in a known
+  order, an injected `now`, or dates made from one base time
+  ([case 11051](../tests/flaky-tests/web-ui/11051-fixed-date-used-as-the-future.md)).
 - A negative assertion needs evidence that its deadline has passed or cannot
   arrive: advance the captured timer, or show that none is armed. Do not
   shorten a sleep without that.
@@ -2169,7 +2173,7 @@ The limits are:
 | Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
-| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
+| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for each group of `mise run test:slow` and for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
 | Waiting for the machine | 2 hours for a group in all; a single queue wait gives up after 30 minutes |
 | Permissions | Directory `0700`, files `0600` |
 | Retention | Completed run directories expire after 7 days |
@@ -2211,7 +2215,12 @@ Every aggregate group and `test:logged` child has two watchdogs:
   (`mise run test:logged -- --name browser -- mise run test:browser`) has ninety
   minutes: on a busy host it is still passing tests after thirty, and the shorter
   deadline cut healthy runs off just before their end. No other wrapped command
-  gets more (`loggedCommandGroup` in `scripts/test-all.ts`).
+  gets more (`loggedCommandGroup` in `scripts/test-all.ts`). Each group of
+  `mise run test:slow` also has ninety minutes (`SLOW_TIER_GROUP_TIMEOUT_MS`):
+  with about 280 slow backend files on two workers, a busy Mac cut off three of
+  three runs that were still passing tests (2026-12-31). Wrapped in
+  `test:logged`, the whole run still has thirty minutes unless you set
+  `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS`, which then also applies to its groups.
 
 **Give your own background command a limit to match.** An agent's shell tool has
 a limit of its own, often 30 minutes, and stops the command whatever this runner
@@ -2372,9 +2381,51 @@ Applying them here:
   process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
-  its own process group, so nothing stops it: one polled for 15 hours. Write the
-  wait with `waitForFileScript()` from `tests/helpers/fake-script-wait.ts`,
-  which ends once the test's folder is gone or after a fixed number of looks.
+  its own process group, so nothing stops it: one polled for 15 hours. Take the
+  wait from `tests/helpers/fake-script-wait.ts`. Each one ends with status 1 once
+  the test's folder is gone, or after three minutes:
+
+  | The fake is | Wait |
+  | --- | --- |
+  | a shell script file, started by its absolute path | `waitForFileScript('"$FAKE_LOG.release"')` |
+  | a command for `sh -c`, also in a container | `waitForFileCommand('"$1/release"', '"$1"')` |
+  | JavaScript that Bun runs | `waitForFileSource(JSON.stringify(release))` |
+
+  ```ts
+  await writeFile(
+    path.join(bin, "docker"),
+    `#!/bin/sh
+  : > ${shellWord(started)}
+  ${waitForFileScript(shellWord(release))}
+  echo container-1
+  `,
+    { mode: 0o755 },
+  );
+  ```
+
+  Give a path to a shell as `shellWord(path)`, never as `JSON.stringify(path)`:
+  between double quotes the shell expands a `$` or a backtick in it.
+
+  A test in `packages/protocol` writes the wait out itself, with the same two
+  ends, as `essential-log-concurrency.test.ts` does. That package's build type
+  checks its tests, also in checkouts that hold no root `tests/` folder, such as
+  the one `bridge-turbo-cache.integration.test.ts` makes.
+
+  A fake that is to run until it is killed waits the same way, for a file that
+  nothing writes, or counts its rounds. Never write `while :; do sleep 1; done`:
+  the kill that the test is about does not come when the test itself is killed.
+  The same goes for a fake that listens or idles: start it with
+  `setTimeout(() => process.exit(1), 180_000)`. Older fakes that only idle on
+  `setInterval(() => {}, 1000)` remain in many tests. They poll nothing, so they
+  were left; do not copy them, and bound one when you change its test. A stopped
+  process (`SIGSTOP`) counts neither time nor rounds, so its end has to come from
+  a process that is not stopped with it, such as `guardFrozen` in
+  `validation-worker.silent.test.ts`.
+
+  A wait may do without a limit of its own only when a process that outlives the
+  test ends it, as the validation worker does with `timeoutMs`. A fake that reads
+  what the released file holds needs the file written under another name and then
+  renamed, or it can read it empty.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.

@@ -18,20 +18,30 @@ import {
   LockOpen,
   Paperclip,
   Pencil,
+  Quote,
   Trash2,
   Zap,
 } from "lucide-react";
-import { queuedPromptDisplay, type QueuedPromptAttachment } from "@/lib/chat/queued-prompt-text";
+import {
+  queuedPromptDisplay,
+  queuedPromptPreview,
+  queuedPromptQuoteDescription,
+  type QueuedPromptAttachment,
+  type QueuedPromptQuote,
+} from "@/lib/chat/queued-prompt-text";
 import type { QueuedPromptEditState } from "@/lib/prompt-queue-edit";
 import { cn } from "@/lib/utils";
 
 export interface NativeComposeQueuedPrompt {
   id: string;
   /**
-   * The queued text as it is sent. A marked attachment path-reference block in
-   * it is hidden here, as the transcript hides it, and shown as attachments.
+   * The queued text as it is sent. What Orkestrator added to it for the agent
+   * is hidden here, as the transcript hides it; the files and quotes it names
+   * are shown beside the user's words (`queuedPromptDisplay`).
    */
   text: string;
+  /** A web annotation request, whose text is a brief the user did not write. */
+  webAnnotation?: boolean;
   /** Files sent with this prompt. Defaults to those its path-reference block names. */
   attachments?: readonly QueuedPromptAttachment[];
   /**
@@ -172,6 +182,33 @@ function QueuedPromptAttachments({
       </span>
     </span>
   );
+}
+
+/** The number of quotes a prompt carries, so none is hidden silently. */
+export function QueuedPromptQuotes({ quotes }: { quotes: readonly QueuedPromptQuote[] }) {
+  if (quotes.length === 0) return null;
+  const count = `${quotes.length} quote${quotes.length === 1 ? "" : "s"}`;
+  const descriptions = quotes.map(queuedPromptQuoteDescription);
+  return (
+    <span
+      data-testid="queued-prompt-quotes"
+      role="img"
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-border/60 bg-muted/40 px-1.5 py-px text-[11px] text-muted-foreground"
+      title={descriptions.join("\n\n")}
+      aria-label={`${count}: ${descriptions.join("; ")}`}
+    >
+      <Quote className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span>{count}</span>
+    </span>
+  );
+}
+
+/**
+ * A phone row has little room beside its actions, so the signs of a quoting
+ * prompt move under its words instead of squeezing them away.
+ */
+function rowTextClass(quotes: boolean): string {
+  return cn("flex min-w-0 items-center gap-1.5", quotes && "max-sm:flex-wrap max-sm:gap-y-0.5");
 }
 
 function focusIsLost(): boolean {
@@ -447,11 +484,12 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
           {items.map((item, index) => {
             const position = `${index + 1} of ${length}`;
             const tabIndex = item.id === tabStopId ? 0 : -1;
-            const display = queuedPromptDisplay(item.text, item.attachments);
-            const preview =
-              display.text || display.attachments.map((attachment) => attachment.name).join(", ");
+            const display = queuedPromptDisplay(item.text, item.attachments, {
+              webAnnotation: item.webAnnotation,
+            });
+            const preview = queuedPromptPreview(display);
             const text = (
-              <span className="flex min-w-0 items-center gap-1.5">
+              <span className={rowTextClass(display.quotes.length > 0)}>
                 {item.editState ? (
                   <span
                     data-testid="compose-queue-item-edit-state"
@@ -471,6 +509,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                     {display.text}
                   </span>
                 ) : null}
+                <QueuedPromptQuotes quotes={display.quotes} />
                 <QueuedPromptAttachments attachments={display.attachments} />
               </span>
             );
@@ -607,8 +646,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
           >
             {waiting.map((message, index) => {
               const display = queuedPromptDisplay(message.text);
-              const preview =
-                display.text || display.attachments.map((attachment) => attachment.name).join(", ");
+              const preview = queuedPromptPreview(display);
               return (
                 <li
                   key={message.id}
@@ -620,7 +658,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                     aria-hidden="true"
                   />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="flex min-w-0 items-center gap-1.5">
+                    <span className={rowTextClass(display.quotes.length > 0)}>
                       {display.text ? (
                         <span
                           className="min-w-0 truncate text-muted-foreground"
@@ -629,6 +667,7 @@ export const QueuedPromptStack = forwardRef<QueuedPromptStackHandle, QueuedPromp
                           {display.text}
                         </span>
                       ) : null}
+                      <QueuedPromptQuotes quotes={display.quotes} />
                       <QueuedPromptAttachments attachments={display.attachments} />
                     </span>
                     <span role="status" className="flex min-w-0 flex-col text-[11px]">

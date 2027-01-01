@@ -1854,6 +1854,16 @@ describe("NativeChatShell", () => {
       );
 
       expect(screen.getByText("Completed in 12s")).toBeTruthy();
+
+      rerender(
+        <NativeChatShell
+          {...shellProps()}
+          isLoading={false}
+          elapsedSeconds={null}
+          finalElapsedSeconds={4_200}
+        />,
+      );
+      expect(screen.getByText("Completed in 1h 10m")).toBeTruthy();
       expect(screen.queryByRole("status") === null).toBe(true);
     });
   });

@@ -281,8 +281,9 @@ from GitHub-hosted runners.
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
 It is a fallback for when GitHub Actions is down, used only when the
-maintainer asks for it. The Arch package check needs GitHub Actions too; what to
-do without it is under [The install check](#the-install-check). An npm package
+maintainer asks for it. The Arch package check needs GitHub Actions too, so
+`release:publish` then also takes `--arch-check-local`, on an x86-64 machine with
+Docker ([The install check](#the-install-check)). An npm package
 published this way carries no provenance. The script never reads an npm token
 from disk (a token file is no longer read). It authenticates in one of two ways.
 
@@ -348,7 +349,7 @@ Do not request the `npm publish token` credential for a normal release. Only
 when the maintainer asks for the `--npm-local` fallback, follow
 [npm authentication from this machine](#npm-authentication-from-this-machine):
 with a saved credential, `request_credential` (`envVar: "NPM_CONFIG_TOKEN"`,
-command `mise run release:publish -- --npm-local`) and run it with
+command `mise run release:publish -- --npm-local --arch-check-local`) and run it with
 `run_with_credential`; without one, pass npm's browser sign-in link to the user
 at once, because it expires in about five minutes.
 
@@ -636,9 +637,12 @@ A release runs it twice:
    stops if its Arch packages are no longer the ones that were checked.
 
 When GitHub Actions is down, publish with
-`mise run release:publish -- --arch-check-local` on an x86-64 machine with
-Docker, such as the Linux builder. It downloads the package from the draft and
-runs the same check there. If the check fails or cannot run, nothing is
+`mise run release:publish -- --npm-local --arch-check-local` in a checkout of the
+release tag on an x86-64 machine with Docker. `--arch-check-local` downloads the
+package from the draft and runs the same check there; `--npm-local` publishes to
+npm from that machine
+([npm authentication](#npm-authentication-from-this-machine)), because the npm
+workflow needs GitHub Actions too. If the check fails or cannot run, nothing is
 published; no option publishes an x86-64 package unchecked. An arm64 package is never checked, because
 Arch Linux is x86-64 only; both commands say so.
 
@@ -656,6 +660,9 @@ AppImage. `app-update.yml` is only embedded by the release configs, so local
 
 It checks 30 seconds after launch and every 6 hours, downloads in the
 background, then asks the user to restart. "Later" installs on the next quit.
+On macOS the update installs after the app has quit; opening the app meanwhile
+is described in
+[host-updates.md](../architecture/host-updates.md#if-the-app-is-reopened-during-a-macos-install).
 **Orkestrator AI → Check for Updates…** (**Help → Check for Updates…** on
 Windows and Linux) runs a check on demand.
 

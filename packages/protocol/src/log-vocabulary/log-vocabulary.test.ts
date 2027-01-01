@@ -62,6 +62,7 @@ const CURATED_ESSENTIAL_EVENTS = [
   "storage operation.slow",
   "storage snapshot.failed",
   "storage snapshot.integrity-failed",
+  "updater install.failed",
 ];
 
 const DOMAIN_FILES = readdirSync(import.meta.dir).filter(

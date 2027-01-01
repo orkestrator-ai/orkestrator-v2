@@ -393,4 +393,49 @@ describe("nativeComposeStore", () => {
       });
     });
   });
+
+  describe("guidance of a queued prompt that came back", () => {
+    const sessionKey = "env-env-1:tab-guidance";
+    const guidance = { before: "<context>\n\n", after: "" };
+    const store = () => appCommandStore(nativeComposeStore).getState();
+    const kept = () => store().drafts.get(sessionKey)?.guidance;
+
+    test("survives edits and leaves once the composer is emptied", () => {
+      store().updateDraft(sessionKey, { text: "Fix this", guidance });
+      store().editComposerDraft(sessionKey, { text: "Fix that" });
+      expect(kept()).toEqual(guidance);
+      store().editComposerDraft(sessionKey, { text: "" });
+      store().editComposerDraft(sessionKey, { text: "Something else" });
+      expect(kept()).toBeUndefined();
+    });
+
+    test("survives its images being taken out and put back, but not new text without them", () => {
+      const image = { id: "i", type: "image" as const, path: "/w/a.png", name: "a.png" };
+      store().updateDraft(sessionKey, { attachments: [image], guidance });
+      store().updateDraft(sessionKey, { attachments: [] });
+      // Nothing left to send, so nothing for a later transfer to pick up.
+      expect(
+        nativeComposeDraftPersistValue(store().drafts.get(sessionKey)!).metadata,
+      ).not.toHaveProperty("guidance");
+      store().updateDraft(sessionKey, { attachments: [image] });
+      expect(kept()).toEqual(guidance);
+      store().updateDraft(sessionKey, { attachments: [] });
+      store().editComposerDraft(sessionKey, { text: "Something else" });
+      expect(kept()).toBeUndefined();
+    });
+
+    test("persists with the draft and refuses a malformed value", () => {
+      store().updateDraft(sessionKey, { text: "Fix this", guidance });
+      const metadata = nativeComposePersistenceStore.getState().draftMetadata?.get(sessionKey);
+      store().clearDraft(sessionKey);
+      const persistence = nativeComposePersistenceStore.getState();
+      persistence.setDraftText(sessionKey, "Fix this");
+      persistence.setDraftMetadata?.(sessionKey, metadata);
+      expect(kept()).toEqual(guidance);
+
+      store().clearDraft(sessionKey);
+      persistence.setDraftMetadata?.(sessionKey, { mode: "build", guidance: { before: 1 } });
+      expect(kept()).toBeUndefined();
+    });
+  });
 });

@@ -16,6 +16,9 @@
  *    `validation-test-programs.ts`. Tests a runner counted without naming them
  *    are added as rows that stand for a number of tests.
  *
+ * A command may have been stopped or have crashed, so a row also says whether all
+ * of its file ran, where the runner shows it (`fileComplete`).
+ *
  * These functions are embedded in the detached worker via toString(), like
  * `validation-test-counts.ts`, so each must stay self-contained: no imports,
  * no module-level constants, Node built-ins only through `req`. Collection is
@@ -68,6 +71,15 @@ export function createValidationTestCaseScanner(
   let current: any;
   /** Tests a runner's own totals hold that it did not name. */
   const unlisted: Case[] = [];
+  /**
+   * Files a runner is done with, as `runner\0file`: true when that is sure,
+   * undefined when its totals may be those of another run.
+   */
+  const complete = new Map<string, true | undefined>();
+  /** The file Bun went on to, by the file whose end only that shows. */
+  const followedBy = new Map<string, string>();
+  /** By prefix: how often Bun started there, and whether it runs files at the same time. */
+  const bunRuns = new Map<string, { count: number; parallel: boolean }>();
 
   const ms = (value: string | undefined, unit: string | undefined): number | undefined => {
     if (value === undefined) return undefined;
@@ -109,6 +121,89 @@ export function createValidationTestCaseScanner(
     cases.set(key, next);
     return next;
   };
+  // What an earlier run of the same file showed says nothing about this one.
+  const touch = (runner: string, file: string) => {
+    const key = runner + "\0" + file;
+    if (current.files.has(key)) return;
+    current.files.add(key);
+    complete.delete(key);
+  };
+  const filesOf = (runner: string): string[] =>
+    Array.from(current.files as Set<string>).filter((key) => key.startsWith(runner + "\0"));
+  // The runner printed its totals, so it is done with every file it named.
+  const end = (runner: string) => {
+    for (const key of filesOf(runner)) {
+      complete.set(key, true);
+      current.files.delete(key);
+    }
+  };
+  // Bun prints its first line on the other stream, so what its files and totals
+  // show is only noted here, and judged once all output is read (`judgeBun`).
+  const bunHeader = (file: string, afterBlank: boolean) => {
+    const { bun } = current;
+    bun.ended = [];
+    // A test may print such a line too, but hardly as Bun does, after a blank one.
+    if (afterBlank) for (const open of bun.open.values()) open.next ??= file;
+    // Named again, it runs again: what came after it before says nothing now.
+    bun.open.delete(file);
+    bun.done.delete(file);
+    bun.open.set(file, { real: afterBlank, testsBefore: bun.tests, next: undefined });
+  };
+  const bunTest = () => {
+    const { bun } = current;
+    bun.tests++;
+    if (current.bunFile || bun.ended.length === 0) return;
+    // Its file goes on after these totals, so they were those of a run it started.
+    bun.nested = true;
+    for (const [file, open] of bun.ended) {
+      bun.done.delete(file);
+      bun.open.set(file, open);
+    }
+    bun.ended = [];
+  };
+  /** Closes the files these totals cover. Answers the file that goes on, if one does. */
+  const bunEnd = (tests: number, fileCount: number): string | null => {
+    const { bun } = current;
+    const open: [string, any][] = [...bun.open];
+    const real = open.filter(([, entry]) => entry.real);
+    if (real.length <= fileCount) {
+      bun.ended = open;
+      bun.open.clear();
+      for (const [file] of open) bun.done.set(file, open.length <= fileCount);
+      return null;
+    }
+    // More files than it ran: a test started this run, and its own file goes on.
+    // They are the last ones named, if they hold as many tests as the totals say.
+    bun.nested = true;
+    bun.ended = [];
+    const inner = fileCount > 0 ? real.slice(-fileCount) : [];
+    const before = inner[0]?.[1].testsBefore;
+    if (before === undefined || bun.tests - before !== tests) return null;
+    bun.tests = before;
+    const names = new Set(inner.map(([file]) => file));
+    for (const file of names) {
+      bun.open.delete(file);
+      bun.done.set(file, false);
+    }
+    for (const entry of bun.open.values()) if (names.has(entry.next)) entry.next = undefined;
+    return real[real.length - inner.length - 1]![0];
+  };
+  const judgeBun = (prefix: string) => {
+    const { bun } = current;
+    const run = bunRuns.get(prefix);
+    const single = run?.count === 1 && !bun.nested;
+    const serial = single && run?.parallel === false;
+    for (const [file, sure] of bun.done)
+      complete.set("bun\0" + file, (single && sure) || undefined);
+    for (const [file, { next }] of bun.open) {
+      const key = "bun\0" + file;
+      complete.delete(key);
+      // One file after another: the next one starts when this one is done.
+      if (!serial || next === undefined) continue;
+      complete.set(key, true);
+      followedBy.set(key, next);
+    }
+  };
   const stateFor = (key: string) => {
     let state = states.get(key);
     if (!state) {
@@ -126,8 +221,23 @@ export function createValidationTestCaseScanner(
         goPending: [] as Case[],
         /** Cases named since this runner last printed totals. */
         listed: new Set<string>(),
+        /** Files named since this runner last printed totals, in their order. */
+        files: new Set<string>(),
+        afterBlank: false,
         bunTotals: null as Record<string, number> | null,
+        bun: {
+          /** Files without totals, in the order Bun last named them. */
+          open: new Map<string, { real: boolean; testsBefore: number; next?: string }>(),
+          /** Files with totals: whether those count no fewer files than were named. */
+          done: new Map<string, boolean>(),
+          /** What the last totals closed, until Bun names another file. */
+          ended: [] as [string, any][],
+          tests: 0,
+          /** A test in one of its files ran Bun itself. */
+          nested: false,
+        },
         playwrightTotals: null as Record<string, number> | null,
+        playwrightTests: 0,
         diagnostic: null as { test: Case; lines: string[] } | null,
       };
       states.set(key, state);
@@ -173,11 +283,37 @@ export function createValidationTestCaseScanner(
     const totals = current.playwrightTotals;
     current.playwrightTotals = null;
     if (!totals || Object.keys(totals).length === 0) return;
+    const named = Array.from(current.listed as Set<string>, (key) => cases.get(key)).filter(
+      (c): c is Case => c?.runner === "playwright" && c.file !== null,
+    );
     settle("playwright", {
       passed: (totals.passed ?? 0) + (totals.flaky ?? 0),
       failed: (totals.failed ?? 0) + (totals.interrupted ?? 0),
       skipped: (totals.skipped ?? 0) + (totals["did not run"] ?? 0),
     });
+    // It also prints totals when it was stopped, with the tests it never ran.
+    const ran = ["passed", "failed", "flaky", "skipped"].reduce(
+      (sum, name) => sum + (totals[name] ?? 0),
+      0,
+    );
+    if (ran === current.playwrightTests) {
+      end("playwright");
+      return;
+    }
+    // After a failure in a serial group, the tests it skipped are listed too. One
+    // that a limit kept from starting is not, and its file could be any of these.
+    if (named.length !== current.playwrightTests) return;
+    const failing = new Set(named.flatMap((c) => (c.status === "failed" ? [c.file] : [])));
+    const skipping = named.filter((c) => c.status === "skipped");
+    const skippedFiles = new Set(skipping.map((c) => c.file));
+    // As many as were skipped on purpose, so none of those never ran.
+    const declared = skipping.filter((c) => !failing.has(c.file)).length <= (totals.skipped ?? 0);
+    for (const file of new Set(named.map((c) => c.file))) {
+      const key = "playwright\0" + file;
+      if (skippedFiles.has(file) && (failing.has(file) || !declared)) continue;
+      complete.set(key, skippedFiles.has(file) ? undefined : true);
+      current.files.delete(key);
+    }
   };
 
   const line = (raw: string, stream: number) => {
@@ -194,6 +330,8 @@ export function createValidationTestCaseScanner(
     const state = stateFor(stream + "\0" + prefix);
     if (!state) return;
     current = state;
+    const afterBlank = state.afterBlank;
+    state.afterBlank = body.length === 0;
     if (programs.line(stream, prefix, body)) return;
     const playwrightDetail =
       /^\s*\d+\)\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+─+)?$/.exec(body);
@@ -245,11 +383,17 @@ export function createValidationTestCaseScanner(
       state.bunTotals = { ...state.bunTotals, [bunTotal[2]!]: Number(bunTotal[1]) };
       return;
     }
-    const bunRan = /^Ran (\d+) tests? across \d+ files?\./.exec(body);
+    if (/^bun test v\d\S* \(/.test(body))
+      bunRuns.set(prefix, {
+        count: (bunRuns.get(prefix)?.count ?? 0) + 1,
+        parallel: body.endsWith(" PARALLEL"),
+      });
+    const bunRan = /^Ran (\d+) tests? across (\d+) files?\./.exec(body);
     if (bunRan) {
+      // A test may run Bun itself, and the file it is in goes on after these totals.
+      state.bunFile = bunEnd(Number(bunRan[1]), Number(bunRan[2]));
       const totals = state.bunTotals ?? {};
       state.bunTotals = null;
-      state.bunFile = null;
       state.bunLog = [];
       const skipped = (totals.skip ?? 0) + (totals.todo ?? 0);
       const failed = totals.fail ?? 0;
@@ -265,16 +409,20 @@ export function createValidationTestCaseScanner(
       const totals: Record<string, number> = {};
       for (const match of totalsLine[1]!.matchAll(/(\d+) (\w+)/g))
         totals[match[2]!] = Number(match[1]);
-      settle(body.startsWith("Tests:") ? "jest" : "vitest", {
+      const runner = body.startsWith("Tests:") ? "jest" : "vitest";
+      end(runner);
+      settle(runner, {
         passed: totals.passed ?? 0,
         failed: totals.failed ?? 0,
         skipped: (totals.skipped ?? 0) + (totals.todo ?? 0) + (totals.pending ?? 0),
       });
       return;
     }
-    if (/^Running \d+ tests? using \d+ workers?\b/.test(body)) {
+    const playwrightRun = /^Running (\d+) tests? using \d+ workers?\b/.exec(body);
+    if (playwrightRun) {
       settlePlaywright();
       state.playwrightTotals = {};
+      state.playwrightTests = Number(playwrightRun[1]);
       return;
     }
     if (state.playwrightTotals) {
@@ -325,6 +473,7 @@ export function createValidationTestCaseScanner(
     const header = /^(?:::group::)?(\S.*):$/.exec(body)?.[1];
     if (header && TEST_FILE.test(header)) {
       state.bunFile = identifyFile(header);
+      bunHeader(state.bunFile, afterBlank && !/\s/.test(header));
       state.bunLog = [];
       state.vitestFile = state.jestFile = null;
       return;
@@ -333,6 +482,7 @@ export function createValidationTestCaseScanner(
       body,
     );
     if (bun) {
+      bunTest();
       const status = bun[1] === "pass" ? "passed" : bun[1] === "fail" ? "failed" : "skipped";
       add("bun", state.bunFile, parts(bun[2]!, / > /), status, {
         durationMs: ms(bun[3], bun[4]),
@@ -351,13 +501,26 @@ export function createValidationTestCaseScanner(
     if (playwright) {
       const symbol = playwright[1]!;
       const title = playwright[4]!.replace(/\s+\(retry #\d+\)$/, "");
+      // Even one worker may return to a file it left, so only the totals count.
+      touch("playwright", playwright[3]!);
+      // One it cut off at its own time limit is listed below the totals, which
+      // count it among those that did not run.
+      const totals: Record<string, number> = state.playwrightTotals ?? {};
+      const cutOff =
+        /[✘×]/.test(symbol) &&
+        Object.keys(totals).length > 0 &&
+        Array.from(state.listed as Set<string>).filter((key) => {
+          const known = cases.get(key);
+          return known?.runner === "playwright" && known.status === "failed";
+        }).length >=
+          (totals.failed ?? 0) + (totals.interrupted ?? 0);
       add(
         "playwright",
         playwright[3]!,
         [...(playwright[2] ? [playwright[2]] : []), ...parts(title, / › /)],
         symbol === "✓" || symbol === "±"
           ? "passed"
-          : symbol === "-" || symbol === "°"
+          : symbol === "-" || symbol === "°" || cutOff
             ? "skipped"
             : "failed",
         { durationMs: ms(playwright[5], playwright[6]) },
@@ -373,6 +536,10 @@ export function createValidationTestCaseScanner(
       );
     if (vitestFile) {
       const file = identifyFile(vitestFile[2]!);
+      touch("vitest", file);
+      // Printed when the file is done. One with a project's name may still have
+      // to run in another project.
+      if (!/^\s*\S+\s+\|/.test(body)) complete.set("vitest\0" + file, true);
       state.vitestFile = file;
       state.bunFile = state.jestFile = null;
       const counts: Record<string, number> = {};
@@ -405,7 +572,9 @@ export function createValidationTestCaseScanner(
           : symbol === "↓"
             ? "skipped"
             : "passed";
-      add("vitest", identifyFile(vitestTest[2]!), parts(vitestTest[3]!, / > /), status, {
+      const file = identifyFile(vitestTest[2]!);
+      touch("vitest", file);
+      add("vitest", file, parts(vitestTest[3]!, / > /), status, {
         durationMs: ms(vitestTest[4], vitestTest[5]),
       });
       return;
@@ -427,11 +596,15 @@ export function createValidationTestCaseScanner(
 
     // Jest: `PASS file` / `FAIL file`, then verbose lines nested by indent,
     // then `● describe › test` failure details.
-    const jestFile = /^(PASS|FAIL)\s+(?:.*\s)?(\S+\.[cm]?[jt]sx?)(?:\s+\([\d.]+\s*m?s\))?$/.exec(
+    const jestFile = /^(PASS|FAIL)\s+(.*\s)?(\S+\.[cm]?[jt]sx?)(?:\s+\([\d.]+\s*m?s\))?$/.exec(
       body,
     );
     if (jestFile) {
-      state.jestFile = identifyFile(jestFile[2]!);
+      const file = identifyFile(jestFile[3]!);
+      state.jestFile = file;
+      touch("jest", file);
+      // As for Vitest, unless a project's name stands before the file.
+      if (!jestFile[2]?.trim()) complete.set("jest\0" + file, true);
       state.jestStack = [];
       state.jestDetails = false;
       state.bunFile = state.vitestFile = null;
@@ -523,6 +696,7 @@ export function createValidationTestCaseScanner(
     if (state.bunFile) {
       const tty = new RegExp("^(✓|✗|»|✎) (.+?)(?: \\[" + DURATION + "\\])?$").exec(body);
       if (tty) {
+        bunTest();
         const status = tty[1] === "✓" ? "passed" : tty[1] === "✗" ? "failed" : "skipped";
         add("bun", state.bunFile, parts(tty[2]!, / > /), status, {
           durationMs: ms(tty[3], tty[4]),
@@ -562,7 +736,9 @@ export function createValidationTestCaseScanner(
       for (const [key, state] of states) {
         current = state;
         settlePlaywright();
-        const task = key.split("\0")[1]?.split(":")[0] || null;
+        const prefix = key.split("\0")[1] ?? "";
+        judgeBun(prefix);
+        const task = prefix.split(":")[0] || null;
         for (const pending of state.goPending.splice(0))
           add("go", task, parts(pending.name, /\//), pending.status, {
             durationMs: pending.durationMs,
@@ -601,7 +777,15 @@ export function createValidationTestCaseScanner(
       for (const { scope, test } of ended.cases)
         byProgram.set([scope, test.file ?? "", ...test.groups, test.name].join("\0"), test);
       return [
-        ...withoutListed(named).map(({ full: _full, ...test }) => test),
+        // Go names packages, never files.
+        ...withoutListed(named).map(({ full: _full, ...test }) => {
+          if (test.file === null || test.runner === "go") return test;
+          const key = test.runner + "\0" + test.file;
+          const fileComplete = complete.has(key) ? complete.get(key) : false;
+          if (fileComplete === undefined) return test;
+          const nextFile = followedBy.get(key);
+          return { ...test, fileComplete, ...(nextFile === undefined ? {} : { nextFile }) };
+        }),
         ...unlisted,
         ...byProgram.values(),
       ];
@@ -609,11 +793,15 @@ export function createValidationTestCaseScanner(
   };
 }
 
-/** Reads the `<testcase>` elements of one JUnit XML document. */
+/**
+ * Reads the `<testcase>` elements of one JUnit XML document. `onEnd` says whether
+ * the document was written to its end: its root and everything in it are closed.
+ */
 export function parseJUnitXml(
   xml: string,
   maxCases = 50_000,
   onCase?: (test: ReviewValidationTestCase) => void,
+  onEnd?: (whole: boolean) => void,
 ): ReviewValidationTestCase[] {
   const cases: ReviewValidationTestCase[] = [];
   const decode = (text: string) =>
@@ -645,13 +833,43 @@ export function parseJUnitXml(
     /[/\\]/.test(value) ||
     /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|php|swift|exs?|feature)$/i.test(value);
   const suites: Array<Record<string, string>> = [];
-  let current: { attrs: Record<string, string>; status: string; message?: string } | null = null;
+  /** The attributes of `<testsuites>`, and how many of those are still open. */
+  let root: Record<string, string> | undefined;
+  let openRoots = 0;
+  let sawRoot = false;
+  let current: {
+    attrs: Record<string, string>;
+    status: string;
+    message?: string;
+    /** It says itself why it was skipped. */
+    declared?: boolean;
+  } | null = null;
   let capture: { start: number; attrs: Record<string, string> } | null = null;
   const tag = /<(\/?)([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/y;
   let index = 0;
-  const finish = (attrs: Record<string, string>, status: string, message?: string) => {
+  const finish = (
+    attrs: Record<string, string>,
+    status: string,
+    message?: string,
+    declared = false,
+  ) => {
     if (cases.length >= maxCases) return;
     const outer = suites[0];
+    // Two ways to report a file that was left partway. Bun adds a failure of this
+    // name, which no test had. Playwright lists what it never ran as skipped,
+    // without a time and without the note a skip in the code gets. Other runners
+    // may leave the time out of any skip, so its report has to look like its own.
+    const interrupted =
+      attrs.name === "(interrupted)" && message === "interrupted while still running";
+    if (interrupted) status = "skipped";
+    const byPlaywright =
+      root?.id !== undefined &&
+      outer?.hostname !== undefined &&
+      outer.timestamp !== undefined &&
+      attrs.classname === outer.name;
+    const partway =
+      interrupted ||
+      (byPlaywright && status === "skipped" && attrs.time === undefined && !declared);
     const suiteFile = [...suites].reverse().find((suite) => suite.file)?.file;
     let file: string | null = attrs.file || suiteFile || null;
     let fromSuiteName = false;
@@ -682,6 +900,7 @@ export function parseJUnitXml(
     if (attrs.time !== undefined && Number.isFinite(seconds) && seconds >= 0)
       testCase.durationMs = Math.round(seconds * 1000);
     if (status === "failed" && message) testCase.message = message.trim();
+    if (partway) testCase.fileComplete = false;
     if (onCase) onCase(testCase);
     else cases.push(testCase);
   };
@@ -704,12 +923,20 @@ export function parseJUnitXml(
     }
     index = tag.lastIndex;
     const [, closing, name, source, selfClosing] = match;
-    if (name === "testsuite") {
+    if (name === "testsuites") {
+      sawRoot = true;
+      if (closing) openRoots--;
+      else {
+        root = attributes(source!);
+        if (!selfClosing) openRoots++;
+      }
+    } else if (name === "testsuite") {
+      sawRoot = true;
       if (closing) suites.pop();
       else if (!selfClosing) suites.push(attributes(source!));
     } else if (name === "testcase") {
       if (closing) {
-        if (current) finish(current.attrs, current.status, current.message);
+        if (current) finish(current.attrs, current.status, current.message, current.declared);
         current = null;
       } else if (selfClosing) finish(attributes(source!), "passed");
       else current = { attrs: attributes(source!), status: "passed" };
@@ -730,8 +957,12 @@ export function parseJUnitXml(
       }
     } else if (current && name === "skipped" && !closing) {
       if (current.status !== "failed") current.status = "skipped";
+      if (attributes(source!).message) current.declared = true;
+    } else if (current && name === "property" && !closing) {
+      if (/^(?:skip|fixme)$/.test(attributes(source!).name ?? "")) current.declared = true;
     }
   }
+  onEnd?.(sawRoot && openRoots === 0 && suites.length === 0 && current === null);
   return cases;
 }
 
@@ -876,7 +1107,15 @@ export function collectValidationTests(
   const FILE = /^(?!.*\.rs$)(?:.*\/.*\.\w+|\S+\.(?:py|rb|php|exs|[cm]?[jt]sx?)|\S+_test\.go)$/;
   const files = new Map<string, { passed: number; failed: number; skipped: number }>();
   let filesOmitted = false;
+  const nameOf = (file: string | null) => (file === null ? null : clip(file, 1_024) || null);
+  /**
+   * Files with a row that says they were left partway. Such a row may be left out
+   * below, so in the end every row of the file says so.
+   */
+  const partway = new Set<string>();
   const record = (test: ReviewValidationTestCase) => {
+    const name = nameOf(test.file);
+    if (name !== null && test.fileComplete === false) partway.add(name);
     const count = Number.isSafeInteger(test.count) && test.count! > 0 ? test.count! : 1;
     summary[test.status] = Math.min(Number.MAX_SAFE_INTEGER, summary[test.status] + count);
     // Rust names sources by crate, and a class is not a file: neither says
@@ -895,7 +1134,7 @@ export function collectValidationTests(
     if (target.length >= MAX_TESTS) return;
     const groups = test.groups.map((group) => clip(group, 500)).filter(Boolean);
     const bounded: ReviewValidationTestCase = {
-      file: test.file === null ? null : clip(test.file, 1_024) || null,
+      file: name,
       groups:
         groups.length > 8
           ? [...groups.slice(0, 7), clip(groups.slice(7).join(" > "), 500)]
@@ -907,13 +1146,17 @@ export function collectValidationTests(
     if (Number.isSafeInteger(test.durationMs) && test.durationMs! >= 0)
       bounded.durationMs = test.durationMs;
     if (test.count !== undefined) bounded.count = count;
+    if (test.fileComplete !== undefined) bounded.fileComplete = test.fileComplete;
+    if (test.nextFile !== undefined) bounded.nextFile = clip(test.nextFile, 1_024);
     if (isFailure && test.message && messages < MAX_MESSAGES)
       bounded.message = clip(test.message, 4_000);
-    let bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    // Any row may still be marked as partway.
+    const sizeOf = () => Buffer.byteLength(JSON.stringify({ ...bounded, fileComplete: false })) + 1;
+    let bytes = sizeOf();
     const usedBytes = isFailure ? failedBytes : otherBytes;
     if (usedBytes + bytes > maxTestsBytes && bounded.message) {
       delete bounded.message;
-      bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+      bytes = sizeOf();
     }
     if (usedBytes + bytes > maxTestsBytes) return;
     if (bounded.message) messages++;
@@ -971,13 +1214,20 @@ export function collectValidationTests(
       typeof reporterCwd === "string" && path.isAbsolute(reporterCwd) && inside(reporterCwd)
         ? reporterCwd
         : cwd;
-    options.parseJUnit(xml, Infinity, (test) => {
+    const reported = new Set<string>();
+    const onCase = (test: ReviewValidationTestCase) => {
       if (test.file && (path.isAbsolute(test.file) || /[/\\]|\.[a-z]{1,6}$/i.test(test.file))) {
         const native = test.file.replace(/\\/g, path.sep);
         const resolved = path.resolve(base, native);
         if (inside(resolved)) test.file = path.relative(root, resolved).split(path.sep).join("/");
       }
       record(test);
+      const name = nameOf(test.file);
+      if (name !== null) reported.add(name);
+    };
+    options.parseJUnit(xml, Infinity, onCase, (whole) => {
+      // Its runner was stopped while it wrote this.
+      if (!whole) for (const name of reported) partway.add(name);
     });
   }
   let ranNone = false;
@@ -1036,6 +1286,8 @@ export function collectValidationTests(
     used += candidate.bytes;
   }
   const tests = kept.sort((a, b) => a.order - b.order).map(({ test }) => test);
+  for (const test of tests)
+    if (test.file !== null && partway.has(test.file)) test.fileComplete = false;
   const counted = summary.passed + summary.failed + summary.skipped;
   const listed = tests.reduce((sum, test) => sum + (test.count ?? 1), 0);
   const omitted = Math.min(Number.MAX_SAFE_INTEGER, counted - listed);

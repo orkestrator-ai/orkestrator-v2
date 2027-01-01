@@ -1,7 +1,7 @@
 # Portable worker interruptions check exceeds its 60 s budget under load
 
 - **ID:** 10506
-- **Status:** resolved
+- **Status:** open
 - **Test:** `ork-worker works against a fake engine: interruptions`
 - **File:** `tests/unit/portable-worker.integration.test.ts`, since 2026-12-28 also
   its neighbours `tests/unit/portable-worker-*.integration.test.ts`
@@ -167,3 +167,26 @@ is [10601](10601-portable-worker-exec-outlives-worker.md). It also changed `awai
 which now waits for 45 s without progress instead of 45 s in all, and records
 the cases under dash and bash under load, at the commit with all of these fixes.
 The 60 s of silence and the 150 s for a check still hold there.
+
+## Recurrence, reopened (2026-12-31, macOS)
+
+macOS arm64, 18 cores, base `d2a95f4b3`, branch commit `c3dd4911d`, which does not
+touch the test or its scripts. A pipeline's Test step ran `mise run test:slow`
+three times; the load average was 66 just after the third. `mise run
+flaky:recurrence` reported a real recurrence, because the base contains the fix.
+In each run a check was stopped at the 150 s limit while it still printed rounds,
+and the later checks of its file then got too little time or did not run:
+
+| Run | Stopped first | File rerun alone |
+| --- | --- | --- |
+| 1 | `under bash: helper-interruptions-after-host` (153,295 ms) | no verdict after 300 s |
+| 2 | `under dash: interruptions-before-updates` (151,371 ms) | failed (270.1 s) |
+| 2 | `under dash: helper-requests` (97,055 ms) | no verdict after 300 s |
+| 3 | `under dash: helper-interruptions-before-restart` (151,247 ms) | passed (224.8 s) |
+| 3 | `under dash: interruptions-before-updates` (151,260 ms) | no verdict after 300 s |
+
+- **Assessment:** load again. The fix was never measured on macOS, where it notes
+  the limits were "not run". How long the checks need there is not known, as the
+  limit cut them off.
+- **Needed:** the time of these parts on a busy Mac without the limit, then smaller
+  parts or a limit above it. Nothing in the tests changed here.

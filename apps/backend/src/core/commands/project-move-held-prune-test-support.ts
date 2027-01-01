@@ -5,7 +5,8 @@ import { runCommand } from "../shell.js";
 
 /**
  * Stops a real `git worktree prune` when it looks for the lock of one record, having found
- * its folder. It then creates `look.held` and waits for `look.go`.
+ * its folder. It then creates `look.held` and waits for `look.go`. It ends by itself once
+ * the scratch folder is gone, or after three minutes.
  */
 const SOURCE = `
 #ifdef __linux__
@@ -27,7 +28,10 @@ static void hold(const char *file) {
   snprintf(mark, sizeof mark, "%s/look.held", getenv("HOLD_DIR"));
   close(open(mark, O_CREAT | O_WRONLY, 0600));
   snprintf(mark, sizeof mark, "%s/look.go", getenv("HOLD_DIR"));
-  while (access(mark, F_OK)) usleep(1000);
+  for (int looks = 0; access(mark, F_OK); looks++) {
+    if (looks >= 180000 || access(getenv("HOLD_DIR"), F_OK)) _exit(1);
+    usleep(1000);
+  }
 }
 
 #ifdef __APPLE__

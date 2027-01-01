@@ -34,6 +34,7 @@ import { claudeProjectSlug } from "../src/core/claude-project-slug";
 import { registrarFrom } from "../src/core/commands/registry-contracts";
 import type { CommandContext } from "../src/core/commands/context";
 import type { Environment } from "../src/core/models";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 export const tempDirs: string[] = [];
 
@@ -154,9 +155,7 @@ case "$command" in
     fi
     if [ -n "\${FAKE_TMUX_NEW_SESSION_BARRIER:-}" ]; then
       : > "$FAKE_TMUX_NEW_SESSION_BARRIER.started"
-      while [ ! -f "$FAKE_TMUX_NEW_SESSION_BARRIER.release" ]; do
-        sleep 0.01
-      done
+      ${waitForFileScript('"$FAKE_TMUX_NEW_SESSION_BARRIER.release"')}
     fi
     mkdir -p "$FAKE_TMUX_ALIVE"
     if [ -n "$session_name" ]; then
@@ -247,9 +246,7 @@ case "$command" in
     # marks load-buffer.started and waits for load-buffer.release.
     if [ -f "$FAKE_TMUX_ALIVE/load-buffer.barrier" ]; then
       : > "$FAKE_TMUX_ALIVE/load-buffer.started"
-      while [ ! -f "$FAKE_TMUX_ALIVE/load-buffer.release" ]; do
-        sleep 0.01
-      done
+      ${waitForFileScript('"$FAKE_TMUX_ALIVE/load-buffer.release"')}
     fi
     exit 0
     ;;

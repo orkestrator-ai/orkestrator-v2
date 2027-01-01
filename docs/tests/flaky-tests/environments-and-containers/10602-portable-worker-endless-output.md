@@ -1,7 +1,7 @@
 # Portable worker stopping check: output without end uses up the memory
 
 - **ID:** 10602
-- **Status:** resolved
+- **Status:** open
 - **Test:** `a check under bash waits for a helper that makes progress, and ends with the step that failed`
 - **File:** `tests/unit/portable-worker-stopping.integration.test.ts`
 
@@ -91,3 +91,15 @@ From to-do 8413 (retired;
   (`talking` in `checks.ts`). By then the check ignores signals. The start still has the
   60 silent seconds that every check has.
 - **Runs:** on the same busy host, the case passed once with Bash 3.2 and once with dash.
+
+## Recurrence, reopened (2026-12-31, macOS)
+
+macOS arm64, 18 cores, base `d2a95f4b3`, branch commit `c3dd4911d`, which does not
+touch the test or its scripts. A pipeline's Test step ran `mise run test:slow`
+three times, and this case failed in the third after 17,580 ms, with a load average
+of 66 just after the run. It is not the endless output above: the part `beside`
+printed one round and was then stopped as silent
+(`FAILED: stopped by a signal, such as at the time limit`). This test allows it
+12 s of silence. The runner's rerun of the file alone ended after 52.4 s without a
+verdict, because the time for reruns was up. Load is the likely cause; it was not
+reproduced. Nothing in the test changed.

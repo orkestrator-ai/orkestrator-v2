@@ -15,6 +15,7 @@ import {
   Fragment,
 } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
+import { formatElapsedTenths } from "@/lib/format-elapsed";
 import { RuntimeClockContext, useRuntimeClockNow } from "@/lib/review/runtime-clock";
 import {
   type HeldStream,
@@ -99,10 +100,6 @@ export function reviewValidationResultElapsedMs(
   if (!result.startedAt) return result.durationMs;
   const live = elapsedMs(result.startedAt, undefined, now);
   return live === null ? result.durationMs : Math.max(result.durationMs, live);
-}
-
-function formatSeconds(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 function byteCount(bytes: number): string {
@@ -642,11 +639,11 @@ export function ReviewValidationStatus({
       </div>
       <p className="mb-2 text-muted-foreground">
         {run.discoveryDurationMs !== undefined &&
-          `Discovery and snapshot: ${(run.discoveryDurationMs / 1000).toFixed(1)}s. `}
+          `Discovery and snapshot: ${formatElapsedTenths(run.discoveryDurationMs)}. `}
         {validationElapsedMs !== null &&
-          `Validation: ${(validationElapsedMs / 1000).toFixed(1)}s. `}
+          `Validation: ${formatElapsedTenths(validationElapsedMs)}. `}
         {run.sealingDurationMs !== undefined &&
-          `Packaging: ${(run.sealingDurationMs / 1000).toFixed(1)}s.`}
+          `Packaging: ${formatElapsedTenths(run.sealingDurationMs)}.`}
       </p>
       {changedSummary && (
         <p data-slot="validation-changed-summary" className="mb-2 font-medium">
@@ -826,7 +823,7 @@ export function ReviewValidationStatus({
                       data-slot="validation-elapsed"
                       className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
                     >
-                      {resultElapsedMs !== null ? formatSeconds(resultElapsedMs) : ""}
+                      {resultElapsedMs !== null ? formatElapsedTenths(resultElapsedMs) : ""}
                       {(result.reservedWorkers !== undefined ||
                         (result.cpuMs !== undefined && result.durationMs >= 1000)) && (
                         <div
@@ -850,7 +847,7 @@ export function ReviewValidationStatus({
                       data-slot="validation-queued"
                       className="px-2 py-2 text-right align-top tabular-nums text-muted-foreground"
                     >
-                      {queuedMs > 0 ? formatSeconds(queuedMs) : ""}
+                      {queuedMs > 0 ? formatElapsedTenths(queuedMs) : ""}
                     </td>
                     <td className="px-1 py-1 text-center align-top">
                       <Button

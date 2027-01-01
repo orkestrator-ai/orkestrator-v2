@@ -12,11 +12,16 @@ afterEach(() => {
 
 const GB = 1024 ** 3;
 
+// The hook keeps the snapshot with the later `measuredAt`, so every one here is
+// a fixed time in a known order. Never compare one with today's date.
+const MEASURED_AT = "2026-10-12T01:00:00Z";
+const LATER = "2026-10-12T02:00:00Z";
+
 function usage(overrides: Partial<EnvironmentDiskUsage> = {}): EnvironmentDiskUsage {
   return {
     environmentId: "e1",
     environmentType: "local",
-    measuredAt: new Date().toISOString(),
+    measuredAt: MEASURED_AT,
     primary: {
       kind: "worktree",
       path: "/w/app-feature",
@@ -115,7 +120,7 @@ describe("disk usage hook reconciliation", () => {
       { initialProps: { initial: undefined } as { initial?: EnvironmentDiskUsage } },
     );
     expect(result.current.loading).toBe(true);
-    const overview = usage({ measuredAt: "2026-10-12T02:00:00Z", totalBytes: 7 * GB });
+    const overview = usage({ measuredAt: LATER, totalBytes: 7 * GB });
     rerender({ initial: overview });
     expect(result.current.usage).toBe(overview);
     expect(result.current.loading).toBe(false);
@@ -133,8 +138,10 @@ describe("disk usage hook reconciliation", () => {
     );
     expect(result.current.usage).toBe(first);
     expect(result.current.loading).toBe(false);
-    const next = usage({ totalBytes: 8 * GB, measuredAt: "2027-01-01T00:00:00Z" });
+    const next = usage({ totalBytes: 8 * GB, measuredAt: LATER });
     rerender({ initial: next });
+    expect(result.current.usage).toBe(next);
+    rerender({ initial: usage() });
     expect(result.current.usage).toBe(next);
     expect(get).not.toHaveBeenCalled();
   });

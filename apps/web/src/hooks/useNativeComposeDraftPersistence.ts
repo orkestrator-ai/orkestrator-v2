@@ -21,6 +21,7 @@ import {
   normalizeTranscriptAnnotationComment,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
+import { transferredComposerDraft } from "@/lib/chat/transferred-draft";
 import type { WebAnnotationMigratedReference } from "@orkestrator/protocol/web-annotations";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
@@ -460,12 +461,18 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       ) {
         return false;
       }
+      // A transferred prompt still holds what was sent around the user's words.
+      // The tmux composer sends its text as it stands and keeps it whole.
+      const content: Pick<PersistedNativeComposeDraft, "text" | "annotations" | "metadata"> =
+        value.operationId && state.setAnnotations && state.setDraftMetadata
+          ? transferredComposerDraft(value, sessionKey.slice(sessionKey.indexOf(":") + 1))
+          : value;
       const mentions = value.mentions.filter(isPersistedFileMention);
       // Structure first, then the shared capability table for the resolved
       // platform. Model vision support is left to the composer's send path.
       const attachments = restorableDraftAttachments(namespace, value.metadata, value.attachments);
-      const annotations = Array.isArray(value.annotations)
-        ? value.annotations
+      const annotations = Array.isArray(content.annotations)
+        ? content.annotations
             .filter(isTranscriptAnnotation)
             .slice(0, MAX_TRANSCRIPT_ANNOTATIONS)
             .map((annotation) => ({
@@ -475,15 +482,15 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         : [];
       applyingHydration = true;
       try {
-        state.setDraftText(sessionKey, value.text);
+        state.setDraftText(sessionKey, content.text);
         state.setDraftMentions(sessionKey, mentions as TMention[]);
         state.clearAttachments(sessionKey);
         for (const attachment of attachments) {
           state.addAttachment(sessionKey, attachment as TAttachment);
         }
         state.setAnnotations?.(sessionKey, annotations);
-        if (value.metadata !== undefined) {
-          state.setDraftMetadata?.(sessionKey, value.metadata);
+        if (content.metadata !== undefined) {
+          state.setDraftMetadata?.(sessionKey, content.metadata);
         }
         transferred = Boolean(value.operationId);
         restored = true;
@@ -491,12 +498,12 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         applyingHydration = false;
       }
       if (typeof value.operationId === "string" && value.operationId) {
-        recordAdoptedDraftTransfer(key, node, value.operationId, value.text);
+        recordAdoptedDraftTransfer(key, node, value.operationId, content.text);
         transferRestored(value);
       }
       void rebuildImagePreviews(attachments).catch(() => undefined);
 
-      return true;
+      return { text: content.text };
     };
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
     let checking = false;
@@ -540,11 +547,12 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
           node,
           operation.operationId,
           (value) => {
-            if (pendingDraftTransfers(node).has(key) || !restore(value)) return false;
+            const applied = !pendingDraftTransfers(node).has(key) && restore(value);
+            if (!applied) return false;
             hydrated = true;
             if (timer) clearTimeout(timer);
             setRestoreGeneration((generation) => generation + 1);
-            return true;
+            return applied;
           },
         );
       } catch {

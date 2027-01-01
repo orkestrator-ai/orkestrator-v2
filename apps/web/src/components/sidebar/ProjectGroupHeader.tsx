@@ -19,6 +19,7 @@ import {
 } from "@/components/projects/CoordinatorActivityIcon";
 import { Button } from "@/components/ui/button";
 import { preloadCreateEnvironmentDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
+import { environmentCountText } from "@/lib/federation/aggregate";
 import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -56,6 +57,8 @@ export interface ProjectCardDetails {
   /** Where the checkout is: its path, or another machine's checkout folder name. */
   path?: string;
   environmentCount: number;
+  /** How many of them show the turning ring. */
+  activeCount: number;
   runningCount: number;
   /** What a click on the header opens. */
   openHint: string;
@@ -63,7 +66,7 @@ export interface ProjectCardDetails {
 
 /**
  * The header of a project in the single-machine sidebar: the drag handle and
- * name, the environment count, the hover card, the context menu, the project
+ * name, the active and total environments, the hover card, the context menu, the project
  * home's activity, the "+" button and the chevron. `SortableProjectGroup`
  * supplies the facts and actions. The multi-machine list has repository
  * headings instead (`RepositoryEnvironmentList`).
@@ -128,6 +131,8 @@ export function ProjectGroupHeader({
     ) : null);
   const coordinatorLabel = coordinatorActivityLabel(coordinatorActivity);
   const coordinatorDescriptionId = useId();
+  const count = environmentCountText({ active: card.activeCount, total: card.environmentCount });
+  const countDescriptionId = useId();
   const repositoryMember = useContext(RepositoryMemberContext);
   const activityIcon = leadingIcon && (
     <CoordinatorActivityIcon state={coordinatorActivity}>{leadingIcon}</CoordinatorActivityIcon>
@@ -154,6 +159,7 @@ export function ProjectGroupHeader({
             // Joined with the drag instructions dnd-kit describes the handle with.
             aria-describedby={
               [
+                card.environmentCount > 0 ? countDescriptionId : undefined,
                 sortable ? dragAttributes?.["aria-describedby"] : undefined,
                 coordinatorLabel ? coordinatorDescriptionId : undefined,
               ]
@@ -188,8 +194,12 @@ export function ProjectGroupHeader({
             )}
             <span className={cn("truncate font-medium", labelClassName)}>{label}</span>
             {card.environmentCount > 0 && (
-              <span className="flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-md bg-white/[0.07] px-1 text-[10px] text-zinc-300">
-                {card.environmentCount}
+              // Said in words by the description below; "8/19" is read badly.
+              <span
+                aria-hidden="true"
+                className="flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-md bg-white/[0.07] px-1 text-[10px] text-zinc-300"
+              >
+                {count.ratio}
               </span>
             )}
           </button>
@@ -205,8 +215,7 @@ export function ProjectGroupHeader({
           {card.repository && <p className="font-mono text-xs">{card.repository}</p>}
           {card.path && <p className="text-xs text-muted-foreground">{card.path}</p>}
           <p className="text-xs text-muted-foreground mt-1">
-            {card.environmentCount} environment
-            {card.environmentCount !== 1 && "s"}
+            {count.spoken}
             {card.runningCount > 0 && ` (${card.runningCount} running)`}
           </p>
           {coordinatorLabel && <p className="text-xs text-muted-foreground">{coordinatorLabel}</p>}
@@ -266,6 +275,11 @@ export function ProjectGroupHeader({
         </ContextMenuContent>
       </ContextMenu>
 
+      {card.environmentCount > 0 && (
+        <span id={countDescriptionId} className="sr-only">
+          {count.spoken}
+        </span>
+      )}
       {coordinatorLabel && (
         <span id={coordinatorDescriptionId} className="sr-only">
           {coordinatorLabel}

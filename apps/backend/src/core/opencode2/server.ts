@@ -44,6 +44,10 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { ProviderUnavailableError } from "../agent-provider-contract.js";
 import { OPENCODE_LAUNCH_ENVIRONMENT_SOURCE } from "../agent-credential-files.js";
 import type { OpenCode2Client } from "./client.js";
+import {
+  OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
+  buildOpenCode2ReviewShellPluginSource,
+} from "./review-shell-plugin.js";
 import type { OpenCode2Info } from "./types.js";
 import { mirrorOpenCodeUserConfig, openCode2InlineConfig } from "./user-config.js";
 
@@ -294,25 +298,31 @@ export function openCode2HostPaths(dataDir: string) {
 }
 
 /**
- * Write the config directory: the credential plugin, and a read-only mirror of
- * the user's global OpenCode configuration as `env` (the server's own
- * environment) locates it ({@link mirrorOpenCodeUserConfig}). Returns it.
+ * Write the config directory: the credential plugin, the reviewer shell guard,
+ * and a read-only mirror of the user's global OpenCode configuration as `env`
+ * (the server's own environment) locates it ({@link mirrorOpenCodeUserConfig}).
+ * Returns it.
  */
 export async function writeOpenCode2HostConfig(
   dataDir: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string> {
   const { configDir, customConfig } = openCode2HostPaths(dataDir);
-  const pluginDir = path.join(configDir, "plugins", OPENCODE2_CREDENTIAL_PLUGIN_ID);
-  await mkdir(pluginDir, { recursive: true, mode: 0o700 });
-  const plugin = path.join(pluginDir, "index.ts");
-  // A server starting alongside this one must never load half a file.
-  const staged = `${plugin}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(staged, buildOpenCode2CredentialPluginSource(), { mode: 0o600, flag: "wx" });
-    await rename(staged, plugin);
-  } finally {
-    await rm(staged, { force: true });
+  for (const [id, source] of [
+    [OPENCODE2_CREDENTIAL_PLUGIN_ID, buildOpenCode2CredentialPluginSource()],
+    [OPENCODE2_REVIEW_SHELL_PLUGIN_ID, buildOpenCode2ReviewShellPluginSource()],
+  ] as const) {
+    const pluginDir = path.join(configDir, "plugins", id);
+    await mkdir(pluginDir, { recursive: true, mode: 0o700 });
+    const plugin = path.join(pluginDir, "index.ts");
+    // A server starting alongside this one must never load half a file.
+    const staged = `${plugin}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(staged, source, { mode: 0o600, flag: "wx" });
+      await rename(staged, plugin);
+    } finally {
+      await rm(staged, { force: true });
+    }
   }
   try {
     await mirrorOpenCodeUserConfig({ configDir, customConfigFile: customConfig, env });

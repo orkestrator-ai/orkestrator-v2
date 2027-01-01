@@ -6,6 +6,8 @@ import {
   type LegacyReviewPackage,
   type ReviewPackageReference,
 } from "@orkestrator/protocol/review-workflow";
+import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { GIT_REFUSED_RULE, withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
 import {
   createDiscoveryPrompt,
   createReviewPreparationPrompt,
@@ -441,6 +443,65 @@ describe("prompt contract edge cases", () => {
     expect(prompt).toContain("Read the package's `validationReport` first");
     expect(prompt).toContain("do not attribute a `pre-existing` failure to this change");
     expect(prompt).toContain("Do not modify, create, or delete files");
+  });
+
+  test("only an OpenCode reviewer is told to try the plain Git command once more", () => {
+    const policy = resolveNativeAgentExecutionPolicy(
+      { environmentType: "local", networkAccessMode: "full" },
+      "automated-review",
+    );
+    const input: Parameters<typeof createDiscoveryPrompt>[0] = {
+      reviewPackage: {
+        kind: "file",
+        id: "package-1",
+        round: 1,
+        preparedAt: "2026-08-31T00:00:00.000Z",
+        targetBranch: "main",
+        baseRef: "a".repeat(40),
+        headRef: "b".repeat(40),
+        sha256: "c".repeat(64),
+        filePath: ".orkestrator/review-artifacts/package-1/review-package.json",
+        bytes: 1,
+        changedFileCount: 1,
+        diffCharacters: 1,
+        limitations: [],
+      },
+    };
+    const prompt = createDiscoveryPrompt(input);
+    // Every other provider's reviewer: the text it always had.
+    expect(prompt).toContain(
+      "- When this session refuses Git commands (some read-only sessions do), do not retry them: read the diff from the file the package's `diffArtifact.path` names instead, which Orkestrator wrote from the same range and verified before dispatch. If the package has no `diffArtifact`, its limitations say why; review the `changedFiles` it lists and record that you could not read the diff as a limitation.\n",
+    );
+    expect(prompt).not.toContain("Shell commands in this session");
+
+    const openCode = withOpenCodeReviewerShell(prompt, policy);
+    expect(openCode).not.toContain("When this session refuses Git commands");
+    expect(openCode).toContain("Run the plain reading command once by itself");
+    expect(openCode).toContain("Only when that is refused too, treat Git as refused");
+    // The sealed diff is still where a reviewer without Git goes.
+    expect(openCode).toContain("`diffArtifact.path`");
+    expect(openCode).toContain("sed -n '10,20p;40,50p'");
+    expect(openCode).toContain("One refused part refuses the whole command");
+
+    // A ticket that quotes the rule keeps its text, and the working rule still changes.
+    const quoting = createDiscoveryPrompt({
+      ...input,
+      context: {
+        ticketTitle: "Reviewer rules",
+        ticketDescription: `Today:\n${GIT_REFUSED_RULE}\nChange it.`,
+        comments: [GIT_REFUSED_RULE],
+      },
+    });
+    const quotes = quoting.split(GIT_REFUSED_RULE).length - 2;
+    expect(quotes).toBe(2);
+    const rewritten = withOpenCodeReviewerShell(quoting, policy);
+    expect(rewritten.split(GIT_REFUSED_RULE)).toHaveLength(quotes + 1);
+    expect(rewritten.split("\n")).not.toContain(GIT_REFUSED_RULE);
+    expect(rewritten.split("- A refused command does not mean that Git is refused.")).toHaveLength(
+      2,
+    );
+    const contextEnd = quoting.indexOf("### How to work");
+    expect(rewritten.slice(0, contextEnd)).toBe(quoting.slice(0, contextEnd));
   });
 
   test("gives an inline legacy package the same working rules as a file-backed one", () => {

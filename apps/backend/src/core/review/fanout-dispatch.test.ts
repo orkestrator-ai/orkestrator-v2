@@ -13,6 +13,7 @@ import {
   ProviderDispatchPreparationError,
   ProviderUnavailableError,
 } from "../build-pipeline/provider.js";
+import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
 import { ReviewFanoutRunner, type ReviewFanoutHost } from "./fanout.js";
 
 const policy = resolveNativeAgentExecutionPolicy(
@@ -38,7 +39,7 @@ function harness(
   reviewerMode: "plan" | "build",
   sendImpl?: (sessionId: string, options: Record<string, unknown>) => Promise<void>,
 ) {
-  const sends: Array<{ sessionId: string; options: Record<string, unknown> }> = [];
+  const sends: Array<{ sessionId: string; prompt: string; options: Record<string, unknown> }> = [];
   const attached: Array<{ sessionId: string; options?: Record<string, unknown> }> = [];
   const saves: ReviewerRecord[] = [];
   const abandoned: string[] = [];
@@ -49,8 +50,8 @@ function harness(
     async prepareDispatch(sessionId: string, options?: Record<string, unknown>) {
       attached.push({ sessionId, options });
     },
-    async send(sessionId: string, _prompt: string, options: Record<string, unknown>) {
-      sends.push({ sessionId, options });
+    async send(sessionId: string, prompt: string, options: Record<string, unknown>) {
+      sends.push({ sessionId, prompt, options });
       await sendImpl?.(sessionId, options);
     },
     async status() {
@@ -62,6 +63,7 @@ function harness(
   } as unknown as BuildPipelineProvider;
   let policyReads = 0;
   let rejectPolicy = false;
+  let current = policy;
   const reviewer = preparedReviewer();
   const host: ReviewFanoutHost = {
     workflowId: "workflow-1",
@@ -76,7 +78,7 @@ function harness(
     async executionPolicy() {
       policyReads += 1;
       if (rejectPolicy) throw new Error("storage unavailable");
-      return policy;
+      return current;
     },
     async save() {
       saves.push(structuredClone(reviewer));
@@ -102,6 +104,9 @@ function harness(
     saves,
     abandoned,
     policyReads: () => policyReads,
+    usePolicy(value: typeof policy) {
+      current = value;
+    },
     rejectPolicy(value: boolean) {
       rejectPolicy = value;
     },
@@ -326,6 +331,30 @@ describe("review fan-out dispatch preparation", () => {
       status: "failed",
       error: "The session is closing",
     });
+  });
+
+  test("describes the reviewer shell to OpenCode only, and only where it applies", async () => {
+    const plain = "Inspect the immutable review package";
+    const sent = async (
+      mode: "plan" | "build",
+      agent: "opencode" | "codex",
+      reviewerPolicy = policy,
+    ) => {
+      const h = harness(mode);
+      h.usePolicy(reviewerPolicy);
+      h.reviewer.agent = agent;
+      await new ReviewFanoutRunner(h.host).advanceReviewers([h.reviewer]);
+      return h.sends[0]?.prompt;
+    };
+    expect(await sent("plan", "opencode")).toBe(withOpenCodeReviewerShell(plain, policy));
+    expect(await sent("plan", "opencode")).toContain("## Shell commands in this session");
+    // A policy without the shell: every command it describes would be refused.
+    for (const denied of ["bash", "shell", "*"]) {
+      const noShell = { ...policy, toolPolicy: { deny: [denied] } };
+      expect(await sent("plan", "opencode", noShell)).toBe(plain);
+    }
+    expect(await sent("plan", "codex")).toBe(plain);
+    expect(await sent("build", "opencode")).toBe(plain);
   });
 
   test("does not resolve or supply review shell policy in build mode", async () => {

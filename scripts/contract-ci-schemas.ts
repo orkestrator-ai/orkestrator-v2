@@ -38,14 +38,15 @@
  * The repository root does not depend on `effect`; the Effect modules are
  * resolved from `packages/protocol` at run time.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson } from "@orkestrator/protocol/contract/json-schema";
-import { formatSnapshotJson } from "./contract-snapshots.ts";
+import { CONTRACTS_DIRECTORY, formatSnapshotJson } from "./contract-snapshots.ts";
+import { withoutRepositoryVariables } from "./test-prove-checkout.ts";
 
 const repoRoot = join(import.meta.dir, "..");
 const scriptPath = join(import.meta.dir, "contract-ci-schemas.ts");
@@ -58,6 +59,8 @@ const DIGEST_FILE_CHARS = 16;
 const CHILD_FLAG = "--child";
 const CHILD_TIMEOUT_MS = 60_000;
 const MAX_CHILD_OUTPUT_BYTES = 1024 * 1024;
+const GIT_TIMEOUT_MS = 60_000;
+const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 /** Fixtures per (command, schema); seeded, so a run is reproducible. */
 export const FIXTURES_PER_SCHEMA = 25;
 
@@ -104,7 +107,12 @@ export function readStoredSchema(
 ): JsonSchemaDocument | null {
   const file = join(contractsDirectory, schemaStoreFile(digest));
   if (!existsSync(file)) return null;
-  const stored = JSON.parse(readFileSync(file, "utf8")) as StoredSchema;
+  return parseStoredSchema(readFileSync(file, "utf8"), digest);
+}
+
+/** The document in a store file's text; throws when it is not the schema with `digest`. */
+function parseStoredSchema(text: string, digest: string): JsonSchemaDocument {
+  const stored = JSON.parse(text) as StoredSchema;
   if (stored.schemaVersion !== SCHEMA_STORE_SCHEMA_VERSION) {
     fail(`${schemaStoreFile(digest)}: unknown schemaVersion ${String(stored.schemaVersion)}.`);
   }
@@ -114,21 +122,109 @@ export function readStoredSchema(
   return stored.document;
 }
 
+/** Where Git still has a schema file that the store lost. */
+export type SchemaHistory =
+  | { readonly kind: "found"; readonly commit: string }
+  /** `shallow`: the clone does not have the whole history. */
+  | { readonly kind: "absent"; readonly shallow: boolean }
+  /** Git could not be asked (not a checkout, no `git`). */
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+function git(cwd: string, args: readonly string[]): string {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: withoutRepositoryVariables(process.env),
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: MAX_GIT_OUTPUT_BYTES,
+  });
+  if (result.error) fail(result.error.message);
+  if (result.status !== 0) {
+    fail(result.stderr.trim().split("\n")[0] || `git exited with status ${result.status}`);
+  }
+  return result.stdout;
+}
+
+/**
+ * The newest commit whose store file for `digest` holds that schema (the
+ * digest is verified), from HEAD's history first, then from every ref.
+ */
+export function findSchemaInHistory(contractsDirectory: string, digest: string): SchemaHistory {
+  // Relative to the contracts directory, for the pathspec and `<commit>:./<path>`.
+  const file = `./${schemaStoreFile(digest)}`;
+  try {
+    for (const revisions of ["HEAD", "--all"]) {
+      // Commits that added or changed the file, so each of them has it. Merges
+      // are compared with every parent (`-m`, `--full-history`), and a root
+      // commit counts: CI's shallow clone makes the base branch's commit one.
+      const commits = git(contractsDirectory, [
+        "-c",
+        "log.showRoot=true",
+        "log",
+        revisions,
+        "--full-history",
+        "-m",
+        "--no-renames",
+        "--diff-filter=AMT",
+        "--format=%H",
+        "--",
+        file,
+      ]);
+      for (const commit of new Set(commits.split("\n").filter((line) => line !== ""))) {
+        const text = git(contractsDirectory, ["show", `${commit}:${file}`]);
+        try {
+          parseStoredSchema(text, digest);
+        } catch {
+          continue; // Another or a damaged schema under the same name.
+        }
+        return { kind: "found", commit };
+      }
+    }
+    const shallow = git(contractsDirectory, ["rev-parse", "--is-shallow-repository"]);
+    return { kind: "absent", shallow: shallow.trim() === "true" };
+  } catch (error) {
+    return { kind: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** How to bring back a schema only a release uses: `contract:manifest` cannot write it. */
+function restoreAdvice(contractsDirectory: string, digest: string): string {
+  const file = `${CONTRACTS_DIRECTORY}/${schemaStoreFile(digest)}`;
+  const missing = `${file} is missing, and \`mise run contract:manifest\` cannot write it because the current code no longer has this schema.`;
+  const history = findSchemaInHistory(contractsDirectory, digest);
+  switch (history.kind) {
+    case "found":
+      return `${missing} Restore it from Git at the repository root and commit it: \`git restore --source=${history.commit} -- ${file}\` (run \`git fetch origin\` first if your clone does not have that commit).`;
+    case "absent":
+      return `${missing} No commit reachable in this clone holds it${history.shallow ? ", but the clone is shallow: run `git fetch --unshallow origin` and check again" : ": run `git fetch origin` and check again, or recover the file from another clone"}.`;
+    case "unavailable":
+      return `${missing} Git could not be searched for it (${history.reason}): run this check in a Git checkout to get the command that restores it.`;
+  }
+}
+
 /**
  * The store's problems for the digests the CI job needs (digest → the
  * commands and releases that use it): a missing schema or one that does not
- * hash to its digest.
+ * hash to its digest. `current` holds the digests of the current manifest,
+ * which `contract:manifest` can write; any other one has to come from Git.
+ * Nothing is restored here: a check that repaired the tree would pass on a
+ * commit that still lacks the file.
  */
 export function checkSchemaStore(
   contractsDirectory: string,
   needed: ReadonlyMap<string, readonly string[]>,
+  current: ReadonlySet<string> = new Set(),
 ): string[] {
   const problems: string[] = [];
   for (const [digest, users] of needed) {
     try {
       if (readStoredSchema(contractsDirectory, digest) === null) {
         problems.push(
-          `No stored argument schema for ${digest} (${users.join(", ")}): run \`mise run contract:manifest\` and commit packages/protocol/contracts/${SCHEMA_STORE_DIRECTORY}/.`,
+          `No stored argument schema for ${digest} (${users.join(", ")}): ${
+            current.has(digest)
+              ? `run \`mise run contract:manifest\` and commit ${CONTRACTS_DIRECTORY}/${SCHEMA_STORE_DIRECTORY}/.`
+              : restoreAdvice(contractsDirectory, digest)
+          }`,
         );
       }
     } catch (error) {

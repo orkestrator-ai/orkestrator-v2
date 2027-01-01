@@ -19,7 +19,7 @@ Analysed 2026-11-13 against `main` at `17d28238c` (earlier 2026-11-11 against `1
 **Investigation.**
 
 - Unit and integration tests: `readable-host-roots.test.ts`, `media-stream.test.ts` ("readable-roots media streams"), `environment-image-source.test.ts` and `FilePreview.media-stream.test.tsx`.
-- 2026-11-11, beelink2 (Linux, headless Chromium 158 through Playwright 1.65.0), `dev:test` profile `file-stream-5800` started with `--fixture --fixture-environments local --no-agent-credentials --agent-platforms codex --headless` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`; no provider turn. A 9,691,771-byte random-pixel PNG (1750×1750) and a 160-byte SVG were written to `qa-media/` in `fixture-local`'s worktree and opened from the Files panel's All files tab:
+- 2026-11-11, Linux host B (x64, 16 cores, headless Chromium 158 through Playwright 1.65.0), `dev:test` profile `file-stream-5800` started with `--fixture --fixture-environments local --no-agent-credentials --agent-platforms codex --headless` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`; no provider turn. A 9,691,771-byte random-pixel PNG (1750×1750) and a 160-byte SVG were written to `qa-media/` in `fixture-local`'s worktree and opened from the Files panel's All files tab:
   - The PNG's `<img>` loaded from the content origin (`http://localhost:<port>/m/<capability>`, a different site from the page's `127.0.0.1`) and decoded at 1750×1750. A plain GET of that URL answered 200 with all 9,691,771 bytes; `Range: bytes=0-99` answered 206 `bytes 0-99/9691771`.
   - The SVG loaded as a `data:image/svg+xml` URL (120×120) through `read_environment_file_base64`.
   - No Content Security Policy error was logged.

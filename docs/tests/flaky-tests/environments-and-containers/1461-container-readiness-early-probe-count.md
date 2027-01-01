@@ -34,4 +34,5 @@
 - **Still catches the bug:** with the production pause removed, the test failed
   with 69 probes against a limit of 6.
 - **Stress verification:** three rounds of 24 concurrent copies of this test on
-  mbp3. The previous test failed 61 of 72 runs; the repaired test failed 0 of 72.
+  Mac B (MacBook Pro, Apple M5 Max, 18 cores). The previous test failed 61 of 72
+  runs; the repaired test failed 0 of 72.

@@ -87,10 +87,10 @@ observation window before resolving.
 
 ## Reproduced and fixed (to-do 0042 task 11), 2026-11-01
 
-Resolved. Run on Linux (beelink), branch `preview-flakes-d5abda30c5f5-r1` from
-`main` at `93b99bfba`, with one worker while other builds ran on the host.
-Electron used a private Xvfb display inside a private, loopback-only network
-namespace. Durations are not reference figures.
+Resolved. Run on Linux host A (x64, 16 cores), branch
+`preview-flakes-d5abda30c5f5-r1` from `main` at `93b99bfba`, with one worker
+while other builds ran on the host. Electron used a private Xvfb display inside
+a private, loopback-only network namespace. Durations are not reference figures.
 
 - **Natural reproduction: none.** The keyboard test with the 2026-10-21 picker
   logic (2-second focus wait) passed 5 of 5 on two pinned CPU cores. The
@@ -151,7 +151,7 @@ namespace. Durations are not reference figures.
 ## Re-run with the 0622 fix (to-do 0042 task 11), 2026-11-06
 
 No recurrence. Branch `preview-flakes-1bb27c3be3fd-r1` from `main` at
-`e6c3da899`, Linux (beelink), Electron headless
+`e6c3da899`, Linux host A, Electron headless
 (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`) in a private loopback-only
 network namespace, one worker, other builds on the host. The keyboard test
 passed 10 of 10 before the 0622 fix, 10 of 10 on the committed fix

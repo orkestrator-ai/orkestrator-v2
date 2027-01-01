@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { buildOpenCode2ReviewShellPluginSource } from "./review-shell-plugin.js";
 import {
   OPENCODE2_FLAGS,
   buildOpenCode2CredentialPluginSource,
@@ -151,7 +152,7 @@ describe("openCode2HostLaunch", () => {
 });
 
 describe("writeOpenCode2HostConfig", () => {
-  test("writes the credential plugin as a directory plugin, owner-only", async () => {
+  test("writes its plugins as directory plugins, owner-only", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "ork-opencode2-config-"));
     dirs.push(dataDir);
     const configDir = await writeOpenCode2HostConfig(dataDir, { HOME: dataDir });
@@ -161,6 +162,9 @@ describe("writeOpenCode2HostConfig", () => {
     expect(source).toContain("OPENCODE_PASSWORD");
     expect(source).not.toContain("import ");
     expect((await stat(plugin)).mode & 0o777).toBe(0o600);
+    const guard = path.join(configDir, "plugins", "orkestrator-review-shell", "index.ts");
+    expect(await readFile(guard, "utf8")).toBe(buildOpenCode2ReviewShellPluginSource());
+    expect((await stat(guard)).mode & 0o777).toBe(0o600);
     // Idempotent.
     await writeOpenCode2HostConfig(dataDir, { HOME: dataDir });
   });

@@ -15,6 +15,7 @@ import {
   selectPinnedToolchainArtifacts,
 } from "@orkestrator/toolchain/manifest";
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
+import { AGENT_PLATFORM_TOOLS } from "@orkestrator/protocol/agent-tools";
 import { DEFAULT_ALLOWED_DOMAINS } from "@orkestrator/protocol/network-allowlist";
 import {
   DEFAULT_ALLOWED_DOMAINS_FILE,
@@ -952,6 +953,11 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
       if (name === "opencode2") continue;
       expect(agentPlatformForToolchain(name)).toBe(name);
       expect<readonly string[]>(AGENT_PLATFORMS).toContain(name);
+    }
+    // The renderer's copy of this mapping, which Settings' Install button reads.
+    for (const platform of AGENT_PLATFORMS) {
+      const tool = AGENT_PLATFORM_TOOLS[platform];
+      expect<readonly string[]>(agentToolchainsForPlatform(platform)).toEqual(tool ? [tool] : []);
     }
   });
 

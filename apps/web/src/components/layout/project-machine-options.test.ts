@@ -32,22 +32,22 @@ describe("projectMachineOptions", () => {
 
   test("opens the command node's copy when its id is not known yet", () => {
     const [option] = projectMachineOptions(
-      [target(null, "mini", { machine: null })],
+      [target(null, "mill", { machine: null })],
       "command-scope",
     );
-    expect(option).toMatchObject({ connectionId: "command-scope", projectId: "mini-project" });
+    expect(option).toMatchObject({ connectionId: "command-scope", projectId: "mill-project" });
   });
 
   test("keeps the colour and availability of each machine", () => {
     const options = projectMachineOptions(
       [
-        target("command", "mini", { current: true, colorToken: "teal" }),
+        target("command", "mill", { current: true, colorToken: "teal" }),
         target("leaf", "laptop", { available: false }),
       ],
       "command",
     );
     expect(options).toEqual([
-      expect.objectContaining({ name: "mini", colorToken: "teal", available: true, current: true }),
+      expect.objectContaining({ name: "mill", colorToken: "teal", available: true, current: true }),
       expect.objectContaining({ name: "laptop", available: false, current: false }),
     ]);
     expect("colorToken" in options[1]!).toBe(false);

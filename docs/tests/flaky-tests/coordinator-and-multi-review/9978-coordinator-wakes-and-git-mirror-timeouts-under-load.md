@@ -106,7 +106,7 @@ Status stays open; no assertion, timeout or skip changed.
   Electron specs, the headless Electron spec list and its unit test; it
   touches none of the owning files or anything they import.
 - **Command:** `env -u NODE_ENV mise run test:logged -- --name review-default-tests-rerun2 -- mise run test`
-  on beelink2 (Linux x86_64, 16 cores), with the browser suite running
+  on Linux host B (Linux x86_64, 16 cores), with the browser suite running
   alongside it and a host load average of 35 to 67.
 - **Failure:** 21 backend cases in the same four files, among them `pull
   request status wakes > a PR wakes once per state change until merge
@@ -155,8 +155,9 @@ Status stays open; no assertion, timeout or skip changed.
 
 ## Client-outage restart review — 2026-11-11
 
-Preparation for `beelink2-restart-failure-b5978072af7f-r1` (base `963ffa6ab`,
-validated at `e7e25352f`) ran `mise run test:logged -- --name review-default-tests -- mise run test`.
+Preparation for `linux-host-b-restart-failure-b5978072af7f-r1` (base
+`963ffa6ab`, validated at `e7e25352f`) ran
+`mise run test:logged -- --name review-default-tests -- mise run test`.
 
 - **Failure:** one backend case, `pull request status wakes > a review joining
   a create_pr follow is found by its own request; one of them reports`, timed

@@ -8,12 +8,12 @@ test("names the machine the environment is on, with its status", () => {
   render(
     <EnvironmentTooltipBody
       name="feature"
-      machine={{ name: "arktech-mini", colorToken: "teal", status: "this window" }}
+      machine={{ name: "atelier-mill", colorToken: "teal", status: "this window" }}
       details={{ environmentType: "local" }}
     />,
   );
   expect(screen.getByTestId("environment-tooltip-machine").textContent).toBe(
-    "On arktech-mini · this window",
+    "On atelier-mill · this window",
   );
   expect(screen.getByText("Local worktree")).toBeTruthy();
 });

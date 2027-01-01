@@ -103,8 +103,9 @@ prior deterministic observations. No assertion, timeout or skip was changed.
 
 ## macOS cleanup evidence (to-dos 0023 and 0248) — 2026-11-13
 
-On base `17d28238c` (no design or renderer change on the branch), arktech-mini
-(macOS 27.2 arm64, nine other builds on the host), the first of two runs of
+On base `17d28238c` (no design or renderer change on the branch), Mac A
+(Apple M5 Pro, 18 cores; macOS 27.2 arm64, nine other builds on the host), the
+first of two runs of
 
 ```sh
 mise run test:logged -- --name design-0248-mac -- env TMPDIR=<empty private dir> ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:agent:design:isolated --no-agent-credentials --no-host-seed
@@ -131,7 +132,7 @@ specific lead than the earlier missing-pane-layout observations.
 
 ## `UPPER.ORKDES` missing from the tree on macOS: cause and fix — 2026-11-14
 
-From to-do 8015 (retired 2026-11-14) task 4, on `arktech-mini` (macOS 27.2),
+From to-do 8015 (retired 2026-11-14) task 4, on Mac A (macOS 27.2),
 base `dc90609bf`, credential-free profile `t8015-mac` started with
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile t8015-mac
 --fixture --no-agent-credentials --no-host-seed --headless --agent-platforms codex`;
@@ -172,7 +173,7 @@ Changed, unverified. The pane-layout check after opening each text-fallback file
 
 ## Sweep runs on Linux (2026-12-08): two test faults fixed, still open
 
-Six runs of the complete owner on Linux (omarchy-hp, 12 cores, headless,
+Six runs of the complete owner on Linux host C (12 cores, headless,
 credential-free), base `922113751`, each
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name design-isolated-N -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex`
 on a fresh disposable profile (one worker). `mise run flaky:recurrence -- 0380 --base 922113751 --registry-ref origin/main`
@@ -236,9 +237,9 @@ Reopened and resolved in one change. The recurrence check on base `377ca41c7`
 answered "resolved, and the base contains its fix": a real recurrence of the
 case, though with a new cause.
 
-- **Failure:** Linux (beelink), commit `c99f117b8`, a branch that changes no
-  design, transcript or renderer code. The check before a merge ran
-  `mise run test:agent:browser:isolated` (three shards, one worker each).
+- **Failure:** Linux host A (x64, 16 cores), commit `c99f117b8`, a branch
+  that changes no design, transcript or renderer code. The check before a merge
+  ran `mise run test:agent:browser:isolated` (three shards, one worker each).
   `a guided design keeps the brief in its transcript across reload` failed after
   19 s at `e2e/agent-testing/design-canvas.spec.ts:389`, the brief's check after
   the reload: `strict mode violation … resolved to 2 elements`, a

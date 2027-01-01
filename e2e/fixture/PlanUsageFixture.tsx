@@ -36,17 +36,17 @@ function switchLog(): CoordinatorAccountSwitchRecord[] {
     record(
       1,
       96,
-      "rkmbp",
-      "618BTrading",
-      "arkaydeusdev",
+      "rowan",
+      "101ATrading",
+      "sampledev",
       "User asked to move off the limited account",
     ),
-    record(2, 30, "beelink", "arkaydeusdev", "618BTrading", "Weekly limit reached on arkaydeusdev"),
+    record(2, 30, "birch", "sampledev", "101ATrading", "Weekly limit reached on sampledev"),
     ...Array.from({ length: 10 }, (_, index) =>
       record(
         3 + index,
         20 - index,
-        "mini",
+        "mill",
         "Host login",
         "Second account",
         `Routine move ${index + 1}`,
@@ -55,9 +55,9 @@ function switchLog(): CoordinatorAccountSwitchRecord[] {
     record(
       13,
       1,
-      "omarchy-hp",
-      "618BTrading",
-      "arkaydeusdev",
+      "orchard-hq",
+      "101ATrading",
+      "sampledev",
       "Workers are about to hit the 5-hour limit",
     ),
   ];
@@ -87,14 +87,14 @@ function installPlanUsageFixture() {
     ],
     fetchedAt: "2026-10-01T12:57:00.000Z",
   };
-  const fromBeelink: PlanUsageSnapshot = {
+  const fromBirch: PlanUsageSnapshot = {
     ...freshHere,
     windows: [
       { window: "primary", label: "5-hour limit", usedPercent: 100 },
       { window: "secondary", label: "Weekly limit", usedPercent: 88 },
     ],
     fetchedAt: "2026-10-01T12:59:00.000Z",
-    readOn: { nodeId: "bk_beelink", nodeName: "beelink" },
+    readOn: { nodeId: "bk_birch", nodeName: "birch" },
   };
   const neverRead: PlanUsageSnapshot = {
     platform: "codex",
@@ -107,7 +107,7 @@ function installPlanUsageFixture() {
   const usageFor = (accountId: unknown): PlanUsageSnapshot => {
     if (!sharedReadings) return staleReading;
     if (accountId === thirdId) return neverRead;
-    return accountId === "default" || accountId === undefined ? freshHere : fromBeelink;
+    return accountId === "default" || accountId === undefined ? freshHere : fromBirch;
   };
   const grant: CoordinatorAccountSwitchGrantState | null = params.has("switch-log")
     ? {

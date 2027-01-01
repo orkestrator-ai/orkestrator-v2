@@ -5,7 +5,7 @@
 - **Date observed:** 2026-10-26
 - **Test:** `packaged client against a real backend > scenario: retry-and-retention`
 - **File:** `packages/cli/tests/cli-client.test.ts`
-- **Original command:** `mise run test` on branch `todo-0109-rootless-linux-runtime-d03790b22a6c` (omarchy-hp, shared host), CLI package `test:workspace` with two workers.
+- **Original command:** `mise run test` on branch `todo-0109-rootless-linux-runtime-d03790b22a6c` (Linux host C, x64, 12 cores, shared host), CLI package `test:workspace` with two workers.
 - **Failure:** `[project add] JSON mode printed 0 lines on stdout` after 2,642 ms.
 - **Suite counts:** CLI package 325 pass, 1 fail.
 - **Isolated rerun:** `mise run test:logged -- --name a-cli -- bun test --cwd packages/cli --preload ../../tests/setup-node.ts tests/cli-client.test.ts --parallel=1` passed (19.7 s).
@@ -78,7 +78,7 @@
   stages: none` instead of hanging; the budget was restored. This change adds
   evidence only; it does not claim the stall's cause.
 - **Stress:** `mise run test:logged -- --name cli-client-1001-stress -- bash -c 'cd packages/cli && for i in 1 2 3 4 5; do bun ../../scripts/test-under-contention.ts --core 10 --burners 6 -- bun test --preload ../../tests/setup-node.ts tests/cli-client.test.ts tests/scenario-harness.test.ts --parallel=1 --only-failures || exit 1; done'`
-  passed 5 of 5 (exit 0, 273.4 s) on omarchy-hp, base `922113751`.
+  passed 5 of 5 (exit 0, 273.4 s) on Linux host C, base `922113751`.
 - **Status stays open:** the next recurrence names its stage and timeline.
   The original 2026-10-26 symptom (`project add` printing no stdout after
   2.6 s, long before any limit) is still unexplained.
@@ -137,7 +137,7 @@
   the new harness no longer depends on the pipe closing, not that a given CI
   failure was the lost event.
 - **Stress:** `mise run test:logged -- --name cli-client-filecapture-stress -- bash -c 'cd packages/cli && for i in 1 2 3 4 5 6; do bun ../../scripts/test-under-contention.ts --core 10 --burners 6 -- bun test --preload ../../tests/setup-node.ts tests/cli-client.test.ts tests/scenario-harness.test.ts tests/scenario-runner.test.ts --parallel=1 --only-failures || exit 1; done'`
-  passed 6 of 6 (exit 0, 237.9 s) on omarchy-hp, base `922113751`, load
+  passed 6 of 6 (exit 0, 237.9 s) on Linux host C, base `922113751`, load
   average about 30.
 - **Not explained:** the original 2026-10-26 failure (`project add` printing
   no stdout 2.6 s in) has not recurred in any CI failure log since

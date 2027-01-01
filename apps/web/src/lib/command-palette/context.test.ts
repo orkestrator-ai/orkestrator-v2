@@ -25,9 +25,9 @@ function command(id: string): CommandDescriptor {
   return found;
 }
 
-const mbp3 = machineView(
-  "bk_mbp3",
-  "mbp3",
+const lab3 = machineView(
+  "bk_lab3",
+  "lab3",
   [{ id: "ork-3", name: "orkestrator-v2", gitUrl: "https://github.com/acme/orkestrator-v2.git" }],
   [
     {
@@ -41,7 +41,7 @@ const mbp3 = machineView(
 );
 const studio = machineView("bk_self", "studio", [], [], { bound: true });
 
-function remoteContext(machine = mbp3, environmentId = "box") {
+function remoteContext(machine = lab3, environmentId = "box") {
   const selection = { nodeId: machine.backendId, projectId: "ork-3", environmentId };
   return buildPaletteContext({
     selection,
@@ -49,7 +49,7 @@ function remoteContext(machine = mbp3, environmentId = "box") {
     machines: [studio, machine],
     onWindowMachine: false,
     localProjects: [localProject],
-    // The same name on this machine must never stand in for mbp3's environment.
+    // The same name on this machine must never stand in for lab3's environment.
     localEnvironments: [{ ...runningContainer, id: "box" }],
     localDeleting: new Set(),
     pending: new Set(),
@@ -168,15 +168,15 @@ describe("palette context", () => {
 
   test("resolves another machine's environment from that machine, never a local namesake", () => {
     const context = remoteContext();
-    expect(context.machine?.name).toBe("mbp3");
-    expect(context.environment?.remote?.machine.name).toBe("mbp3");
+    expect(context.machine?.name).toBe("lab3");
+    expect(context.environment?.remote?.machine.name).toBe("lab3");
     const target = commandTarget(command("environment.stop"), context);
-    expect(target.machine?.connectionId).toBe("bk_mbp3");
-    expect(describeTargetMachine(target)).toBe("mbp3");
+    expect(target.machine?.connectionId).toBe("bk_lab3");
+    expect(describeTargetMachine(target)).toBe("lab3");
   });
 
   test("an offline machine keeps its environment but refuses commands that write", () => {
-    const offline = { ...mbp3, transport: "unreachable" as const };
+    const offline = { ...lab3, transport: "unreachable" as const };
     const context = remoteContext(offline);
     expect(context.environment?.name).toBe("build-modal-steps");
     expect(commandAvailability(command("environment.open-changes"), context)).toEqual({
@@ -192,7 +192,7 @@ describe("palette context", () => {
   });
 
   test("a target the offline machine has not reported is unknown, not deleted", () => {
-    const offline = { ...mbp3, transport: "unreachable" as const };
+    const offline = { ...lab3, transport: "unreachable" as const };
     const context = remoteContext(offline, "never-reported");
     expect(context.environmentMissing).toBe(false);
     expect(context.targetUnknown).toBe(true);

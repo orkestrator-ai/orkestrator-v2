@@ -14,6 +14,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { OpenCode2CoordinatorAuthority } from "./coordinator.js";
 import type { OpenCode2McpConnection } from "./mcp.js";
+import { abortableWork, runAbortable } from "../abortable-timing.js";
 
 export interface OpenCode2HostServerRecord {
   child: ChildProcessWithoutNullStreams;
@@ -39,15 +40,30 @@ export function openCode2ServerKey(environmentId: string): string {
 export class OpenCode2StartGate {
   private tail: Promise<void> = Promise.resolve();
 
-  /** Wait for this host's turn. The returned release is safe to call more than once. */
-  async acquire(): Promise<() => void> {
+  /**
+   * Wait for this host's turn. The returned release is safe to call more than
+   * once. When `signal` aborts first this rejects with its reason and gives the
+   * turn up, so the starts behind it wait only for the ones ahead.
+   */
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
     const previous = this.tail;
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
     this.tail = previous.then(() => current);
-    await previous;
+    try {
+      await (signal
+        ? runAbortable(
+            abortableWork(() => previous),
+            signal,
+          )
+        : previous);
+    } catch (error) {
+      release();
+      throw error;
+    }
     let released = false;
     return () => {
       if (released) return;

@@ -81,6 +81,14 @@ function provider(overrides: Partial<OpenCodeProviderAuthEntry>): OpenCodeProvid
   };
 }
 
+const SIGNED_OUT = { connected: false, storedLogin: false, allowed: false };
+const OPENCODE = provider({ id: "opencode", label: "OpenCode", ...SIGNED_OUT });
+const GO = provider(SIGNED_OUT);
+const rowNames = () =>
+  within(screen.getAllByRole("list")[0]!)
+    .getAllByRole("listitem")
+    .map((row) => row.getAttribute("aria-label"));
+
 const OPENAI = provider({
   id: "openai",
   label: "OpenAI",
@@ -385,6 +393,138 @@ describe("OpenCodeProvidersSection", () => {
       args: { providerId: "opencode-go" },
     });
     await screen.findByText("Signed out of OpenCode Go.");
+  });
+
+  test("a sign-out that finishes after the section closed reports no list", async () => {
+    const onSnapshot = mock((_snapshot: OpenCodeProviderAuthSnapshot | null) => undefined);
+    await act(async () => {
+      render(<OpenCodeProvidersSection onSnapshot={onSnapshot} />);
+    });
+    expect(onSnapshot).toHaveBeenLastCalledWith(snapshot);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out of OpenCode Go" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    cleanup();
+    await waitFor(() =>
+      expect(calls.filter((call) => call.command === "list_opencode_provider_auth")).toHaveLength(
+        2,
+      ),
+    );
+    await act(async () => undefined);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    expect(onSnapshot).toHaveBeenLastCalledWith(null);
+  });
+});
+
+describe("OpenCode's own providers", () => {
+  const open = async (props: Parameters<typeof OpenCodeProvidersSection>[0] = {}) => {
+    await act(async () => {
+      render(<OpenCodeProvidersSection {...props} />);
+    });
+  };
+
+  test("are listed first with Sign in on a machine where nothing is signed in", async () => {
+    // Neither is on the allowed list, and the backend sorts them behind others.
+    snapshot = { providers: [OPENAI, GO, OPENCODE] };
+    await open();
+    expect(rowNames()).toEqual(["OpenCode", "OpenCode Go"]);
+    for (const name of ["OpenCode", "OpenCode Go"]) {
+      const row = screen.getByRole("listitem", { name });
+      expect(within(row).getByText("Not signed in")).toBeTruthy();
+      fireEvent.click(within(row).getByRole("button", { name: "Sign in" }));
+      expect(within(row).getByLabelText(`${name} API key`)).toBeTruthy();
+    }
+    expect(screen.queryByText("No provider is signed in yet.") === null).toBe(true);
+  });
+
+  test("one stays listed while the other is signed in, ahead of every other provider", async () => {
+    snapshot = {
+      providers: [
+        provider({}),
+        provider({ id: "anthropic", label: "Anthropic" }),
+        { ...OPENAI, allowed: true },
+        OPENCODE,
+      ],
+    };
+    await open();
+    expect(rowNames()).toEqual(["OpenCode", "OpenCode Go", "Anthropic", "OpenAI"]);
+    const own = screen.getByRole("listitem", { name: "OpenCode" });
+    expect(within(own).getByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
+  test("one this OpenCode does not report, or cannot sign in, has no row", async () => {
+    snapshot = { providers: [OPENAI, { ...GO, methods: [] }] };
+    await open();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.getByText("No provider is signed in yet.")).toBeTruthy();
+    // The search does not offer it either, since choosing it would open nothing.
+    fireEvent.change(screen.getByLabelText("Find a provider to sign in to"), {
+      target: { value: "open" },
+    });
+    const matches = screen.getByRole("list", { name: "Matching providers" });
+    expect(within(matches).getAllByRole("button")).toHaveLength(1);
+    expect(within(matches).getByText("OpenAI")).toBeTruthy();
+  });
+
+  test("an older backend's connected OpenCode without a login still offers Sign in", async () => {
+    snapshot = { providers: [{ ...OPENCODE, connected: true }, GO] };
+    await open();
+    const own = screen.getByRole("listitem", { name: "OpenCode" });
+    expect(within(own).getByText("Usable without a stored login")).toBeTruthy();
+    expect(within(own).getByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
+  test("the default model's provider is listed with the reason, read with its button", async () => {
+    snapshot = { providers: [GO, OPENCODE, OPENAI] };
+    await open({ needed: { providerId: "openai", modelId: "openai/gpt-5" } });
+    expect(rowNames()).toEqual(["OpenCode", "OpenCode Go", "OpenAI"]);
+    const row = screen.getByRole("listitem", { name: "OpenAI" });
+    const note = within(row).getByText(
+      "The default model, openai/gpt-5, needs this provider. Sign in to use it.",
+    );
+    expect(
+      within(row).getByRole("button", { name: "Sign in" }).getAttribute("aria-describedby"),
+    ).toBe(note.id);
+  });
+
+  test("the search field says that it searches", async () => {
+    snapshot = { providers: [GO, OPENCODE, OPENAI] };
+    await open();
+    expect(screen.getByPlaceholderText("Search for another provider, e.g. anthropic")).toBe(
+      screen.getByLabelText("Find a provider to sign in to"),
+    );
+  });
+});
+
+describe("a provider list that is not finished", () => {
+  const retry = () =>
+    act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+
+  test("is never shown as final when empty, and can be read again", async () => {
+    snapshot = { providers: [] };
+    await act(async () => {
+      render(<OpenCodeProvidersSection />);
+    });
+    expect(screen.getByRole("alert").textContent).toContain("It may still be loading.");
+    expect(screen.queryByText("No provider is signed in yet.") === null).toBe(true);
+    expect(screen.queryByLabelText("Find a provider to sign in to") === null).toBe(true);
+    snapshot = { providers: [OPENCODE, GO] };
+    await retry();
+    expect(rowNames()).toEqual(["OpenCode", "OpenCode Go"]);
+    expect(screen.queryByRole("alert") === null).toBe(true);
+  });
+
+  test("says so while it loads and when OpenCode was not ready in time", async () => {
+    const message = "OpenCode did not finish loading its providers in time. Try again.";
+    listError = new Error(message);
+    render(<OpenCodeProvidersSection />);
+    expect(screen.getByRole("status").textContent).toContain("Loading OpenCode's providers…");
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    listError = undefined;
+    snapshot = { providers: [OPENCODE, GO] };
+    await retry();
+    expect(rowNames()).toEqual(["OpenCode", "OpenCode Go"]);
   });
 });
 

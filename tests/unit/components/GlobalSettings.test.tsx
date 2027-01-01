@@ -149,14 +149,14 @@ const mockPropagateGithubCredentialsToContainers = mock(
 const mockGetWebClientStatus = mock(async (): Promise<WebClientStatus> => ({
   enabled: true,
   running: true,
-  url: "http://100.88.12.3:34121/",
+  url: "http://100.64.0.12:34121/",
   error: null,
   resetAvailable: false,
 }));
 const mockSetWebClientEnabled = mock(async (enabled: boolean): Promise<WebClientStatus> => ({
   enabled,
   running: enabled,
-  url: enabled ? "http://100.88.12.3:34121/" : null,
+  url: enabled ? "http://100.64.0.12:34121/" : null,
   error: null,
   resetAvailable: false,
 }));
@@ -348,14 +348,14 @@ describe("GlobalSettings", () => {
     mockGetWebClientStatus.mockImplementation(async () => ({
       enabled: true,
       running: true,
-      url: "http://100.88.12.3:34121/",
+      url: "http://100.64.0.12:34121/",
       error: null,
       resetAvailable: false,
     }));
     mockSetWebClientEnabled.mockImplementation(async (enabled: boolean) => ({
       enabled,
       running: enabled,
-      url: enabled ? "http://100.88.12.3:34121/" : null,
+      url: enabled ? "http://100.64.0.12:34121/" : null,
       error: null,
       resetAvailable: false,
     }));
@@ -739,7 +739,7 @@ describe("GlobalSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy web client URL" }));
 
     await waitFor(() => {
-      expect(mockWriteText).toHaveBeenCalledWith("http://100.88.12.3:34121/");
+      expect(mockWriteText).toHaveBeenCalledWith("http://100.64.0.12:34121/");
     });
     expect(await screen.findByRole("button", { name: "Web client URL copied" })).toBeTruthy();
   });
@@ -1179,9 +1179,9 @@ describe("GlobalSettings", () => {
 
   test("uses a normal browser link for the active remote gateway", async () => {
     renderInAppCommandScope(<GlobalSettings activeSection="web-client" />);
-    const link = (await screen.findByRole("link", { name: /100\.88\.12\.3/ })) as HTMLAnchorElement;
+    const link = (await screen.findByRole("link", { name: /100\.64\.0\.12/ })) as HTMLAnchorElement;
 
-    expect(link.href).toBe("http://100.88.12.3:34121/");
+    expect(link.href).toBe("http://100.64.0.12:34121/");
     expect(link.target).toBe("_blank");
     expect(mockOpenInBrowser).not.toHaveBeenCalled();
   });
@@ -1189,10 +1189,10 @@ describe("GlobalSettings", () => {
   test("opens the managed HTTPS address in the system browser from Electron", async () => {
     window.orkestratorGateway = undefined;
     renderInAppCommandScope(<GlobalSettings activeSection="web-client" />);
-    const link = await screen.findByRole("link", { name: /100\.88\.12\.3/ });
+    const link = await screen.findByRole("link", { name: /100\.64\.0\.12/ });
 
     fireEvent.click(link);
-    expect(mockOpenInBrowser).toHaveBeenCalledWith("http://100.88.12.3:34121/");
+    expect(mockOpenInBrowser).toHaveBeenCalledWith("http://100.64.0.12:34121/");
   });
 
   describe("OpenCode model providers", () => {

@@ -88,10 +88,13 @@ export function registerPromptCommands(
         readCoordinatorMachineFilter((message as { machineFilter?: unknown }).machineFilter);
       }
       const key = asString(queueKey, "queueKey");
+      const sent = queuedFromClient(message);
+      // What a merge instruction covers is settled now, not when it is delivered.
+      await nativeAgents?.noteQueuedMessage?.(asString(environmentId, "environmentId"), sent);
       const queue = await storage.enqueuePromptQueueMessage(
         key,
         asString(environmentId, "environmentId"),
-        queuedFromClient(message),
+        sent,
       );
       // A queued prompt is a person typing into this tab, just not yet sent.
       const separator = key.indexOf("\0");
@@ -182,15 +185,25 @@ export function registerPromptCommands(
       { storage, nativeAgents },
     ) => {
       const key = asString(queueKey, "queueKey");
-      const result = await storage.promptQueueEdits.finishPromptQueueMessageEdit(
-        {
-          queueKey: key,
-          environmentId: asString(environmentId, "environmentId"),
-          messageId: asString(messageId, "messageId"),
-          leaseId: asString(leaseId, "leaseId"),
-        },
-        outcome === "commit" ? { outcome, text: asString(text, "text"), attachments } : { outcome },
-      );
+      const target = {
+        queueKey: key,
+        environmentId: asString(environmentId, "environmentId"),
+        messageId: asString(messageId, "messageId"),
+        leaseId: asString(leaseId, "leaseId"),
+      };
+      const finish = () =>
+        storage.promptQueueEdits.finishPromptQueueMessageEdit(
+          target,
+          outcome === "commit"
+            ? { outcome, text: asString(text, "text"), attachments }
+            : { outcome },
+        );
+      // The user sends the new message now, so that is when a merge it asks for
+      // counts. Only what was really saved does.
+      const result =
+        (outcome === "commit"
+          ? await nativeAgents?.saveQueuedEdit?.(target.environmentId, target.messageId, finish)
+          : undefined) ?? (await finish());
       // The held item may be the head: let the queue move on now rather than
       // on the next sweep.
       if (result.status !== "conflict") nativeAgents?.notifyPromptQueueChanged?.(key);

@@ -19,8 +19,8 @@ import {
 } from "./plan-usage.js";
 
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");
-const source = { nodeId: "node-beelink", nodeName: "beelink" };
-const identity = normalizeUsageIdentity("claude", " 618BTrading@Gmail.com ", "org-1")!;
+const source = { nodeId: "node-birch", nodeName: "birch" };
+const identity = normalizeUsageIdentity("claude", " 101ATrading@Gmail.com ", "org-1")!;
 
 function reading(minutesAgo: number, usedPercent = 40): SharedUsageReading {
   return {
@@ -43,7 +43,7 @@ describe("usage identity", () => {
   test("normalises the email and keeps the organisation", () => {
     expect(identity).toEqual({
       platform: "claude",
-      email: "618btrading@gmail.com",
+      email: "101atrading@gmail.com",
       organizationId: "org-1",
     });
   });
@@ -51,18 +51,18 @@ describe("usage identity", () => {
   test("matches only on provider, email and organisation together", () => {
     const key = usageIdentityKey(identity);
     expect(
-      usageIdentityKey(normalizeUsageIdentity("claude", "618btrading@GMAIL.com", "org-1")!),
+      usageIdentityKey(normalizeUsageIdentity("claude", "101atrading@GMAIL.com", "org-1")!),
     ).toBe(key);
     expect(
-      usageIdentityKey(normalizeUsageIdentity("codex", "618btrading@gmail.com", "org-1")!),
+      usageIdentityKey(normalizeUsageIdentity("codex", "101atrading@gmail.com", "org-1")!),
     ).not.toBe(key);
     expect(
       usageIdentityKey(normalizeUsageIdentity("claude", "other@gmail.com", "org-1")!),
     ).not.toBe(key);
     expect(
-      usageIdentityKey(normalizeUsageIdentity("claude", "618btrading@gmail.com", "org-2")!),
+      usageIdentityKey(normalizeUsageIdentity("claude", "101atrading@gmail.com", "org-2")!),
     ).not.toBe(key);
-    expect(usageIdentityKey(normalizeUsageIdentity("claude", "618btrading@gmail.com")!)).not.toBe(
+    expect(usageIdentityKey(normalizeUsageIdentity("claude", "101atrading@gmail.com")!)).not.toBe(
       key,
     );
   });
@@ -156,7 +156,7 @@ describe("newest reading", () => {
   });
 
   test("the newer of local and shared is shown, naming another machine", () => {
-    const shared = planUsageSnapshotFromSharedReading(reading(1, 100), "node-mini", NOW);
+    const shared = planUsageSnapshotFromSharedReading(reading(1, 100), "node-mill", NOW);
     expect(shared.readOn).toEqual(source);
     const local: PlanUsageSnapshot = {
       platform: "claude",
@@ -172,7 +172,7 @@ describe("newest reading", () => {
     ).toBeUndefined();
     expect(newestPlanUsage({ ...local, status: "unavailable" }, shared)).toBe(shared);
     expect(
-      planUsageSnapshotFromSharedReading(reading(1), "node-beelink", NOW).readOn,
+      planUsageSnapshotFromSharedReading(reading(1), "node-birch", NOW).readOn,
     ).toBeUndefined();
   });
 
@@ -183,7 +183,7 @@ describe("newest reading", () => {
         { window: "five_hour", usedPercent: 80, resetsAt: new Date(NOW - 1).toISOString() },
       ],
     };
-    expect(planUsageSnapshotFromSharedReading(passed, "node-mini", NOW).windows).toEqual([
+    expect(planUsageSnapshotFromSharedReading(passed, "node-mill", NOW).windows).toEqual([
       { window: "five_hour", usedPercent: 0 },
     ]);
   });
@@ -250,7 +250,7 @@ describe("limit resets in shared readings", () => {
     expect(activePlanUsageResets({ available: 1, items: [resets.items[1]!] }, NOW)).toBeUndefined();
     const shown = planUsageSnapshotFromSharedReading(
       { identity, windows: [], resets, fetchedAt: new Date(NOW).toISOString(), source },
-      "node-beelink",
+      "node-birch",
       NOW,
     );
     expect(shown.resets?.available).toBe(2);

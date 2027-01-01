@@ -65,9 +65,9 @@ beforeEach(() => {
   localStorage.removeItem("machine-view-storage");
   useMachineViewStore.setState(INITIAL_MACHINE_VIEW_STATE, true);
   nodes = [
-    summary("bk_bee", "beelink2", "blue"),
-    summary("bk_hp", "omarchy-hp", "rose"),
-    summary("bk_gram", "omarchy-gram", "amber", "unavailable"),
+    summary("bk_birch2", "birch2", "blue"),
+    summary("bk_hq", "orchard-hq", "rose"),
+    summary("bk_glen", "orchard-glen", "amber", "unavailable"),
   ];
   layoutWrites = [];
   portalStore.store.setState({ selfId: null, status: null, nodes: [], loaded: false });
@@ -80,7 +80,7 @@ beforeEach(() => {
       case "get_node_summaries":
         return { selfId: "bk_self", nodes };
       case "get_backend_profile":
-        return { revision: 1, displayName: "mini", colorToken: "violet", updatedAt: "t" };
+        return { revision: 1, displayName: "mill", colorToken: "violet", updatedAt: "t" };
       case "get_portal_layout":
         return { revision: 1, machineOrder: [] };
       case "update_portal_layout":
@@ -91,7 +91,7 @@ beforeEach(() => {
       case "get_nodes_system_usage":
         return batchedUsage(args);
       case "invoke_on_node":
-        return { outcome: "ok", result: sample(String(args.nodeId) === "bk_bee" ? 7 : 93) };
+        return { outcome: "ok", result: sample(String(args.nodeId) === "bk_birch2" ? 7 : 93) };
       default:
         return undefined;
     }
@@ -125,20 +125,20 @@ const tile = (name: string) => tiles().find((entry) => entry.title.startsWith(`$
 test("one tile per machine in machine order, with initials, colour and CPU", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
-  await waitFor(() => expect(tile("beelink2").getAttribute("aria-label")).toContain("CPU 7%"));
-  expect(tiles().map((entry) => entry.textContent)).toEqual(["MIN42%", "BE27%", "OHP93%", "OGR—"]);
-  expect(tile("mini").getAttribute("data-machine-color")).toBe("violet");
-  expect(tile("omarchy-hp").getAttribute("aria-label")).toBe("omarchy-hp, CPU 93%, shown");
-  expect(tile("omarchy-hp").title).toContain("CPU 93%");
+  await waitFor(() => expect(tile("birch2").getAttribute("aria-label")).toContain("CPU 7%"));
+  expect(tiles().map((entry) => entry.textContent)).toEqual(["MIL42%", "BI27%", "OHQ93%", "OGL—"]);
+  expect(tile("mill").getAttribute("data-machine-color")).toBe("violet");
+  expect(tile("orchard-hq").getAttribute("aria-label")).toBe("orchard-hq, CPU 93%, shown");
+  expect(tile("orchard-hq").title).toContain("CPU 93%");
 });
 
 test("a machine that is not connected is dimmed and shows a placeholder, never a figure", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
-  const gram = tile("omarchy-gram");
-  expect(gram.getAttribute("data-dimmed")).toBe("true");
-  expect(gram.querySelector('[data-testid="machine-tile-cpu"]')!.textContent).toBe("—");
-  expect(gram.getAttribute("aria-label")).toContain("CPU unavailable");
+  const glen = tile("orchard-glen");
+  expect(glen.getAttribute("data-dimmed")).toBe("true");
+  expect(glen.querySelector('[data-testid="machine-tile-cpu"]')!.textContent).toBe("—");
+  expect(glen.getAttribute("aria-label")).toContain("CPU unavailable");
 });
 
 test("clicks filter: one machine, then add and remove, and the last one clears the filter", async () => {
@@ -146,18 +146,18 @@ test("clicks filter: one machine, then add and remove, and the last one clears t
   await waitFor(() => expect(tiles()).toHaveLength(4));
   expect(tiles().every((entry) => entry.getAttribute("aria-pressed") === "true")).toBe(true);
 
-  fireEvent.click(tile("beelink2"));
-  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_bee"]);
-  expect(tile("beelink2").getAttribute("data-state")).toBe("selected");
-  expect(tile("mini").getAttribute("data-state")).toBe("faded");
-  expect(tile("mini").getAttribute("aria-pressed")).toBe("false");
-  expect(tile("mini").getAttribute("aria-label")).toContain("hidden");
+  fireEvent.click(tile("birch2"));
+  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_birch2"]);
+  expect(tile("birch2").getAttribute("data-state")).toBe("selected");
+  expect(tile("mill").getAttribute("data-state")).toBe("faded");
+  expect(tile("mill").getAttribute("aria-pressed")).toBe("false");
+  expect(tile("mill").getAttribute("aria-label")).toContain("hidden");
 
-  fireEvent.click(tile("omarchy-hp"));
-  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_bee", "bk_hp"]);
-  fireEvent.click(tile("beelink2"));
-  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_hp"]);
-  fireEvent.click(tile("omarchy-hp"));
+  fireEvent.click(tile("orchard-hq"));
+  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_birch2", "bk_hq"]);
+  fireEvent.click(tile("birch2"));
+  expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_hq"]);
+  fireEvent.click(tile("orchard-hq"));
   expect(useMachineViewStore.getState().machineFilter).toEqual([]);
   expect(tiles().every((entry) => entry.getAttribute("data-state") === "all")).toBe(true);
 });
@@ -165,13 +165,13 @@ test("clicks filter: one machine, then add and remove, and the last one clears t
 test("Enter and Space toggle a focused tile, as on any button", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
-  const mini = tile("mini");
+  const mill = tile("mill");
   // A native button turns Enter and Space into a click. The tile only
   // handles the context menu shortcut.
-  expect(mini.tagName).toBe("BUTTON");
-  expect(mini.getAttribute("aria-roledescription")).toBeNull();
-  mini.focus();
-  fireEvent.click(mini);
+  expect(mill.tagName).toBe("BUTTON");
+  expect(mill.getAttribute("aria-roledescription")).toBeNull();
+  mill.focus();
+  fireEvent.click(mill);
   expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_self"]);
 });
 
@@ -181,9 +181,9 @@ test.each([
 ] as const)("%s opens the layout menu without filtering", async (_, shortcut) => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
-  const mini = tile("mini");
-  mini.focus();
-  fireEvent.keyDown(mini, shortcut);
+  const mill = tile("mill");
+  mill.focus();
+  fireEvent.keyDown(mill, shortcut);
   const scroll = await screen.findByRole("menuitemradio", { name: "Scroll" });
   expect(scroll.getAttribute("aria-checked")).toBe("true");
   expect(useMachineViewStore.getState().machineFilter).toEqual([]);
@@ -227,13 +227,13 @@ test("a vertical wheel scrolls the Scroll row sideways and leaves Wrap list alon
 test("the tiles follow a filter set in the store, and clearing it shows them all", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
-  fireEvent.click(tile("beelink2"));
-  fireEvent.click(tile("omarchy-hp"));
+  fireEvent.click(tile("birch2"));
+  fireEvent.click(tile("orchard-hq"));
   expect(useMachineViewStore.getState().machineFilter).toHaveLength(2);
   act(() => useMachineViewStore.getState().setMachineFilter([]));
   expect(tiles().every((entry) => entry.getAttribute("data-state") === "all")).toBe(true);
   // A filter set elsewhere (revealing a project on a hidden machine, say) is reflected in the tiles.
-  act(() => useMachineViewStore.getState().setMachineFilter(["bk_gram"]));
-  expect(tile("omarchy-gram").getAttribute("data-state")).toBe("selected");
-  expect(tile("mini").getAttribute("data-state")).toBe("faded");
+  act(() => useMachineViewStore.getState().setMachineFilter(["bk_glen"]));
+  expect(tile("orchard-glen").getAttribute("data-state")).toBe("selected");
+  expect(tile("mill").getAttribute("data-state")).toBe("faded");
 });

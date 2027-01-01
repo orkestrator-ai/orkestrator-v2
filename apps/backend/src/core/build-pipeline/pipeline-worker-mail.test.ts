@@ -238,7 +238,7 @@ describe("pipeline worker mailboxes", () => {
       },
       {
         notice: {
-          resource: { kind: "account-switch", id: "codex", label: "mini" },
+          resource: { kind: "account-switch", id: "codex", label: "mill" },
           accountSwitch: { provider: "Codex", from: "a@example.invalid", to: "b@example.invalid" },
           state: "account-switched",
           tone: "info",

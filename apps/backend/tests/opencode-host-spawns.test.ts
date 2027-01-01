@@ -205,7 +205,9 @@ describe("host OpenCode at spawn boundaries", () => {
         await fs.stat(path.join(dataDir, "opencode2", "config")).then((s) => s.isDirectory()),
       ).toBe(true);
     } else {
-      expect(written).toStartWith("printf '%s\\n' 'OpenCode is not installed yet.");
+      expect(written).toStartWith(
+        "printf '%s\\n' 'OpenCode is not installed on the machine this runs on.",
+      );
     }
     // A replay is a duplicate of the original launch data, not of the rewrite.
     expect(

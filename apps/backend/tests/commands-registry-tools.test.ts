@@ -1,3 +1,4 @@
+import { missingAgentToolMessage } from "@orkestrator/protocol/agent-tools";
 import { describe, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../tests/default-test-timeout.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -355,7 +356,7 @@ describe("agent extension discovery commands", () => {
   // fail without spawning the wrong executable or taking down sibling agents.
   for (const agent of [
     { id: "cursor", message: "Cursor SDK extension discovery is not available through a CLI." },
-    { id: "grok", message: "Grok Build is not installed in this backend's toolchain." },
+    { id: "grok", message: missingAgentToolMessage("grok") },
   ] as const) {
     test(`fails ${agent.id} discovery locally without spawning anything when it is not installed`, async () => {
       const environment = createEnvironment({

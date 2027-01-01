@@ -4,7 +4,7 @@ Current path for the recorded account file is `apps/backend/src/core/agent-accou
 
 - **ID:** 0740
 - **Status:** environmental
-- **Date observed:** 2026-10-24, node mbp3
+- **Date observed:** 2026-10-24, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
 - **Scope:** todo 0003 branch (`todo-0003-accounts-sign-in-cf5acbb74387`) after merging `origin/main` at `71227437`.
 
 ## Non-iOS repository suite
@@ -18,7 +18,7 @@ web 9212 passed, 10 skipped, 0 failed; root and agent-support 3370 passed and
 | --- | --- | --- |
 | `tests/unit/test-diagnostic-bounds.test.ts` | `never passes a DOM-producing query result directly to toBeNull` named two test files this branch changed. | A real defect in the branch, not a flake: both files now compare `=== null`. The owner then passed (16 passed). |
 | `tests/unit/firewall-policy.test.ts` | Thirteen `container firewall policy` cases hit Bun's five-second budget (~5,003 ms each). | Unchanged owner passed alone (24 passed, 0 failed). Registered as [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md) and [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md). |
-| `apps/backend/src/core/conformance-execution-policy.test.ts` | Fourteen `execution policy conformance: opencode` cases expected OpenCode `1.19.0`; the installed CLI on mbp3 reports `1.19.4`. | Reproduces alone (56 passed, 14 failed): an environmental version mismatch on this host, already seen in [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md) and [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md). The branch does not touch OpenCode or the conformance suite. |
+| `apps/backend/src/core/conformance-execution-policy.test.ts` | Fourteen `execution policy conformance: opencode` cases expected OpenCode `1.19.0`; the installed CLI on Mac B reports `1.19.4`. | Reproduces alone (56 passed, 14 failed): an environmental version mismatch on this host, already seen in [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md) and [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md). The branch does not touch OpenCode or the conformance suite. |
 
 Owner rerun commands, from the repository root:
 
@@ -173,4 +173,4 @@ conflicts included documentation.
 
 ## Triage 2026-10-25
 
-Environmental. OpenCode part: the OpenCode `1.19.0` vs `1.19.4` assertions are fixed by #1217 (`95c9cb46a`): `apps/backend/src/core/conformance-execution-policy.test.ts:143` now compares with `PINNED_TOOLCHAIN_VERSIONS.opencode`; on 2026-10-25 the owner passed 70 of 70 alone with Bun 1.4.4 on macOS. Firewall part: a host condition on mbp3; [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md) records the owner failing alone there and on clean `main` under load. The test-diagnostics finding was a branch defect fixed in the change. Container-server startup is [0750](../environments-and-containers/0750-container-server-startup-aggregate-timeout.md), environment move 0291, usage browser [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md); native branch selection is the deterministic failure in [0493](0493-component-browser-aggregate-timeout-cluster.md). The Electron native-focus failures (annotation and `workspace-realm-electron.spec.ts:409`) reproduce alone and have no owner case; they are reported to the lead.
+Environmental. OpenCode part: the OpenCode `1.19.0` vs `1.19.4` assertions are fixed by #1217 (`95c9cb46a`): `apps/backend/src/core/conformance-execution-policy.test.ts:143` now compares with `PINNED_TOOLCHAIN_VERSIONS.opencode`; on 2026-10-25 the owner passed 70 of 70 alone with Bun 1.4.4 on macOS. Firewall part: a host condition on Mac B; [0632](../environments-and-containers/0632-firewall-policy-probe-budget.md) records the owner failing alone there and on clean `main` under load. The test-diagnostics finding was a branch defect fixed in the change. Container-server startup is [0750](../environments-and-containers/0750-container-server-startup-aggregate-timeout.md), environment move 0291, usage browser [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md); native branch selection is the deterministic failure in [0493](0493-component-browser-aggregate-timeout-cluster.md). The Electron native-focus failures (annotation and `workspace-realm-electron.spec.ts:409`) reproduce alone and have no owner case; they are reported to the lead.

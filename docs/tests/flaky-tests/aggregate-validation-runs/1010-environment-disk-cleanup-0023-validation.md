@@ -8,7 +8,7 @@
   test temp-directory cleanup in five test files, a `disk:report` ledger row,
   and the macOS Keychain step of `removeProfile`. None of the failing owners
   below, or the code they test, changed.
-- **Host:** omarchy-hp, Arch/Omarchy Linux x86_64, 12 CPUs, 30 GB RAM, shared
+- **Host:** Linux host C, Arch/Omarchy Linux x86_64, 12 CPUs, 30 GB RAM, shared
   with other workers. The same host had restarted Claude twice that morning
   under another worker's test service.
 - **Original command:** `TMPDIR=/tmp/ork0023-full-tmp mise run test:logged -- --name full-test -- mise run test`
@@ -19,7 +19,7 @@
   passed, 2 failed. Bridges, desktop, protocol, toolchain, CLI and web-public
   passed.
 - **Evidence:** was `/tmp/ork0023-full-tmp/orkestrator-test-run.CCTMJZ/` on
-  omarchy-hp; that private directory was cleared before the second run, so
+  Linux host C; that private directory was cleared before the second run, so
   only the counts and messages recorded here remain.
 
 | Owning file | Failing test | Aggregate failure | Complete unchanged owner alone |
@@ -60,7 +60,7 @@ mise run test:logged -- --name rerun-release-desktop -- bun test ./tests/unit/re
   bridges and protocol passed. Workspace: web 9,833 passed, 10 skipped, 4
   failed plus one worker killed; backend 11,741 passed, 3 failed; desktop,
   protocol, toolchain, CLI and web-public passed. Evidence:
-  `/tmp/orkestrator-test-run.MAKR4a/` on omarchy-hp.
+  `/tmp/orkestrator-test-run.MAKR4a/` on Linux host C.
 
 | Owning file | Failing test | Owner alone |
 | --- | --- | --- |

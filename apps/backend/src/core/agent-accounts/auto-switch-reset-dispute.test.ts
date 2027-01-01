@@ -14,7 +14,7 @@ import {
 } from "./auto-switch.js";
 
 /**
- * The flap seen on 2.39.3-beta on mbp3 and the machines sharing its readings
+ * The flap seen on 2.39.3-beta on one Mac and the machines sharing its readings
  * (docs/architecture/agent-accounts.md, "Disputed resets"): login L's real
  * reading put its week ending sooner than login M's, but a reading filed under
  * L that was another login's to the digit put it later. Whichever was newest

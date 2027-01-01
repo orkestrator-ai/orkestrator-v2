@@ -92,7 +92,7 @@ describe("instance descriptor endpoints", () => {
     expect(
       instanceEndpoints({
         controlUrl: "http://127.0.0.1:40001/",
-        browserUrl: "http://100.88.12.3:34121/",
+        browserUrl: "http://100.64.0.12:34121/",
       }),
     ).toEqual([{ role: "control", url: "http://127.0.0.1:40001/" }]);
     expect(instanceEndpoints({})).toEqual([]);

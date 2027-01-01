@@ -47,6 +47,7 @@ import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { AgentToolMissingError } from "../agent-tool-missing.js";
 import { portableWorker } from "../portable-worker.js";
 import { resolveAgentBinary, resolveBunBinary, resolveManagedAcpBinary } from "./agent-support.js";
 import { peekLocalAgentBridge, prepareBridgePath } from "./servers.js";
@@ -307,7 +308,7 @@ export function registerAgentAccountCommands(
         }
         if (platform === "antigravity") {
           const executable = resolveManagedAcpBinary(context, "antigravity");
-          if (!executable) throw new Error("Antigravity is not installed.");
+          if (!executable) throw new AgentToolMissingError("antigravity");
           env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
           return {
             executable,

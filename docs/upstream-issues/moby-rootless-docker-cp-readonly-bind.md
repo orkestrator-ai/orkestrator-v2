@@ -1,7 +1,7 @@
 # Moby: rootless `docker cp` fails on a container with a read-only bind from a `nosuid`/`nodev` filesystem
 
 **Tracker:** Moby, <https://github.com/moby/moby/issues> (bug report template)
-**Status:** do not file (2026-11-15): fixed upstream by [moby/moby#53981](https://github.com/moby/moby/pull/53981), merged 2026-10-19 for Docker Engine 29.10.0 (in 29.10.0-rc.1 and rc.2; not in 29.9.3, the newest stable). Confirm on 29.10.0 on beelink's rootless daemon ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 1); file this only if it still reproduces there.
+**Status:** do not file (2026-11-15): fixed upstream by [moby/moby#53981](https://github.com/moby/moby/pull/53981), merged 2026-10-19 for Docker Engine 29.10.0 (in 29.10.0-rc.1 and rc.2; not in 29.9.3, the newest stable). Confirm on 29.10.0 on Linux host A's rootless daemon ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 1); file this only if it still reproduces there.
 **Source:** [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 1 (the draft is in its Investigation); filed through the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)'s "file the upstream reports marked ready" item
 **Filed:** —
 
@@ -46,7 +46,7 @@ Searched 2026-11-15 (`gh search issues`, `gh search prs` and the issue search AP
 
 ## Before filing
 
-- [ ] Re-run the reproduction on Docker Engine 29.10.0 (or 29.10.0-rc.2) rootless and attach `docker version` and `docker info` output. Not run here: this build ran on arktech-mini, which has no Docker; it needs beelink's rootless daemon ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 1). Expected: `docker cp` works, and this file can be deleted. File it only if it still fails, citing #53981.
+- [ ] Re-run the reproduction on Docker Engine 29.10.0 (or 29.10.0-rc.2) rootless and attach `docker version` and `docker info` output. Not run here: this build ran on Mac A (Apple M5 Pro, 18 cores), which has no Docker; it needs Linux host A's rootless daemon ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 1). Expected: `docker cp` works, and this file can be deleted. File it only if it still fails, citing #53981.
 - [x] Search for duplicates. Done 2026-11-15: fixed by #53981 (above).
 
 ## After filing

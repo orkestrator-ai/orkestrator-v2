@@ -3,9 +3,9 @@
 ## Task analysis
 
 Analysed 2026-11-10 against `main` at `96245536e`. Written while fixing the
-beelink2 incident of 2026-11-09 (below). That change stopped the retry loop:
-an unreadable directory no longer fails the watcher, and a watcher that fails
-soon after re-attaching no longer earns a fresh retry budget
+Linux host B (x64, 16 cores) incident of 2026-11-09 (below). That change stopped
+the retry loop: an unreadable directory no longer fails the watcher, and a
+watcher that fails soon after re-attaching no longer earns a fresh retry budget
 ([git-scan-caches.md](../../architecture/git-scan-caches.md#a-directory-the-backend-may-not-read)).
 What it leaves is the cost of the one walk, and where the disposable Docker
 daemon keeps its data. Re-checked 2026-11-11 against `main` at `498b68766`:
@@ -25,7 +25,7 @@ done then.
 directory and walks the tree to do it on the event loop. The watch plan leaves
 out only `node_modules` that Git proves ignored, so any other large ignored tree
 in a worktree is walked on every watcher attach. A rootless Docker data root
-under `output/` held 14,000 to 30,000 directories per worktree on beelink2.
+under `output/` held 14,000 to 30,000 directories per worktree on Linux host B.
 
 **Context.** The plan is `planWatchTargets` and `listIgnoredDependencyTrees` in
 `apps/backend/src/core/worktrees/watch-plan.ts`; the reason it is limited to
@@ -37,15 +37,15 @@ stale until the 120 s safety scan. To-do 5060 task 2 (retired 2026-11-10)
 answered the related question for scan rate (`dist`, `.turbo`, `target`): the
 2 s gap bounds it, so they stay watched.
 
-**Investigation.** On beelink2 at load 46 on 16 cores, the backend's watch count
-climbed about 1,000 watches a second while its main thread ran at about 88% of a
-core, and fell back when the walk failed: one walk of about 30,000 directories
-took roughly 35 s of event-loop time. On the same host idle, a walk of 20,000
-empty directories in `/tmp` took 59 ms (Bun 1.4.4), so the cost is dominated by
-cold metadata reads under I/O pressure, not the count alone. With the fix in place
-the walk happens once per attach (environment start, retarget or resume) rather
-than every 30 to 60 s, but one such walk can still stall the backend for tens of
-seconds on a loaded host.
+**Investigation.** On Linux host B at load 46 on 16 cores, the backend's watch
+count climbed about 1,000 watches a second while its main thread ran at about
+88% of a core, and fell back when the walk failed: one walk of about 30,000
+directories took roughly 35 s of event-loop time. On the same host idle, a walk
+of 20,000 empty directories in `/tmp` took 59 ms (Bun 1.4.4), so the cost is
+dominated by cold metadata reads under I/O pressure, not the count alone. With
+the fix in place the walk happens once per attach (environment start, retarget
+or resume) rather than every 30 to 60 s, but one such walk can still stall the
+backend for tens of seconds on a loaded host.
 
 Done on 2026-11-11 with the recommended option
 ([git-scan-caches.md](../../architecture/git-scan-caches.md#a-large-ignored-tree)):
@@ -58,7 +58,7 @@ Done on 2026-11-11 with the recommended option
 - `exceedsDirectories` counts a candidate's directories breadth first with
   asynchronous `readdir`, stopping once past
   `WATCH_PLAN_MAX_IGNORED_TREE_DIRECTORIES` (2,000; about 2 s of Bun's walk at
-  the rate beelink2 showed under load). It follows no symlink and counts a
+  the rate Linux host B showed under load). It follows no symlink and counts a
   directory it may not read.
 - On Linux `WorktreeWatcher` leaves a tree over the bound out of the plan, with
   any `node_modules` inside it, and withdraws qualified coverage while any is
@@ -78,8 +78,8 @@ Done on 2026-11-11 with the recommended option
   tree replaced under a reused inode), and in
   `worktree-watcher-real.test.ts` the real Git split and a real watcher over
   2,001 ignored directories with the Linux strategy forced. The same real file
-  ran under Linux (Bun 1.4.4, aarch64, Docker Desktop on mini, fixtures on a
-  container tmpfs) as well as on macOS.
+  ran under Linux (Bun 1.4.4, aarch64, Docker Desktop on Mac A, Apple M5 Pro, 18
+  cores, fixtures on a container tmpfs) as well as on macOS.
 
 **Decisions.**
 
@@ -106,7 +106,7 @@ Done on 2026-11-11 with the recommended option
 **Problem.** `scripts/disposable-docker-daemon.ts` defaults its instance root to
 `output/disposable-docker/` in the checkout (`defaultInstanceRoot`), so a live
 suite run inside an environment's worktree puts a full container runtime (11 to
-16 GB on beelink2) where the backend watches, and a run that does not reach
+16 GB on Linux host B) where the backend watches, and a run that does not reach
 `stop` leaves it there.
 
 **Context.** `ORKESTRATOR_DISPOSABLE_DOCKER_ROOT` already overrides the root.
@@ -116,8 +116,8 @@ RootlessKit to delete files owned by mapped users
 
 **Investigation.** On 2026-11-10 the three data roots were already gone (the
 pipelines had stopped their daemons), and `status` listed no instances in any
-beelink2 worktree. #2028 added `--mode rootful`, whose daemon keeps its data in
-a volume on the outer daemon, so only the default rootless mode writes a data
+Linux host B worktree. #2028 added `--mode rootful`, whose daemon keeps its data
+in a volume on the outer daemon, so only the default rootless mode writes a data
 root into the checkout.
 
 Done on 2026-11-11 with the recommended option
@@ -156,19 +156,20 @@ Done on 2026-11-11 with the recommended option
 
 ### 3. Live check on a Linux host with a running disposable daemon in a worktree
 
-**Problem.** The 2026-11-09 fix was checked against the real watcher on beelink2 (Bun
-1.4.4, a temporary repository with 3,000 ignored directories and one unreadable
-directory: coverage withdrawn, no error, edits still reported; the previous
-code reported an error and stopped watching), but not against a running backend
-with a real data root. Task 1's bound has been run only in unit tests and under
-Linux in a container, not in a backend on a loaded Linux host.
+**Problem.** The 2026-11-09 fix was checked against the real watcher on
+Linux host B (Bun 1.4.4, a temporary repository with 3,000 ignored directories
+and one unreadable directory: coverage withdrawn, no error, edits still
+reported; the previous code reported an error and stopped watching), but not
+against a running backend with a real data root. Task 1's bound has been run
+only in unit tests and under Linux in a container, not in a backend on a loaded
+Linux host.
 
 **Context.** The incident's signals were `[event-loop] stalled` and
 `[diff-stats] scan.watcher-failed` lines in
 `~/.config/orkestrator-v2/backend/logs/service.log`, and the backend's inotify
 count in `/proc/<pid>/fdinfo`.
 
-**Investigation.** Not run. This build ran on arktech-mini (macOS), whose
+**Investigation.** Not run. This build ran on Mac A (macOS), whose
 Docker Desktop VM is not a host with RootlessKit prerequisites. With task 2
 the daemon no longer puts its root in the worktree by default, so the check
 must pass `--root <worktree>/output/disposable-docker` to reproduce the
@@ -194,7 +195,7 @@ reports changes on the 15 s poll cadence while the data root is present.
 
 ### Task 1: a bound of 2,000 directories
 
-Chosen so one attach's walk stays near 2 s at the 1 ms a directory beelink2
+Chosen so one attach's walk stays near 2 s at the 1 ms a directory Linux host B
 showed under load, and a few milliseconds idle; trees of 2,000 directories or
 fewer stay watched and keep the 120 s cadence. Typical ignored build output
 (`dist`, `.turbo`, `target`) is far smaller than that, so 5060 task 2's answer

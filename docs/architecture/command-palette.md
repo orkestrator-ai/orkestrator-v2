@@ -44,7 +44,7 @@ end.
 Every action row names its target (environment · project) and, in a
 multi-machine view, its machine badge with the offline/stale/loading marker.
 Its accessible name says the same: `"Stop environment, for build-modal-steps ·
-orkestrator-v2, on mbp3"`. A row that asks first says "asks first"; a row with
+orkestrator-v2, on lab3"`. A row that asks first says "asks first"; a row with
 an app shortcut shows it.
 
 ## The command model

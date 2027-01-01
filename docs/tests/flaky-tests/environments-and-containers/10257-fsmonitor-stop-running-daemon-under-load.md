@@ -48,7 +48,7 @@
 
 - **Run:** branch `terminal-input-bug-be083ce49e18-r1`, base `132e3f1f8`
   (merge base with `origin/main`), macOS host, worktree on an external volume
-  (`/Volumes/verbatim`), load average about 7–9. An Address Findings round
+  (`/Volumes/external`), load average about 7–9. An Address Findings round
   reran `mise run test:logged -- --name review-default-tests -- mise run test`
   against `7b885144a`.
 - **Aggregate:** the contention-sensitive workspace group failed

@@ -175,7 +175,7 @@ export const CHECKOUT_FILE = ".checkout";
  * directory, never a worktree. Bun's recursive watch on Linux walks the whole
  * tree of a watched worktree on the backend's event loop, and a rootless data
  * root holds tens of thousands of directories: three of them in worktrees
- * stalled beelink2's backend for 30 to 60 s at a time (to-do 7560).
+ * stalled a 16-core Linux host's backend for 30 to 60 s at a time (to-do 7560).
  */
 export function disposableDockerStateBase(
   env: NodeJS.ProcessEnv = process.env,

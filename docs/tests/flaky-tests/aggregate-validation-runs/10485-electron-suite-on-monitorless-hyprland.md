@@ -6,8 +6,9 @@
 - **Base:** `222101322`; observed head `d3019e797`.
 - **Original command:** `mise run test:logged -- --name agent-electron --
   mise run test:agent:electron` (99 tests, one worker), started from an agent
-  shell on beelink2 with the signed-in user's display variables
-  (`WAYLAND_DISPLAY=wayland-1`, `ELECTRON_OZONE_PLATFORM_HINT=wayland`).
+  shell on Linux host B (x64, 16 cores) with the signed-in user's display
+  variables (`WAYLAND_DISPLAY=wayland-1`,
+  `ELECTRON_OZONE_PLATFORM_HINT=wayland`).
 - **Result:** 82 passed, 4 failed, 6 skipped, 7 did not run, 1052 s.
 
 | Test | File | Failure |

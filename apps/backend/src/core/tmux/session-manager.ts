@@ -20,6 +20,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { CLAUDE_PINNED_RUNTIME_ENV } from "@orkestrator/protocol/terminal-agent-launch";
 import * as shared from "./shared.js";
 import { claudeCliReasoningSelection } from "@orkestrator/protocol/claude-model-catalog";
+import { assertAgentToolPresent } from "../agent-tool-missing.js";
 import { readClaudeDefaultModel } from "../claude-default-model.js";
 import { storedCompactionNotes } from "../native-agent/index.js";
 import { withNotesFrame, type NotesStorage } from "../terminal-project-notes.js";
@@ -181,7 +182,7 @@ export class TmuxSession {
   /** What this conversation holds of the project's notes. */
   private readonly projectNotes: TmuxProjectNotes;
   private readonly tmuxCommand = "tmux";
-  private readonly claudeCommand: string;
+  private claudeCommand: string;
   private readonly startedAtUnix: number;
   private pollLoopRunning = false;
   private stopRequested = false;
@@ -295,6 +296,11 @@ export class TmuxSession {
     );
     this.claudeCommand = claudeCommand ?? "claude";
     this.startedAtUnix = Math.max(0, Math.floor(Date.now() / 1000) - 5);
+  }
+
+  /** The `claude` the next launch runs: one installed since this tab was opened counts. */
+  setClaudeCommand(claudeCommand: string): void {
+    this.claudeCommand = claudeCommand;
   }
 
   status(running: boolean): TmuxStatus {
@@ -473,6 +479,8 @@ export class TmuxSession {
     }
 
     const claudeCommand = await this.resolveClaudeCommand();
+    // A container's `claude` comes with its image, so Settings has no button for it.
+    if (this.backend.kind === "local") await assertAgentToolPresent("claude", claudeCommand);
     const claudeProbe = await this.backend.exec([claudeCommand, "--version"]);
     if (claudeProbe.status !== 0) throw new Error("claude CLI not found in this environment.");
 
@@ -2231,7 +2239,11 @@ export async function getOrCreateSession(
 ): Promise<TmuxSession> {
   const sessions = context.runtime.tmux.sessions;
   const existing = sessions.get(environmentId, tabId);
-  if (existing) return existing;
+  if (existing) {
+    const pinned = resolvePinnedClaudeCommand(context, existing.backend);
+    if (pinned) existing.setClaudeCommand(pinned);
+    return existing;
+  }
 
   const backend = await resolveBackend(environmentId, context);
   const session = new TmuxSession(

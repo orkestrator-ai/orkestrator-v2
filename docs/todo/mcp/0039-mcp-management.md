@@ -386,9 +386,9 @@ the full matrix.
   they are not evidence of how a real model behaves.
 
 **Outcome (2026-11-10): OpenCode on the loopback model.** Run
-`oc-loop-0039-mcp` on a fresh profile (`oc-loop-0039`, beelink, Linux,
-OpenCode 1.19.5) with the same fake-model mode, now extended to OpenCode
-(record and commands under
+`oc-loop-0039-mcp` on a fresh profile (`oc-loop-0039`, Linux host A, x64, 16
+cores, Linux, OpenCode 1.19.5) with the same fake-model mode, now extended to
+OpenCode (record and commands under
 [OpenCode on the loopback model](#opencode-on-the-loopback-model-2026-11-10)).
 It passed in 141 s, with every probe judged from the probe servers' own logs:
 
@@ -1451,7 +1451,7 @@ The fake recognises OpenCode's `<server>_<tool>` tool names (read from the
 1.19.5 binary's own sanitizer) and adds the description OpenCode's `bash`
 requires.
 
-Host: beelink (Arch Linux, kernel 7.1.8, no display), Bun 1.4.4, branch
+Host: Linux host A (Arch Linux, kernel 7.1.8, no display), Bun 1.4.4, branch
 `20261110-091903-4e2607b3a830` from `c98b20e6f`. One disposable profile,
 `oc-loop-0039`, started with no host credentials and only OpenCode enabled;
 no Docker container was created.
@@ -1594,10 +1594,10 @@ under `output/`, outside the disposable profile state.
 
 ## Live apply record: Grok (2026-11-26)
 
-Run on mbp3 (macOS, Apple Silicon) by a separate worker after the user
-signed in to Grok on the host (the host login was valid until
-2026-11-27T01:28Z). Grok Build 1.0.88 is the pinned toolchain the profile
-ran; the host CLI is 1.0.92. Profile `grok-mcp-live-4`, from `main` at
+Run on Mac B (MacBook Pro, Apple M5 Max, 18 cores; macOS) by a
+separate worker after the user signed in to Grok on the host (the host login was
+valid until 2026-11-27T01:28Z). Grok Build 1.0.88 is the pinned toolchain the
+profile ran; the host CLI is 1.0.92. Profile `grok-mcp-live-4`, from `main` at
 `76cd71b58`, for the 7568 item's live apply spec with
 `ORKESTRATOR_AGENT_TEST_MCP_PROVIDERS=grok`. The original checklist directed
 the runner to cover both writable scopes, check the saved `enabled` and SSE
@@ -1607,7 +1607,7 @@ The exact commands and the profile's clean-up were not relayed to this record.
 **Result:** 1 failed (exit 1) in 256 s, with 9 failures, every one traced to
 one of two harness gaps (below), none to apply. Record:
 `output/agent-testing/grok-mcp-live-4/mcp-apply-live/grok.json`, in that
-worker's worktree (`orkestrator-v2-grok-live-mcp-mbp3-df7eeab0e37e`), not in
+worker's worktree (`orkestrator-v2-grok-live-mcp-mac-b-df7eeab0e37e`), not in
 this branch's.
 
 ### Apply outcome
@@ -1698,7 +1698,7 @@ user: apply stays on for all six providers, Grok included
 
 ## Live apply record: Cursor and Pi on real logins (2026-11-26)
 
-Run on mbp3 (macOS, Apple Silicon) against `main` at `f80c75e10` (pins:
+Run on Mac B (macOS, Apple Silicon) against `main` at `f80c75e10` (pins:
 Cursor SDK 1.4.1, Pi 1.5.2, Grok 1.0.88), with **real logins and real
 models**, the user having approved billed turns for this run. One fresh
 disposable profile per provider, each stopped and reset afterwards:
@@ -2169,7 +2169,7 @@ of the trimmed reply, standing as its own word, with only closing
 punctuation, quotes or Markdown emphasis after it. A marker followed by
 other text, a marker glued to other letters, a logged nonce-matched call
 and a failed turn are still rejected. The saved Cursor and Grok replies
-stayed on mbp3, so the test fixtures reproduce their shape (narration on
+stayed on Mac B, so the test fixtures reproduce their shape (narration on
 the same line; a one-line preamble then the marker), not their bytes. The
 earlier case that rejected `I could not call it: MCPQ-UNAVAILABLE` now
 passes: it is exactly the shape this task accepts.
@@ -2242,7 +2242,7 @@ a service test before changing the status.
 
 ### 2026-11-26: tasks 4, 5 and 6, real-login runs
 
-Live runs approved by the user for this machine (mbp3); results in
+Live runs approved by the user for this machine (Mac B); results in
 [Live apply record: Cursor and Pi on real logins](#live-apply-record-cursor-and-pi-on-real-logins-2026-11-26).
 
 #### Task 4: Grok skipped, not signed in

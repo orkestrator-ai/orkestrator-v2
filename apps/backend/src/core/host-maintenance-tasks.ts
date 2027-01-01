@@ -1,11 +1,26 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ensurePinnedToolchains, type ToolchainProgress } from "@orkestrator/toolchain/manager";
-import { installPinnedToolchains, planToolchainInstall } from "@orkestrator/toolchain/install";
+import {
+  installPinnedToolchains,
+  planToolchainInstall,
+  toolsInBinDir,
+} from "@orkestrator/toolchain/install";
+import {
+  PINNED_SUPPORT_TOOL_VERSIONS,
+  PINNED_TOOLCHAIN_VERSIONS,
+  agentPlatformForToolchain,
+  type AgentToolchainName,
+  type SupportToolName,
+  type ToolchainName,
+} from "@orkestrator/toolchain/manifest";
+import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { isHostVersion, type HostReleasePins } from "@orkestrator/protocol/host-maintenance";
 import type { CommandContext } from "./commands/index.js";
+import { resolveManagedBinary } from "./commands/agent-support.js";
 import { APP_VERSION, DOCKER_IMAGE } from "./constants.js";
 import {
   configuredImageRef,
@@ -16,6 +31,8 @@ import {
 import { HostMaintenanceError, type HostMaintenanceService } from "./host-maintenance.js";
 import { readImageStatus, releaseImageReference } from "./host-maintenance-readers.js";
 import { runCommand } from "./shell.js";
+
+const log = createLogger("host");
 
 /**
  * The dependency tasks behind `host.toolchain.repair`, `host.image.update` and
@@ -92,31 +109,114 @@ function describeProgress(progress: ToolchainProgress): string {
   return progress.message.slice(0, 120);
 }
 
+export interface ToolchainRepairDependencies {
+  plan: typeof planToolchainInstall;
+  ensure: typeof ensurePinnedToolchains;
+  install: typeof installPinnedToolchains;
+  /** Loads the model list of a platform whose tool was just installed. */
+  refreshModels?: (context: CommandContext, platform: AgentPlatform) => void;
+}
+
+export const TOOLCHAIN_REPAIR_DEPENDENCIES: ToolchainRepairDependencies = {
+  plan: planToolchainInstall,
+  ensure: ensurePinnedToolchains,
+  install: installPinnedToolchains,
+};
+
+/** The agent platforms whose managed tool this backend finds now. */
+function platformsWithManagedTool(context: CommandContext): Set<AgentPlatform> {
+  const names = Object.keys(PINNED_TOOLCHAIN_VERSIONS) as AgentToolchainName[];
+  return new Set(
+    names
+      .filter((name) => resolveManagedBinary(context, name) !== undefined)
+      .map(agentPlatformForToolchain)
+      .filter(isAgentPlatform),
+  );
+}
+
 /**
- * Reinstalls whatever of the pinned toolchain is missing or fails its digest.
+ * Keeps the directory this backend was started with in reach when it is not one
+ * of Orkestrator's own sets (an explicit `--toolchain-bin-dir`): it can hold
+ * programs no set has, such as the `bun` the bridges run on.
+ */
+async function keepSuppliedBinDir(context: CommandContext, binDir: string): Promise<void> {
+  const supplied = context.toolchainBinDir;
+  if (!supplied) return;
+  const parentOf = (directory: string) => {
+    const parent = path.dirname(path.resolve(directory));
+    return realpath(parent).catch(() => parent);
+  };
+  if ((await parentOf(supplied)) !== (await parentOf(binDir))) {
+    context.suppliedToolchainBinDir = supplied;
+  }
+}
+
+/**
+ * Moves this running backend to the verified set in `binDir`. Everything that
+ * starts an agent, a terminal or a check resolves its tool from
+ * `context.toolchainBinDir` at that moment, so the next one uses the new set.
+ * What already runs keeps its executable: the old directory stays, and this
+ * process holds its leases on the old versions until it exits.
  *
- * The set of pins is fixed by this release, so a repair normally lands in the
- * same activation directory the backend already uses and takes effect at once.
+ * False, with nothing changed, when the new set lacks a tool the running one
+ * has: a repair adds tools and never takes one away.
+ */
+async function useToolchainSet(
+  context: CommandContext,
+  binDir: string,
+  running: readonly ToolchainName[],
+): Promise<boolean> {
+  if (context.toolchainBinDir && path.resolve(context.toolchainBinDir) === path.resolve(binDir)) {
+    return true;
+  }
+  const installed = new Set(await toolsInBinDir(binDir));
+  const lacking = running.filter((name) => !installed.has(name));
+  if (installed.size === 0 || lacking.length > 0) {
+    log.warn("toolchain.switch-refused", { lacking: lacking.join(",") || "all" });
+    return false;
+  }
+  await keepSuppliedBinDir(context, binDir);
+  context.toolchainBinDir = binDir;
+  log.info("toolchain.switched", { tools: installed.size });
+  return true;
+}
+
+/**
+ * Installs whatever of the pinned toolchain is missing or fails its digest, and
+ * uses it at once. Settings offers it as "Install" for a provider whose tool is
+ * missing and as "Repair agent tools".
+ *
+ * The set is the enabled platforms' tools plus those this backend already has.
+ * With nothing added it lands in the activation directory already in use;
+ * otherwise in a new one, which the backend moves to ({@link useToolchainSet}).
  * A desktop-hosted backend leaves `bin/current` alone (the app passes its own
  * directory); a standalone one moves it, as `orkestrator toolchain install`
- * does.
+ * does. A failure changes nothing. A support tool (`gh`) the running set does
+ * not have is optional, as at start-up: its failure is logged and does not stop
+ * a provider's install. Commands start it through
+ * `repairHostToolchain` (`host-toolchain-repair.ts`).
  */
 export function startToolchainRepair(
   context: CommandContext,
-  dependencies = {
-    plan: planToolchainInstall,
-    ensure: ensurePinnedToolchains,
-    install: installPinnedToolchains,
-  },
+  dependencies: ToolchainRepairDependencies,
 ) {
   const service = serviceOf(context);
   const dataDir = context.storage.getDataDir();
   return background(service, "toolchain-repair", "Checking the pinned toolchain", async (stage) => {
     const onProgress = (progress: ToolchainProgress) => stage(describeProgress(progress));
+    const before = platformsWithManagedTool(context);
+    const keep = context.toolchainBinDir ? await toolsInBinDir(context.toolchainBinDir) : [];
+    const optional = {
+      optionalArtifacts: (Object.keys(PINNED_SUPPORT_TOOL_VERSIONS) as SupportToolName[]).filter(
+        (name) => !keep.includes(name),
+      ),
+      onOptionalFailure: (tool: ToolchainName, error: unknown) =>
+        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) }),
+    };
     let binDir: string;
     let versions: Record<string, string>;
     if (service.updaterKind === "desktop") {
-      const plan = await dependencies.plan({ dataDir });
+      const plan = await dependencies.plan({ dataDir, keep });
       // A repair is the one caller that must not trust verified stamps: it
       // runs because something may be wrong with the installed bytes.
       const installed = await dependencies.ensure({
@@ -124,24 +224,54 @@ export function startToolchainRepair(
         artifacts: plan.artifacts,
         onProgress,
         fullVerification: true,
+        ...optional,
       });
       binDir = installed.binDir;
       versions = Object.fromEntries(
-        plan.artifacts.map((artifact) => [artifact.name, artifact.version]),
+        plan.artifacts
+          .filter((artifact) => !installed.omitted?.includes(artifact.name))
+          .map((artifact) => [artifact.name, artifact.version]),
       );
     } else {
-      const installed = await dependencies.install({ dataDir, onProgress, fullVerification: true });
+      const installed = await dependencies.install({
+        dataDir,
+        keep,
+        onProgress,
+        fullVerification: true,
+        ...optional,
+      });
       binDir = installed.binDir;
       versions = installed.versions as Record<string, string>;
     }
-    const inUse = context.toolchainBinDir ? path.resolve(context.toolchainBinDir) : null;
+    stage("Switching to the installed tools");
+    const switched = await useToolchainSet(context, binDir, keep);
+    if (switched) startUsingNewTools(context, before, dependencies);
     return {
       versions,
-      // A different directory means a different set (the enabled platforms
-      // changed); only a restart picks it up.
-      restartRequired: inUse !== null && path.resolve(binDir) !== inUse,
+      // Only when this backend could not move to the set by itself.
+      restartRequired: !switched,
+      // The set in use, by its directory's name (a digest). The desktop app
+      // reads it so its later full check covers this set (`toolchain-startup.ts`).
+      ...(switched ? { activeSet: path.basename(binDir) } : {}),
     };
   });
+}
+
+/** What was worked out while a tool was missing is stale once it is here. */
+function startUsingNewTools(
+  context: CommandContext,
+  before: ReadonlySet<AgentPlatform>,
+  dependencies: ToolchainRepairDependencies,
+): void {
+  const added = [...platformsWithManagedTool(context)].filter((platform) => !before.has(platform));
+  if (added.length === 0) return;
+  // The tools are installed and in use: a follow-up that fails is not the repair's failure.
+  try {
+    context.capabilities?.invalidateInventory();
+    for (const platform of added) dependencies.refreshModels?.(context, platform);
+  } catch (error) {
+    log.warn("toolchain.follow-up-failed", { error: formatLogError(error) });
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -166,8 +166,8 @@ describe("TerminalInputSocket", () => {
     expect(terminalInputSocketUrl("http://127.0.0.1:4100/")).toBe(
       "ws://127.0.0.1:4100/__orkestrator/terminal",
     );
-    expect(terminalInputSocketUrl("https://mini.test/__orkestrator/nodes/bk_leaf")).toBe(
-      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
+    expect(terminalInputSocketUrl("https://mill.test/__orkestrator/nodes/bk_leaf")).toBe(
+      "wss://mill.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
     );
   });
 
@@ -200,14 +200,14 @@ describe("TerminalInputSocket", () => {
   test("a relayed leaf authenticates the upgrade by header and sends no token frame", async () => {
     const { socket, requests, open } = harness();
     socket.retarget({
-      baseUrl: "https://mini.test/__orkestrator/nodes/bk_leaf",
+      baseUrl: "https://mill.test/__orkestrator/nodes/bk_leaf",
       token: "command-token",
       relayGrant: "okg_grant",
       generation: 1,
     });
     const connection = await open();
     expect(requests[0]!.url).toBe(
-      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
+      "wss://mill.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
     );
     expect(requests[0]!.headers).toEqual([
       ["authorization", "Bearer command-token"],

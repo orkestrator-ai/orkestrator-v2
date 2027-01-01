@@ -18,7 +18,7 @@ function later(ms: number): void {
 }
 
 const SWITCH_NOTICE: AgentMailNotice = {
-  resource: { kind: "account-switch", id: "claude", label: "mini" },
+  resource: { kind: "account-switch", id: "claude", label: "mill" },
   accountSwitch: { provider: "Claude Code", from: "a@example.com", to: "b@example.com" },
   state: "account-switched",
   tone: "info",
@@ -38,7 +38,7 @@ function riderTo(storage: StorageService, requestId: string, toEnvironmentId = "
       requestId,
       toEnvironmentId,
       toTabId: "agent",
-      subject: "Claude Code moved to b@example.com on mini",
+      subject: "Claude Code moved to b@example.com on mill",
       body: "Automatic account switching moved Claude Code.",
     },
     {
@@ -427,7 +427,7 @@ function legacySwitchNoticeTo(storage: StorageService, requestId: string) {
       requestId,
       toEnvironmentId: "recipient",
       toTabId: "agent",
-      subject: "Claude Code moved to b@example.com on mini",
+      subject: "Claude Code moved to b@example.com on mill",
       body: "Automatic account switching moved Claude Code.",
     },
   );

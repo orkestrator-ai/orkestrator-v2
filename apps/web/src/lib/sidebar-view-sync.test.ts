@@ -379,8 +379,8 @@ describe("the sort menu's choices on the command node", () => {
     start();
     await settle();
     const machine = {
-      connectionId: "bk_mbp3",
-      projects: [{ key: "bk_mbp3/tg", ref: { projectId: "tg" } }],
+      connectionId: "bk_lab3",
+      projects: [{ key: "bk_lab3/tg", ref: { projectId: "tg" } }],
     } as unknown as MachineView;
     revealMachineProject([machine], machine, "tg");
     await settle();

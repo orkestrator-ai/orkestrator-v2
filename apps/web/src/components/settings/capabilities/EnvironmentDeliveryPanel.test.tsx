@@ -23,7 +23,7 @@ test("asks the command scope and shows a leaf container that was not staged", as
     currentDigest: CURRENT,
     stale: true,
     notStagedReason: "Capabilities not staged: command node unreachable",
-    nodeId: "bk_gram",
+    nodeId: "bk_rowan",
     items: [
       {
         componentId: "managed:docs#skill:docs",

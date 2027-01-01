@@ -13,13 +13,13 @@ test("a project only on another machine is a labelled result in the one merged l
 }) => {
   const input = await openSearch(page);
   await input.fill("tel");
-  const row = page.getByRole("option", { name: "telegram-scraper, project on mbp3" });
+  const row = page.getByRole("option", { name: "telegram-scraper, project on lab3" });
   await expect(row).toBeVisible();
-  await expect(row.getByText("mbp3")).toBeVisible();
+  await expect(row.getByText("lab3")).toBeVisible();
   await expect(page.getByText("Other machines")).toHaveCount(0);
   await expect(page.getByText("No projects or environments match that search.")).toHaveCount(0);
   await input.press("Enter");
-  await expect(page.getByTestId("selected")).toHaveText("mbp3:tg");
+  await expect(page.getByTestId("selected")).toHaveText("lab3:tg");
 });
 
 test("one row per machine, offline rows greyed, and every row fits the dialog", async ({
@@ -30,8 +30,8 @@ test("one row per machine, offline rows greyed, and every row fits the dialog", 
   const projects = page.getByRole("option", { name: /^orkestrator-v2, project on / });
   await expect(projects).toHaveCount(3);
   await expect(projects.nth(0)).toHaveAccessibleName("orkestrator-v2, project on studio");
-  await expect(projects.nth(1)).toHaveAccessibleName("orkestrator-v2, project on mbp3");
-  await expect(projects.nth(2)).toHaveAccessibleName("orkestrator-v2, project on mini, offline");
+  await expect(projects.nth(1)).toHaveAccessibleName("orkestrator-v2, project on lab3");
+  await expect(projects.nth(2)).toHaveAccessibleName("orkestrator-v2, project on mill, offline");
   await expect(projects.nth(2)).toHaveCSS("opacity", "0.6");
   await expect(page.getByTestId("federated-search-incomplete")).toBeVisible();
 
@@ -53,7 +53,7 @@ test("one row per machine, offline rows greyed, and every row fits the dialog", 
   await input.press("Alt+ArrowDown");
   await expect(projects).toHaveCount(0);
   await expect(
-    page.getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on mbp3" }),
+    page.getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on lab3" }),
   ).toBeVisible();
 });
 
@@ -64,14 +64,14 @@ test("the machine filter narrows the merged list to one machine", async ({ page 
   await input.press("Tab");
   await expect(filter).toBeFocused();
   await filter.press("Enter");
-  const remote = page.getByRole("menuitemradio", { name: /mbp3/ });
+  const remote = page.getByRole("menuitemradio", { name: /lab3/ });
   await expect(remote).toBeVisible();
   await expect(page.getByRole("menuitemradio", { name: "All", exact: true })).toBeFocused();
   // Radix moves menu focus in a timeout after the keydown, so a key pressed
   // before that timeout runs starts from the same item and is lost (flaky case
   // 10118). Each press waits for the focus it causes before the next one.
   const items = page.getByRole("menuitemradio");
-  const target = (await items.allTextContents()).findIndex((name) => name.includes("mbp3"));
+  const target = (await items.allTextContents()).findIndex((name) => name.includes("lab3"));
   expect(target).toBeGreaterThan(0);
   for (let index = 1; index <= target; index++) {
     await page.keyboard.press("ArrowDown");
@@ -79,7 +79,7 @@ test("the machine filter narrows the merged list to one machine", async ({ page 
   }
   await expect(remote).toBeFocused();
   await remote.press("Enter");
-  await expect(page.getByLabel("Filter results: All, mbp3")).toBeVisible();
+  await expect(page.getByLabel("Filter results: All, lab3")).toBeVisible();
   await expect(page.getByRole("option", { name: /^orkestrator-v2, project on / })).toHaveCount(1);
   await expect(page.getByTestId("federated-search-incomplete")).toHaveCount(0);
 });
@@ -88,16 +88,16 @@ test("choosing another machine's environment opens it on that machine", async ({
   const input = await openSearch(page);
   await input.fill("run-desktop");
   await page
-    .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on mbp3" })
+    .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on lab3" })
     .click();
-  await expect(page.getByTestId("opened")).toHaveText("bk_mbp3");
+  await expect(page.getByTestId("opened")).toHaveText("bk_lab3");
 });
 
 test("a machine with no projects keeps the search-specific empty message", async ({ page }) => {
   const input = await openSearch(page);
   await input.fill("telegram");
   await expect(
-    page.getByRole("option", { name: "telegram-scraper, project on mbp3" }),
+    page.getByRole("option", { name: "telegram-scraper, project on lab3" }),
   ).toBeVisible();
   await page.getByTestId("project-search-filter").click();
   await page.getByRole("menuitemradio", { name: "empty", exact: true }).click();
@@ -116,7 +116,7 @@ test("empty-query recents show the incomplete note until scoped to a complete ma
   await openSearch(page);
   await expect(page.getByTestId("federated-search-incomplete")).toBeVisible();
   await page.getByTestId("project-search-filter").click();
-  await page.getByRole("menuitemradio", { name: /mbp3/ }).click();
+  await page.getByRole("menuitemradio", { name: /lab3/ }).click();
   await expect(page.getByTestId("federated-search-incomplete")).toHaveCount(0);
 });
 
@@ -133,8 +133,8 @@ for (const mode of ["activity", "repository"] as const) {
       .getByRole("option", {
         name:
           mode === "activity"
-            ? "telegram-scraper, project on mbp3"
-            : "orkestrator-v2, project on mini, offline",
+            ? "telegram-scraper, project on lab3"
+            : "orkestrator-v2, project on mill, offline",
         exact: true,
       })
       .click();
@@ -145,19 +145,19 @@ for (const mode of ["activity", "repository"] as const) {
       "repository",
     );
     await expect(revealed).toBeVisible();
-    // The heading of the repository (mini's copy is offline, so mbp3's opens it).
+    // The heading of the repository (mill's copy is offline, so lab3's opens it).
     const headingName =
       mode === "activity"
-        ? "Open acme/telegram-scraper on mbp3"
-        : "Open acme/orkestrator-v2 on mbp3";
+        ? "Open acme/telegram-scraper on lab3"
+        : "Open acme/orkestrator-v2 on lab3";
     const headingButton = sidebar.getByRole("button", { name: headingName, exact: true });
     await expect(revealed.getByRole("button", { name: headingName, exact: true })).toBeVisible();
     await expect(page.getByTestId("opened")).toHaveText(
-      mode === "activity" ? "bk_mbp3" : "bk_mini",
+      mode === "activity" ? "bk_lab3" : "bk_mill",
     );
     await expect(page.getByTestId("opened-selection")).toHaveText(
       JSON.stringify({
-        nodeId: mode === "activity" ? "bk_mbp3" : "bk_mini",
+        nodeId: mode === "activity" ? "bk_lab3" : "bk_mill",
         projectId: mode === "activity" ? "tg" : "ork-m",
         environmentId: null,
       }),
@@ -167,7 +167,7 @@ for (const mode of ["activity", "repository"] as const) {
     await page.getByTestId("project-search-trigger").click();
     await input.fill("run-desktop");
     await page
-      .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on mbp3" })
+      .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on lab3" })
       .click();
     await expect(sidebar.locator('[data-revealed="true"]')).toHaveCount(0);
     // The list the user chose comes back with it.
@@ -186,16 +186,16 @@ test("a connected project opens and stays selected in repository view", async ({
     .selectOption("repository");
   await page.getByTestId("project-search-trigger").click();
   await page.getByRole("combobox", { name: "Search projects and environments" }).fill("telegram");
-  await page.getByRole("option", { name: "telegram-scraper, project on mbp3" }).click();
+  await page.getByRole("option", { name: "telegram-scraper, project on lab3" }).click();
   await expect(page.getByRole("combobox", { name: "Sidebar view", exact: true })).toHaveValue(
     "repository",
   );
   await expect(
-    page.getByRole("button", { name: "Open acme/telegram-scraper on mbp3", exact: true }),
+    page.getByRole("button", { name: "Open acme/telegram-scraper on lab3", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("opened-selection")).toHaveText(
     JSON.stringify({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_lab3",
       projectId: "tg",
       environmentId: null,
     }),
@@ -212,19 +212,19 @@ test("environment selection preserves activity view and highlights the opened en
     .getByRole("combobox", { name: "Search projects and environments" })
     .fill("run-desktop");
   await page
-    .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on mbp3" })
+    .getByRole("option", { name: "run-desktop-app, environment of orkestrator-v2 on lab3" })
     .click();
   await expect(page.getByRole("combobox", { name: "Sidebar view", exact: true })).toHaveValue(
     "activity",
   );
   const sidebar = page.getByRole("complementary", { name: "Machine projects" });
-  await expect(sidebar.getByRole("button", { name: /^run-desktop-app, on mbp3/ })).toHaveAttribute(
+  await expect(sidebar.getByRole("button", { name: /^run-desktop-app, on lab3/ })).toHaveAttribute(
     "aria-current",
     "true",
   );
   await expect(page.getByTestId("opened-selection")).toHaveText(
     JSON.stringify({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_lab3",
       projectId: "ork-3",
       environmentId: "run",
     }),

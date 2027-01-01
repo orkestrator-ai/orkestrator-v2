@@ -27,7 +27,7 @@ import {
  * `net::ERR_NETWORK_CHANGED` (net error -21), returned by main's protocol
  * handler, so the console, the failed requests and the reload are Chromium's
  * and the helper's, not a stub's. The cause is injected rather than produced
- * by an interface change because this must run on a developer's Mac (mbp3,
+ * by an interface change because this must run on a developer's Mac (
  * 2026-11-15): changing an interface there needs root and would abort every
  * other Chromium on the host, the production Orkestrator's included. The
  * interface-change path itself is qualified on Linux inside a private network

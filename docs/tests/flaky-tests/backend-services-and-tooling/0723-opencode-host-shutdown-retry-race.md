@@ -52,7 +52,7 @@ implementation, assertion, timeout or skip changed.
 
 ## Confirmation runs — 2026-11-09
 
-- **Host and base:** Linux (beelink2, 16 cores), Bun 1.4.4, this branch's base, `main` at `c6de4733c`. Contention runs pinned six burners and the command to core 15.
+- **Host and base:** Linux host B (16 cores), Bun 1.4.4, this branch's base, `main` at `c6de4733c`. Contention runs pinned six burners and the command to core 15.
 - **Commands and results:** listed under Reproduced and Stress below. Every temporary change was reverted before the stress runs.
 
 ## Focused fix evidence — 2026-11-09 (aggregate confirmation pending)
@@ -74,7 +74,7 @@ the to-do.
 
 ## Aggregate confirmation — 2026-11-10
 
-- **Host and base:** Linux (beelink2, 16 cores), Bun 1.4.4, branch head `4223e0982` on `main` at `c6de4733c`, which contains `ec35a99b3`. No product code, test, assertion, test timeout or skip differs from `main`.
+- **Host and base:** Linux host B (16 cores), Bun 1.4.4, branch head `4223e0982` on `main` at `c6de4733c`, which contains `ec35a99b3`. No product code, test, assertion, test timeout or skip differs from `main`.
 - **Command:** `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 ORKESTRATOR_TEST_LOG_DIR=<run>/logs ORKESTRATOR_TEST_TIMINGS_DIR=<run>/timings mise run test:logged -- --name 0723-aggregate-full-run2 -- mise run test:full`. `test:full` is the default and slow tiers together, so it includes this slow-tier owner. The raised group bound changes only the harness wall clock: `test:logged` and `test-all.ts` share the 30-minute default, and the first attempt (below) was stopped by it.
 - **Worker configuration:** four concurrent groups reserving workspace/root/bridges/protocol-lockfile 4/1/2/1 slots; the all-tier backend ran at its two-worker ceiling, the same backend worker count as the original 2026-10-24 failure.
 - **Load:** another worktree's aggregate held the host lease first, so the groups queued 1,219.8 s and then shared the host with it. Load average was 9.8 at start and 72.3 at the end (16 cores).

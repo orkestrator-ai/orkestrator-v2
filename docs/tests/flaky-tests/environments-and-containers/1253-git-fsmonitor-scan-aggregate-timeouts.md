@@ -629,7 +629,7 @@ returned `open`.
 
 ## Flaky sweep — 2026-12-08 (stays open; diagnostic added)
 
-- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
 - **Finding:** every recorded failure of
   `project-home status auto-starts and preserves the configured daemon` took
   11.3–11.9 s. `ProjectGitService.status` reads with
@@ -706,8 +706,8 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
   recorded failures were all on loaded macOS hosts; no macOS run was made for
   this change.
 - **Stress:** `mise run test:logged -- --name fsmonitor-1253-stress -- bash -c 'cd apps/backend && for i in 1 2 3 4 5; do bun ../../scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --preload ../../tests/setup-node.ts ./src/core/git/fsmonitor.test.ts --parallel=1 || exit 1; done'`
-  passed 5 of 5 (exit 0, 62.0 s) on omarchy-hp (Linux x64), base
-  `922113751`. Fresh processes, because `--rerun-each` breaks
+  passed 5 of 5 (exit 0, 62.0 s) on Linux host C (x64, 12 cores),
+  base `922113751`. Fresh processes, because `--rerun-each` breaks
   `fixture repositories inherit fsmonitor off from the test preload`.
 - **If it recurs:** the failure now says whether the first read timed out. A
   daemon that never watches within 30 s after a timed-out read would mean git

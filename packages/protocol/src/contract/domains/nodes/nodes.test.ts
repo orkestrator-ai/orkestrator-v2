@@ -141,10 +141,10 @@ describe("nodes definitions", () => {
         {
           nodeId: "bk_a",
           enabled: true,
-          displayName: "Mini",
-          fallbackName: "mini",
+          displayName: "Mill",
+          fallbackName: "mill",
           hasCredential: true,
-          routes: [{ id: "r1", kind: "https", enabled: true, origin: "https://mini" }],
+          routes: [{ id: "r1", kind: "https", enabled: true, origin: "https://mill" }],
           routeOrder: ["r1"],
           attachment: { status: "attached" },
           connection: { state: "connected", epoch: 2 },

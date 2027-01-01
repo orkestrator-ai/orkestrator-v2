@@ -99,7 +99,7 @@ until a matching failure is identified.
   changes only the root test group's preloads and the aggregate runner; it
   does not touch `apps/backend`.
 - **Original command:** the item's V-1 experiment, repeat 3 of 3, on
-  beelink2 (16 cores, 62 GiB): two complete default-tier aggregates started
+  Linux host B (16 cores, 62 GiB): two complete default-tier aggregates started
   5 s apart from two worktrees of the same commit, each
   `ORKESTRATOR_TEST_SKIP_GUARDS=1 ORKESTRATOR_TEST_ALLOW_CONCURRENT=1 bun scripts/run-logged.ts --show-output -- bun scripts/test-all.ts`,
   with the host aggregate lock lifted for the experiment only. The failure was

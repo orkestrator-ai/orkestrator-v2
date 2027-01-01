@@ -6,7 +6,7 @@ import {
 import { eventSink } from "../backend-emit.js";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { resetLogger } from "@orkestrator/protocol/logger";
-import { describe, expect, spyOn, test, afterEach } from "bun:test";
+import { describe, expect, spyOn, test, afterEach, beforeEach } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import {
   type ContainerHostReachabilityDependencies,
 } from "./host-reachability.js";
 import { subscribeDockerNetworkChanges } from "./network-changes.js";
+import { leavePortableWorker } from "../portable-worker-test-support.js";
 import { CommandFailedError } from "../shell.js";
 
 // Captured from real probes (busybox 1.37 wget and the environment image's curl).
@@ -47,7 +48,14 @@ const CURL_REFUSED =
 const CURL_DNS =
   "ORK_PROBE_TOOL=curl\ncurl: (6) Could not resolve host: nosuchhost.invalid\nORK_PROBE_HTTP=000\nORK_PROBE_RC=6\n";
 
+// A portable worker counts as rootless Docker, and a suite run from inside one
+// inherits its flag.
+let restorePortableWorker: () => void;
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
 afterEach(() => {
+  restorePortableWorker();
   resetLogger();
 });
 
@@ -332,7 +340,7 @@ ${name === "mkdir" ? 'exec /bin/mkdir "$@"' : "exit 0"}
       "172.16.0.0/12",
       "192.168.64.0/20",
     ]);
-    expect(coveringCidrs(["100.90.0.0/16"])).toEqual(["100.90.0.0/16"]);
+    expect(coveringCidrs(["100.64.0.0/16"])).toEqual(["100.64.0.0/16"]);
     expect(coveringCidrs(["fd00::/64", "garbage"])).toEqual(["172.16.0.0/12"]);
     expect(coveringCidrs([])).toEqual(["172.16.0.0/12"]);
   });

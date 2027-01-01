@@ -441,7 +441,7 @@ export const hostCommands: CommandSpec[] = [
   taskCommand({
     path: ["host", "toolchain", "repair"],
     action: "host.toolchain.repair",
-    summary: "Reinstall whatever of the host's pinned agent tools is missing or fails its digest.",
+    summary: "Install whatever of the host's pinned agent tools is missing or fails its digest.",
     input: {},
   }),
   taskCommand({

@@ -38,9 +38,10 @@ describe("public backend address", () => {
   });
 
   test("expands a bare machine name with a saved tailnet suffix", () => {
-    saveConnection({ address: "https://laptop.bagrid-gobline.ts.net", token });
+    // Hyphenated, as the tailnet names Tailscale gives out are.
+    saveConnection({ address: "https://laptop.second-tailnet.ts.net", token });
     expect(normalizeBackendAddress("workstation")).toBe(
-      "https://workstation.bagrid-gobline.ts.net",
+      "https://workstation.second-tailnet.ts.net",
     );
   });
 

@@ -41,7 +41,7 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
  * `bk_self` has no projects), so every row is a remote row.
  *
  * - `?ordering=manual`: environments ordered by hand (`environmentOrder`).
- * - `?coordinators`: mini is working on ork and waiting on web.
+ * - `?coordinators`: mill is working on ork and waiting on web.
  * - `?offline=<machine>`: that machine is unavailable (its tile dims, its rows go).
  * - `?machine-updates`: older releases across the full machine tile palette.
  * - `?delete-failed`: release-notes has a failed delete and still shows counts.
@@ -81,8 +81,8 @@ interface FakeMachine {
 /** Machines in the command node's order; environment names are unique across them. */
 export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
   {
-    nodeId: "bk_mini",
-    name: "mini",
+    nodeId: "bk_mill",
+    name: "mill",
     colorToken: "teal",
     cpu: 23,
     projects: [
@@ -110,8 +110,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_beelink",
-    name: "beelink",
+    nodeId: "bk_birch",
+    name: "birch",
     colorToken: "violet",
     cpu: 61,
     projects: [
@@ -131,8 +131,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_beelink2",
-    name: "beelink2",
+    nodeId: "bk_birch2",
+    name: "birch2",
     colorToken: "blue",
     cpu: 8,
     projects: [
@@ -148,8 +148,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_omarchy-hp",
-    name: "omarchy-hp",
+    nodeId: "bk_orchard-hq",
+    name: "orchard-hq",
     colorToken: "amber",
     cpu: 44,
     projects: [
@@ -162,8 +162,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_rkmbp",
-    name: "rkmbp",
+    nodeId: "bk_rowan",
+    name: "rowan",
     colorToken: "rose",
     cpu: 92,
     projects: [
@@ -176,8 +176,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_mbp3",
-    name: "mbp3",
+    nodeId: "bk_lab3",
+    name: "lab3",
     colorToken: "green",
     cpu: 15,
     projects: [
@@ -193,8 +193,8 @@ export const REPOSITORY_LIST_MACHINES: readonly FakeMachine[] = [
     ],
   },
   {
-    nodeId: "bk_omarchy-gram",
-    name: "omarchy-gram",
+    nodeId: "bk_orchard-glen",
+    name: "orchard-glen",
     colorToken: "orange",
     cpu: 37,
     projects: [
@@ -347,7 +347,7 @@ function install() {
       !offline.has(machine.name),
       params.has("delete-failed"),
     );
-    if (params.has("coordinators") && machine.name === "mini") {
+    if (params.has("coordinators") && machine.name === "mill") {
       for (const project of node.projects) {
         project.coordinatorActivity = project.ref.projectId === "ork" ? "working" : "waiting";
       }

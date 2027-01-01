@@ -10,7 +10,7 @@
  * Removed, in this order (an OSC or DCS introducer is itself a two-character
  * escape, so the longer forms go first):
  *
- * 1. OSC strings ending in BEL or ST, such as a beelink prompt's OSC 3008
+ * 1. OSC strings ending in BEL or ST, such as an Arch Linux prompt's OSC 3008
  *    context marks and window titles;
  * 2. DCS strings ending in ST;
  * 3. CSI sequences (colours, cursor moves, private modes);

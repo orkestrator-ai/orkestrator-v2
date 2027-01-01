@@ -36,8 +36,8 @@ import { appCommandStore } from "@/test/app-command-store";
 
 const INITIAL_REMOTE_STATE = useRemoteWorkspaceStore.getState();
 const INITIAL_MACHINE_VIEW_STATE = useMachineViewStore.getState();
-const MBP3 = remoteConnection("mbp3", "mbp3", "teal");
-const key = projectKey(projectRef("bk_mbp3" as BackendId, "tg"));
+const LAB3 = remoteConnection("lab3", "lab3", "teal");
+const key = projectKey(projectRef("bk_lab3" as BackendId, "tg"));
 
 /** What the harness last rendered with, captured after each commit. */
 const captured: {
@@ -86,9 +86,9 @@ describe("useRevealMachineProject", () => {
     useUIChromeStore.setState({ environmentSortMode: "project" });
     resetSonnerMocks();
     installDesktopFake({
-      list: connectionList([MBP3]),
+      list: connectionList([LAB3]),
       datasets: {
-        mbp3: {
+        lab3: {
           projects: [{ id: "tg", name: "telegram-scraper", order: 0, folder: "Scrapers" }],
           environments: {},
         },
@@ -118,8 +118,8 @@ describe("useRevealMachineProject", () => {
   async function revealIn() {
     renderHarness();
     const machine = await waitFor(() => {
-      const found = captured.machines.find((candidate) => candidate.name === "mbp3");
-      if (!found || found.projects.length === 0) throw new Error("mbp3 not loaded");
+      const found = captured.machines.find((candidate) => candidate.name === "lab3");
+      if (!found || found.projects.length === 0) throw new Error("lab3 not loaded");
       return found;
     });
     act(() => captured.reveal!(machine, "tg"));
@@ -142,9 +142,9 @@ describe("useRevealMachineProject", () => {
   });
 
   test("keeps a filter that already shows its machine", async () => {
-    useMachineViewStore.setState({ machineFilter: ["bk_mbp3"] });
+    useMachineViewStore.setState({ machineFilter: ["bk_lab3"] });
     await revealIn();
-    expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_mbp3"]);
+    expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_lab3"]);
     await waitFor(() => expect(isRevealed(projectRow())).toBe(true));
   });
 
@@ -183,9 +183,9 @@ describe("useRevealMachineProject", () => {
   test("reveals a connected project inside its collapsed repository", async () => {
     uninstallDesktopFake();
     installDesktopFake({
-      list: connectionList([MBP3]),
+      list: connectionList([LAB3]),
       datasets: {
-        mbp3: {
+        lab3: {
           projects: [
             {
               id: "tg",
@@ -204,8 +204,8 @@ describe("useRevealMachineProject", () => {
     });
     renderHarness();
     const machine = await waitFor(() => {
-      const found = captured.machines.find((candidate) => candidate.name === "mbp3");
-      if (!found || found.projects.length === 0) throw new Error("mbp3 not loaded");
+      const found = captured.machines.find((candidate) => candidate.name === "lab3");
+      if (!found || found.projects.length === 0) throw new Error("lab3 not loaded");
       return found;
     });
     expect(machine.transport).toBe("connected");

@@ -16,6 +16,11 @@ function step(title: string, from: number, duration: number, line?: number, cate
   } as Step;
 }
 
+/** `outer` with the steps inside it, and failed unless `failed` is false. */
+function holding(outer: Step, steps: Step[], failed = true): Step {
+  return { ...outer, steps, ...(failed ? { error: { message: "typed-secret" } } : {}) };
+}
+
 function report(steps: Step[], duration: number, status: Result["status"] = "timedOut") {
   return stepTimesReport(
     { title: "a case" },
@@ -70,6 +75,95 @@ test("says when the case waited for a promise of its own, whatever the page stil
   expect(text).toContain(
     "no step ran for the last 118.0 s: the case waited for something Playwright does not record, after Click (save.spec.ts:4)",
   );
+});
+
+test("names the request that failed in the set-up, and does not call the set-up a silent wait", () => {
+  const text = report(
+    [
+      holding(step("Before Hooks", 0, 40, undefined, "hook"), [
+        step('Fixture "context"', 0, 1, undefined, "fixture"),
+        holding(step("beforeEach hook", 1, 39, 7, "hook"), [
+          step("Navigate to /", 1, 4, 8),
+          holding(step('GET "/login?code=typed-secret"', 5, 35, 9), []),
+        ]),
+      ]),
+      step("After Hooks", 40, 1, undefined, "hook"),
+    ],
+    41,
+    "failed",
+  );
+  expect(text).toBe(
+    [
+      'Where the time went in "a case" (failed after 41.0 s):',
+      "  failed in the set-up: GET (save.spec.ts:9), from 5.0 s for 35.0 s",
+      "  1.0 s: clean-up after the case",
+    ].join("\n"),
+  );
+});
+
+test("names a clean-up request that never ended after a body that passed", () => {
+  const cleanup = (duration: number) =>
+    report(
+      [
+        step("Before Hooks", 0, 1, undefined, "hook"),
+        step("Click", 1, 9, 4),
+        holding(step("After Hooks", 10, duration, undefined, "hook"), [
+          holding(step('Fixture "cleanup"', 11, duration < 0 ? -1 : 119, 60, "fixture"), [
+            step("DELETE /environment", 12, 3, 20),
+            step("POST /invoke", 15, -1, 21),
+          ]),
+        ]),
+      ],
+      130,
+    );
+  // The hook ends when its limit passes, or never, when the worker is stopped.
+  for (const text of [cleanup(120), cleanup(-1)]) {
+    expect(text).toContain("last step: Click (save.spec.ts:4), from 1.0 s for 9.0 s");
+    expect(text).toContain(
+      "never ended in the clean-up: POST (save.spec.ts:21), from 15.0 s for 115.0 s",
+    );
+    expect(text).toContain("120.0 s: clean-up after the case");
+    expect(text).not.toContain("DELETE");
+  }
+});
+
+test("names the fixture when it waited for a promise of its own", () => {
+  const text = report(
+    [
+      step("Click", 0, 10, 4),
+      holding(step("After Hooks", 10, 30, undefined, "hook"), [
+        holding(step('Fixture "cleanup"', 10, 30, 60, "fixture"), []),
+      ]),
+    ],
+    40,
+  );
+  expect(text).toContain(
+    'failed in the clean-up: Fixture "cleanup" (save.spec.ts:60), from 10.0 s for 30.0 s',
+  );
+});
+
+test("leaves out a hook's failed step when the hook went on and succeeded", () => {
+  const text = report(
+    [
+      step("Click", 0, 10, 4),
+      holding(
+        step("After Hooks", 10, 2, undefined, "hook"),
+        [holding(step("DELETE /gone", 10, 1, 20), [])],
+        false,
+      ),
+    ],
+    12,
+    "failed",
+  );
+  expect(text).not.toContain("in the clean-up");
+});
+
+test("counts a silent wait from the end of the set-up", () => {
+  const steps = [
+    step("Before Hooks", 0, 60, undefined, "hook"),
+    step("After Hooks", 120, 1, undefined, "hook"),
+  ];
+  expect(report(steps, 121)).toContain("no step ran for the last 60.0 s");
 });
 
 test("leaves out what a title quotes: login links and typed text", () => {

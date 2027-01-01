@@ -138,9 +138,10 @@ profile whose reset runs over is reported and keeps its state folder, so a later
 profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
 then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. For each
-failed case the log also says which step it was in, its longest steps and how
-long its clean-up took (`step-times-report.ts`), including when the case ran out
-its whole limit with no step running. Artifacts stay
+failed case the log also says which step it was in, its longest steps, how long
+its clean-up took and which step of its set-up or clean-up failed or never ended
+(`step-times-report.ts`), including when the case ran out its whole limit with no
+step running. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
 
 These tasks provision Codex without agent credentials and run ordinary local

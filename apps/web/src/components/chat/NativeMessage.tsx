@@ -17,6 +17,7 @@ import { MessageShell } from "@/components/chat/MessageShell";
 import { ProviderFailureAlert } from "@/components/chat/ProviderFailureAlert";
 import { NATIVE_TERMINAL_ERROR_MESSAGE_ID_PREFIX } from "@orkestrator/protocol/native-terminal-rows";
 import { MessageCopyButton } from "@/components/chat/MessageCopyButton";
+import { transcriptReferenceNoteLabel } from "@/lib/chat/transcript-annotations";
 import { userPromptCopyText } from "@/lib/chat/user-prompt-display";
 import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCard";
 import { isClaudeAuthenticationFailureMessage } from "@/lib/claude-auth";
@@ -205,7 +206,9 @@ export const NativeMessage = memo(function NativeMessage({
             [
               `Reference ${part.reference}`,
               userPromptCopyText(part.content),
-              ...(part.comment ? ["Your comment", userPromptCopyText(part.comment)] : []),
+              ...(part.comment
+                ? [transcriptReferenceNoteLabel(part.source), userPromptCopyText(part.comment)]
+                : []),
             ].join("\n"),
           ];
         })

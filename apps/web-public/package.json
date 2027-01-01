@@ -1,6 +1,6 @@
 {
   "name": "@orkestrator/web-public",
-  "version": "2.43.12-beta",
+  "version": "2.44.0",
   "private": true,
   "type": "module",
   "scripts": {

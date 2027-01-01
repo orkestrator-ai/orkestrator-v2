@@ -2537,6 +2537,39 @@ describe("native message adapters", () => {
     ]);
   });
 
+  test("keeps where each quote was collected", () => {
+    const rawContent = buildPromptWithTranscriptAnnotations("Look", [
+      { id: "a", text: "Save", comment: "page note", source: "browser" },
+      { id: "b", text: "Header frame", comment: "Tighten", source: "design" },
+      { id: "c", text: "Earlier answer", comment: "Why?" },
+    ]);
+    const { parts } = normalizeNativeMessage({
+      id: "native-quote-sources",
+      role: "user",
+      content: rawContent,
+      createdAt: "2026-09-08T14:00:00.000Z",
+      parts: [{ type: "text", content: rawContent }],
+    });
+
+    expect(parts.slice(1)).toEqual([
+      {
+        type: "transcript-reference",
+        content: "Save",
+        reference: 1,
+        comment: "page note",
+        source: "browser",
+      },
+      {
+        type: "transcript-reference",
+        content: "Header frame",
+        reference: 2,
+        comment: "Tighten",
+        source: "design",
+      },
+      { type: "transcript-reference", content: "Earlier answer", reference: 3, comment: "Why?" },
+    ]);
+  });
+
   test("normalizes an annotation-only prompt without losing its reference", () => {
     const rawContent = buildPromptWithTranscriptAnnotations("", [
       { id: "reference-1", text: "Only quoted context", comment: "Explain this" },

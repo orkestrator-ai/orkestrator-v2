@@ -21,7 +21,8 @@
  * Startup: while the file `FAKE_PI_STARTUP_GATE` exists, `AgentSession.prompt`
  * does not reach Pi, standing in for a prompt Pi has not accepted yet (its
  * input handlers and auth check, before the run starts). Each held prompt
- * appends `held`, then `released`, to `FAKE_PI_STARTUP_LOG`.
+ * appends `held`, then `released`, to `FAKE_PI_STARTUP_LOG`. It fails after ten
+ * minutes, should nothing release it.
  *
  * Environment: the bridge's own (`PORT`, `HOSTNAME`, `CWD`, `PI_BRIDGE_TOKEN`,
  * `PI_BRIDGE_STATE_DIR`, `PI_SESSION_DIR`, `PI_AGENT_DIR`) plus
@@ -76,7 +77,11 @@ if (startupGate && startupLog) {
   ) {
     if (existsSync(startupGate)) {
       appendFileSync(startupLog, "held\n");
-      while (existsSync(startupGate)) await Bun.sleep(20);
+      const giveUpAt = performance.now() + 600_000;
+      while (existsSync(startupGate)) {
+        if (performance.now() >= giveUpAt) throw new Error("The startup gate was never released");
+        await Bun.sleep(20);
+      }
       appendFileSync(startupLog, "released\n");
     }
     return prompt.apply(this, args);

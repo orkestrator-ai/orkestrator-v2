@@ -55,7 +55,11 @@ const pkg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
 const source = pkg.job.source ?? "";
 
 if (source === "spawn-child") {
-  const child = spawn("sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore" });
+  const child = spawn(
+    "sh",
+    ["-c", "trap '' TERM; n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 1; done"],
+    { stdio: "ignore" },
+  );
   childPid = child.pid ?? null;
 }
 process.stdout.write(

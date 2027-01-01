@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { groupHasLiveMember } from "@orkestrator/protocol/node/shell-process-state";
 import { execWithOutput, execWithRawOutput } from "./shared.js";
+import { waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 const directories: string[] = [];
 
@@ -140,7 +141,7 @@ describe("execWithRawOutput", () => {
         // sleep is finite so even a broken cleanup cannot leave a permanent helper.
         `printf '%s' "$$" > "$1/group"
 sh -c 'trap "" TERM; printf ready > "$1/ready"; exec sleep 30' sh "$1" >/dev/null 2>&1 &
-while [ ! -f "$1/ready" ]; do sleep 0.01; done
+${waitForFileCommand('"$1/ready"', '"$1"')}
 printf early`,
         "sh",
         directory,

@@ -26,6 +26,11 @@ import { childEnvironment } from "../../../tests/helpers/child-environment";
  * and the record of readiness are the ones a real backend produces. Everything
  * lives in a temporary data directory. Every file using this fixture calls
  * `cleanUp` after each test.
+ *
+ * The launcher's readiness and upgrade limits run on a clock that stands still
+ * until a fake release moves it (`slowMs`, `hang`). On the real clock a slow disk
+ * used up the limits while a healthy release opened its databases (flake 11131).
+ * `launcher.test.ts` runs the same launcher on the real clock.
  */
 
 export const LAUNCHER = path.resolve(import.meta.dir, "../bin/orkestrator-launcher.js");
@@ -49,20 +54,42 @@ export interface Release {
    * What happens once the databases are open: `ready` publishes readiness and
    * serves, `crash` exits first, `serve-then-crash` publishes and exits at
    * once, `serve-then-stop` publishes and shuts down cleanly at once, which
-   * takes the readiness away again, `hang` never gets ready and ignores
-   * SIGTERM, `delete-then-crash` deletes the main database and exits.
+   * takes the readiness away again, `hang` never gets ready, however much time
+   * passes on the launcher's clock, and ignores SIGTERM, `delete-then-crash`
+   * deletes the main database and exits.
    */
   outcome: Outcome;
   /** The outcome of every boot after this release's first, when it differs. */
   later?: Outcome;
-  /** How long its last main migration blocks the process, as a large upgrade does. */
+  /**
+   * How long its last main migration blocks the process, as a large upgrade
+   * does, on the launcher's clock.
+   */
   slowMs?: number;
   /** Written as the upgrade marker, with its process, once the databases are open. */
   marker?: Record<string, unknown>;
 }
 
+/** How far a release moves the launcher's clock at a time. */
+export const CLOCK_STEP_MS = 100;
+
+/**
+ * Preloaded into the launcher, whose limits are the only thing it measures with
+ * `performance.now`. Notes each time it has handed out, for `pass` in `ENTRY`.
+ */
+const CLOCK = `
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const clock = path.join(import.meta.dir, "launcher-clock");
+performance.now = () => {
+  const now = Number(readFileSync(clock, "utf8"));
+  writeFileSync(clock + "-seen", String(now));
+  return now;
+};
+`;
+
 const ENTRY = `
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { recordBackendServed, recordDatabaseUpgrade, standaloneLayout } from ${JSON.stringify(STANDALONE)};
 import { StorageDatabase } from ${JSON.stringify(path.join(STORAGE, "database.ts"))};
@@ -76,6 +103,17 @@ const dataDir = args[args.indexOf("--data-dir") + 1];
 appendFileSync(path.join(dataDir, "boots"), version + "\\n");
 const boot = readFileSync(path.join(dataDir, "boots"), "utf8").split("\\n").filter((line) => line === version).length;
 const outcome = boot > 1 && release.later ? release.later : release.outcome;
+// Lets time pass on the launcher's clock. Each step waits until the launcher has
+// seen it, so none is missed, and blocks for good once the launcher has given up.
+function pass(ms) {
+  const clock = path.join(dataDir, "launcher-clock");
+  for (let passed = 0; passed < ms; passed += ${CLOCK_STEP_MS}) {
+    const now = Number(readFileSync(clock, "utf8")) + ${CLOCK_STEP_MS};
+    writeFileSync(clock + ".next", String(now));
+    renameSync(clock + ".next", clock);
+    while (Number(readFileSync(clock + "-seen", "utf8")) < now) Bun.sleepSync(5);
+  }
+}
 function open(file, target, prefix) {
   const migrations = [];
   for (let next = 2; next <= target; next += 1) {
@@ -83,7 +121,7 @@ function open(file, target, prefix) {
       version: next,
       up: ({ db }) => {
         db.exec(next === 2 ? "CREATE TABLE work (note TEXT)" : "CREATE TABLE added_" + next + " (x)");
-        if (release.slowMs && file === "orkestrator.sqlite" && next === target) Bun.sleepSync(release.slowMs);
+        if (release.slowMs && file === "orkestrator.sqlite" && next === target) pass(release.slowMs);
       },
     });
   }
@@ -108,8 +146,7 @@ if (outcome === "delete-then-crash") {
 }
 if (outcome === "hang") {
   process.on("SIGTERM", () => {});
-  setInterval(() => {}, 1000);
-  await new Promise(() => {});
+  pass(Infinity);
 }
 await recordBackendServed(dataDir, version);
 writeFileSync(path.join(dataDir, "backend-instance.json"), JSON.stringify({ pid: process.pid, appVersion: version }));
@@ -127,7 +164,14 @@ process.on("SIGTERM", () => {
 setInterval(() => {}, 1000);
 `;
 
+/** What a test gets from the runner, unless it passes its own to `updatedHost`. */
+const TEST_BUDGET_MS = 60_000;
+/** Kept back from a test's budget, so `until` can still report the service log. */
+const REPORT_MS = 5_000;
+
 let dataDir = "";
+/** When the waits of the current test end, whatever is still happening. */
+let deadline = 0;
 const running = new Set<ChildProcess>();
 
 export async function cleanUp(): Promise<void> {
@@ -139,12 +183,18 @@ export async function cleanUp(): Promise<void> {
 export const dataDirectory = () => dataDir;
 export const root = () => path.join(dataDir, "backend");
 export const inData = (file: string) => path.join(dataDir, file);
+/** How much time has passed on the launcher's clock, over all its boots. */
+export const launcherTime = () => Number(readFileSync(inData("launcher-clock"), "utf8"));
 export const serviceLog = () => readFileSync(inData("service.log"), "utf8");
 export const boots = () =>
   existsSync(inData("boots")) ? readFileSync(inData("boots"), "utf8").trim().split("\n") : [];
 
-export function createDataDir(): void {
+export function createDataDir(budgetMs = TEST_BUDGET_MS): void {
+  deadline = Date.now() + budgetMs - REPORT_MS;
   dataDir = mkdtempSync(path.join(tmpdir(), "ork-launcher-db-"));
+  writeFileSync(inData("launcher-clock"), "0");
+  writeFileSync(inData("launcher-clock-seen"), "0");
+  writeFileSync(inData("launcher-clock.js"), CLOCK);
 }
 
 export function release(version: string, spec: Release): void {
@@ -177,17 +227,21 @@ export function writeService(installGeneration?: string): void {
 
 export function start(launcher = LAUNCHER, env: Record<string, string> = {}): ChildProcess {
   const log = openSync(inData("service.log"), "a");
-  const child = spawn(process.execPath, [launcher, dataDir], {
-    stdio: ["ignore", log, log],
-    env: childEnvironment({
-      ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS: "20",
-      ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS: "20",
-      ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "5000",
-      ORKESTRATOR_LAUNCHER_READY_POLL_MS: "20",
-      ORKESTRATOR_LAUNCHER_STOP_TIMEOUT_MS: "50",
-      ...env,
-    }),
-  });
+  const child = spawn(
+    process.execPath,
+    ["--preload", inData("launcher-clock.js"), launcher, dataDir],
+    {
+      stdio: ["ignore", log, log],
+      env: childEnvironment({
+        ORKESTRATOR_LAUNCHER_RETRY_DELAY_MS: "20",
+        ORKESTRATOR_LAUNCHER_CRASH_DELAY_MS: "20",
+        ORKESTRATOR_LAUNCHER_READY_TIMEOUT_MS: "5000",
+        ORKESTRATOR_LAUNCHER_READY_POLL_MS: "20",
+        ORKESTRATOR_LAUNCHER_STOP_TIMEOUT_MS: "50",
+        ...env,
+      }),
+    },
+  );
   closeSync(log);
   running.add(child);
   child.once("exit", () => running.delete(child));
@@ -201,10 +255,28 @@ export async function stop(child: ChildProcess): Promise<void> {
   await exited;
 }
 
-export async function until(predicate: () => boolean, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+/**
+ * Gives up once nothing has happened for 20 seconds: no line in the service log
+ * (slow database operations write one too) and no boot. Time passing on the
+ * launcher's clock does not count: it does so in a launcher that never gives up,
+ * too. A launcher that keeps retrying always has something happening, so all waits
+ * of a test also end together just before its own budget does. The runner's timeout
+ * would not show the service log.
+ */
+export async function until(predicate: () => boolean): Promise<void> {
+  const progress = () => `${serviceLog().length} ${boots().length}`;
+  let last = progress();
+  let since = Date.now();
   while (!predicate()) {
-    if (Date.now() > deadline) throw new Error(`timed out; the service log is:\n${serviceLog()}`);
+    const now = progress();
+    if (now !== last) [last, since] = [now, Date.now()];
+    const problem =
+      Date.now() - since > 20_000
+        ? "nothing happened for 20 seconds"
+        : Date.now() > deadline
+          ? "the test is almost out of time"
+          : null;
+    if (problem) throw new Error(`${problem}; the service log is:\n${serviceLog()}`);
     await Bun.sleep(20);
   }
 }
@@ -252,10 +324,15 @@ export const snapshots = () =>
 
 /**
  * A host that ran 1.0.0, stopped it, and had 2.0.0 activated by an update:
- * the real first boot of 1.0.0 creates the databases.
+ * the real first boot of 1.0.0 creates the databases. A test whose timeout is not
+ * 60 seconds passes it as `budgetMs`.
  */
-export async function updatedHost(previous: Release, next: Release): Promise<void> {
-  createDataDir();
+export async function updatedHost(
+  previous: Release,
+  next: Release,
+  budgetMs?: number,
+): Promise<void> {
+  createDataDir(budgetMs);
   release("1.0.0", previous);
   release("2.0.0", next);
   writeService();

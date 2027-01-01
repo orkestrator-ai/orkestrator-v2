@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import { BackendRuntime } from "../backend-runtime.js";
 import type { CommandContext } from "../commands/context.js";
 import {
@@ -530,7 +531,9 @@ describe("a start queued behind another", () => {
         started = true;
         return release;
       });
-    await Bun.sleep(5);
+    // The gate hands out turns through promises alone, so a start that could
+    // pass the one ahead would have done it once these have run.
+    await flushMicrotasks();
     expect(started).toBe(false);
     releaseAhead();
     (await next)();

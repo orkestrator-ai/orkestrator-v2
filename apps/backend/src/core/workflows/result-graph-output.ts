@@ -271,10 +271,13 @@ export const graphOutputKindDefinition: WorkflowResultKindDefinition = {
   },
   fixReport: (slot) => {
     const context = graphOutputContext(slot);
-    return (
-      context !== undefined &&
-      graphBuiltInType(context.artifactType)?.name === "address-findings-result"
-    );
+    const type = context && graphBuiltInType(context.artifactType);
+    if (type?.name !== "address-findings-result") return null;
+    return {
+      allowExcuses: type.validator === "multi-review-address-findings-result",
+      // The artifact store applies the same budget to what the slot holds.
+      maxBytes: type.budgets.maxBytes,
+    };
   },
   contextValidator: (value, slot) => {
     const context = graphOutputContext(slot);

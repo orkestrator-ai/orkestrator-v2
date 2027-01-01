@@ -832,7 +832,6 @@ export class BuildPipelineLifecycle {
     await this.ctx.refreshWorkflowRollout();
     const paused = (await this.ctx.requireRecord(pipelineId)).snapshot as BuildPipeline;
     if (paused.phase === "paused") await this.closeWorkflowResults(paused, "superseded");
-    let replaced: { resultKey: string; successor: string } | undefined;
     const pipeline = await this.ctx.mutate(pipelineId, async (candidate) => {
       if (candidate.phase !== "paused") return;
       const phase = candidate.pausedFromPhase ?? "building";
@@ -947,10 +946,14 @@ export class BuildPipelineLifecycle {
           resultTransport,
           ...(validationPlan ? { validationPlan } : {}),
         };
-        replaced =
-          session.structuredRequestId && resultTransport === "tool-v1"
-            ? { resultKey: session.structuredRequestId, successor: requestId }
-            : undefined;
+        // The same session reports again: what a refusal listed before the
+        // pause still counts. Before the save, so a crash between the two
+        // loses nothing: the next resume names its own request instead.
+        if (session.structuredRequestId && resultTransport === "tool-v1")
+          this.ctx.options.workflowResults?.carryRefusedEntries(
+            session.structuredRequestId,
+            requestId,
+          );
         session.structuredRequestId = structuredReview ? requestId : undefined;
         session.resultTransport = resultTransport;
         session.resultSubmission = resultTransport === "tool-v1" ? "preparing" : undefined;
@@ -961,9 +964,6 @@ export class BuildPipelineLifecycle {
         }
       }
     });
-    // The same session reports again: what a refusal listed before the pause still counts.
-    if (replaced)
-      this.ctx.options.workflowResults?.carryRefusedEntries(replaced.resultKey, replaced.successor);
     void this.stageSupervisor.runLocked(pipelineId);
     return pipeline;
   }

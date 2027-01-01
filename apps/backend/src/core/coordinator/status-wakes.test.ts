@@ -428,6 +428,43 @@ describe("coordinator status wakes", () => {
     expect(association?.terminalNotifiedAt).toBeDefined();
   });
 
+  test("many entries left out of a Fix report do not push the PR failure out of the message", () => {
+    const status = (notes: string[]) =>
+      multiReviewStatus(
+        {
+          phase: "completed",
+          autoPrLaunch: { state: "skipped", message: "The branch could not be pushed." },
+          addressFindingsResult: {
+            complete: true,
+            summary: "Fixed",
+            filesChanged: ["a.ts"],
+            notes,
+          },
+        },
+        "review-1",
+      )!.details!;
+    const note = (...entries: string[]) => `${KEPT_ENTRY_NOTE_PREFIX}${entries.join("\n")}`;
+    const details = status([
+      note("limitation: 1", "limitation: 2"),
+      note("limitation: 3", "limitation: 4"),
+      note("limitation: 5", "16 more failed checks or limitations"),
+    ]);
+    // One line is left for the name of a connected node.
+    expect(details).toHaveLength(7);
+    expect(details.slice(0, 3)).toEqual([
+      "Address Findings: Fixed",
+      "Files changed: 1",
+      "No PR session started: The branch could not be pushed.",
+    ]);
+    expect(details.slice(3)).toEqual([
+      "Left out of its report: limitation: 1",
+      "Left out of its report: limitation: 2",
+      "Left out of its report: limitation: 3",
+      "Left out of its report: 18 more; the review shows them.",
+    ]);
+    expect(status([note("limitation: 1", "limitation: 2")]).slice(3)).toHaveLength(2);
+  });
+
   test("an auto-fix and auto-PR review wakes on the PR, not on each step it takes by itself", async () => {
     const context = await createWorld();
     const { world } = context;

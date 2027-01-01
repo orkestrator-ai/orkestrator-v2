@@ -30,6 +30,7 @@ import "./result-contracts.js";
 import { graphOutputContext } from "./result-graph-output.js";
 import { acceptsOnlyDeclaredFields, decodeJsonTextResult } from "./result-json-text.js";
 import {
+  fixReportRules,
   workflowResultAnySlotSchema,
   workflowResultKindDefinition,
   workflowResultProviderSchema,
@@ -370,8 +371,24 @@ const REPORT_FINDING_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-const VALIDATION_DESCRIPTION =
-  "Validate one complete workflow result without accepting it, consuming a correction attempt, or changing workflow state. Use this instead of probing the submission tool. A valid result returns a validatedDigest that the submission tool can commit without re-sending the result.";
+/** What validation leaves behind for a Fix report; for any other result, nothing. */
+const FIX_REPORT_VALIDATION_NOTE =
+  "A Fix report it refuses is remembered: the user is shown each failed command or limitation that the accepted report then leaves out without an explanation.";
+
+/**
+ * What a validation tool says it does. `fixReport`: whether its results are Fix
+ * reports, or `unknown` for a tool that serves every kind.
+ */
+function validationDescription(
+  subject: string,
+  submitTool: string,
+  fixReport: boolean | "unknown",
+): string {
+  const effect = fixReport
+    ? "without accepting it or consuming a correction attempt"
+    : "without accepting it, consuming a correction attempt, or changing workflow state";
+  return `Validate one complete ${subject} ${effect}. Use this instead of probing ${submitTool}. A valid result returns a validatedDigest that ${submitTool} can commit without re-sending the result.${fixReport ? ` ${FIX_REPORT_VALIDATION_NOTE}` : ""}`;
+}
 
 /**
  * What the model reads about a graph output port (report §5.5): the port's
@@ -437,13 +454,14 @@ export function registerWorkflowResultSlotTools(
     const onRefused = countInputRefusal(workflowResults, scope, [scope.workflowResultKey]);
     const graphPort = graphOutputContext(view);
     const port = portDescription(scope);
+    const fixReport = fixReportRules(scope.kind, view) !== null;
     server.registerTool(
       tools.validate,
       {
         title: graphPort ? `Validate ${graphPort.port}` : "Validate workflow result",
         description: graphPort
-          ? `Validate one complete ${definition.label(view)} without accepting it, consuming a correction attempt, or changing workflow state. Use this instead of probing ${tools.submit}. A valid result returns a validatedDigest that ${tools.submit} can commit without re-sending the result.${port}`
-          : VALIDATION_DESCRIPTION,
+          ? `${validationDescription(definition.label(view), tools.submit, fixReport)}${port}`
+          : validationDescription("workflow result", "the submission tool", fixReport),
         inputSchema: toolInput(
           strictObject({
             resultKey: str({ uuid: true }),
@@ -453,7 +471,8 @@ export function registerWorkflowResultSlotTools(
         ),
         _meta: { ...WORKFLOW_RESULT_TOOL_META },
         annotations: {
-          readOnlyHint: true,
+          // Only a Fix report leaves something behind when it is refused.
+          readOnlyHint: !fixReport,
           destructiveHint: false,
           idempotentHint: true,
           openWorldHint: false,
@@ -770,8 +789,11 @@ export function registerWorkflowResultBrokerTools(
     WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
     {
       title: "Validate workflow result",
-      description:
-        "Validate one complete authorized workflow result without accepting it, consuming a correction attempt, or changing workflow state. Use this instead of probing a submission tool. A valid result returns a validatedDigest that a submission tool can commit without re-sending the result.",
+      description: validationDescription(
+        "authorized workflow result",
+        "a submission tool",
+        "unknown",
+      ),
       inputSchema: toolInput(
         strictObject({
           resultKey: str({ uuid: true }),
@@ -790,7 +812,8 @@ export function registerWorkflowResultBrokerTools(
       ),
       _meta: { ...WORKFLOW_RESULT_TOOL_META },
       annotations: {
-        readOnlyHint: true,
+        // The result may be a Fix report, and a refused one is remembered.
+        readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,

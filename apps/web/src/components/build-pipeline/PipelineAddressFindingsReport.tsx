@@ -31,7 +31,7 @@ export function PipelineAddressFindingsReport({
     result.complete ? "complete" : "incomplete",
     plural(result.filesChanged.length + (result.omitted?.filesChanged ?? 0), "file"),
     `${plural(result.commandsRun.length + (result.omitted?.commandsRun ?? 0), "check")}${failed > 0 ? ` (${failed} failed)` : ""}`,
-    ...(notes.kept.length > 0 ? [`${notes.kept.length} left out`] : []),
+    ...(notes.count > 0 ? [`${notes.count} left out`] : []),
   ];
   const sections: Array<{ label: string; entries: string[]; omitted?: number; mono?: boolean }> = [
     {

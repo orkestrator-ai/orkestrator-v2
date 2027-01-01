@@ -93,3 +93,64 @@ export function redactSecrets(value: string): string {
   }
   return result;
 }
+
+/** Names whose value is a credential, at the end of a header, flag or variable name. */
+const LONG_SECRET_NAME =
+  "[\\w.-]*(?:password|passwd|passphrase|secret|token|cookie|credentials?|authorization|api[_-]?key|access[_-]?key|private[_-]?key)";
+/** As a flag or variable, the short names count too, as a word of their own. */
+const SHELL_SECRET_NAME = `(?:${LONG_SECRET_NAME}|(?:[\\w.-]*[_-])?(?:pass|pwd|auth|pat))`;
+/**
+ * One shell word, in any mix of quoted and bare parts. A quote that never
+ * closes runs to the end: the text may have been cut inside it.
+ */
+const SHELL_WORD =
+  "(?:'[^']*(?:'|$)|\"(?:\\\\[^]|[^\"\\\\])*(?:\"|\\\\?$)|\\\\[^]|[^\\s'\"\\\\;|&])+";
+
+const SHELL_RULES: Array<[RegExp, (match: string, ...groups: string[]) => string]> = [
+  // `-H "Cookie: …"`, `-H 'X-Api-Key: …'`: a header runs to its closing quote.
+  [
+    new RegExp(`(["'])(${LONG_SECRET_NAME})\\s*:\\s*(?:(?!\\1)[^])*(?:\\1|$)`, "gi"),
+    (_match, quote, name) => `${quote}${name}: [redacted]${quote}`,
+  ],
+  // `"password": "…"` in a request body, with or without escaped quotes.
+  [
+    new RegExp(
+      `(\\\\?["']${SHELL_SECRET_NAME}\\\\?["']\\s*:\\s*)(?:\\\\"(?:(?!\\\\")[^])*(?:\\\\"|$)|"(?:\\\\[^]|[^"\\\\])*(?:"|\\\\?$)|'[^']*(?:'|$)|[^\\s,}"'\\\\]+)`,
+      "gi",
+    ),
+    (_match, name) => `${name}[redacted]`,
+  ],
+  // `PASSWORD='…' check`, `--password=…`.
+  [
+    new RegExp(`(?<![\\w.-])(-{0,2}${SHELL_SECRET_NAME}=)${SHELL_WORD}`, "gi"),
+    (_match, name) => `${name}[redacted]`,
+  ],
+  // `--password …`. A following flag means this one takes no value.
+  [
+    new RegExp(`(?<![\\w.-])(--?${SHELL_SECRET_NAME}\\s+)(?!-)${SHELL_WORD}`, "gi"),
+    (_match, name) => `${name}[redacted]`,
+  ],
+  // `curl -u user:password`, `--user=…`. Without a colon it names no password.
+  [
+    new RegExp(`(?<!\\S)(-u\\s*|--(?:proxy-)?user(?:\\s+|=))(${SHELL_WORD})`, "gi"),
+    (match, flag, value) => (value!.includes(":") ? `${flag}[redacted]` : match),
+  ],
+  // Tools whose one-letter flag is a password: `-p` means something else elsewhere.
+  [
+    new RegExp(
+      `(\\b(?:sshpass|login)\\b[^|;&]{0,500}?\\s-p\\s*|\\b(?:mysql|mariadb)[\\w-]*\\b[^|;&]{0,500}?\\s-p(?=\\S)|\\bredis-cli\\b[^|;&]{0,500}?\\s-a\\s*)${SHELL_WORD}`,
+      "gi",
+    ),
+    (_match, before) => `${before}[redacted]`,
+  ],
+];
+
+/**
+ * Redacts credentials given to a command as arguments, variables, headers or
+ * request bodies. They have no shape of their own, so {@link redactSecrets}
+ * misses them; the name or flag before them gives them away. For text that
+ * holds command lines: in plain prose it may hide an ordinary word.
+ */
+export function redactShellSecrets(value: string): string {
+  return SHELL_RULES.reduce((text, [pattern, replace]) => text.replace(pattern, replace), value);
+}

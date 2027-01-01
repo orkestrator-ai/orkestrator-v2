@@ -881,14 +881,15 @@ export async function withService(
     worktreePath: "/tmp/review",
     setupScriptsComplete: true,
   });
-  const workflowResults = options.toolMode ? new WorkflowResultService(dataDir) : undefined;
+  // As in production: a turn without a result tool still remembers its refused reports there.
+  const workflowResults = new WorkflowResultService(dataDir);
   const service = new MultiReviewService(storage, options.invoke ?? stableReviewInvoker, {
     autoAdvance: false,
     verifyAddressFindingsPackage: fixtureAddressFindingsVerifier(),
     provider: options.createProvider ?? (async () => provider),
-    ...(workflowResults
+    workflowResults,
+    ...(options.toolMode
       ? {
-          workflowResults,
           resolveAgentToolConnection: (_environmentId, _projectId, _target, _resultKey, agent) => ({
             url: "http://127.0.0.1:1234/mcp",
             token: agent === "opencode" ? "broker-token" : "test-token",
@@ -928,7 +929,7 @@ export async function withService(
     });
   } finally {
     await service.shutdown();
-    workflowResults?.closeStorage();
+    workflowResults.closeStorage();
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 }

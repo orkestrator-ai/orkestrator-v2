@@ -132,35 +132,65 @@ that (`packages/protocol/src/fix-report-entries.ts`):
   limitations, each at its own path and cut at 160 characters, and counts the
   rest. It lists the honest ways on: run the check again and report the new
   result, set `complete` to false, or move a remark that blocks nothing to
-  `notes`. It says not to remove an entry. It never holds a command's output,
-  and secrets are redacted.
+  `notes` word for word. It says not to remove an entry. It never holds a
+  command's output. Secrets are redacted, also those with no shape of their own
+  that a flag, variable, header or request body gives away
+  (`redactShellSecrets`).
 - **A dropped entry stays visible.** The result slot remembers the blocking
   entries of every refused report (`refusedEntries` in
-  `workflows/result-service.ts`, at most 24), also when only
-  `validate_workflow_result` refused it. They survive a backend restart and
-  pass to the slot that replaces it in the same session: a reminder, a message
-  or a resume after a pause. When the accepted report neither lists nor
-  explains an entry, the service adds it to that report's `notes`, first, with
-  `KEPT_ENTRY_NOTE_PREFIX` in front. Nothing is refused or held back for it, so
-  the build goes on without the user.
+  `workflows/result-service.ts`), also when only `validate_workflow_result`
+  refused it, which is why that tool is not read-only for a Fix report. They
+  survive a backend restart and move to the slot that replaces it in the same
+  session: a reminder, a message or a resume after a pause. A slot is retired
+  and its entries handed on in one transaction, and a slot that is replaced
+  before it was prepared passes them on too. When the accepted report neither
+  lists nor explains an entry, the service adds it to that report's `notes`,
+  first, with `KEPT_ENTRY_NOTE_PREFIX` in front. Nothing is refused or held
+  back for it, so the build goes on without the user.
 
-A command is accounted for while `commandsRun` lists the same command line with
-any result, or a note or limitation quotes it in backticks or quotation marks.
-A limitation is accounted for while its text stands in `limitations` or
-`notes`. A reworded limitation therefore shows as left out. The text the user
-sees only says that the accepted report does not say what became of it.
+Entries are told apart by a digest of their whole text, never by the shortened
+text that is shown: a command as its exact line, a limitation without regard to
+case, spacing and closing punctuation. An entry is accounted for when:
+
+- `commandsRun` lists the same command line with any result;
+- the limitation stands in `limitations` or `notes` as a remark of its own, or
+  a note opens with all of it (three words or more) and goes on after a break;
+- a note or limitation quotes either in backticks or quotation marks, in full
+  or as the refusal shortened it, and says something about it.
+
+Text that merely contains a limitation explains nothing, and neither does a
+quote that fits two entries. A reworded limitation therefore shows as left out.
+The text the user sees only says that the accepted report does not say what
+became of it. In a later refused report, a check that passed or carries an
+excuse its contract accepts is settled; a pipeline accepts no excuse.
+
+A slot remembers 256 entries and then only that there were more. The notes name
+the first 24, several to a note (one per line), and count the rest. The agent's
+own text makes room for them: past 512 notes its last ones are joined, and in a
+graph's artifact, whose size is limited, its longest texts are shortened and
+say so. Only a graph report at that limit made of nothing but file names,
+command lines and short texts is stored without the entries.
+
+An agent's note or limitation that starts like one of Orkestrator's is reworded
+to name the agent when the report is accepted (`disownKeptEntryNotes`), so only
+Orkestrator's notes are read as such.
 
 The pipeline inspector and Multi Review's Address Findings step show these
-entries under **Left out of the accepted report** (`KeptReportEntries.tsx`),
-Verify is told what such a note is (`KEPT_ENTRY_NOTE_RULE`), and a coordinator's
-message about a completed Multi Review lists them.
+entries under **Left out of the accepted report** (`KeptReportEntries.tsx`).
+Preparation keeps no report, so its entries go into the package's limitations
+and show on the Review package step. Verify is told what such a note is
+(`KEPT_ENTRY_NOTE_RULE`), and a coordinator's message about a completed Multi
+Review lists those that fit after the outcome and counts the rest.
 
 The entries are notes, not a field of their own, so the report's format is
 unchanged: an older version shows them among the notes, and a graph's artifact
 type still fits. A turn on the provider's structured output has no slot. Multi
-Review and graph steps then compare a repair turn with the refused report in
-memory only (`RefusedReportMemory`), which a backend restart between the two
-forgets; a pipeline stage on that transport fails with the refusal instead.
+Review and graph steps then keep the entries in a closed row of the same store
+under a key of their own (`rememberRefusedReport`), so a repair turn is compared
+with the refused report also after a backend restart. A graph step remembers
+every Fix report of a refused answer, since the repair turn sends all its
+outputs again. A pipeline stage on that transport fails with the refusal
+instead.
 
 ## Multi Review's Address Findings repairs failed validation too
 

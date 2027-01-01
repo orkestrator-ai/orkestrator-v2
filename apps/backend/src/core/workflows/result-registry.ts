@@ -15,7 +15,7 @@
  * instance, which each `WorkflowResultService` owns, so two services in one
  * process (tests, two data directories) never share registrations.
  */
-import { parserErrorIssues } from "@orkestrator/protocol/fix-report-entries";
+import { type FixReportPolicy, parserErrorIssues } from "@orkestrator/protocol/fix-report-entries";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { validateWorkflowJsonSchema } from "@orkestrator/protocol/workflow-json-schema";
 import type {
@@ -129,11 +129,12 @@ export interface WorkflowResultKindDefinition {
     slot: WorkflowResultSlotView,
   ): WorkflowResultValidationIssue[];
   /**
-   * Whether the kind carries a Fix report. Its slot then remembers the failed
-   * commands and limitations of every refused report, and an accepted report
-   * that leaves one out without an explanation gets it back as a note.
+   * The rules of the kind's Fix report, or null when it carries none. With
+   * rules, its slot remembers the failed commands and limitations of every
+   * refused report, and an accepted report that leaves one out without an
+   * explanation gets it back as a note.
    */
-  fixReport?(slot: WorkflowResultSlotView): boolean;
+  fixReport?(slot: WorkflowResultSlotView): WorkflowFixReportRules | null;
   /** Checks against the slot's trusted context (sources, pools, stories). */
   contextValidator?(
     value: Record<string, unknown>,
@@ -148,6 +149,12 @@ export interface WorkflowResultKindDefinition {
   prepareSlot?(
     input: WorkflowResultSlotInput,
   ): Pick<WorkflowResultSlotInput, "schema" | "toolName">;
+}
+
+/** What a slot's contract says about its Fix report. */
+export interface WorkflowFixReportRules extends FixReportPolicy {
+  /** The size the stored report may not pass; absent when only its submission is bounded. */
+  maxBytes?: number;
 }
 
 /** A kind's definition with what a registry instance attached to it. */
@@ -238,12 +245,12 @@ export function completeWorkflowResult(
   return workflowResultKindDefinition(kind).complete?.(value, slot) ?? value;
 }
 
-/** Whether a slot's results are Fix reports (`fixReport`). */
-export function carriesFixReport(
+/** The rules of a slot's Fix reports (`fixReport`); null when its results are none. */
+export function fixReportRules(
   kind: WorkflowResultKind,
   slot: WorkflowResultSlotView = {},
-): boolean {
-  return workflowResultKindDefinition(kind).fixReport?.(slot) ?? false;
+): WorkflowFixReportRules | null {
+  return workflowResultKindDefinition(kind).fixReport?.(slot) ?? null;
 }
 
 /** The schema a surface serving every slot of a kind publishes (`anySlotSchema`). */

@@ -62,7 +62,10 @@ import type {
 } from "../agent-branch-types.js";
 import { readProviderStatus } from "../agent-provider-contract.js";
 import type { AgentToolConnection } from "../agent-tools.js";
-import { structuredReportRepairPrompt } from "../build-pipeline/index.js";
+import {
+  FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
+  structuredReportRepairPrompt,
+} from "../build-pipeline/index.js";
 import type { BuildPipelineProvider } from "../build-pipeline/provider.js";
 import {
   GraphAgentGuardError,
@@ -764,6 +767,9 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
       resultLabel: "results",
       workLabel: "work",
       stageLabel: "step",
+      ...(this.results?.carriesFixReport()
+        ? { preserveInstruction: FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION }
+        : {}),
     });
   }
 

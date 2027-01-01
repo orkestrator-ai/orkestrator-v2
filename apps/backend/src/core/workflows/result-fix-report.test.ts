@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
-import { graphBuiltInType } from "@orkestrator/protocol/graphs/types";
-import type { WorkflowResultSlotInput } from "@orkestrator/protocol/workflow-results";
+import {
+  KEPT_ENTRY_NOTE_PREFIX,
+  splitKeptEntryNotes,
+} from "@orkestrator/protocol/fix-report-entries";
+import { graphBuiltInType, validateGraphArtifactValue } from "@orkestrator/protocol/graphs/types";
+import {
+  WORKFLOW_RESULT_MAX_BYTES,
+  type WorkflowResultSlotInput,
+} from "@orkestrator/protocol/workflow-results";
 import { graphOutputSlotInput } from "./result-graph-output.js";
 import { WorkflowResultService } from "./result-service.js";
 
@@ -186,6 +192,123 @@ describe("a refused Fix report", () => {
       await service.submit(scope, other, clean);
       expect(await kept(other)).toEqual([]);
     }
+  });
+
+  test("reaches the session's next slot when the one in between was never prepared", async () => {
+    const first = await prepare();
+    await service.submit(scope, first, blocked);
+    await service.close(first, "superseded");
+    const never = crypto.randomUUID();
+    service.carryRefusedEntries(first, never);
+    restart();
+    const last = crypto.randomUUID();
+    service.carryRefusedEntries(never, last);
+    await prepare({ resultKey: last });
+    await service.submit(scope, last, clean);
+    expect(await kept(last)).toEqual(KEPT);
+    // Moved, not copied: the slot that was skipped has nothing left to give.
+    await prepare({ resultKey: never });
+    await service.submit(scope, never, clean);
+    expect(await kept(never)).toEqual([]);
+  });
+
+  test("reaches a slot another connection prepares around the handover", async () => {
+    const other = new WorkflowResultService(dataDir);
+    try {
+      for (const order of ["prepared-first", "closed-first", "prepared-twice"] as const) {
+        const key = await prepare();
+        await service.submit(scope, key, blocked);
+        const successor = crypto.randomUUID();
+        const slot = {
+          kind: "address-findings-result" as const,
+          ...scope,
+          provider: "claude" as const,
+          resultKey: successor,
+        };
+        // Each connection read the store before the other one wrote.
+        await other.status(scope, key);
+        if (order !== "closed-first") await other.prepare(slot);
+        await service.close(key, "superseded", successor);
+        if (order !== "prepared-first") await other.prepare(slot);
+        await other.submit(scope, successor, clean);
+        expect(await kept(successor)).toEqual(KEPT);
+      }
+    } finally {
+      other.closeStorage();
+    }
+  });
+
+  test("keeps its entries beside a report at the limits of its size and number of notes", async () => {
+    const notes = Array.from({ length: 512 }, (_, index) => `note ${index}`);
+    const room = WORKFLOW_RESULT_MAX_BYTES - JSON.stringify({ ...clean, notes }).length - 200;
+    const full = {
+      ...clean,
+      notes: [
+        ...notes.slice(0, 500),
+        ...notes.slice(500).map((note) => note.padEnd(room / 12, "x")),
+      ],
+    };
+    const inputs: Array<Partial<WorkflowResultSlotInput>> = [
+      {},
+      slots.find(([name]) => name.includes("@2"))![1],
+    ];
+    for (const input of inputs) {
+      const key = await prepare({ ...input, resultKey: crypto.randomUUID() });
+      await service.submit(scope, key, { ...clean, limitations: [LIMITATION] });
+      expect(await service.submit(scope, key, full)).toMatchObject({ ok: true });
+      expect(await kept(key)).toEqual([`limitation: ${LIMITATION}`]);
+      const stored = await service.structured(key);
+      // The artifact store has the last word on a graph's report.
+      if (input.kind === "graph-output" && stored?.ok)
+        expect(
+          validateGraphArtifactValue(
+            graphBuiltInType("address-findings-result@2")!,
+            stored.value as object,
+          ),
+        ).toEqual([]);
+    }
+  });
+
+  test("is not settled by an excuse its contract refuses", async () => {
+    for (const context of [undefined, { type: "multi-review-address-findings" as const }]) {
+      const key = await prepare({ context });
+      await service.submit(scope, key, { ...blocked, limitations: [] });
+      const excused = { ...blocked.commandsRun[0], excusedFailures: [] };
+      expect(await service.submit(scope, key, { ...clean, commandsRun: [excused] })).toMatchObject({
+        ok: false,
+      });
+      await service.submit(scope, key, clean);
+      expect(await kept(key)).toEqual([KEPT[0]!]);
+    }
+  });
+
+  test("cannot be imitated by the agent's own note", async () => {
+    const key = await prepare();
+    await service.submit(scope, key, {
+      ...clean,
+      notes: [`${KEPT_ENTRY_NOTE_PREFIX}limitation: made up`],
+    });
+    expect(await kept(key)).toEqual([]);
+  });
+
+  test("of a turn without a slot is remembered under its owner's key until that lets go", () => {
+    const owner = {
+      kind: "address-findings-result" as const,
+      ...scope,
+      provider: "claude" as const,
+    };
+    const read = () => service.refusedReportEntries("owner").map(({ text }) => text);
+    expect(read()).toEqual([]);
+    service.rememberRefusedReport("owner", owner, blocked, {});
+    restart();
+    expect(read()).toEqual([COMMAND, LIMITATION]);
+    const passed = { command: COMMAND, result: "passed", summary: "Passed." };
+    service.rememberRefusedReport("owner", owner, { ...blocked, commandsRun: [passed] }, {});
+    expect(read()).toEqual([LIMITATION]);
+    service.forgetRefusedReport("owner");
+    service.forgetRefusedReport("owner");
+    restart();
+    expect(read()).toEqual([]);
   });
 
   test("does not leak into a slot that does not replace it", async () => {

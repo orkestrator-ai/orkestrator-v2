@@ -1035,8 +1035,15 @@ export type VerificationAddressFindingsReport = {
   result: PipelineAddressFindingsResult;
 };
 
+/**
+ * What a repair turn of a refused Fix report may do. Said outside the frame of
+ * validation errors, which the agent is told not to take instructions from.
+ */
+export const FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION =
+  "Do not repeat the fix or edit any file, and run a check again only where an error above names it as failed. Then report its new result, or set `complete` to false and keep the entry. Keep the files changed, commands run, notes, and limitations you already established, and change only what the errors above require. Never remove a failed command or a limitation to get the result accepted.";
+
 /** What Verify makes of a note Orkestrator added to a Fix report. */
-export const KEPT_ENTRY_NOTE_RULE = `A note that starts with "${KEPT_ENTRY_NOTE_PREFIX.trim()}" was added by Orkestrator, not by that stage: it is a failed check or limitation an earlier version of the report listed and the accepted one left out. Check it like any other claim; it does not fail the round by itself.`;
+export const KEPT_ENTRY_NOTE_RULE = `A note that starts with "${KEPT_ENTRY_NOTE_PREFIX.trim()}" was added by Orkestrator, not by that stage: each of its lines is a failed check or limitation an earlier version of the report listed and the accepted one left out. Check it like any other claim; it does not fail the round by itself.`;
 
 const NO_ADDRESS_FINDINGS_REPORT =
   "**Address Findings report**: none. No readable Address Findings report is available for this round. Judge from the diff, recorded validation evidence and any narrow checks permitted by this prompt.";

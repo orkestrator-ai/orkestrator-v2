@@ -43,3 +43,14 @@ test("Multi Review says what Address Findings left out", async ({ page }, testIn
   await page.getByTestId("kept-report-entries").scrollIntoViewIfNeeded();
   await shot(page, "multi-review", testInfo.project.name);
 });
+
+test("Multi Review says what its preparation left out", async ({ page }, testInfo) => {
+  await page.goto("/multi-review-flow?phase=interactive&reviewers=2&tests=passed");
+  await page.getByRole("tab", { name: /^Review package,/ }).click();
+  await expect(page.getByTestId("kept-report-entries")).toContainText(
+    "limitation: The import path has no test.",
+  );
+  await expectFits(page);
+  await page.getByTestId("kept-report-entries").scrollIntoViewIfNeeded();
+  await shot(page, "review-package", testInfo.project.name);
+});

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
+import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
+import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   type MultiReviewWorkflow,
@@ -936,5 +939,33 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(done.testing).toMatchObject({ outcome: "passed" });
       expect(runs(repo, "src/app.test.ts")).toBe(1);
     });
+  });
+});
+
+test("preparation repairs its hand-over, not a validation plan, and what the repair drops stays", async () => {
+  await withTestedReview(repository(), async (r) => {
+    const answers: string[] = [];
+    const structured = r.provider.structured.bind(r.provider);
+    r.provider.structured = async <T>(sessionId: string, requestId: string) => {
+      const answer = await structured<T>(sessionId, requestId);
+      const handsOver =
+        r.provider.sends.get(requestId)?.options.schema === IMPLEMENTATION_HANDOVER_JSON_SCHEMA;
+      if (!handsOver || !answer?.ok) return answer;
+      if (!answers.includes(requestId)) answers.push(requestId);
+      if (answers[0] !== requestId) return answer;
+      const value = { ...(answer.value as object), limitations: ["Not tested on Windows."] };
+      return { ...answer, value } as StructuredOutputResult<T>;
+    };
+    const reviewed = await r.until((value) => value.reviewPackage !== undefined);
+    expect(answers).toHaveLength(2);
+    const repair = r.provider.sends.get(answers[1]!)!;
+    expect(repair.options.schema).toBe(IMPLEMENTATION_HANDOVER_JSON_SCHEMA);
+    expect(repair.prompt).toContain("implementation hand-over");
+    expect(repair.prompt).toContain('"testList"');
+    expect(repair.prompt).toContain("Not tested on Windows.");
+    expect(repair.prompt).not.toContain("validation discovery plan");
+    expect(reviewed.reviewPackage!.limitations).toContain(
+      `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`,
+    );
   });
 });

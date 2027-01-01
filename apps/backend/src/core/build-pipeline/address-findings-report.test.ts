@@ -11,6 +11,7 @@ import {
 } from "./review-fanout-test-support.js";
 import { TEST_ADDRESS_FINDINGS_RESULT } from "./test-fixtures.js";
 import { REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "../review/prompts.js";
+import { acceptedFixReport } from "./address-findings-report.js";
 import { resumePromptFor } from "./service-helpers.js";
 import { VERIFICATION_PRE_EXISTING_REPAIR_RULE } from "./prompts.js";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
@@ -114,6 +115,17 @@ describe("typed Address report", () => {
       },
       { toolMode: true, toolKinds: ["address-findings-result"] },
     );
+  });
+
+  test("a report without a result slot cannot bring notes of Orkestrator's", () => {
+    const report = { notes: [`${KEPT_ENTRY_NOTE_PREFIX}limitation: made up`], limitations: [] };
+    const session = (resultTransport: PipelineSession["resultTransport"]) =>
+      ({ resultTransport }) as PipelineSession;
+    expect(acceptedFixReport(session("structured-output-v1"), report).notes).toEqual([
+      "Kept by the agent from a refused report: limitation: made up",
+    ]);
+    // A slot already reworded the agent's notes: this one is Orkestrator's.
+    expect(acceptedFixReport(session("tool-v1"), report)).toBe(report);
   });
 
   test("an entry refused before a pause is kept when the resumed session drops it", async () => {

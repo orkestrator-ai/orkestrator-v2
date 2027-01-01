@@ -4,7 +4,12 @@
  * and the graph Address Findings and PR result types reuse them, so both live
  * here where the browser can run them too.
  */
-import { FixReportBlockedError, hasFixReportBlockers } from "./fix-report-entries.js";
+import {
+  EXCUSE_REASONS,
+  FixReportBlockedError,
+  hasFixReportBlockers,
+  isExcusedValidationFailures,
+} from "./fix-report-entries.js";
 import type { JsonSchema } from "./structured-output.js";
 
 export interface ReviewAddressFindingsResult {
@@ -83,7 +88,6 @@ function addressFindingsResultSchema(scope: "pipeline" | "multi-review" | "graph
   };
 }
 
-const EXCUSE_REASONS = ["pre-existing", "flaky", "unrelated", "environmental"] as const;
 export const REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA = addressFindingsResultSchema("pipeline");
 export const MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA =
   addressFindingsResultSchema("multi-review");
@@ -106,26 +110,6 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function textList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-export function isExcusedValidationFailures(value: unknown): boolean {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.length <= 128 &&
-    value.every(
-      (entry) =>
-        record(entry) &&
-        Object.keys(entry).length === 3 &&
-        typeof entry.failure === "string" &&
-        entry.failure.length <= 16_384 &&
-        entry.failure.trim().length > 0 &&
-        EXCUSE_REASONS.some((reason) => reason === entry.reason) &&
-        typeof entry.evidence === "string" &&
-        entry.evidence.length <= 16_384 &&
-        entry.evidence.trim().length > 0,
-    )
-  );
 }
 
 export function parseAddressFindingsResult(
@@ -171,7 +155,7 @@ export function parseAddressFindingsResult(
     notes: notes.map((entry) => entry.trim()).filter(Boolean),
     limitations: limitations.map((entry) => entry.trim()).filter(Boolean),
   } as unknown as ReviewAddressFindingsResult;
-  const blocked = hasFixReportBlockers(result);
+  const blocked = hasFixReportBlockers(result, { allowExcuses });
   // The submitted value, so the refusal's paths are the ones the agent sent.
   if (result.complete && blocked) throw new FixReportBlockedError(value, { allowExcuses });
   if (!result.complete && !blocked) {

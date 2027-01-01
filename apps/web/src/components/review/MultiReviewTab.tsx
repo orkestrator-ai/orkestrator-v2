@@ -1473,10 +1473,16 @@ function MultiReviewOverviewTab({
     splitDetails: true,
     // A review that tests after its fixes shows its run on the Test step.
     details: workflow.testing ? (
-      <p className="text-xs text-foreground/85">
-        Nothing is tested before the reviewers. This step lists the tests the change needs; they run
-        once, after the fixes.
-      </p>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-foreground/85">
+          Nothing is tested before the reviewers. This step lists the tests the change needs; they
+          run once, after the fixes.
+        </p>
+        {/* This step keeps no report of its own: its entries are with the package. */}
+        <KeptReportEntries
+          entries={splitKeptEntryNotes(workflow.reviewPackage?.limitations ?? []).kept}
+        />
+      </div>
     ) : workflow.validationRun ? (
       <ReviewValidationStatus
         environmentId={data.environmentId}

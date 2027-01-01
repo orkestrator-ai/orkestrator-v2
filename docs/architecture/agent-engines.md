@@ -2615,7 +2615,9 @@ A kind whose definition sets `fixReport` also remembers what blocked each
 refused report and adds what the accepted one leaves out to its notes; see
 [A refused Fix report](review-preparation.md#a-refused-fix-report). For these
 kinds a failed `validate_workflow_result` call writes that memory to the slot.
-It still spends no correction and leaves the slot's lifecycle alone.
+It still spends no correction and leaves the slot's lifecycle alone. The tool
+says so in its description and is not marked read-only for these kinds, nor on
+the broker, which serves every kind.
 
 **Graph output slots.** The `graph-output` kind takes its contract from the
 slot: `schema` is the port type's schema and `toolName` is `submit_<port>`,

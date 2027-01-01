@@ -4,6 +4,7 @@
  * own state, and old age is written into the state instead of waited for.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -28,15 +29,37 @@ import {
   workersDirectory,
 } from "./validation-worker-test-support.js";
 import { WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
+import { shellWord, waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 setDefaultTimeout(60_000);
 const runtimeRequire = createRequire(import.meta.url);
 /** Each frozen process and its identity: once it ended, another one can get its id. */
-const frozen = new Map<number, { identity: string; group: boolean }>();
+const frozen = new Map<number, { identity: string; group: boolean; guard: ChildProcess }>();
+/**
+ * Wakes the process should this one be killed before it does. A stopped process
+ * counts no time, and its own watchdog can be stopped with it. The guard's input
+ * ends with this process, however that ends, and the guard has a group of its own.
+ */
+const guardFrozen = (pid: number, identity: string, group: boolean) => {
+  const guard = spawn(
+    process.execPath,
+    [
+      "-e",
+      `import { createRequire } from "node:module";
+       import { workerIdentity } from ${JSON.stringify(path.join(import.meta.dir, "validation-worker-ends.ts"))};
+       for await (const _ of Bun.stdin.stream()) {}
+       const known = workerIdentity(createRequire(${JSON.stringify(import.meta.url)}), ${pid});
+       if (known === ${JSON.stringify(identity)}) process.kill(${group ? -pid : pid}, "SIGCONT");`,
+    ],
+    { detached: true, stdio: ["pipe", "ignore", "ignore"] },
+  );
+  guard.unref();
+  return guard;
+};
 const noteFrozen = (pid: number, group = false) => {
   const identity = workerIdentity(runtimeRequire, pid);
   if (identity === null) throw new Error(`Process ${pid} cannot be named, so it is not frozen`);
-  frozen.set(pid, { identity, group });
+  frozen.set(pid, { identity, group, guard: guardFrozen(pid, identity, group) });
 };
 const freeze = (pid: number, group = false) => {
   noteFrozen(pid, group);
@@ -47,6 +70,7 @@ const wake = (pid: number) => {
   frozen.delete(pid);
   if (known && workerIdentity(runtimeRequire, pid) === known.identity)
     process.kill(known.group ? -pid : pid, "SIGCONT");
+  known?.guard.kill("SIGKILL");
 };
 afterEach(async () => {
   for (const pid of frozen.keys()) wake(pid);
@@ -54,8 +78,11 @@ afterEach(async () => {
 });
 
 const SHORT_WAIT = { ORKESTRATOR_VALIDATION_STOP_WAIT_MS: "1000" };
-/** Says which process it is, and then runs until it is ended. */
-const ENDLESS = "echo $$ > .orkestrator/endless; while :; do sleep 0.05; done";
+/**
+ * Says which process it is, and then runs until it is ended. A frozen worker
+ * ends nothing, so it also ends by itself, should the test stop meanwhile.
+ */
+const ENDLESS = `echo $$ > .orkestrator/endless; ${waitForFileCommand(".orkestrator/never-written", ".orkestrator")}`;
 
 const directoryOf = (root: string, run: ReviewValidationRun) =>
   path.join(root, ".orkestrator", "review-artifacts", run.id);
@@ -251,9 +278,9 @@ test("a worker held just before it writes its state does not bring the settled r
   await control(root, run, "start", {}, undefined, holding);
   const running = await processIn(root, "endless");
   const { pid } = stateOf(root, run);
+  noteFrozen(pid);
   writeFileSync(path.join(root, ".orkestrator", "hold"), "");
   await until(() => existsSync(held));
-  noteFrozen(pid);
   forgetWorker(root, run);
   expect((await control(root, run, "cancel", SHORT_WAIT)).status).toBe("cancelled");
   expect(isRunning(running)).toBe(false);
@@ -293,8 +320,8 @@ test("a command whose worker was replaced while its shell started never begins",
   // The login scripts take a while, and the mark appears meanwhile.
   await writeFile(
     path.join(root, ".bash_profile"),
-    `echo $$ > ${JSON.stringify(path.join(root, ".orkestrator/shell"))}\n` +
-      `until [ -e ${JSON.stringify(path.join(directoryOf(root, run), "fenced"))} ]; do sleep 0.02; done\n`,
+    `echo $$ > ${shellWord(path.join(root, ".orkestrator/shell"))}\n` +
+      `${waitForFileCommand(shellWord(path.join(directoryOf(root, run), "fenced")), shellWord(directoryOf(root, run)))}\n`,
   );
   await control(root, run, "start", { HOME: root });
   const shell = await processIn(root, "shell");

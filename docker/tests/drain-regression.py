@@ -36,6 +36,9 @@ class DrainRegression(unittest.TestCase):
         self.temp.cleanup()
 
     def spawn(self, code, terminal=False, stdin=None):
+        # Each code ends by itself after a minute, or when its input ends, should
+        # this process be killed before tearDown. One that stops itself counts no
+        # time, so it needs a process of its own for that.
         ready = self.directory / str(len(self.children))
         def session():
             os.setsid()
@@ -83,6 +86,14 @@ workload_pids() {
     def test_delayed_cleanup_precedes_terminal_hangup_and_resumes_stopped_job(self):
         child = self.spawn('''import os, signal, sys, time
 from pathlib import Path
+job = os.getpid()
+if os.fork() == 0:
+    # Not stopped with the job: ends with it, or ends it after a minute.
+    for _ in range(6000):
+        if os.getppid() != job: os._exit(0)
+        time.sleep(.01)
+    os.kill(job, signal.SIGKILL)
+    os._exit(0)
 def term(*_):
     time.sleep(1.2)
     Path(sys.argv[1] + '-done').touch()
@@ -90,7 +101,7 @@ def term(*_):
 signal.signal(signal.SIGTERM, term)
 Path(sys.argv[1]).touch()
 os.kill(os.getpid(), signal.SIGSTOP)
-while True: time.sleep(.01)
+for _ in range(6000): time.sleep(.01)
 ''', terminal=True)
         done = self.directory / '0-done'
         shell = self.spawn('''import signal, sys, time
@@ -100,7 +111,7 @@ def hup(*_):
     sys.exit(0 if Path(sys.argv[1]).with_name('0-done').exists() else 3)
 signal.signal(signal.SIGHUP, hup)
 Path(sys.argv[1]).touch()
-while True: time.sleep(.01)
+for _ in range(6000): time.sleep(.01)
 ''', terminal=True)
         elapsed, report = self.drain()
         self.assertTrue(done.exists())
@@ -118,7 +129,7 @@ def term(*_):
     sys.exit(0)
 signal.signal(signal.SIGTERM, term)
 Path(sys.argv[1]).touch()
-while True: time.sleep(.01)
+for _ in range(6000): time.sleep(.01)
 ''')
         output = self.directory / 'log'
         self.spawn('''import signal, sys, time
@@ -145,7 +156,7 @@ def hup(*_):
     sys.exit(0)
 signal.signal(signal.SIGHUP, hup)
 Path(sys.argv[1]).touch()
-while True: time.sleep(.01)
+for _ in range(6000): time.sleep(.01)
 ''', terminal=True)
         writer = self.spawn('''import os, signal, sys
 from pathlib import Path
@@ -170,7 +181,7 @@ from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 Path(sys.argv[1]).touch()
-while True: time.sleep(.01)
+for _ in range(6000): time.sleep(.01)
 '''
         self.spawn(code, terminal=True)
         self.spawn(code)

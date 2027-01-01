@@ -115,7 +115,7 @@ describe("a runtime environment read that is cut off", () => {
               `  (setsid env -i /bin/sh -c 'echo $$ >> "${pids}"; exec /bin/sleep 300' </dev/null >/dev/null 2>&1 &)`,
             ]
           : []),
-        "  while :; do sleep 300; done",
+        "  n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 1; done",
         "}",
       ].join("\n"),
     );

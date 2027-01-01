@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BridgeSessionStore, hashCwd } from "./persistence.js";
 import { MAX_STRUCTURED_OUTPUT_TURNS } from "@orkestrator/protocol/structured-output";
+import { waitForFileSource } from "../../../../tests/helpers/fake-script-wait.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -265,9 +266,7 @@ describe("BridgeSessionStore", () => {
         cwd: "/workspace",
       });
       await Bun.write(${JSON.stringify(join(codexHome, "ready-"))} + ${JSON.stringify(id)}, "ready");
-      while (!(await Bun.file(${JSON.stringify(releasePath)}).exists())) {
-        await Bun.sleep(5);
-      }
+      ${waitForFileSource(JSON.stringify(releasePath))}
       await store.upsert(store.toRecord({
         bridgeSessionId: ${JSON.stringify(id)},
         threadId: ${JSON.stringify(`thread-${id}`)},

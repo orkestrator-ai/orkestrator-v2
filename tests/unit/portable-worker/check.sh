@@ -416,7 +416,10 @@ if [ "$part" = endless ]; then
   # With nothing left to stop, the watcher leaves the rest to this shell.
   trap '' HUP INT TERM PIPE
   rm -rf "$fixture"
-  while :; do echo 'a line that comes again and again, as from a shell that cannot end' || :; done
+  # It ends only once nobody reads this any more, as when the test is gone.
+  while echo 'a line that comes again and again, as from a shell that cannot end'; do :; done
+  trap - EXIT
+  exit 1
 fi
 if [ "$part" = inherited ]; then
   status=0

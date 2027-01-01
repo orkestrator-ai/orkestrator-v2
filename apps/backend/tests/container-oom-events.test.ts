@@ -7,6 +7,7 @@ import path from "node:path";
 import { ContainerOomEvents, OomEventWatcher } from "../src/core/containers/oom-events";
 import { spawnParentBoundCommand } from "../src/core/shell";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 class FakeChild extends EventEmitter {
   stdout = new PassThrough();
@@ -137,7 +138,7 @@ describe("out-of-memory event watcher", () => {
       `#!/bin/sh
 trap 'echo stopped > "${stopped}"; exit 0' TERM
 echo ready > "${ready}"
-while :; do sleep 0.05; done
+${waitForFileScript('"$0.never-written"')}
 `,
       { mode: 0o755 },
     );

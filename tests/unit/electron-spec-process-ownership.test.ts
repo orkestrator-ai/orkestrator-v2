@@ -19,6 +19,7 @@ import {
   stopProcessGroup,
   waitForStopped,
 } from "../../e2e/process-cleanup";
+import { waitForFileSource } from "../helpers/fake-script-wait";
 
 const processCleanupModule = fileURLToPath(
   new URL("../../e2e/process-cleanup.ts", import.meta.url),
@@ -253,13 +254,9 @@ describe("Electron spec process ownership", () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "process-cleanup-natural-exit-"));
     const release = path.join(root, "release-helper");
     const helperSource = `
-      const { existsSync } = require("node:fs");
-      const gate = setInterval(() => {
-        if (!existsSync(${JSON.stringify(release)})) return;
-        clearInterval(gate);
-        setTimeout(() => process.exit(0), 100);
-      }, 10);
       console.log("ready");
+      ${waitForFileSource(JSON.stringify(release))}
+      setTimeout(() => process.exit(0), 100);
     `;
     const electronProcess = spawn(
       process.execPath,

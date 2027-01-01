@@ -7,6 +7,7 @@ import {
   CONTAINER_WORKSPACE_SETUP_COMMAND,
   CONTAINER_WORKSPACE_SETUP_WAIT_MESSAGE,
 } from "./scripts.js";
+import { waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 // The image ships util-linux `flock`, and only its behaviour is the contract;
 // other implementations (Homebrew's) differ. Without it these run on Linux only.
@@ -93,7 +94,7 @@ test.skipIf(!hasFlock)("reruns setup after an orphan fails while holding the loc
   const orphan = spawn("flock", [
     lock,
     "-c",
-    `touch '${ready}'; while [ ! -f '${release}' ]; do sleep 0.02; done; exit 7`,
+    `touch '${ready}'; ${waitForFileCommand(`'${release}'`, `'${dir}'`)}; exit 7`,
   ]);
   const orphanClosed = new Promise<number | null>((resolve) => orphan.on("close", resolve));
   try {

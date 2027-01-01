@@ -741,8 +741,9 @@ works across the nodes that node controls:
   review did not show is not deleted; its row fails with that reason. A
   machine that was unavailable at review or is unreachable at execution fails
   independently. One message returns the results in input order, including
-  failure reasons. If a machine lost the reply to a deletion, check its state
-  before retrying. See
+  failure reasons. A deletion that outlasts its reply is followed until it has
+  ended, so the message comes after that. If the machine stays out of reach,
+  the outcome is unknown: check its state before retrying. See
   [node approvals](command-nodes.md#projects-on-leaf-nodes).
 - A batch call returns a `requestId`. Repeating the identical call with it
   returns the same request and, once decided, its outcome and every row,
@@ -5087,7 +5088,7 @@ or close the watch is over: a later deletion is not reported.
 approved ends the watch without a notice, because the request's own answer already
 says what was deleted. `asRequestedDeletion` records the request on the watch
 (`deletionRequestedAt`) before deleting. One that fails is withdrawn, so a later
-deletion is news again; a lost answer from another node is not a failure. A merge or
+deletion is news again; an outcome that stays unknown is not a failure. A merge or
 close is still reported, and so is any deletion another coordinator or the user made.
 
 **Old news.** The first observation of a worker records its state. A worker

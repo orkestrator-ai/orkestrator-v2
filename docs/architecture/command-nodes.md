@@ -1432,15 +1432,25 @@ when an affected leaf cannot supply enough evidence. The model is in
     all not be verified, is listed apart and can only be rejected. One that
     names an environment already listed points at that row. Cancel rejects
     every listed request, those included.
-  - The window sends one approval at a time for each machine and two in all
+  - The window sends one approval at a time for each machine
     (`apps/web/src/lib/portal/deletion-requests.ts`), and machines take turns.
-    Each approval holds an HTTP request until its deletions finish, so more
-    would use up a plain-HTTP browser's connections
-    ([budget](remote-gateway.md#browser-connection-capacity)). A batch still
-    deletes up to four environments at once on its owner.
+    Approvals and the reads that follow a deletion have at most two HTTP
+    requests open together (`deletion-slots.ts`), because more would use up a
+    plain-HTTP browser's connections
+    ([budget](remote-gateway.md#browser-connection-capacity)). With `detach`,
+    the owner answers a deletion that takes longer than five seconds while the
+    request is still `approved`. The approval's turn ends there, so the next
+    request for the same machine is sent. The window then reads that one request
+    (`list_node_action_requests` with `requestId`) on each
+    `node-action-requests-changed` event, and every ten seconds without one,
+    until it has its outcome. It does the same when the approval's own answer
+    was lost, also while the owner cannot be read at first. An older owner
+    ignores `detach` and answers at the end.
   - Requests that would delete the same environment follow each other: the later
     one finds it gone. One with a preview goes first. If its owner refuses it,
-    the one without a preview is not sent and stays pending. One message reports the whole press and names each
+    the one without a preview is not sent and stays pending. One message follows the whole press. While a
+    machine is still deleting, it says so with the step reported there, beside
+    the results already known, and then it changes to the result and names each
     environment that was not deleted, with the reason.
 - Batch deletions (`delete-environments`) check routes per target, so losing one
   route does not block the rest. This distinct kind keeps clients that cannot
@@ -1450,13 +1460,27 @@ when an affected leaf cannot supply enough evidence. The model is in
   reconnect. On approval it checks the machine, project and worker again and
   calls `delete_environment` directly or through the normal node link. It
   reads the warnings again too, and refuses a target with a warning the
-  stored preview did not show. Lost write replies stay `outcome-unknown` and
-  are never retried automatically. Progress is saved before and after each
-  write: a restart settles an interrupted batch from it on the next start
-  (kept outcomes, the write in flight `outcome-unknown`, the rest
-  `not-attempted`), sends its one mail and never replays a write. An approved
-  single deletion a restart interrupted settles as `outcome-unknown`. One mail
-  lists all outcomes. A single deletion keeps its original route check. The
+  stored preview did not show. A deletion is sent once. When its reply is lost, which
+  includes any that takes longer than the link's 60 seconds, the owner of the
+  request asks the machine by reading until the deletion has ended
+  ([how](environment-deletion.md#following-a-deletion-on-another-machine)).
+  Each machine deletes up to four environments at once, counted over all
+  approved requests (`nodes/deletion-turns.ts`), and waits for no other
+  machine. One that is out of reach gives its turn back. Progress is saved
+  before and after each write and while one
+  is awaited, and the request stays `approved` meanwhile. After a restart the
+  kept outcomes stay (an unknown one that was already given up is marked
+  `ended`), a write in flight is asked about, the rest is
+  `not-attempted`, and nothing is sent again. The request is `executed` only
+  when every environment is gone. A node that is stopping sends no further
+  deletion, saves nothing more and mails nothing; the next start goes on. A
+  single deletion resumes the same way, and a request of that kind that names
+  several environments runs them as a batch does. One mail lists all outcomes,
+  after the last one is known. The end is saved together with the note that its
+  mail is owed (`mailPendingSince`). A mail that could not be delivered is tried
+  again for a day, with the other interrupted requests. An approval counts once
+  it is saved: when the save fails, the request stays pending and nothing is
+  sent. A single deletion keeps its original route check. The
   owner stores the same preview for it, and on approval refuses a project, a name
   or a warning the preview did not show. A single deletion the owner could not
   read, or one stored by an older release, has no preview: its status is shown as
@@ -1787,7 +1811,9 @@ whichever machines the file and its targets are on
 - Leaves still enforce their own approval and execution policies.
 - Closing a connection, hiding a node, detaching or forgetting a node never
   stops remote work. Unknown outcomes after a lost connection are recorded
-  against the owning node and never resubmitted automatically.
+  against the owning node and never resubmitted automatically. A deletion is
+  followed to its end by reading instead
+  ([environment-deletion.md](environment-deletion.md#following-a-deletion-on-another-machine)).
 
 ## What carries over from the current branch
 

@@ -75,6 +75,7 @@ const ON_DEMAND_MODULES = [
   "lib/portal/action-requests.ts",
   "lib/portal/action-request-rows.ts",
   "lib/portal/deletion-requests.ts",
+  "lib/portal/deletion-slots.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -126,6 +127,12 @@ const ON_DEMAND_MODULES = [
   // The message on opening an environment with unread work loads with the first one.
   "components/environments/environmentUnreadToast.tsx",
   "lib/agent-tab-name.ts",
+  // Start, stop, restart and fork on another machine load with the first one.
+  "lib/federation/federated-lifecycle.ts",
+  // Following a deletion on another machine loads with the first one.
+  "components/federation/delete-federated-environment.ts",
+  "components/federation/deletion-toast.tsx",
+  "../../../packages/protocol/src/environment-deletion-follow.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -368,6 +375,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-tools.ts`, and the check of an updater's report, which only a backend
  * runs, into `host-updater-report.ts` left 804 modules and 6,946,563 bytes,
  * under the unchanged budget.
+ * The branch that follows a deletion on another machine measured 804 modules
+ * and 6,951,105 bytes, over the bytes. Loading start, stop, restart and fork on
+ * another machine (`federated-lifecycle.ts`) with the first one left 804
+ * modules and 6,949,268 bytes, under the unchanged budget.
  * The branch counting merge instructions sent during a turn measured 804
  * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
  * conversation stores about them, which is types only, out of `coordinator.ts`

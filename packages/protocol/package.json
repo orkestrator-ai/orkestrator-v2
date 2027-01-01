@@ -228,6 +228,7 @@
     "./command-nodes": "./src/command-nodes.ts",
     "./node-events": "./src/node-events.ts",
     "./node-summaries": "./src/node-summaries.ts",
+    "./environment-deletion-follow": "./src/environment-deletion-follow.ts",
     "./node-client": "./src/node-client.ts",
     "./project-copy": "./src/project-copy.ts",
     "./file-sync": "./src/file-sync.ts",

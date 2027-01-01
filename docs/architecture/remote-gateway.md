@@ -1006,8 +1006,11 @@ A tab watching federated nodes also opens one filtered relayed-event stream.
 Together with the main stream this uses two persistent connections per tab,
 and terminals can add a third. Plain HTTP/1.1 browsers commonly allow only six
 connections per origin: three watching tabs can exhaust that budget and delay
-commands. Approved environment deletions hold at most two more per tab until
-they finish (`MAX_APPROVALS`, `apps/web/src/lib/portal/deletion-requests.ts`). Use an HTTP/2 frontend (for example the supported Tailscale Serve
+commands. Environment deletions on other machines hold at most two more per tab
+(`MAX_CONNECTIONS`, `apps/web/src/lib/portal/deletion-slots.ts`): approvals, each
+for a few seconds, and the short reads that follow a longer deletion
+([node approvals](command-nodes.md#projects-on-leaf-nodes)). The command that
+sends a deletion from the sidebar, one for each machine, is not counted. Use an HTTP/2 frontend (for example the supported Tailscale Serve
 frontend) for multiple watching tabs. HTTPS alone does not imply HTTP/2.
 Cross-tab stream sharing is not implemented; a multi-tab plain-HTTP qualification
 is still required before claiming that configuration avoids starvation.

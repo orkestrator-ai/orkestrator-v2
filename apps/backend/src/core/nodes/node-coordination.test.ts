@@ -917,6 +917,7 @@ test("multi-target unknown deletion reports earlier completed targets", async ()
     } as never,
     invoke: async () => ({ deleted: true }) as never,
     emit: () => {},
+    deletionFollow: { pollMs: 1, limitMs: 20 },
   });
   const request = await instance.actions.create({
     kind: "delete-environment",

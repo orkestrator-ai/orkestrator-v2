@@ -12,6 +12,8 @@ const DELETION_DECISIONS = "node-action-fixture-decisions";
 const SCENARIO = "node-action-fixture-scenario";
 /** Sent by a spec: one more deletion request arrives while the popup is open. */
 const LATE_REQUEST = "node-action-fixture-late-request";
+/** Sent by a spec: what the owner of the "slow" scenario now says of `storefront`. */
+const SLOW_STATE = "node-action-fixture-slow-state";
 
 type Target = NodeActionRequestView["targets"][number];
 const owner = { nodeId: "self", nodeName: "Build box" };
@@ -81,6 +83,17 @@ const scenarios: Record<string, unknown[]> = {
       approvalUnavailable: "This machine cannot reach Build box. Reject it, then ask again.",
     }),
   ],
+  // One machine is still deleting when the command node gives up waiting.
+  slow: [
+    {
+      ...deletion("slow", [
+        worker("storefront", { nodeId: "0", nodeName: "Build box" }),
+        worker("checkout", { nodeId: "1", nodeName: "Desk" }),
+        worker("search", { nodeId: "1", nodeName: "Desk" }),
+      ]),
+      kind: "delete-environments",
+    },
+  ],
   many: Array.from({ length: 30 }, (_, index) =>
     deletion(`many-${index + 1}`, [
       worker(`review-environment-${index + 1}`, {
@@ -133,6 +146,28 @@ export function installNodeActionRequestsFixture() {
   const scenario = sessionStorage.getItem(SCENARIO);
   const rows = [...(scenario ? (scenarios[scenario] ?? []) : requests)] as NodeActionRequestView[];
   const listeners = new Set<(payload: never) => void>();
+  let slow: object = { waiting: { deleting: true, step: "worktree" } };
+  const slowRequest = () => ({
+    requestId: "slow",
+    state: "waiting" in slow ? "approved" : "failed",
+    result: {
+      message: "",
+      deletions: [
+        { nodeId: "0", environmentId: "storefront", status: "outcome-unknown", ...slow },
+        { nodeId: "1", environmentId: "checkout", status: "deleted" },
+        {
+          nodeId: "1",
+          environmentId: "search",
+          status: "failed",
+          reason: "It started running after the review.",
+        },
+      ],
+    },
+  });
+  window.addEventListener(SLOW_STATE, (event) => {
+    slow = (event as CustomEvent<object>).detail;
+    for (const listener of listeners) listener(undefined as never);
+  });
   window.addEventListener(LATE_REQUEST, () => {
     rows.push(deletion("late", [worker("late-worker")]));
     for (const listener of listeners) listener(undefined as never);
@@ -154,6 +189,7 @@ export function installNodeActionRequestsFixture() {
     },
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
       if (command === "list_node_action_requests") {
+        if (args?.requestId === "slow") return [slowRequest()] as T;
         return rows.filter((row) => !decisions.includes(row.requestId)) as T;
       }
       if (command === "resolve_node_action_request") {
@@ -162,6 +198,7 @@ export function installNodeActionRequestsFixture() {
         sessionStorage.setItem(DELETION_DECISIONS, JSON.stringify(decisions));
         sessionStorage.setItem(`decision:${requestId}`, String(args?.decision));
         if (args?.decision !== "approve") return { state: "rejected" } as T;
+        if (requestId === "slow") return slowRequest() as T;
         const row = rows.find((entry) => entry.requestId === requestId);
         if (row?.kind !== "delete-environments") {
           return { state: "executed", result: { message: `Deleted ${requestId}.` } } as T;

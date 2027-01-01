@@ -57,8 +57,9 @@ export const OPENCODE2_LINEAR_FILES_MCP_PREFIX = "orkestrator_linear_files_";
 /**
  * Prefix of every per-session workflow-result server (`/mcp`, one attempt's
  * credential). Short because OpenCode prefixes each tool with the server's
- * name and some model providers take at most 64 characters: the longest,
- * `validate_<48-character port>`, was already over it.
+ * name and some model providers take at most 64 characters. A graph output's
+ * tools use a short form of a long port name to stay within it
+ * (`GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS`), which counts on this prefix's length.
  */
 export const OPENCODE2_RESULT_MCP_PREFIX = "orkestrator_wr_";
 /** The per-session Orkestrator server kinds, each confined to its own session. */

@@ -7,13 +7,18 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import { WORKFLOW_RESULT_MAX_REJECTIONS } from "@orkestrator/protocol/workflow-results";
 import { AgentToolsServer } from "../agent-tools.js";
 import { StorageService } from "../storage/service.js";
 import { missingWorkflowResultMessage, workflowResultRefusals } from "./result-missing.js";
 import { WorkflowResultService } from "./result-service.js";
-import { foreignSessionCall, workflowResultBoundSession } from "./result-session.js";
-import { OPENCODE_TEST_SESSION, openCodeRpc } from "./result-session-test-support.js";
+import { foreignSessionCall } from "./result-session.js";
+import {
+  OPENCODE_TEST_SESSION,
+  openCodeRpc,
+  type OpenCodeTestConnection,
+} from "./result-session-test-support.js";
 
 const scope = { environmentId: "env-1", projectId: "project-1" };
 const KIND = "feature-plan-state";
@@ -53,8 +58,55 @@ describe("an OpenCode session's result connection", () => {
     return { resultKey, connection };
   }
 
+  /** A graph step's slots, one per output, and the connection over all of them. */
+  async function step(ports: string[], provider: "opencode" | "codex" = "opencode") {
+    const keys: Record<string, string> = {};
+    for (const port of ports) {
+      const resultKey = crypto.randomUUID();
+      keys[port] = resultKey;
+      await results.prepare(outputSlot(port, resultKey, provider));
+    }
+    const all = Object.values(keys);
+    const connection =
+      all.length === 1
+        ? server.workflowResultConnection(
+            scope.environmentId,
+            scope.projectId,
+            "host",
+            all[0]!,
+            provider,
+          )
+        : server.workflowResultActivationConnection(
+            scope.environmentId,
+            scope.projectId,
+            "host",
+            all,
+            provider,
+          );
+    return { keys, connection };
+  }
+
+  const outputSlot = (
+    port: string,
+    resultKey: string,
+    provider: "opencode" | "codex" = "opencode",
+  ) => ({
+    ...scope,
+    resultKey,
+    kind: "graph-output" as const,
+    provider,
+    schema: { type: "object", additionalProperties: false, required: [], properties: {} } as const,
+    context: {
+      type: "graph-output" as const,
+      port,
+      artifactType: `${port}@1`,
+      storage: "value" as const,
+      budgets: { maxBytes: 65_536 },
+    },
+  });
+
   const submit = (
-    connection: { url: string; token: string },
+    connection: OpenCodeTestConnection,
     args: Record<string, unknown> = {},
     session?: Parameters<typeof openCodeRpc>[3],
   ) =>
@@ -207,7 +259,67 @@ describe("an OpenCode session's result connection", () => {
     expect((await submit(connection)).result?.structuredContent).toMatchObject({ ok: true });
   });
 
-  test("an OpenCode attempt is refused on a connection that names no session", async () => {
+  test.each([
+    ["one output", ["brief"]],
+    ["several outputs", ["brief", "plan"]],
+  ] as const)(
+    "nothing in a request can move the owner of a credential for %s",
+    async (_name, ports) => {
+      const { keys, connection } = await step([...ports]);
+      const thief = "ses_test_thief";
+      // A's bearer, with every claim a request can make naming B.
+      const claims = {
+        bound: OPENCODE_TEST_SESSION,
+        caller: thief,
+        headers: { "x-orkestrator-agent-session": thief },
+      };
+      for (const params of [
+        { name: "submit_brief", arguments: { result: {} } },
+        { name: "validate_brief", arguments: { result: {} } },
+        { name: "get_workflow_result_status", arguments: { resultKey: "brief" } },
+      ]) {
+        const refused = await openCodeRpc(connection, "tools/call", params, claims);
+        expect(refused.result).toMatchObject({
+          isError: true,
+          structuredContent: { error: { code: "capability_denied", nextAction: "stop" } },
+        });
+        for (const key of Object.values(keys)) expect(refused.text).not.toContain(key);
+      }
+      expect(await results.status(scope, keys.brief!)).toMatchObject({
+        lifecycle: "open",
+        delivery: { validationCalls: 0, submissionCalls: 0 },
+      });
+      const own = await openCodeRpc(connection, "tools/call", {
+        name: "submit_brief",
+        arguments: { result: {} },
+      });
+      expect(own.result?.structuredContent).toMatchObject({ ok: true, lifecycle: "accepted" });
+    },
+  );
+
+  test("the session in a credential cannot be rewritten", async () => {
+    for (const ports of [["brief"], ["brief", "plan"]]) {
+      const { connection } = await step(ports);
+      const signed = connection.sessionToken!(OPENCODE_TEST_SESSION);
+      const parts = signed.split(".");
+      expect(parts.at(-2)).toBe(OPENCODE_TEST_SESSION);
+      const unbound = connection.token.split(".");
+      for (const token of [
+        // Another owner, no owner, and an owner put on the unbound credential.
+        [...parts.slice(0, -2), "ses_test_thief", parts.at(-1)].join("."),
+        [...parts.slice(0, -2), parts.at(-1)].join("."),
+        [...unbound.slice(0, -1), OPENCODE_TEST_SESSION, unbound.at(-1)].join("."),
+        [...parts.slice(0, -2), "not a session", parts.at(-1)].join("."),
+      ]) {
+        const answer = await openCodeRpc({ url: connection.url, token }, "tools/list");
+        expect(answer.status).toBe(401);
+      }
+      for (const id of ["", "a b", "a.b", "x".repeat(129)])
+        expect(() => connection.sessionToken!(id)).toThrow("cannot be signed");
+    }
+  });
+
+  test("an OpenCode attempt is refused on a credential signed for no session", async () => {
     const { resultKey, connection } = await attempt();
     expect(
       (await openCodeRpc(connection, "tools/list", {}, { bound: null })).result?.tools,
@@ -216,42 +328,11 @@ describe("an OpenCode session's result connection", () => {
     expect(refused.result?.structuredContent).toMatchObject({
       error: { code: "capability_denied", nextAction: "stop" },
     });
-    expect((await submit(connection, {}, { bound: "not a session" })).status).toBe(401);
     expect(await results.structured(resultKey)).toBeNull();
   });
 
   test("a step with several outputs names them by output, never by key", async () => {
-    const keys = { brief: crypto.randomUUID(), plan: crypto.randomUUID() };
-    const schema = {
-      type: "object",
-      additionalProperties: false,
-      required: [],
-      properties: {},
-    } as const;
-    for (const [port, resultKey] of Object.entries(keys)) {
-      await results.prepare({
-        ...scope,
-        resultKey,
-        kind: "graph-output",
-        provider: "opencode",
-        toolName: `submit_${port}`,
-        schema,
-        context: {
-          type: "graph-output",
-          port,
-          artifactType: `${port}@1`,
-          storage: "value",
-          budgets: { maxBytes: 65_536 },
-        },
-      });
-    }
-    const connection = server.workflowResultActivationConnection(
-      scope.environmentId,
-      scope.projectId,
-      "host",
-      Object.values(keys),
-      "opencode",
-    );
+    const { keys, connection } = await step(["brief", "plan"]);
     expect(connection.sessionBound).toBe(true);
     const call = (name: string, args: Record<string, unknown>, caller?: string) =>
       openCodeRpc(connection, "tools/call", { name, arguments: args }, { caller });
@@ -273,7 +354,88 @@ describe("an OpenCode session's result connection", () => {
       expect(refused.result?.structuredContent).toMatchObject({ error: { nextAction: "correct" } });
       for (const key of Object.values(keys)) expect(refused.text).not.toContain(key);
     }
-    expect(await results.structured(keys.brief)).toBeNull();
+    expect(await results.structured(keys.brief!)).toBeNull();
+  });
+
+  test("a wrong name on the shared status tool counts against, and explains, every output", async () => {
+    const { keys, connection } = await step(["brief", "plan"]);
+    const wrong = "no-such-output";
+    const status = (resultKey: string) =>
+      openCodeRpc(connection, "tools/call", {
+        name: "get_workflow_result_status",
+        arguments: { resultKey },
+      });
+    for (let call = 0; call < WORKFLOW_RESULT_MAX_REJECTIONS; call += 1)
+      expect((await status(wrong)).result?.structuredContent).toMatchObject({
+        error: { nextAction: "correct" },
+      });
+    expect((await status(wrong)).result?.structuredContent).toMatchObject({
+      error: { code: "correction_budget_exhausted", nextAction: "stop" },
+    });
+    for (const key of Object.values(keys)) {
+      const message = missingMessage(key);
+      expect(message).toContain("kept sending a resultKey that does not belong to this attempt");
+      for (const secret of [wrong, ...Object.values(keys)]) expect(message).not.toContain(secret);
+    }
+    // A right call for either output gives the agent its corrections back.
+    expect((await status("plan")).result?.isError).toBeFalsy();
+    expect((await status(wrong)).result?.structuredContent).toMatchObject({
+      error: { nextAction: "correct" },
+    });
+  });
+
+  test("long output names are offered under short tools that reach the right output", async () => {
+    const ports = [27, 28, 48].map((length) => `p${"a".repeat(length - 1)}`);
+    const { keys, connection } = await step(ports);
+    const offered = (await openCodeRpc(connection, "tools/list")).result?.tools?.map(
+      ({ name }) => name,
+    );
+    for (const port of ports) {
+      const tools = graphOutputToolNames(port, { short: true });
+      expect(offered).toContain(tools.submit);
+      expect(offered).toContain(tools.validate);
+      const accepted = await openCodeRpc(connection, "tools/call", {
+        name: tools.submit,
+        arguments: { result: {} },
+      });
+      expect(accepted.result?.structuredContent).toMatchObject({
+        ok: true,
+        receipt: { resultKey: keys[port] },
+      });
+      const named = await openCodeRpc(connection, "tools/call", {
+        name: "get_workflow_result_status",
+        arguments: { resultKey: port },
+      });
+      expect(named.result?.structuredContent).toMatchObject({
+        resultKey: keys[port],
+        lifecycle: "accepted",
+      });
+    }
+  });
+
+  test("only OpenCode takes the short name, and a caller cannot name another tool", async () => {
+    const port = `p${"a".repeat(40)}`;
+    const { connection } = await step([port], "codex");
+    expect(connection.sessionToken).toBeUndefined();
+    const offered = (await openCodeRpc(connection, "tools/list")).result?.tools;
+    expect(offered?.map(({ name }) => name)).toContain(`submit_${port}`);
+    await expect(
+      results.prepare({
+        ...outputSlot(port, crypto.randomUUID()),
+        toolName: `submit_${port}`,
+      }),
+    ).rejects.toThrow("must be submit_<port>");
+  });
+
+  test("a held result's status gives OpenCode the digest alone", async () => {
+    for (const provider of ["opencode", "codex"] as const) {
+      const { keys } = await step(["brief"], provider);
+      await results.validate(scope, keys.brief!, {});
+      const hint = (await results.status(scope, keys.brief!))?.delivery?.hint;
+      expect(hint).toContain("submit_brief with ");
+      expect(hint).toContain("validatedDigest");
+      expect(hint?.includes("resultKey")).toBe(provider === "codex");
+    }
   });
 
   test("another attempt's key never reaches that attempt", async () => {
@@ -310,12 +472,14 @@ describe("an OpenCode session's result connection", () => {
   test("a tampered credential opens nothing", async () => {
     const { resultKey, connection } = await attempt();
     const other = await attempt();
-    const final = connection.token.at(-1);
+    const signed = connection.sessionToken!(OPENCODE_TEST_SESSION);
+    const signature = signed.split(".").at(-1)!;
     for (const token of [
-      `${connection.token.slice(0, -1)}${final === "A" ? "B" : "A"}`,
-      other.resultKey + connection.token.slice(resultKey.length),
+      // Its first character: the last one's spare bits decode to the same bytes.
+      `${signed.slice(0, -signature.length)}${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`,
+      other.resultKey + signed.slice(resultKey.length),
     ]) {
-      expect((await submit({ ...connection, token })).status).toBe(401);
+      expect((await submit({ url: connection.url, token })).status).toBe(401);
     }
     expect(await results.structured(resultKey)).toBeNull();
     expect(await results.structured(other.resultKey)).toBeNull();
@@ -345,12 +509,5 @@ describe("the calling session of a request", () => {
   test("only tool calls name a session", () => {
     for (const body of [{ method: "tools/list" }, { method: "initialize" }, null, "x", []])
       expect(foreignSessionCall(body, "a")).toBeUndefined();
-  });
-
-  test("the header takes one plain session id", () => {
-    expect(workflowResultBoundSession(undefined)).toBeUndefined();
-    expect(workflowResultBoundSession("ses_0A-b")).toBe("ses_0A-b");
-    for (const header of ["", "a b", "a,b", "x".repeat(129), ["a", "b"]])
-      expect(workflowResultBoundSession(header)).toBeNull();
   });
 });

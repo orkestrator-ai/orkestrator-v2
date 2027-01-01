@@ -7,7 +7,6 @@ import { AgentToolsServer } from "./agent-tools.js";
 import { APP_VERSION } from "./constants.js";
 import { StorageService } from "./storage/service.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
-import { WORKFLOW_RESULT_SESSION_HEADER } from "./workflows/result-session.js";
 
 /** `get_machine` and the instructions' machine line, over the real agent tools endpoint. */
 
@@ -95,7 +94,6 @@ async function rpcOn(
   { url, token }: { url: string; token: string },
   method: string,
   params: Record<string, unknown> = {},
-  headers: Record<string, string> = {},
 ): Promise<Result> {
   const response = await fetch(url, {
     method: "POST",
@@ -103,7 +101,6 @@ async function rpcOn(
       Authorization: `Bearer ${token}`,
       Accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...headers,
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
@@ -224,23 +221,23 @@ describe("a workflow-result connection", () => {
           projectId: "project-1",
           provider,
         });
-        const connection = restricted.workflowResultConnection(
+        const issued = restricted.workflowResultConnection(
           "env-local",
           "project-1",
           "host",
           resultKey,
           provider,
         );
-        // An OpenCode registration names the one session it belongs to.
-        const headers: Record<string, string> =
-          provider === "opencode" ? { [WORKFLOW_RESULT_SESSION_HEADER]: "ses_test" } : {};
-        const { instructions } = await rpcOn(connection, "initialize", INITIALIZE_PARAMS, headers);
+        // An OpenCode registration is signed for the one session it belongs to.
+        const connection = {
+          url: issued.url,
+          token: issued.sessionToken?.("ses_test") ?? issued.token,
+        };
+        const { instructions } = await rpcOn(connection, "initialize", INITIALIZE_PARAMS);
         expect(instructions).toBeTruthy();
         expect(instructions).not.toContain("Mill");
         expect(instructions).not.toContain("get_machine");
-        const names = (await rpcOn(connection, "tools/list", {}, headers)).tools?.map(
-          (tool) => tool.name,
-        );
+        const names = (await rpcOn(connection, "tools/list")).tools?.map((tool) => tool.name);
         expect(names).toContain("get_workflow_result_status");
         expect(names).not.toContain("get_machine");
 

@@ -44,6 +44,7 @@ const RESULT = {
   url: "http://127.0.0.1:9/mcp",
   token: "attempt-secret",
   sessionBound: true as const,
+  sessionToken: (sessionId: string) => `attempt-secret-for-${sessionId}`,
 };
 const resultServer = (id: string) => openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
 
@@ -249,13 +250,11 @@ describe("workflow results", () => {
       agentMcp: RESULT,
       workflowResultTool: "submit_review_report",
     });
-    // The credential is the attempt's, and every request names the session it is for.
-    expect(server.mcp.get(name)?.config).toMatchObject({
-      url: RESULT.url,
-      headers: {
-        Authorization: `Bearer ${RESULT.token}`,
-        "x-orkestrator-agent-session": id,
-      },
+    // The credential is the attempt's, signed for the session it is for.
+    const config = server.mcp.get(name)?.config;
+    expect(config).toMatchObject({ url: RESULT.url });
+    expect((config as { headers?: unknown }).headers).toEqual({
+      Authorization: `Bearer ${RESULT.sessionToken(id)}`,
     });
     await provider.send(id, "review it", {
       requestId: "wr-1",
@@ -288,7 +287,7 @@ describe("workflow results", () => {
     const send = (requestId: string, token: string) =>
       provider.send(id, "work", {
         requestId,
-        agentMcp: { ...RESULT, token },
+        agentMcp: { ...RESULT, token, sessionToken: () => token },
         workflowResultTool: "submit_brief",
         workflowResultKey: "key-a",
         workflowResultSlots: [
@@ -324,7 +323,7 @@ describe("workflow results", () => {
     });
     expect(server.mcp.get(name)?.config).toMatchObject({
       url: new URL("/linear-file-workflow-mcp", RESULT.url).href,
-      headers: { Authorization: `Bearer ${RESULT.token}` },
+      headers: { Authorization: `Bearer ${RESULT.sessionToken(id)}` },
     });
     expect(rulesOf(server, id).findLast((rule) => rule.action === call)?.effect).toBe("allow");
 

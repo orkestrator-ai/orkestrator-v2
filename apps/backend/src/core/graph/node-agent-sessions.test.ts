@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { compile } from "@orkestrator/protocol/graphs/compile";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import type { GraphRun, NodeActivation } from "@orkestrator/protocol/graphs/run";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import {
   TEST_DESCRIPTION,
   TEST_TICKET,
   TEST_WORKSPACE,
+  ageHeldResults,
   agentTestTemplate,
+  commitsWhenSteered,
   graphAgentWorld,
   submittingScript,
   toolContent,
@@ -265,6 +268,47 @@ describe("OpenCode", () => {
       "description",
     ]);
   });
+});
+
+describe("a validated result the agent left uncommitted", () => {
+  const PORT = "release_description_for_reviewers";
+
+  /** `agentTestTemplate`, its required output under a name too long for OpenCode's tools. */
+  const longPortTemplate = () =>
+    JSON.parse(
+      JSON.stringify(agentTestTemplate()).replaceAll('"description"', JSON.stringify(PORT)),
+    ) as GraphTemplateV1;
+
+  test.each(["claude", "opencode"] as const)(
+    "%s commits it from the steer alone, through the port's own tool",
+    async (agent) => {
+      const tools = graphOutputToolNames(PORT, { short: agent === "opencode" });
+      world = await graphAgentWorld({ agent, script: commitsWhenSteered(tools, TEST_DESCRIPTION) });
+      world.provider.steerable = true;
+      ageHeldResults(world.workflowResults);
+      const { service } = world.start();
+      const run = await world.launch(longPortTemplate(), {
+        ticket: TEST_TICKET,
+        target: TEST_WORKSPACE,
+      });
+      const steer = await world.provider.advanceUntilSteered(() => service.advanceNow(run.id));
+      const turn = world.provider.turns()[0]!;
+      const slot = turn.options.workflowResultSlots![0]!;
+      // The slot, the prompt and the steer name one tool, whose full name OpenCode can offer.
+      expect(slot.tool).toBe(tools.submit);
+      expect(turn.prompt).toContain(`\`${tools.submit}\``);
+      expect(steer).toContain(`\`${tools.submit}\``);
+      expect(steer).toContain(`\`${tools.validate}\``);
+      expect(tools.submit === `submit_${PORT}`).toBe(agent === "claude");
+      expect(steer.includes(slot.resultKey)).toBe(agent === "claude");
+      expect(steer.includes("resultKey")).toBe(agent === "claude");
+
+      const done = await world.drive(run.id);
+      expect(done.status).toBe("complete");
+      expect(Object.keys(activationOf(done, "describe").outputs)).toEqual([PORT]);
+      expect(world.provider.turns()).toHaveLength(1);
+    },
+  );
 });
 
 describe("built-in prompts", () => {

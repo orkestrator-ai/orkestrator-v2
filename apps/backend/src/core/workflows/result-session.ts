@@ -5,27 +5,32 @@
  * inherits the permission rules of the session that started it. So the
  * attempt's own credential cannot tell its session from a sub-agent of it.
  * OpenCode names the calling session in every `tools/call`
- * (`params._meta["ai.opencode/sessionID"]`). The OpenCode provider names the
- * session it registered the connection for in {@link WORKFLOW_RESULT_SESSION_HEADER},
- * and a call from any other session, or from none, is refused.
+ * (`params._meta["ai.opencode/sessionID"]`). When the OpenCode provider
+ * dispatches a turn, it has the attempt's credential signed for the turn's
+ * session (`AgentToolConnection.sessionToken`), and a call from any other
+ * session, or from none, is refused. The owner is part of the signature, so
+ * nothing in a request can name another one.
  *
- * The session id only ever narrows what the signed credential allows: OpenCode
- * says it identifies the session and authenticates nothing.
+ * The calling session's id only ever narrows what the signed credential
+ * allows: OpenCode says it identifies the session and authenticates nothing.
  */
 import { McpServer } from "@modelcontextprotocol/server";
-
-/** Names the session a result connection belongs to. Set by the OpenCode provider. */
-export const WORKFLOW_RESULT_SESSION_HEADER = "x-orkestrator-agent-session";
+import type { StructuredOutputProvider } from "@orkestrator/protocol/structured-output";
 
 const OPENCODE_SESSION_META_KEY = "ai.opencode/sessionID";
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** The session a request's connection is bound to: undefined without one, null when malformed. */
-export function workflowResultBoundSession(
-  header: string | string[] | undefined,
-): string | null | undefined {
-  if (header === undefined) return undefined;
-  return typeof header === "string" && SESSION_ID_PATTERN.test(header) ? header : null;
+/** Whether a credential can be signed for this session id. */
+export function isResultSessionId(value: string): boolean {
+  return SESSION_ID_PATTERN.test(value);
+}
+
+/**
+ * Whether this provider's result connections belong to one session, so its
+ * agents are given no result key and its graph outputs take short tool names.
+ */
+export function usesSessionBoundResults(provider: StructuredOutputProvider | undefined): boolean {
+  return provider === "opencode";
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
+import {
+  WORKFLOW_RESULT_KINDS,
+  workflowResultToolName,
+} from "@orkestrator/protocol/workflow-results";
 import { OPENCODE_REVIEW_SHELL_MARKER } from "./policy-rules.js";
 import {
   REVIEW_SHELL_DENIED_BY_RULES,
@@ -256,6 +261,33 @@ describe("turn rules", () => {
       effect: "deny" as const,
     }));
     expect(() => openCode2SteadyRules(huge, "ses_a")).toThrow("cannot hold more than");
+  });
+});
+
+describe("the names of a result turn's tools", () => {
+  const LIMIT = 64;
+  const server = resultServer("ses_a");
+
+  test.each([1, 27, 28, 48])("fit every model provider for a %i-character port", (length) => {
+    const tools = graphOutputToolNames("p".repeat(length), { short: true });
+    const rules = openCode2TurnRules([], "ses_a", {
+      workflowResultTool: tools.submit,
+      workflowResultSlots: [{ tool: tools.submit, resultKey: "key-a" }],
+      workflowResultExtraTools: ["report_progress", "ask_human", "read_artifact"],
+    });
+    for (const tool of Object.values(tools))
+      expect(effect(rules, `${server}_${tool}`)).toBe("allow");
+    const allowed = rules.filter(
+      (rule) => rule.effect === "allow" && rule.action.startsWith(`${server}_`),
+    );
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const { action } of allowed) expect(action.length).toBeLessThanOrEqual(LIMIT);
+  });
+
+  test("fit every model provider for every built-in result kind", () => {
+    for (const kind of WORKFLOW_RESULT_KINDS) {
+      expect(`${server}_${workflowResultToolName(kind)}`.length).toBeLessThanOrEqual(LIMIT);
+    }
   });
 });
 

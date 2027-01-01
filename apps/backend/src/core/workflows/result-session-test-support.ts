@@ -1,9 +1,8 @@
 /**
  * Calls a workflow-result connection the way an OpenCode server does: the
- * bound session in the registration's header, the calling session in each
- * `tools/call`.
+ * attempt's credential signed for the session that owns it, and the calling
+ * session in each `tools/call`.
  */
-import { WORKFLOW_RESULT_SESSION_HEADER } from "./result-session.js";
 
 export const OPENCODE_TEST_SESSION = "ses_test_owner";
 
@@ -19,26 +18,37 @@ export interface OpenCodeRpcAnswer {
   error?: unknown;
 }
 
+/** What these calls need of an `AgentToolConnection`. */
+export interface OpenCodeTestConnection {
+  url: string;
+  token: string;
+  sessionToken?: (sessionId: string) => string;
+}
+
 export async function openCodeRpc(
-  connection: { url: string; token: string },
+  connection: OpenCodeTestConnection,
   method: string,
   params: Record<string, unknown> = {},
   session: {
-    /** The header's session; null sends none. */
+    /** The session the credential is signed for; null sends the unbound one. */
     bound?: string | null;
     /** The session OpenCode says is calling; null says none. */
     caller?: string | null;
+    /** Sent as well, as a client that tries to name another owner would. */
+    headers?: Record<string, string>;
   } = {},
 ): Promise<OpenCodeRpcAnswer> {
   const bound = session.bound === undefined ? OPENCODE_TEST_SESSION : session.bound;
   const caller = session.caller === undefined ? OPENCODE_TEST_SESSION : session.caller;
+  const token =
+    bound === null || !connection.sessionToken ? connection.token : connection.sessionToken(bound);
   const response = await fetch(connection.url, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${connection.token}`,
+      ...session.headers,
+      Authorization: `Bearer ${token}`,
       Accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...(bound === null ? {} : { [WORKFLOW_RESULT_SESSION_HEADER]: bound }),
     },
     body: JSON.stringify({
       jsonrpc: "2.0",

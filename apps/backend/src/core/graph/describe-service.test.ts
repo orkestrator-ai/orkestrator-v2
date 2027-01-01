@@ -12,6 +12,8 @@ import {
 import { AgentToolsServer } from "../agent-tools.js";
 import {
   FakeAgentProvider,
+  ageHeldResults,
+  commitsWhenSteered,
   toolContent,
   type FakeAgentScript,
   type FakeAgentTurn,
@@ -366,6 +368,25 @@ describe("Describe a graph", () => {
     expect(done).toMatchObject({ status: "completed", agent: "opencode" });
     expect(done?.model).toBeUndefined();
   });
+
+  test.each(["claude", "opencode"] as const)(
+    "%s commits a validated template from the steer alone",
+    async (agent) => {
+      const world = await describeWorld(
+        commitsWhenSteered({ submit: "submit_graph_template" }, draft()),
+        agent,
+      );
+      world.provider.steerable = true;
+      ageHeldResults(world.workflowResults);
+      await start(world, agent === "opencode" ? { agent, model: undefined } : {});
+      const steer = await world.provider.advanceUntilSteered(() => world.service.advanceNow("e1"));
+      const resultKey = world.provider.turns()[0]!.options.workflowResultKey!;
+      expect(steer.includes(resultKey)).toBe(agent === "claude");
+      expect(steer.includes("resultKey")).toBe(agent === "claude");
+      expect((await world.drive())?.status).toBe("completed");
+      expect(world.provider.turns()).toHaveLength(1);
+    },
+  );
 
   test("start refuses what cannot run", async () => {
     const world = await describeWorld(async () => "idle");

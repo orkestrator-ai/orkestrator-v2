@@ -37,7 +37,6 @@ import {
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { ReviewContractValidationIssue } from "@orkestrator/protocol/structured-review";
 import {
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   workflowResultInstruction,
   workflowResultToolName,
   type WorkflowResultKind,
@@ -73,7 +72,11 @@ import {
   type GoalVerifierRequest,
   type GoalVerifierRun,
 } from "./goal-service.js";
-import { ElapsedPollGate, type WorkflowResultService } from "../workflows/index.js";
+import {
+  commitValidatedResultText,
+  ElapsedPollGate,
+  type WorkflowResultService,
+} from "../workflows/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("native-agent.goal");
@@ -430,8 +433,14 @@ class GoalVerifierBranchHost implements AgentBranchHost<AgentBranchRecord> {
     this.verdict = data as GoalVerdictData;
   }
 
-  commitNudgeText(_branch: AgentBranchRecord, requestId: string, digest: string): string {
-    return `Your verdict already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${SUBMIT_TOOL}\` with resultKey ${JSON.stringify(requestId)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again.`;
+  commitNudgeText(branch: AgentBranchRecord, requestId: string, digest: string): string {
+    return commitValidatedResultText({
+      subject: "Your verdict",
+      provider: branch.agent,
+      submitTool: SUBMIT_TOOL,
+      resultKey: requestId,
+      digest,
+    });
   }
 
   async branchPrompt(): Promise<string> {

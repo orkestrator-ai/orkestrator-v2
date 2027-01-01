@@ -7,7 +7,8 @@
  *
  * - its `agentMcp` carries the attempt's own credential, as every other
  *   agent's does, registered as the session's `orkestrator_wr_<id>` server
- *   (`mcp.ts`). The connection names the attempt, so the prompt carries no key;
+ *   (`mcp.ts`) and signed for this session. The connection names the attempt,
+ *   so the prompt carries no key;
  * - the turn's own tools are granted for the turn only and restored after
  *   (`turn-grants.ts`), and every other session's rules deny them;
  * - a sub-agent inherits the grant, so Orkestrator refuses a call that
@@ -129,6 +130,9 @@ export class OpenCode2WorkflowTurns {
       return;
     }
     const result = connection.sessionBound === true;
+    // This dispatch decides which session owns the attempt. The result tools
+    // refuse the unbound credential, so a connection that cannot sign one fails closed.
+    const attemptToken = connection.sessionToken?.(sessionId) ?? connection.token;
     const linearFiles =
       result && !options.readOnly && isLinearFileWriteResultTool(options.workflowResultTool);
     // Design tools refuse workflow credentials, so only a tab-scoped connection carries them.
@@ -139,10 +143,10 @@ export class OpenCode2WorkflowTurns {
       : connection;
     await Promise.all([
       linearFiles
-        ? this.mcp.ensureLinearFiles(sessionId, connection.url, connection.token)
+        ? this.mcp.ensureLinearFiles(sessionId, connection.url, attemptToken)
         : this.mcp.removeSessionServer(OPENCODE2_LINEAR_FILES_MCP_PREFIX, sessionId),
       result
-        ? this.mcp.ensureResult(sessionId, connection)
+        ? this.mcp.ensureResult(sessionId, { url: connection.url, token: attemptToken })
         : this.mcp.removeSessionServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId),
       result
         ? undefined

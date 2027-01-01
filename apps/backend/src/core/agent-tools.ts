@@ -64,13 +64,12 @@ import {
 import type { ScheduledJobService } from "./scheduled-jobs/index.js";
 import { registerScheduleTools, type ScheduleToolBackend } from "./scheduled-jobs/tools.js";
 import {
-  WORKFLOW_RESULT_SESSION_HEADER,
   createForeignSessionServer,
   foreignSessionCall,
   foreignSessionReason,
   registerWorkflowResultSlotTools,
   registerWorkflowResultTools,
-  workflowResultBoundSession,
+  usesSessionBoundResults,
   type ForeignSessionCall,
   type WorkflowResultService,
 } from "./workflows/index.js";
@@ -188,11 +187,13 @@ export type AgentToolConnection = {
   /** Same tab identity, with credential tools and Linear file publication disabled. */
   readOnlyToken?: string;
   /**
-   * `token` is one attempt's and belongs to one agent session: the OpenCode
-   * provider registers it for that session only and names the session
-   * (`workflows/result-session.ts`).
+   * `token` is one attempt's, to be used by one agent session alone. The result
+   * tools refuse it as it is: the OpenCode provider registers what
+   * `sessionToken` returns for the turn's session (`workflows/result-session.ts`).
    */
   sessionBound?: true;
+  /** The attempt's credential signed for the session that owns it. */
+  sessionToken?: (sessionId: string) => string;
   /** A workflow turn's artifact-only connection (see `ProviderSendOptions.agentMcp`). */
   artifacts?: { token: string };
 };
@@ -204,6 +205,8 @@ export type AgentToolScope = {
   workflowResultKey?: string;
   /** A graph activation's output slots: one capability for every port (see `workflowResultActivationConnection`). */
   workflowResultKeys?: string[];
+  /** The one agent session a result credential was signed for (`workflows/result-session.ts`). */
+  boundSession?: string;
   credentialsDisabled?: true;
   readOnlyTurn?: true;
   /**
@@ -766,7 +769,6 @@ async function createAgentToolServer(
     longChecks = null,
     linearFiles = null,
     linearFilesOnly = false,
-    boundSession = false,
     foreignCall,
     autoPipelineTools = null,
     credentialTools = null,
@@ -785,9 +787,7 @@ async function createAgentToolServer(
     longChecks?: BuildPipelineLongCheckHost | null;
     linearFiles?: LinearFileToolHost | null;
     linearFilesOnly?: boolean;
-    /** The request names the session its result connection was registered for. */
-    boundSession?: boolean;
-    /** A tool call in the request that the bound session did not make. */
+    /** A tool call in the request that the credential's own session did not make. */
     foreignCall?: ForeignSessionCall;
     autoPipelineTools?: AutoPipelineToolHost | null;
     credentialTools?: CredentialToolHost | null;
@@ -797,6 +797,7 @@ async function createAgentToolServer(
   } = {},
 ): Promise<McpServer> {
   const pipelineScope = { environmentId: scope.environmentId, projectId: scope.projectId };
+  const boundSession = scope.boundSession !== undefined;
   const outcomeScope = async (capability: string | undefined) => {
     if (scope.workflowResultKey)
       return { ...pipelineScope, workflowResultKey: scope.workflowResultKey };
@@ -828,12 +829,39 @@ async function createAgentToolServer(
       (await workflowResults?.status(pipelineScope, resultKey))?.lifecycle === "open"
     );
   };
+  /**
+   * The refusing server for a result connection used by another session than
+   * the one it belongs to. OpenCode shares a registered server between the
+   * sessions of a directory, so its attempts only take a credential signed for
+   * one session.
+   */
+  const refuseForeignSession = (
+    resultKeys: readonly string[],
+    provider: StructuredOutputProvider,
+  ): McpServer | null => {
+    const call =
+      foreignCall ?? (usesSessionBoundResults(provider) && !boundSession ? { named: false } : null);
+    if (!call) return null;
+    // Only an attempt to deliver is evidence about a missing result.
+    if (foreignCall?.tool && /^(?:submit|validate)_/.test(foreignCall.tool)) {
+      for (const key of resultKeys)
+        workflowResults?.recordRefusedCall(pipelineScope, key, foreignSessionReason(call));
+    }
+    return createForeignSessionServer(call);
+  };
   if (linearFilesOnly) {
+    const resultKey = scope.workflowResultKey;
+    // The tool writes into the attempt's workspace, so it takes the same check
+    // as the attempt's result tools: a sub-agent inherits its grant too.
+    const provider = resultKey
+      ? (await workflowResults?.binding(pipelineScope, resultKey))?.provider
+      : undefined;
+    const refused = resultKey && provider ? refuseForeignSession([resultKey], provider) : null;
+    if (refused) return refused;
     const server = new McpServer(
       { name: "orkestrator-linear-files", version: "1.0.0" },
       { capabilities: { tools: {} } },
     );
-    const resultKey = scope.workflowResultKey;
     const offered =
       linearFiles &&
       resultKey &&
@@ -849,25 +877,6 @@ async function createAgentToolServer(
     if (!offered) server.server.setRequestHandler("tools/list", () => ({ tools: [] }));
     return server;
   }
-  /**
-   * The refusing server for a result connection used by another session than
-   * the one it belongs to. OpenCode shares a registered server between the
-   * sessions of a directory, so its attempts must always name their session.
-   */
-  const refuseForeignSession = (
-    resultKeys: readonly string[],
-    provider: StructuredOutputProvider,
-  ): McpServer | null => {
-    const call =
-      foreignCall ?? (provider === "opencode" && !boundSession ? { named: false } : null);
-    if (!call) return null;
-    // Only an attempt to deliver is evidence about a missing result.
-    if (foreignCall?.tool && /^(?:submit|validate)_/.test(foreignCall.tool)) {
-      for (const key of resultKeys)
-        workflowResults?.recordRefusedCall(pipelineScope, key, foreignSessionReason(call));
-    }
-    return createForeignSessionServer(call);
-  };
   if (scope.workflowResultKey) {
     if (!workflowResults) throw new Error("Workflow result tools are unavailable");
     const callerScope = {
@@ -1469,16 +1478,30 @@ export class AgentToolsServer {
     provider?: StructuredOutputProvider,
   ): AgentToolConnection {
     if (!this.server || !this.port) throw new Error("Agent tools server is not running");
-    if (!this.workflowResults) throw new Error("Workflow result tools are unavailable");
     const hostname = target === "container" ? "host.docker.internal" : "127.0.0.1";
-    const capability = this.workflowResults.capabilityToken(
-      { environmentId, projectId },
-      resultKey,
-    );
     return {
       url: `http://${hostname}:${this.port}${AGENT_MCP_PATH}`,
-      token: capability,
-      ...(provider === "opencode" ? { sessionBound: true as const } : {}),
+      ...this.resultCredential(provider, (results, sessionId) =>
+        results.capabilityToken({ environmentId, projectId }, resultKey, sessionId),
+      ),
+    };
+  }
+
+  /** An attempt's credential, and for OpenCode how to sign it for the session that owns it. */
+  private resultCredential(
+    provider: StructuredOutputProvider | undefined,
+    sign: (results: WorkflowResultService, sessionId?: string) => string,
+  ): Pick<AgentToolConnection, "token" | "sessionBound" | "sessionToken"> {
+    const results = this.workflowResults;
+    if (!results) throw new Error("Workflow result tools are unavailable");
+    return {
+      token: sign(results),
+      ...(usesSessionBoundResults(provider)
+        ? {
+            sessionBound: true as const,
+            sessionToken: (sessionId: string) => sign(results, sessionId),
+          }
+        : {}),
     };
   }
 
@@ -1497,15 +1520,12 @@ export class AgentToolsServer {
     provider?: StructuredOutputProvider,
   ): AgentToolConnection {
     if (!this.server || !this.port) throw new Error("Agent tools server is not running");
-    if (!this.workflowResults) throw new Error("Workflow result tools are unavailable");
     const hostname = target === "container" ? "host.docker.internal" : "127.0.0.1";
     return {
       url: `http://${hostname}:${this.port}${AGENT_MCP_PATH}`,
-      token: this.workflowResults.activationCapabilityToken(
-        { environmentId, projectId },
-        resultKeys,
+      ...this.resultCredential(provider, (results, sessionId) =>
+        results.activationCapabilityToken({ environmentId, projectId }, resultKeys, sessionId),
       ),
-      ...(provider === "opencode" ? { sessionBound: true as const } : {}),
     };
   }
 
@@ -1938,14 +1958,6 @@ export class AgentToolsServer {
       return;
     }
 
-    const boundSession = workflowResultBoundSession(
-      request.headers[WORKFLOW_RESULT_SESSION_HEADER],
-    );
-    if (boundSession === null) {
-      unauthorized();
-      return;
-    }
-
     if (isLinearFiles && !scope.workflowResultKey) {
       jsonResponse(response, 403, {
         error: "Linear file workflow tools require a signed attempt credential",
@@ -2006,7 +2018,7 @@ export class AgentToolsServer {
       }
 
       const foreignCall =
-        boundSession === undefined ? undefined : foreignSessionCall(body, boundSession);
+        scope.boundSession === undefined ? undefined : foreignSessionCall(body, scope.boundSession);
 
       // The v2 handler selects the protocol era per request. Modern clients use
       // MCP 2026-07-28's per-request envelope, while OpenCode/Claude releases
@@ -2043,7 +2055,6 @@ export class AgentToolsServer {
                   longChecks: this.longCheckHost,
                   linearFiles: this.linearFileHost,
                   linearFilesOnly: isLinearFiles,
-                  boundSession: boundSession !== undefined,
                   ...(foreignCall ? { foreignCall } : {}),
                   autoPipelineTools: this.autoPipelineToolHost,
                   credentialTools: this.credentialToolHost,

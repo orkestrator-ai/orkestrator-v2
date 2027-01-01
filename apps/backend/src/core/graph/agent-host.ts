@@ -26,6 +26,7 @@ import {
   type GraphModelBinding,
   type NodeActivation,
 } from "@orkestrator/protocol/graphs/run";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import { graphOutputResultInstruction } from "@orkestrator/protocol/graphs/prompts";
 import { graphPlanScopeParams } from "@orkestrator/protocol/graphs/subgraphs";
 import { GraphTypeLibrary, type GraphErrorCause } from "@orkestrator/protocol/graphs/types";
@@ -85,6 +86,7 @@ import {
 } from "./agent-state.js";
 import type { GraphActivationReport, GraphExecutorContext } from "./run-executors.js";
 import type { Environment } from "../models.js";
+import { commitValidatedResultText, usesSessionBoundResults } from "../workflows/index.js";
 import { multiReviewWorkflowIdOfRun } from "../review/graph-engine.js";
 import {
   disputedCheckDigests,
@@ -314,7 +316,12 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
 
   /** OpenCode's result connection belongs to this step's session, so its prompt needs no key. */
   private get keyless(): boolean {
-    return this.input.binding.platform === "opencode";
+    return usesSessionBoundResults(this.input.binding.platform);
+  }
+
+  /** An output port's result tools, as this step's agent is offered them. */
+  private toolNames(port: string): { submit: string; validate: string } {
+    return graphOutputToolNames(port, { short: this.keyless });
   }
 
   private async slots(): Promise<GraphAgentResults> {
@@ -598,12 +605,13 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     const results = this.results;
     const keys = results ? results.keys(requestId) : this.input.state.resultKeys;
     const slots = (results?.slots ?? []).map((slot) => ({
-      tool: `submit_${slot.port.name}`,
+      tool: this.toolNames(slot.port.name).submit,
       resultKey: keys[slot.port.name]!,
     }));
     const first = slots[0];
     const extra = this.extraTools();
-    const toolName = results?.missingTool(requestId) ?? "the result tools";
+    const missing = results?.missingPort(requestId);
+    const toolName = missing ? this.toolNames(missing).submit : "the result tools";
     if (!first) return { toolName, prepare: { workflowResultTool: toolName }, send: {} };
     return {
       toolName,
@@ -899,13 +907,19 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     return undefined;
   }
 
-  commitNudgeText(_branch: AgentBranchRecord, requestId: string, digest: string): string {
+  commitNudgeText(branch: AgentBranchRecord, requestId: string, digest: string): string {
     const held = this.results?.held(requestId);
     const port = held?.port ?? this.results?.slots[0]?.port.name ?? "result";
-    const submit = `submit_${port}`;
-    const validate = `validate_${port}`;
-    const key = held?.key ?? "";
-    return `Your \`${port}\` result already passed \`${validate}\`. If it is final, commit it now by calling \`${submit}\` with resultKey ${JSON.stringify(key)} and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the result.`;
+    const tools = this.toolNames(port);
+    return commitValidatedResultText({
+      subject: `Your \`${port}\` result`,
+      provider: branch.agent,
+      submitTool: tools.submit,
+      validateTool: tools.validate,
+      resultKey: held?.key ?? "",
+      digest,
+      payload: "result",
+    });
   }
 
   // ------------------------------------------------------------ prompt

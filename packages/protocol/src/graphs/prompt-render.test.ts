@@ -10,6 +10,7 @@ import { workflowResultSlotInstruction } from "../workflow-results.js";
 import type { ArtifactTypeDef } from "./artifact-type-def.js";
 import { compileGraphCapabilities, describeGraphCapabilities } from "./capability-profiles.js";
 import { graphTemplateExample, graphTemplateExamples } from "./examples.js";
+import { graphOutputToolNames } from "./output-slots.js";
 import { graphNodePromptPreviewValues, renderGraphNodePrompt } from "./prompt-node.js";
 import {
   GRAPH_PROMPT_PREVIEW_ARTIFACT_ID,
@@ -374,6 +375,32 @@ describe("renderGraphNodePrompt", () => {
     expect(several.system).toContain("with the output's name as `resultKey` before resubmitting");
     expect(several.system).toContain("there is no key to copy");
     expect(several.system).not.toContain("secret-key");
+  });
+
+  test("a keyless step is told the short tools of an output with a long name", () => {
+    const port = "release_description_for_reviewers";
+    const render = (keyless: boolean, outputs: GraphAgentNode["outputs"]) =>
+      renderGraphNodePrompt({
+        node: agentNode({
+          inputs: [],
+          prompt: { template: "Go." },
+          capabilities: { profile: "builder" },
+          outputs,
+        }),
+        compiled,
+        values: { inputs: {}, resultKeys: { [port]: "key-1", notes: "key-2" } },
+        keyless,
+      }).system;
+    const output = { name: port, type: "markdown@1" };
+    for (const outputs of [[output], [output, { name: "notes", type: "markdown@1" }]]) {
+      const short = graphOutputToolNames(port, { short: true });
+      for (const tool of Object.values(short)) {
+        expect(render(true, outputs)).toContain(`\`${tool}\``);
+        expect(render(false, outputs)).not.toContain(tool);
+      }
+      expect(render(true, outputs)).not.toContain(`submit_${port}`);
+      expect(render(false, outputs)).toContain(`\`submit_${port}\``);
+    }
   });
 
   test("result keys are validated", () => {

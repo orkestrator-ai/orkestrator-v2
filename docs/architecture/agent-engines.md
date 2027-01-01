@@ -2610,7 +2610,8 @@ rules and wording, so its diagnostics are unchanged.
 **Graph output slots.** The `graph-output` kind takes its contract from the
 slot: `schema` is the port type's schema and `toolName` is `submit_<port>`,
 with `validate_<port>` for dry runs (`graphOutputSlotInput` builds the slot from
-a compiled port). The tool description names the port, its type and the port
+a compiled port; OpenCode's names are shorter for a long port, see
+[OpenCode result connections](#opencode-result-connections)). The tool description names the port, its type and the port
 description; `x-orkestrator-sources` annotations are stripped before a provider
 sees the schema. Values go through the type library's full validation (budgets,
 schema, domain validator), the placeholder check of the result kind a built-in
@@ -2939,8 +2940,8 @@ therefore declares the whole attempt: `workflowResultTool` and
 `workflowResultExtraTools` (a subset of the three names) name the rest
 (`ProviderSendOptions`, `bridgePromptBody`; `parseWorkflowResultTurn` takes all
 four). A slot's tool is the per-port `submit_<port>` (its validation tool
-`validate_<port>`; `graphSubmitToolName` in
-`packages/protocol/src/graphs/system-contract.ts`). One predicate,
+`validate_<port>`; `graphOutputToolNames` in
+`packages/protocol/src/graphs/output-slots.ts`). One predicate,
 `workflowResultTurnAllows(turn, tool, args)`, decides what the turn's own tools
 are: a submission or validation tool with its own slot's key, the status tool
 and `report_progress` with any of the turn's keys, and `read_artifact` and
@@ -3011,28 +3012,42 @@ probes with a scripted local model):
 **How a call is tied to its session.** All of these must hold:
 
 1. **Credential.** The server is registered with the attempt's (or graph
-   activation's) own bearer credential, as on every other provider. It reaches
-   one attempt, and ends with it.
+   activation's) own bearer credential. It reaches one attempt, and ends with
+   it. When OpenCode's provider dispatches the turn it has the credential
+   signed for the turn's session (`AgentToolConnection.sessionToken`), so the
+   owner is part of the signature and nothing a request sends can change it.
 2. **Permission rules.** The server is named after its session
    (`orkestrator_wr_<id>`, `OPENCODE2_RESULT_MCP_PREFIX`). Every session denies
    all such servers; a result turn allows its own tools on its own server, and
    the rules are restored when the turn settles. A turn without a result
    removes the server.
-3. **Session check.** The registration sends the session's id in
-   `x-orkestrator-agent-session`. The server refuses a call whose `_meta` names
-   another session or none (`workflows/result-session.ts`), and refuses an
-   OpenCode attempt on a connection without the header. A sub-agent's call is
-   therefore answered `capability_denied` and nothing is stored.
+3. **Session check.** The server refuses a call whose `_meta` names another
+   session than the signed one, or none (`workflows/result-session.ts`), and
+   refuses an OpenCode attempt whose credential was signed for no session. A
+   sub-agent's call is therefore answered `capability_denied` and nothing is
+   stored. The Linear file server of a writable turn
+   (`orkestrator_linear_files_<id>`) uses the same credential and the same
+   check, so a sub-agent cannot write files through it either.
 
-The session id is never the credential. It only narrows a connection that is
-already authenticated, which is the use OpenCode documents for it.
+The session id in `_meta` is never the credential. It only narrows a connection
+that is already authenticated, which is the use OpenCode documents for it.
+
+**Tool names.** OpenCode puts the server's name in front of a tool's, and some
+model providers take at most 64 characters. `orkestrator_wr_<id>_validate_`
+leaves 27 for a graph output port, so a longer port's tools carry its first 18
+characters and a hash (`graphOutputShortPort`). The slot, the permission rules,
+the prompt and the steers all take the names from `graphOutputToolNames`. Other
+providers keep `submit_<port>` in full.
 
 **The prompt** (`keyless` in `workflowResultInstruction` and
 `graphSystemContract`, set from the connection's `sessionBound`) names the
 tools and says there is no key to copy. `resultKey` stays an optional argument:
 a model that sends one anyway, right, is accepted; wrong, it is told to leave
-it out, within the limit above. No answer, log or stored reason repeats a key
-the agent sent.
+it out, within the limit above. On a tool that several outputs share, a wrong
+name counts against each of them. No answer, log or stored reason repeats a key
+the agent sent. The steer for a validated result that was never submitted
+(`commitValidatedResultText`) and the status tool's hint give OpenCode the
+`validatedDigest` alone.
 
 **If a later OpenCode stops sending the session id**, every result call is
 refused and no result can be stored. `opencode2-mcp.live.test.ts` covers this

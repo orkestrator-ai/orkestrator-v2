@@ -31,7 +31,11 @@ import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear/files-authorization.js";
 import { StorageService } from "./storage/service.js";
 import { seedUnreadableStore } from "./storage/test-support.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
-import { openCodeRpc } from "./workflows/result-session-test-support.js";
+import {
+  OPENCODE_TEST_SESSION,
+  openCodeRpc,
+  type OpenCodeRpcAnswer,
+} from "./workflows/result-session-test-support.js";
 import { WorkerTabCloseAdmission } from "./worker-tab-close-admission.js";
 
 type RpcResponse = {
@@ -788,6 +792,9 @@ describe("agent Kanban tools", () => {
         arguments: { issueId: "ENG-1" },
       });
     const refused = (answer: RpcCall) => Boolean(answer.body.error || answer.body.result?.isError);
+    const download = { name, arguments: { issueId: "ENG-1" } };
+    const openCodeRefused = (answer: OpenCodeRpcAnswer) =>
+      Boolean(answer.error || answer.result?.isError);
     const provision = async (
       kind: (typeof WORKFLOW_RESULT_KINDS)[number],
       provider: "codex" | "opencode",
@@ -816,11 +823,17 @@ describe("agent Kanban tools", () => {
 
     const openCodeBuild = await provision("review-preparation", "opencode");
     const attempt = connect(openCodeBuild, "opencode");
+    const signed = { url: attempt.url, token: attempt.sessionToken!(OPENCODE_TEST_SESSION) };
     const downloadUrl = new URL(LINEAR_FILE_WORKFLOW_MCP_PATH, attempt.url).href;
     const scoped = (token: string) => ({ url: downloadUrl, token });
-    // Without its session named, the attempt's general endpoint offers nothing.
-    expect(await listed(attempt)).toEqual([]);
-    expect(refused(await call(attempt))).toBe(true);
+    // Not signed for its session, the attempt's credential opens nothing on either endpoint.
+    for (const unsigned of [attempt, scoped(attempt.token)]) {
+      expect(await listed(unsigned)).toEqual([]);
+      expect(refused(await call(unsigned))).toBe(true);
+      expect(
+        (await openCodeRpc(unsigned, "tools/call", download, { bound: null })).result?.isError,
+      ).toBe(true);
+    }
     const tab = server.connection(scope.environmentId, scope.projectId, "host", "a-tab");
     expect((await call(scoped(tab.token))).response.status).toBe(403);
     expect((await call(scoped("invalid"))).response.status).toBe(401);
@@ -834,20 +847,42 @@ describe("agent Kanban tools", () => {
       const direct = connect(resultKey);
       expect(await listed(direct)).not.toContain(name);
       expect(refused(await call(direct))).toBe(true);
-      const workflow = scoped(results.capabilityToken(scope, resultKey));
+      const workflow = scoped(results.capabilityToken(scope, resultKey, OPENCODE_TEST_SESSION));
       expect(await listed(workflow)).not.toContain(name);
-      expect(refused(await call(workflow))).toBe(true);
+      expect(openCodeRefused(await openCodeRpc(workflow, "tools/call", download))).toBe(true);
     }
-    const openCodeConnection = scoped(attempt.token);
+    const openCodeConnection = scoped(signed.token);
     eligibleProject = false;
-    expect((await rpc(downloadUrl, attempt.token, "tools/list")).body.result?.tools).toEqual([]);
-    expect(refused(await call(openCodeConnection))).toBe(true);
+    expect(await listed(openCodeConnection)).toEqual([]);
+    expect(openCodeRefused(await openCodeRpc(openCodeConnection, "tools/call", download))).toBe(
+      true,
+    );
     eligibleProject = true;
     expect(await listed(openCodeConnection)).toEqual([name]);
-    expect((await call(openCodeConnection)).body.result?.structuredContent?.issue).toBe("ENG-1");
+    // A sub-agent inherits the grant, so the call itself must come from the owner.
+    const before = downloads.length;
+    for (const caller of ["ses_test_child", null]) {
+      const foreign = await openCodeRpc(openCodeConnection, "tools/call", download, {
+        caller,
+        headers: { "x-orkestrator-agent-session": caller ?? "ses_test_child" },
+      });
+      expect(foreign.result).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "capability_denied", nextAction: "stop" } },
+      });
+      for (const secret of [openCodeBuild, signed.token, OPENCODE_TEST_SESSION])
+        expect(foreign.text).not.toContain(secret);
+    }
+    expect(downloads).toHaveLength(before);
+    expect(
+      (await openCodeRpc(openCodeConnection, "tools/call", download)).result?.structuredContent
+        ?.issue,
+    ).toBe("ENG-1");
     await results.close(openCodeBuild, "cancelled");
     expect(await listed(openCodeConnection)).not.toContain(name);
-    expect(refused(await call(openCodeConnection))).toBe(true);
+    expect(openCodeRefused(await openCodeRpc(openCodeConnection, "tools/call", download))).toBe(
+      true,
+    );
     expect(downloads).toEqual([
       { scope: { ...scope, workflowResultKey: build }, input: { issueId: "ENG-1" } },
       { scope: { ...scope, workflowResultKey: openCodeBuild }, input: { issueId: "ENG-1" } },

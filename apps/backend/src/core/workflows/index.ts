@@ -61,12 +61,12 @@ export {
   type WorkflowResultRefusals,
 } from "./result-service.js";
 export { registerWorkflowResultSlotTools, registerWorkflowResultTools } from "./result-tools.js";
+export { commitValidatedResultText } from "./result-nudge.js";
 export {
-  WORKFLOW_RESULT_SESSION_HEADER,
   createForeignSessionServer,
   foreignSessionCall,
   foreignSessionReason,
-  workflowResultBoundSession,
+  usesSessionBoundResults,
   type ForeignSessionCall,
 } from "./result-session.js";
 export {

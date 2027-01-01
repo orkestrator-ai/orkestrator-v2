@@ -371,7 +371,8 @@ rendering are bounded and never throw.
   frame, the isolated-branch worktree frame when the node is isolated, and the
   result instruction for the node's output ports (`submit_<port>` and
   `validate_<port>`, the status tool `get_workflow_result_status`,
-  `report_progress`; an OpenCode agent names outputs by port, never by key).
+  `report_progress`; an OpenCode agent names outputs by port, never by key,
+  and [a long port's tools have shorter names there](agent-engines.md#opencode-result-connections)).
 - **Rendering.** `renderGraphNodePrompt` returns `{system, user, prompt,
   bytes, diagnostics}`; the executor and the designer preview call the same
   function.

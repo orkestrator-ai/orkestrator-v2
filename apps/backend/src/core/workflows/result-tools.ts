@@ -170,24 +170,34 @@ const WRONG_KEY_STOP_REASON =
  * Counts a wrong key and answers it: a correction that names the right key, or
  * a stop once the agent has used up its corrections. The reason kept for the
  * user never holds a key.
+ *
+ * `scopes` are the slots the called tool serves. A wrong key names none of
+ * them, so it counts against, and is recorded for, each: whichever of them
+ * ends up missing can say why. The agent is stopped once no slot has a
+ * correction left, so a right call for any of them starts the count again.
  */
 function answerWrongKey<T>(
   workflowResults: WorkflowResultService,
-  scope: WorkflowResultToolScope,
+  scopes: readonly WorkflowResultToolScope[],
   tool: WrongKeyTool,
   correction: () => T,
   stop: () => T,
 ): T {
-  const again =
-    typeof workflowResults.mayCorrectResultKey !== "function" ||
-    workflowResults.mayCorrectResultKey(scope.workflowResultKey, tool);
+  const corrections = scopes.map(
+    (scope) =>
+      typeof workflowResults.mayCorrectResultKey !== "function" ||
+      workflowResults.mayCorrectResultKey(scope.workflowResultKey, tool),
+  );
+  const again = corrections.includes(true);
   if (tool === "result") {
-    recordRefusal(
-      workflowResults,
-      scope,
-      scope.workflowResultKey,
-      again ? WRONG_KEY_REASON : WRONG_KEY_STOP_REASON,
-    );
+    for (const scope of scopes) {
+      recordRefusal(
+        workflowResults,
+        scope,
+        scope.workflowResultKey,
+        again ? WRONG_KEY_REASON : WRONG_KEY_STOP_REASON,
+      );
+    }
   }
   return again ? correction() : stop();
 }
@@ -561,7 +571,7 @@ export function registerWorkflowResultSlotTools(
       resultResponse(
         answerWrongKey(
           workflowResults,
-          scope,
+          [scope],
           "result",
           () => resultKeyMismatch(scope.workflowResultKey, options?.sessionBound),
           resultKeyStop,
@@ -674,7 +684,7 @@ export function registerWorkflowResultSlotTools(
         return resultResponse(
           answerWrongKey(
             workflowResults,
-            caller,
+            scopes,
             "result",
             () =>
               keys.length === 1
@@ -750,7 +760,7 @@ function registerReportFindingTool(
         return findingResponse(
           answerWrongKey(
             workflowResults,
-            scope,
+            [scope],
             "finding",
             () => findingResultKeyMismatch(resultKey, options?.sessionBound),
             findingKeyStop,

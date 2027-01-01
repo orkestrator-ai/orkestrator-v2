@@ -34,6 +34,7 @@ import {
   graphGrantedActions,
 } from "./capability-profiles.js";
 import { parseGraphTypeRef } from "./grammar.js";
+import { graphOutputToolNames } from "./output-slots.js";
 import type { GraphAgentNode } from "./template-model.js";
 import type { GraphTypeLibrary } from "./types.js";
 
@@ -48,9 +49,6 @@ export const GRAPH_UNTRUSTED_EVIDENCE_INSTRUCTION =
  */
 export const GRAPH_RESULT_STATUS_TOOL = "get_workflow_result_status";
 export const GRAPH_REPORT_PROGRESS_TOOL = "report_progress";
-
-export const graphSubmitToolName = (port: string) => `submit_${port}`;
-export const graphValidateToolName = (port: string) => `validate_${port}`;
 
 /** One output port's result slot, as the contract names it. */
 export interface GraphResultSlot {
@@ -96,17 +94,20 @@ export function graphOutputResultInstruction(input: {
   /**
    * The connection belongs to this activation and its session alone
    * (OpenCode), so no result key is given: an output's own tools name it, and
-   * a tool the outputs share takes the output's name.
+   * a tool the outputs share takes the output's name. OpenCode's tool names are
+   * the short ones (`graphOutputShortPort`).
    */
   keyless?: boolean;
 }): string {
   const { slots } = input;
+  const toolsOf = (slot: GraphResultSlot) =>
+    graphOutputToolNames(slot.port, { short: input.keyless === true });
   if (slots.length === 1 && slots[0]!.required) {
     const slot = slots[0]!;
     return workflowResultSlotInstruction({
       noun: slotNoun(slot.type),
-      submitTool: graphSubmitToolName(slot.port),
-      validateTool: graphValidateToolName(slot.port),
+      submitTool: toolsOf(slot).submit,
+      validateTool: toolsOf(slot).validate,
       statusTool: GRAPH_RESULT_STATUS_TOOL,
       resultKey: slot.resultKey,
       ...(input.keyless ? { keyless: true } : {}),
@@ -115,7 +116,7 @@ export function graphOutputResultInstruction(input: {
   }
   const lines = slots.map(
     (slot) =>
-      `- \`${slot.port}\` (${slotNoun(slot.type)}, ${slot.required ? "required" : "optional"}): check it with \`${graphValidateToolName(slot.port)}\` and submit it with \`${graphSubmitToolName(slot.port)}\`${input.keyless ? "" : `, resultKey ${JSON.stringify(slot.resultKey)}`}.`,
+      `- \`${slot.port}\` (${slotNoun(slot.type)}, ${slot.required ? "required" : "optional"}): check it with \`${toolsOf(slot).validate}\` and submit it with \`${toolsOf(slot).submit}\`${input.keyless ? "" : `, resultKey ${JSON.stringify(slot.resultKey)}`}.`,
   );
   const ownKey = input.keyless ? "" : "its resultKey and ";
   const outputs = slots.length === 1 ? "one output" : `${slots.length} outputs`;

@@ -421,9 +421,11 @@ describe("startup launch interaction mode", () => {
       const identity = { environmentId: "env-1", agent, logicalSessionKey: "env-env-1:manual" };
       let beforeList = async () => {};
       let status: ProviderStatus = "idle";
+      // Stamped by a bridge whose clock runs ahead: an answer dated earlier is refused.
+      const createdAt = Date.now() + 60_000;
       let requests = [
-        { id: "opening-question", kind: "question" },
-        { id: "opening-approval", kind: "command-approval" },
+        { id: "opening-question", kind: "question", createdAt },
+        { id: "opening-approval", kind: "command-approval", createdAt },
       ];
       const resolveInteraction = mock(async (_sessionId, interactionId, _resolution) => {
         requests = requests.filter((request) => request.id !== interactionId);
@@ -500,7 +502,7 @@ describe("startup launch interaction mode", () => {
             expect(resolveInteraction).toHaveBeenCalledWith(
               "provider-session",
               "opening-question",
-              expect.objectContaining({ action: "decline" }),
+              expect.objectContaining({ action: "decline", resolvedAt: createdAt }),
             );
           }
           status = "idle";
@@ -511,7 +513,7 @@ describe("startup launch interaction mode", () => {
             requestId: "follow-up",
             prompt: "Follow up",
           });
-          requests = [{ id: "follow-up-question", kind: "question" }];
+          requests = [{ id: "follow-up-question", kind: "question", createdAt }];
           status = "blocked";
           await service.reconcileAgentActivity();
           expect(resolveInteraction).toHaveBeenCalledTimes(expectedDeclines);

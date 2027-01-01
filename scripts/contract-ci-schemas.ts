@@ -61,6 +61,8 @@ const CHILD_TIMEOUT_MS = 60_000;
 const MAX_CHILD_OUTPUT_BYTES = 1024 * 1024;
 const GIT_TIMEOUT_MS = 60_000;
 const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
+/** A full object id, SHA-1 or SHA-256. */
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 /** Fixtures per (command, schema); seeded, so a run is reproducible. */
 export const FIXTURES_PER_SCHEMA = 25;
 
@@ -127,10 +129,13 @@ export type SchemaHistory =
   | { readonly kind: "found"; readonly commit: string }
   /** `shallow`: the clone does not have the whole history. */
   | { readonly kind: "absent"; readonly shallow: boolean }
-  /** Git could not be asked (not a checkout, no `git`). */
+  /** Git could not be asked (not a checkout, no `git`), or not about every commit. */
   | { readonly kind: "unavailable"; readonly reason: string };
 
-function git(cwd: string, args: readonly string[]): string {
+type GitResult =
+  { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly reason: string };
+
+function git(cwd: string, args: readonly string[]): GitResult {
   const result = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -138,53 +143,70 @@ function git(cwd: string, args: readonly string[]): string {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: MAX_GIT_OUTPUT_BYTES,
   });
-  if (result.error) fail(result.error.message);
+  if (result.error) return { ok: false, reason: result.error.message };
   if (result.status !== 0) {
-    fail(result.stderr.trim().split("\n")[0] || `git exited with status ${result.status}`);
+    const reason = result.stderr.trim().split("\n")[0];
+    return { ok: false, reason: reason || `git exited with status ${result.status}` };
   }
-  return result.stdout;
+  return { ok: true, stdout: result.stdout };
 }
 
 /**
  * The newest commit whose store file for `digest` holds that schema (the
- * digest is verified), from HEAD's history first, then from every ref.
+ * digest is verified), from HEAD's history first, then from every ref. A
+ * commit Git cannot read (a partial clone, a damaged object) is skipped; when
+ * nothing else has the schema the answer is `unavailable`, not `absent`,
+ * because that commit may hold it.
  */
 export function findSchemaInHistory(contractsDirectory: string, digest: string): SchemaHistory {
   // Relative to the contracts directory, for the pathspec and `<commit>:./<path>`.
   const file = `./${schemaStoreFile(digest)}`;
-  try {
-    for (const revisions of ["HEAD", "--all"]) {
-      // Commits that added or changed the file, so each of them has it. Merges
-      // are compared with every parent (`-m`, `--full-history`), and a root
-      // commit counts: CI's shallow clone makes the base branch's commit one.
-      const commits = git(contractsDirectory, [
-        "-c",
-        "log.showRoot=true",
-        "log",
-        revisions,
-        "--full-history",
-        "-m",
-        "--no-renames",
-        "--diff-filter=AMT",
-        "--format=%H",
-        "--",
-        file,
-      ]);
-      for (const commit of new Set(commits.split("\n").filter((line) => line !== ""))) {
-        const text = git(contractsDirectory, ["show", `${commit}:${file}`]);
-        try {
-          parseStoredSchema(text, digest);
-        } catch {
-          continue; // Another or a damaged schema under the same name.
-        }
-        return { kind: "found", commit };
-      }
+  const tried = new Set<string>();
+  let unreadable: string | null = null;
+  for (const revisions of ["HEAD", "--all"]) {
+    // Commits that added or changed the file, so each of them has it. Merges
+    // are compared with every parent (`-m`, `--full-history`), and a root
+    // commit counts: CI's shallow clone makes the base branch's commit one.
+    // The user's `log.showSignature` would print lines between the hashes.
+    const commits = git(contractsDirectory, [
+      "-c",
+      "log.showRoot=true",
+      "log",
+      revisions,
+      "--no-show-signature",
+      "--full-history",
+      "-m",
+      "--no-renames",
+      "--diff-filter=AMT",
+      "--format=%H",
+      "--",
+      file,
+    ]);
+    if (!commits.ok) {
+      // `--all` covers HEAD too, so a HEAD that fails (an unborn branch) loses nothing.
+      if (revisions === "HEAD") continue;
+      return { kind: "unavailable", reason: commits.reason };
     }
-    const shallow = git(contractsDirectory, ["rev-parse", "--is-shallow-repository"]);
-    return { kind: "absent", shallow: shallow.trim() === "true" };
-  } catch (error) {
-    return { kind: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+    for (const commit of commits.stdout.split("\n")) {
+      if (!COMMIT_ID.test(commit) || tried.has(commit)) continue;
+      tried.add(commit);
+      const stored = git(contractsDirectory, ["show", `${commit}:${file}`]);
+      if (!stored.ok) {
+        unreadable ??= stored.reason;
+        continue;
+      }
+      try {
+        parseStoredSchema(stored.stdout, digest);
+      } catch {
+        continue; // Another or a damaged schema under the same name.
+      }
+      return { kind: "found", commit };
+    }
   }
+  if (unreadable !== null) return { kind: "unavailable", reason: unreadable };
+  const shallow = git(contractsDirectory, ["rev-parse", "--is-shallow-repository"]);
+  if (!shallow.ok) return { kind: "unavailable", reason: shallow.reason };
+  return { kind: "absent", shallow: shallow.stdout.trim() === "true" };
 }
 
 /** How to bring back a schema only a release uses: `contract:manifest` cannot write it. */
@@ -198,7 +220,7 @@ function restoreAdvice(contractsDirectory: string, digest: string): string {
     case "absent":
       return `${missing} No commit reachable in this clone holds it${history.shallow ? ", but the clone is shallow: run `git fetch --unshallow origin` and check again" : ": run `git fetch origin` and check again, or recover the file from another clone"}.`;
     case "unavailable":
-      return `${missing} Git could not be searched for it (${history.reason}): run this check in a Git checkout to get the command that restores it.`;
+      return `${missing} Git could not be searched for it (${history.reason}): run this check in a complete Git checkout to get the command that restores it.`;
   }
 }
 

@@ -1480,8 +1480,9 @@ export const nodeMailClient = domainClient(nodeMail, {
   (HEAD's history, then every ref), names the missing file and prints the
   `git restore --source=<commit> -- <file>` that restores it, for a commit
   whose copy matches the digest. Run it at the repository root and commit the
-  file. When no reachable commit holds the schema, the job says so. It fails
-  in both cases and never restores the file itself.
+  file. When no reachable commit holds the schema, or Git cannot read one that
+  may hold it, the job says so. It fails in every case and never restores the
+  file itself.
 
   **Stage 2** (`CONTRACT_CI_STAGE_2` in the script, on since plan item
   7001, the first

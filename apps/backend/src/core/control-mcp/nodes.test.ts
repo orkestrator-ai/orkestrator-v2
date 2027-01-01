@@ -428,6 +428,15 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     }
   });
 
+  test("only a command node is told to spread work, whatever the connected count", () => {
+    for (const mode of ["standalone", "leaf"] as const) {
+      const context = coordinatorNodeContext({ ...commandStatus, mode }, 2, "Mini")!;
+      expect(context).toContain('"Mini"');
+      expect(context).not.toContain("all free machines");
+      expect(context).not.toContain("Project notes win");
+    }
+  });
+
   test("names the machine first in every mode, a leaf included", () => {
     const named = 'you run on the machine named "Mini" in Orkestrator.\n';
     const context = (mode: "standalone" | "command" | "leaf", nodes: number) =>

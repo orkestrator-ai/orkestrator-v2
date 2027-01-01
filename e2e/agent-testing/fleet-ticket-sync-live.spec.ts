@@ -69,7 +69,8 @@ const LEAF_START_ARGS = (
 )
   .split(/\s+/)
   .filter(Boolean);
-const SHARED_GIT_URL = "https://example.invalid/orkestrator-qa/fleet-ticket-sync-fixture.git";
+const SHARED_REPOSITORY = "orkestrator-qa/fleet-ticket-sync-fixture";
+const SHARED_GIT_URL = `https://example.invalid/${SHARED_REPOSITORY}.git`;
 const COMMAND_NAME = "QA command";
 const LEAF_NAME = "QA leaf";
 const PI_PROVIDER = "fleet-fake";
@@ -265,10 +266,18 @@ async function restartLeaf(): Promise<number> {
   return ms;
 }
 
+/**
+ * Opens a profile's board from its sidebar once the leaf is attached. The
+ * command node lists two machines, so its row is a repository heading ("Open
+ * owner/repo on machine"); the leaf lists only itself and keeps the plain
+ * project row, named after the fixture project.
+ */
 async function openBoard(page: Page, profile: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(loginUrl(profile), { waitUntil: "domcontentloaded" });
-  const projectRow = page.getByRole("button", { name: /^origin/ }).first();
+  const rowName =
+    profile === commandProfile ? `Open ${SHARED_REPOSITORY} on ${COMMAND_NAME}` : /^origin/;
+  const projectRow = page.getByRole("button", { name: rowName }).first();
   await expect(projectRow).toBeVisible({ timeout: 60_000 });
   // A fresh profile may open a startup notice; none of them matter here.
   await page.keyboard.press("Escape");

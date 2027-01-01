@@ -147,6 +147,30 @@ async function readLoginState(
   return codexAccountLoginState(await readCodexAuthFor(context, home));
 }
 
+/**
+ * When an account was last signed in or renewed, as its login says: Claude's
+ * token expiry, Codex's last refresh. Never a token. `null` without a login.
+ */
+export async function readAgentLoginStamp(
+  context: CommandContext,
+  platform: AgentAccountPlatform,
+  accountId: string | undefined,
+): Promise<string | number | null> {
+  const home = accountId ? homeFor(context, platform, accountId) : undefined;
+  const raw =
+    platform === "claude"
+      ? await readClaudeCredentialsFor(context, home)
+      : await readCodexAuthFor(context, home);
+  let login: { claudeAiOauth?: { expiresAt?: unknown }; last_refresh?: unknown } | null;
+  try {
+    login = JSON.parse(raw ?? "null") as typeof login;
+  } catch {
+    return null;
+  }
+  const stamp = platform === "claude" ? login?.claudeAiOauth?.expiresAt : login?.last_refresh;
+  return typeof stamp === "number" || typeof stamp === "string" ? stamp : null;
+}
+
 function usageIdentityOf(
   platform: AgentAccountPlatform,
   state: AgentAccountLoginState,

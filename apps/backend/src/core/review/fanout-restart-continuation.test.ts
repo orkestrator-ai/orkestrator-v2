@@ -271,7 +271,9 @@ describe("a reviewer whose turn a provider restart cut short", () => {
 
     await runner.advanceReviewers([reviewer]);
     expect(reviewer.status).toBe("failed");
-    expect(reviewer.error).toBe("The reviewer session failed: usage limit reached");
+    expect(reviewer.error).toBe(
+      "The reviewer session failed: the Codex account reached its usage limit. Its message: usage limit reached.",
+    );
     expect(reviewer.restartContinuationSent).toBeUndefined();
     expect(sent).toEqual([]);
   });

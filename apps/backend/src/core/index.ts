@@ -185,12 +185,14 @@ import {
   recordAgentAccountAutoSwitchKept,
   renewAgentAccountLogin,
   listAgentAccountUsageIdentities,
+  readAgentLoginStamp,
 } from "./agent-accounts/accounts.js";
 import {
   addedClaudeAccountHomes,
   AgentAccountAutoSwitcher,
   centralUsageReadings,
   recordCentralUsageReadings,
+  stepSignInReader,
 } from "./agent-accounts/index.js";
 import { readSessionAgentAccount } from "./agent-accounts/session.js";
 import {
@@ -2066,6 +2068,13 @@ export class OrkestratorBackend {
           ...workflowProviderDependencies,
           usageLimitStops: this.accountAutoSwitch,
         },
+        stepSignIn: stepSignInReader(context, {
+          session: (environmentId, platform) =>
+            readSessionAgentAccount(context, environmentId, platform),
+          busy: (environmentId, platform) =>
+            this.nativeAgents.hasObservedLiveWork(environmentId, platform),
+          loginStamp: (platform, accountId) => readAgentLoginStamp(context, platform, accountId),
+        }),
         resolveAgentToolConnection,
         // Each worker's own mailbox identity on turns without a result tool.
         resolveWorkerToolConnection: (environmentId, projectId, target, tabId) =>

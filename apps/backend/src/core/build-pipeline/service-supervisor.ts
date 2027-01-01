@@ -84,7 +84,9 @@ import {
 } from "../review/validation-prompts.js";
 import { validationPreparation } from "../review/validation-service.js";
 import { pendingUsageLimitStop } from "../usage-limit-pending.js";
+import { providerStopError } from "../provider-stop.js";
 import {
+  workflowProviderStopContinuationPrompt,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
   lastAssistantText,
   workflowRestartContinuationPrompt,
@@ -170,6 +172,17 @@ import {
 } from "./long-checks.js";
 import { detachedLongCheckPolicyAllows } from "../native-agent/index.js";
 import { observePipelinePass } from "./pass-observation.js";
+import {
+  BuildPipelineProviderRecovery,
+  dropPendingProviderRecovery,
+  dueSessionContinuation,
+  reviewPanelError,
+} from "./provider-recovery.js";
+import {
+  isPassingProviderCause,
+  pipelineAccountWait,
+  type PipelineProviderStop,
+} from "@orkestrator/protocol/pipeline-provider-recovery";
 import { stageInteractionPolicy } from "./worker-plans.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -228,6 +241,9 @@ export class BuildPipelineSupervisor {
   /** Sends the journaled `pendingPromptAttempt`, at most once. */
   private readonly promptDispatch: BuildPipelinePromptDispatch;
 
+  /** What happens after a provider stopped a step for a reason that can pass. */
+  private readonly providerRecovery: BuildPipelineProviderRecovery;
+
   /** Build's and Fix's test lists and the Test step of the order that tests after its fixes. */
   private readonly testStep: BuildPipelineTestStep;
 
@@ -248,6 +264,7 @@ export class BuildPipelineSupervisor {
       this.assertReviewPackageIntegrity(environmentId, reviewPackage),
     );
     this.promptDispatch = new BuildPipelinePromptDispatch(ctx, agents);
+    this.providerRecovery = new BuildPipelineProviderRecovery(ctx, agents, interactions);
     this.testStep = new BuildPipelineTestStep(ctx, {
       startStage: (pipeline, sessionPhase, phase, override) =>
         this.startStage(pipeline, sessionPhase, phase, override),
@@ -358,6 +375,7 @@ export class BuildPipelineSupervisor {
           !isBuildPipeline(record.snapshot) ||
           (!isActiveBuildPhase(record.snapshot.phase) &&
             !hasOutstandingLongChecks(record.snapshot) &&
+            !pipelineAccountWait(record.snapshot) &&
             !this.recovery.needsTerminalReconciliation(record.snapshot))
         ) {
           return [];
@@ -384,7 +402,7 @@ export class BuildPipelineSupervisor {
         } else if (error instanceof ValidationUnreadError) {
           await this.interactions.pauseUnread(pipelineId, error).catch(() => undefined);
         } else {
-          await this.interactions.fail(pipelineId, error).catch(() => undefined);
+          await this.providerRecovery.settle(pipelineId, error).catch(() => undefined);
         }
       })
       .finally(() => {
@@ -454,6 +472,7 @@ export class BuildPipelineSupervisor {
     }
     if (!isActiveBuildPhase(pipeline.phase)) {
       await this.recovery.reconcileTerminalState(pipeline);
+      await this.providerRecovery.continueWithAccount(pipeline);
       return;
     }
 
@@ -643,6 +662,7 @@ export class BuildPipelineSupervisor {
     }
 
     if (await this.testStep.advance(pipeline)) return;
+    if (await this.providerRecovery.hold(pipeline)) return;
 
     if (
       pipeline.stageRetryRequested &&
@@ -771,6 +791,8 @@ export class BuildPipelineSupervisor {
       status,
       error: statusDetail,
       failureKind,
+      failureReason,
+      retryAfterMs,
       turnSettled,
       backgroundWorkLive,
       retainedContinuationRequestIds,
@@ -798,7 +820,14 @@ export class BuildPipelineSupervisor {
       await this.ctx.save(pipeline, record.revision);
       return;
     }
+    const continuation = dueSessionContinuation(pipeline, session);
     if (status === "missing") {
+      if (continuation) {
+        // Nothing to go on in: the step starts again in a new session.
+        delete continuation.sessionId;
+        await this.ctx.save(pipeline, record.revision);
+        return;
+      }
       throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
     // Before anything can fail, dispatch or advance: a steer this turn stopped
@@ -807,7 +836,18 @@ export class BuildPipelineSupervisor {
       await this.ctx.save(pipeline, record.revision);
       return;
     }
-    if (status === "error") {
+    if (
+      continuation &&
+      (await this.continueStoppedStage(pipeline, provider, session, continuation, {
+        working: status === "running" || status === "blocked",
+        unsettled:
+          turnSettled === false ||
+          backgroundWorkLive === true ||
+          (retainedContinuationRequestIds?.length ?? 0) > 0,
+      }))
+    )
+      return;
+    if (status === "error" && !continuation) {
       settlePipelineSessionActivity(session, activity);
       // Usage must survive failure handling, including when the transcript is
       // unreadable. Meter the observation independently of that best-effort read.
@@ -841,11 +881,22 @@ export class BuildPipelineSupervisor {
           (retainedContinuationRequestIds?.length ?? 0) === 0,
         requestId: limitRequestId,
       });
-    if ((status === "error" && interruption !== "restart") || limitPending) {
+    const stageStopped = () =>
+      providerStopError({
+        subject: session.label.toLowerCase(),
+        agent: currentAgent,
+        failureReason,
+        failureKind,
+        error: statusDetail ?? (interruption === "restart" ? "interrupted again" : undefined),
+        retryAfterMs,
+      });
+    if (continuation) {
+      // Its submitted result was found: the stage goes on below with it.
+    } else if ((status === "error" && interruption !== "restart") || limitPending) {
       // A resend already waiting to be accepted: this error is the turn before it.
       if (
         pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId &&
-        session.usageLimitResends
+        (session.usageLimitResends || pipeline.providerRecovery)
       ) {
         await this.dispatchPending(pipeline, provider);
         return;
@@ -884,10 +935,11 @@ export class BuildPipelineSupervisor {
           return;
         }
       } else {
-        // A pending idle decision that ended in stop keeps a submitted result;
-        // the idle path below accepts it.
+        // A result the step submitted before the error stands, and the idle
+        // path below accepts it. Only the result tool proves one: a structured
+        // reply of a failed turn is part of the failure.
         const kept =
-          limitPending && session.structuredRequestId
+          (limitPending || session.resultTransport === "tool-v1") && session.structuredRequestId
             ? await this.ctx.readWorkflowResult<unknown>(
                 provider,
                 session,
@@ -895,11 +947,20 @@ export class BuildPipelineSupervisor {
               )
             : null;
         if (kept?.ok !== true) {
-          throw new Error(
-            statusDetail
-              ? `The ${session.label.toLowerCase()} failed: ${statusDetail}`
-              : `The ${session.label.toLowerCase()} failed`,
-          );
+          const stopped = stageStopped();
+          if (
+            pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId &&
+            (stopped.stop.cause === "authentication" || isPassingProviderCause(stopped.stop.cause))
+          ) {
+            // Whether this prompt arrived is not settled yet. Settle it first:
+            // the error may be the turn before it.
+            await this.dispatchPending(pipeline, provider);
+            return;
+          }
+          throw stopped;
+        }
+        if (pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId) {
+          delete pipeline.pendingPromptAttempt;
         }
       }
     } else if (status === "error") {
@@ -920,9 +981,7 @@ export class BuildPipelineSupervisor {
           await this.continueInterruptedStage(pipeline, provider, session);
           return;
         }
-        throw new Error(
-          `The ${session.label.toLowerCase()} failed: ${statusDetail ?? "interrupted again"}`,
-        );
+        throw stageStopped();
       }
       // The result proves this dispatch ran, including an attempt whose HTTP
       // acceptance was lost before the restart.
@@ -1739,7 +1798,7 @@ export class BuildPipelineSupervisor {
   async advanceReviewFanout(pipeline: BuildPipeline): Promise<void> {
     const step: ReviewFanoutStep = await this.reviewFanout().advance(pipeline);
     if (step.kind === "working") return;
-    if (step.kind === "failed") throw new Error(step.error);
+    if (step.kind === "failed") throw reviewPanelError(pipeline, step.error);
     const report = pipeline.structuredReview ?? pipeline.reviewFanout?.report;
     if (!report) throw new Error("The consolidated review report is missing");
     // The consolidated report routes exactly as a single reviewer's does:
@@ -2246,6 +2305,61 @@ export class BuildPipelineSupervisor {
           : {}),
       }),
     });
+  }
+
+  /**
+   * Goes on with a stage its provider stopped, in its own session, once the
+   * reason has passed. Resolves false when the stage's result turned out to be
+   * submitted already: the caller accepts that one.
+   */
+  private async continueStoppedStage(
+    pipeline: BuildPipeline,
+    provider: BuildPipelineProvider,
+    session: PipelineSession,
+    stop: PipelineProviderStop,
+    observed: { working: boolean; unsettled: boolean },
+  ): Promise<boolean> {
+    if (!observed.working && observed.unsettled) return true;
+    const kept =
+      !observed.working && session.structuredRequestId
+        ? await this.ctx.readWorkflowResult<unknown>(provider, session, session.structuredRequestId)
+        : null;
+    dropPendingProviderRecovery(pipeline);
+    delete pipeline.error;
+    if (observed.working) {
+      // Somebody already went on in this session; its turn is the stage's now.
+      await this.ctx.save(pipeline, pipeline.backendRevision);
+      return true;
+    }
+    const attempt = pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId;
+    if (kept?.ok === true) {
+      if (attempt) delete pipeline.pendingPromptAttempt;
+      await this.ctx.save(pipeline, pipeline.backendRevision);
+      return false;
+    }
+    const phase = resumablePhase(pipeline.phase);
+    if (attempt || !phase) {
+      await this.dispatchPending(pipeline, provider);
+      return true;
+    }
+    const validationPlan =
+      session.validationPlan === true || pipeline.activePromptContext?.validationPlan === true;
+    const resultKind = session.structuredRequestId
+      ? this.ctx.workflowResultKind(phase, validationPlan, pipeline)
+      : undefined;
+    await this.sendStageFollowUp(pipeline, provider, session, {
+      phase,
+      validationPlan,
+      prompt: workflowProviderStopContinuationPrompt({
+        cause: stop.cause === "authentication" ? "account" : "service",
+        workLabel: session.label.toLowerCase(),
+        resultLabel: resultKind ? workflowResultLabel(resultKind) : "completed work",
+        ...(session.resultTransport === "tool-v1" && resultKind
+          ? { toolName: workflowResultToolName(resultKind) }
+          : {}),
+      }),
+    });
+    return true;
   }
 
   /** Sends the stage on to the account the machine moved to; `handleLimitStop` bounds the count. */

@@ -28,7 +28,9 @@ export function checkProgress(
   // Entries get their result when the run ends; its commands have theirs before.
   const results = new Map((run?.results ?? []).map((result) => [result.id, result]));
   const resultOf = (item: ChangeTestItem) =>
-    item.runId === run?.id && item.commandId !== undefined ? results.get(item.commandId) : undefined;
+    item.runId === run?.id && item.commandId !== undefined
+      ? results.get(item.commandId)
+      : undefined;
   let done = 0;
   let total = 0;
   let failed = 0;

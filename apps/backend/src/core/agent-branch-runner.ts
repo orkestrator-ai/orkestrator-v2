@@ -89,6 +89,7 @@ import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
 import { pendingUsageLimitStop } from "./usage-limit-pending.js";
+import { describeProviderStop } from "./provider-stop.js";
 import {
   beginWorkflowArtifactTurn,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
@@ -687,7 +688,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       platform: efficiencyPlatform(branch.agent),
       elapsedMs: Date.now() - statusStarted,
     });
-    const { status, error: statusDetail, failureKind } = observation;
+    const { status, error: statusDetail, failureKind, failureReason } = observation;
     await host.assertFence();
     // Kept once seen: the turn's commands ran without the sandbox even if a
     // later read no longer says so. The owner names the boundary.
@@ -765,9 +766,13 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.error =
         status === "missing"
           ? `The ${host.wording.subject} session no longer exists`
-          : statusDetail
-            ? `The ${host.wording.subject} session failed: ${statusDetail}`
-            : `The ${host.wording.subject} session failed`;
+          : describeProviderStop({
+              subject: `${host.wording.subject} session`,
+              agent: branch.agent,
+              failureReason,
+              failureKind,
+              error: statusDetail,
+            }).message;
       host.branchFailed?.(branch, "provider");
       await this.commits.commit();
       return "continue";

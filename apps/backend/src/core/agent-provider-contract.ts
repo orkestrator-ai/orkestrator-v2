@@ -322,6 +322,8 @@ export class ProviderSessionFailedError extends Error {
   readonly failureKind?: TurnFailureKind;
   /** The bridge's structured `failureReason`, when its provider's error names the class. */
   readonly failureReason?: ProviderFailureReason;
+  /** How long the provider asked callers to wait, when it said so. */
+  readonly retryAfterMs?: number;
   readonly activity?: ProviderSessionActivity;
   /**
    * The session's cumulative meter when the read that found the failure
@@ -338,6 +340,7 @@ export class ProviderSessionFailedError extends Error {
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
       failureReason?: ProviderFailureReason;
+      retryAfterMs?: number;
       activity?: ProviderSessionActivity;
       contextUsage?: NativeAgentContextUsage;
     } = {},
@@ -348,6 +351,7 @@ export class ProviderSessionFailedError extends Error {
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
     if (options.failureReason) this.failureReason = options.failureReason;
+    if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
     if (options.activity) this.activity = options.activity;
     if (options.contextUsage) this.contextUsage = options.contextUsage;
     if (options.interruption) this.interruption = options.interruption;
@@ -428,6 +432,7 @@ export async function readProviderStatus(
     error?: string;
     failureKind?: TurnFailureKind;
     failureReason?: ProviderFailureReason;
+    retryAfterMs?: number;
   }
 > {
   try {
@@ -474,6 +479,7 @@ export async function readProviderStatus(
         error: error.detail,
         ...(error.failureKind ? { failureKind: error.failureKind } : {}),
         ...(error.failureReason ? { failureReason: error.failureReason } : {}),
+        ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
       };
     }
     throw error;

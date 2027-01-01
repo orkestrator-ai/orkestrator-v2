@@ -71,6 +71,7 @@ import {
   workflowResultToolName,
   type WorkflowResultKind,
 } from "@orkestrator/protocol/workflow-results";
+import { describeProviderStop } from "../provider-stop.js";
 import {
   type ArtifactTurnDispatch,
   beginWorkflowArtifactTurn,
@@ -1456,6 +1457,7 @@ export class BuildPipelineReviewFanout {
       status,
       error: statusDetail,
       failureKind,
+      failureReason,
       turnSettled,
       backgroundWorkLive,
       retainedContinuationRequestIds,
@@ -1581,12 +1583,22 @@ export class BuildPipelineReviewFanout {
       error:
         status === "missing"
           ? "The consolidation session no longer exists"
-          : statusDetail
-            ? `The consolidation session failed: ${statusDetail}`
-            : "The consolidation session failed",
+          : describeProviderStop({
+              subject: "consolidation session",
+              agent: consolidation.agent,
+              failureReason,
+              failureKind,
+              error: statusDetail,
+            }).message,
     };
-    if ((status === "error" && !restartInterrupted && !usageLimitResend) || status === "missing") {
-      return sessionFailed;
+    if (status === "missing") return sessionFailed;
+    if (status === "error" && !restartInterrupted && !usageLimitResend) {
+      // A report the result tool accepted before the error stands.
+      const kept =
+        consolidation.resultTransport === "tool-v1"
+          ? await this.readConsolidationResult(consolidation)
+          : null;
+      if (kept?.ok !== true) return sessionFailed;
     }
 
     if (

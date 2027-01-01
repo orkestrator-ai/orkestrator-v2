@@ -31,10 +31,12 @@ import {
   type AgentInteractionRequest,
   AGENT_INTERACTION_CONTRACT_VERSION,
 } from "@orkestrator/protocol/agent-interactions";
+import type { PipelineProviderRecovery } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { unreadPauseMessage, type ValidationUnreadError } from "../review/index.js";
 import type { BuildPipelineContext } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
+import { dropPendingProviderRecovery } from "./provider-recovery.js";
 import { notePlanWait } from "./worker-plans.js";
 
 export class BuildPipelineInteractions {
@@ -293,7 +295,11 @@ export class BuildPipelineInteractions {
   async fail(
     pipelineId: string,
     error: unknown,
-    options: { consumeResult?: { sessionId: string; resultKey: string } } = {},
+    options: {
+      consumeResult?: { sessionId: string; resultKey: string };
+      /** How often the step went on by itself, and what it waits for now. */
+      providerRecovery?: PipelineProviderRecovery;
+    } = {},
   ): Promise<void> {
     const record = await this.ctx.storage.getBuildPipeline(pipelineId);
     if (!record || !isBuildPipeline(record.snapshot)) return;
@@ -332,6 +338,8 @@ export class BuildPipelineInteractions {
       failedSession.error = boundedPipelineSessionError(pipeline.error);
     }
     pipeline.phase = "failed";
+    if (options.providerRecovery) pipeline.providerRecovery = options.providerRecovery;
+    else dropPendingProviderRecovery(pipeline);
     delete pipeline.pendingPromptAttempt;
     delete pipeline.stageRetryRequested;
     delete pipeline.stallWarning;

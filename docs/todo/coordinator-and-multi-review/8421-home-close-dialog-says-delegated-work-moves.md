@@ -14,7 +14,7 @@ Analysed 2027-01-01 against `main` at `6a9b00ca9`. Found while resolving flake 1
 
 **Context.** `CoordinatorPanel.tsx` draws the dialog (`pendingMainClose`) for project coordinators and for home alike. The backend drops these updates on purpose ([agent-messaging.md](../../architecture/agent-messaging.md#delegated-work-in-orkestrator)).
 
-**Investigation.** `adoptLiveWork` (`coordinator/closed-conversations.ts`) moves workflow associations. Home's delegated work is kept as action receipts instead, which `list_home_project_work` filters by conversation and mailbox identity. Two tests in `registry-home-updates.test.ts` show that a new home main lists no such task and receives no waiting report. `CoordinatorPanel.tabs.test.tsx` and `CoordinatorPanel.outcome.test.tsx` match the dialog's current text.
+**Investigation.** `adoptLiveWork` (`coordinator/closed-conversations.ts`) moves workflow associations. Home's delegated work is kept as action receipts instead, which `list_home_project_work` filters by conversation and mailbox identity. Four tests in `registry-home-updates.test.ts` show that a new home main lists no such task, receives no waiting report and cannot answer a waiting question. `CoordinatorPanel.tabs.test.tsx` and `CoordinatorPanel.outcome.test.tsx` match the dialog's current text.
 
 **Decisions.**
 

@@ -30,6 +30,10 @@
   added. Two new tests in the same file replace the home main for real (closed,
   and kept as a side agent) while a report waits, and check that neither
   conversation receives it and that the old inbox keeps it as `undeliverable`.
+  Review then added the same two cases for a waiting question, which also check
+  that the new main cannot answer it, and ended the home turn in the fixed test
+  so that a wrongly accepted later report would be delivered and seen. The runs
+  below predate those additions.
 - **Reproduced:** yes, by holding back the command node's
   `listPendingAgentMailInjects`, the drain's first read of the queue, in
   temporary copies of the old test:
@@ -46,6 +50,6 @@
   `scripts/test-under-contention.ts` with 8 burners.
 - **Still proves its point:** keeping a refused report in the outbox, and dropping
   a report on a transient failure, each fail the fixed test. Letting a waiting
-  report move to the new main fails both new tests.
+  report move to the new main fails both tests of a waiting progress report.
 - **Stress:** the fixed file under `bun scripts/test-under-contention.ts -- bun test <file> --rerun-each=20`
   (one core shared with 6 burners) passed 20 of 20, 360 tests in all.

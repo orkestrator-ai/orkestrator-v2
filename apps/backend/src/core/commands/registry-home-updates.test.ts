@@ -79,9 +79,11 @@ test("a report Orkestrator will never accept leaves the leaf outbox; a transient
   expect(await collect()).toBe(true);
   expect(await tasks()).toMatchObject([{ status: "progress" }]);
   // Filing a report only queues it. Deliver it before the replacement, which
-  // drops whatever still waits (the test below).
+  // drops whatever still waits (the tests below).
   await command.deliver();
   expect(command.received(origin)).toEqual(["Working"]);
+  // Idle again, so a later report accepted by mistake would be delivered below.
+  await command.finishTurn(origin);
   // The home main is replaced: no later report for that handoff can be filed.
   await command.storage.coordinators.mutateCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID, (ws) => ({
     ...ws!,
@@ -99,20 +101,30 @@ test("a report Orkestrator will never accept leaves the leaf outbox; a transient
 // sent that request and cannot list the task or answer its question, so what
 // still waits for the old conversation is dropped, not handed over
 // (docs/architecture/agent-messaging.md, "Delegated work in Orkestrator").
-for (const replacement of ["closed", "kept as a side agent"] as const)
-  test(`a filed report still waiting when its home conversation is ${replacement} reaches no one`, async () => {
+for (const [replacement, status] of [
+  ["closed", "progress"],
+  ["closed", "question"],
+  ["kept as a side agent", "progress"],
+  ["kept as a side agent", "question"],
+] as const)
+  test(`a ${status} report still waiting when its home conversation is ${replacement} reaches no one`, async () => {
     const world = await setup();
     const { command, home, conversation, send, report, collect, leaf, origin, leafMail } = world;
     const work = await send(remoteKey, "Add import");
     // Busy, so the report is accepted but waits for the turn to end.
     command.startTurn(origin);
-    await report(leaf, work.messageId, "progress", "Working");
+    await report(leaf, work.messageId, status, "Which format?");
     expect(await collect()).toBe(true);
     expect(await leafMail.pending("bk_command" as BackendId)).toBe(0);
     await command.deliver();
     const waiting = () =>
       command.storage.getAgentMailMailbox(origin.environmentId, origin.tabId, { limit: 10 });
-    expect((await waiting()).messages).toMatchObject([{ placement: "pending-inject" }]);
+    const { messages } = await waiting();
+    expect(messages).toMatchObject([{ placement: "pending-inject" }]);
+    const questionId = messages[0]!.id;
+    expect(await world.tasks()).toMatchObject([
+      { status, questionIds: status === "question" ? [questionId] : [] },
+    ]);
 
     if (replacement === "closed")
       await command.coordinator.closeConversation(home.projectId, conversation.id);
@@ -136,12 +148,26 @@ for (const replacement of ["closed", "kept as a side agent"] as const)
       { limit: 10 },
     );
     expect(inbox.messages).toEqual([]);
-    const listed = await world.homeCall("list_home_project_work", {
+    const asSuccessor = {
       conversationId: main.id,
       mailboxIncarnationId: main.mailboxIncarnationId,
-      offset: 0,
-    });
+    };
+    const listed = await world.homeCall("list_home_project_work", { ...asSuccessor, offset: 0 });
     expect(listed).toMatchObject({ tasks: [] });
+    if (status === "question") {
+      // It has an agent in a user turn, so only the question's owner stands in the way.
+      expect(main.agent).toBeDefined();
+      await world.turn("user");
+      const answer = world.homeCall("answer_home_project_question", {
+        ...asSuccessor,
+        questionId,
+        body: "CSV",
+      });
+      await expect(Promise.resolve(answer)).rejects.toThrow("Expected an open question");
+      const asker = await leaf.main();
+      await leaf.finishTurn(asker);
+      expect(leaf.received(asker)).toEqual(["Add import"]);
+    }
     // The old inbox keeps it, marked as never delivered.
     expect((await waiting()).messages).toMatchObject([
       { placement: "undeliverable", placementReason: "tab-closed" },

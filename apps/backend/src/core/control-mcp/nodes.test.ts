@@ -4,8 +4,10 @@ import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator";
 
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
+import type { NodeSetup } from "@orkestrator/protocol/contract/domains/nodes";
 
 import {
+  composeNodeSetup,
   NodeInvalidResponseError,
   NodeOutcomeUnknownError,
   NodeUnavailableError,
@@ -33,6 +35,8 @@ function harness(
     leafProjects?: Array<Record<string, unknown>>;
     diagnostics?: Record<string, unknown>;
     diagnosticsError?: unknown;
+    /** What a leaf answers the commands Settings reads, for one without the setup part. */
+    older?: Record<string, unknown>;
   } = {},
 ) {
   const tools = new Map<string, Handler>();
@@ -85,6 +89,8 @@ function harness(
             },
           ],
         } as T;
+      case "get_node_diagnostics":
+        return options.diagnostics as T;
       case "get_environment":
         return { id: args.environmentId, projectId: "p-self", name: "local-env" } as T;
       case "create_node_action_request":
@@ -103,6 +109,8 @@ function harness(
           args: args.args as Record<string, unknown>,
         };
         routed.push(inner);
+        if (options.older && Object.hasOwn(options.older, inner.command))
+          return { outcome: "ok", result: options.older[inner.command] } as T;
         if (options.diagnosticsError !== undefined) throw options.diagnosticsError;
         const answers: Record<string, unknown> = {
           get_node_diagnostics: options.diagnostics ?? {
@@ -171,6 +179,23 @@ describe("CO-01/LM-02 node tools in leaf mode", () => {
   });
 });
 
+const snapshot = {
+  version: "2.42",
+  buildCommit: null,
+  capturedAt: "2026-12-18T00:00:00.000Z",
+  freeDiskBytes: 10,
+  freeMemoryBytes: 20,
+  uptimeSeconds: 30,
+  logs: ["line"],
+  failures: [],
+  truncated: false,
+};
+const setup = composeNodeSetup({
+  run: { kind: "desktop", startedAt: snapshot.capturedAt },
+  enabled: ["claude"],
+  signIns: {},
+});
+
 describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
   test("lists nodes and environments of this project only, matched by repository", async () => {
     const { call } = harness();
@@ -190,7 +215,10 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
   });
 
   test("diagnostics route by machine without any project lookup", async () => {
-    const { call, descriptions, calls, routed } = harness({ leafProjects: [] });
+    const { call, descriptions, calls, routed } = harness({
+      leafProjects: [],
+      diagnostics: { ...snapshot, setup },
+    });
     expect(descriptions.get("get_node_diagnostics")).toContain("64 KiB");
     const input = {
       nodeId: "bk_leaf",
@@ -208,30 +236,128 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       {
         nodeId: "bk_leaf",
         command: "get_node_diagnostics",
-        args: { lines: 12, filter: "disk", regex: false, since: input.since },
+        args: {
+          lines: 12,
+          filter: "disk",
+          regex: false,
+          since: input.since,
+          setup: true,
+          omitHeartbeats: true,
+        },
       },
     ]);
-    await expect(call("get_node_diagnostics", { nodeId: "bk_self" })).rejects.toThrow(
-      "connected leaf",
+  });
+
+  test("its own machine answers as any other does, in process and in leaf mode too", async () => {
+    const other = harness({ diagnostics: { ...snapshot, setup } });
+    const expected = await other.call("get_node_diagnostics", { nodeId: "bk_leaf", lines: 5 });
+    for (const nodeId of ["bk_self", undefined]) {
+      const { call, calls, routed } = harness({ diagnostics: { ...snapshot, setup } });
+      const own = await call("get_node_diagnostics", { nodeId, lines: 5 });
+      expect(own).toEqual({ ...expected, nodeId: "bk_self" });
+      expect(routed).toEqual([]);
+      expect(calls.at(-1)).toEqual({
+        command: "get_node_diagnostics",
+        args: { lines: 5, setup: true, omitHeartbeats: true },
+      });
+    }
+    const leaf = harness({
+      status: { ...commandStatus, mode: "leaf" },
+      diagnostics: { ...snapshot, setup },
+    });
+    expect(await leaf.call("get_node_diagnostics", { lines: 5 })).toMatchObject({ setup });
+    await expect(leaf.call("get_node_diagnostics", { nodeId: "bk_leaf" })).rejects.toThrow(
+      "leaf mode",
     );
   });
 
-  const snapshot = {
-    version: "2.42",
-    buildCommit: null,
-    capturedAt: "2026-12-18T00:00:00.000Z",
-    freeDiskBytes: 10,
-    freeMemoryBytes: 20,
-    uptimeSeconds: 30,
-    logs: ["line"],
-    failures: [],
-    truncated: false,
+  test("a machine that withholds its logs still says how it is set up, and why they are missing", async () => {
+    const { call, routed } = harness({
+      diagnostics: {
+        ...snapshot,
+        freeDiskBytes: null,
+        logs: [],
+        setup,
+        withheld: { reason: "link", parts: ["logs", "failures"] },
+      },
+    });
+    const answer = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    expect(routed).toHaveLength(1);
+    expect(answer).toMatchObject({ setup, version: "2.42" });
+    // An empty list would read as a machine where nothing happened.
+    for (const field of ["logs", "failures", "withheld"]) expect(answer).not.toHaveProperty(field);
+    expect((answer as { missing: unknown }).missing).toEqual([
+      { part: "logs", why: expect.stringContaining("does not recognise this command node's link") },
+      { part: "failures", why: expect.stringContaining("add it again") },
+    ]);
+  });
+
+  const olderAnswers = {
+    get_host_maintenance: {
+      updater: { kind: "standalone" },
+      job: null,
+      tasks: {
+        "toolchain-repair": {
+          id: "t1",
+          kind: "toolchain-repair",
+          state: "failed",
+          stage: null,
+          error: "tar: /home/someone/x: No space left on device",
+          result: null,
+          startedAt: "2026-12-18T00:00:00.000Z",
+          updatedAt: "2026-12-18T00:01:00.000Z",
+          completedAt: "2026-12-18T00:01:00.000Z",
+        },
+      },
+      tools: [{ name: "grok", pinnedVersion: "1.2.3", source: "missing", installedVersion: null }],
+      image: null,
+    },
+    get_github_cli_status: { installed: true, authenticated: true },
+    get_agent_sign_in_status: { state: "signed-in", account: { label: "person@example.com" } },
   };
+
+  test("an older machine that refuses its logs is read through the commands it does answer", async () => {
+    const error = Object.assign(new Error("no"), { code: "node-diagnostics-link" });
+    for (const diagnosticsError of [error, unknownCommand("get_node_diagnostics")]) {
+      const { call } = harness({ diagnosticsError, older: olderAnswers });
+      const answer = (await call("get_node_diagnostics", { nodeId: "bk_leaf" })) as {
+        setup: NodeSetup;
+        missing: Array<{ part: string; why: string }>;
+      };
+      expect(answer.setup.run).toMatchObject({ kind: "service", unit: null, startedAt: null });
+      expect(answer.setup.run.restart).toContain("systemctl --user restart");
+      expect(answer.setup.tasks).toMatchObject([{ error: "The disk is full." }]);
+      expect(answer.setup.image.state).toBe("no-docker");
+      // Stored there, and nothing in an older version ever checked it.
+      expect(answer.setup.github.signIn.state).toBe("not-checked");
+      const grok = answer.setup.providers!.find((entry) => entry.platform === "grok")!;
+      expect(grok).toMatchObject({ tool: { state: "missing" }, signIn: { state: "not-checked" } });
+      expect(answer.setup.unknown).toContain("which providers are enabled");
+      expect(answer.missing.map((entry) => entry.part)).toContain("logs");
+      expect(JSON.stringify(answer)).not.toMatch(/someone|example\.com|"working"/);
+    }
+  });
+
+  test("an older machine's logs come with its setup, without the heartbeat lines", async () => {
+    const heartbeat = "2026-12-18T00:00:00.000Z info [bridge-diagnostics] heartbeat source=turn";
+    const diagnostics = { ...snapshot, logs: [heartbeat, "line", heartbeat] };
+    const { call } = harness({ diagnostics, older: olderAnswers });
+    const answer = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    expect(answer).toMatchObject({
+      logs: ["line"],
+      heartbeatsOmitted: 2,
+      setup: { run: { kind: "service", startedAt: "2026-12-17T23:59:30.000Z" } },
+      missing: [{ part: "some of setup", why: expect.stringContaining("older Orkestrator") }],
+    });
+    const kept = await call("get_node_diagnostics", { nodeId: "bk_leaf", heartbeats: true });
+    expect(kept).toMatchObject({ logs: diagnostics.logs });
+    expect(kept).not.toHaveProperty("heartbeatsOmitted");
+  });
 
   test("only the filters given are routed", async () => {
     const { call, routed } = harness();
     await call("get_node_diagnostics", { nodeId: "bk_leaf", lines: 5 });
-    expect(Object.keys(routed[0]!.args)).toEqual(["lines"]);
+    expect(Object.keys(routed[0]!.args)).toEqual(["lines", "setup", "omitHeartbeats"]);
   });
 
   test("an oversized snapshot from a peer is cut to its limits and marked", async () => {
@@ -393,7 +519,10 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     expect(line).toContain("work on this node unless load or OS gives a clear reason to move");
     expect(line).toContain("takes an optional nodeId");
     expect(line).toContain("Never delete an environment on your own initiative");
-    expect(coordinatorNodeContext({ ...commandStatus, mode: "standalone" }, 0)).toBeNull();
+    // Without a name or connected machines only the rule about this machine is left.
+    expect(coordinatorNodeContext({ ...commandStatus, mode: "standalone" }, 0)).toStartWith(
+      "Machine setup: ",
+    );
   });
 
   test("asked for all free machines, it spreads independent work within the project notes", () => {
@@ -441,10 +570,22 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     const named = 'you run on the machine named "Studio" in Orkestrator.\n';
     const context = (mode: "standalone" | "command" | "leaf", nodes: number) =>
       coordinatorNodeContext({ ...commandStatus, mode }, nodes, "Studio")!;
-    expect(context("standalone", 0)).toBe(`This machine: ${named}`);
-    expect(context("command", 0)).toBe(`This machine: ${named}`);
-    expect(context("command", 2)).toContain(`${named}Nodes: this is a command node`);
-    expect(context("leaf", 0)).toContain(`${named}Node mode: leaf.`);
+    expect(context("standalone", 0)).toStartWith(`This machine: ${named}Machine setup: `);
+    expect(context("command", 0)).toBe(context("standalone", 0));
+    expect(context("command", 2)).toStartWith(
+      `${context("standalone", 0)}Nodes: this is a command`,
+    );
+    expect(context("leaf", 0)).toStartWith(`${context("standalone", 0)}Node mode: leaf.`);
+  });
+
+  test("every mode reads a machine's setup before asking the user to run a command", () => {
+    for (const mode of ["standalone", "command", "leaf"] as const) {
+      const line = coordinatorNodeContext({ ...commandStatus, mode }, 1, "Studio");
+      expect(line).toContain(
+        "read get_node_diagnostics before you ask the user to run a command on a machine",
+      );
+      expect(line).toContain("Leave nodeId out for this machine");
+    }
   });
 
   test("no machine name, its own or a controller's, can close the context block", () => {

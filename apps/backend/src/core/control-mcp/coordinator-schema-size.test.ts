@@ -104,6 +104,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // clear_worker_goal became pause_worker_goal with `clear` to make room for it.
 // 2027-01-01: 114,950 bytes once standing_instruction took `needs_user` too
 // (docs/architecture/coordinator.md, "Waking an idle coordinator").
+// 2027-01-01: 115,128 bytes once get_node_diagnostics took `heartbeats` and
+// also answers how Orkestrator is set up on a machine, its own included
+// (docs/architecture/command-nodes.md, "How Orkestrator is set up on a machine").
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

@@ -393,7 +393,12 @@ export const AgentPluginCatalogSchema = openRecord({
 /** `GitHubCliStatus` (github-cli-setup.ts). */
 export const GitHubCliStatusSchema = openRecord({
   installed: Schema.Boolean,
+  /** False for a login github.com refused, true for one that could not be checked. */
   authenticated: Schema.Boolean,
+  /** `working`, `expired` or `not-checked`. Absent without a login and from older backends. */
+  signIn: Schema.optionalKey(
+    openRecord({ state: Schema.String, checkedAt: Schema.NullOr(Schema.String) }),
+  ),
   canSignIn: Schema.Boolean,
   reminderDismissed: Schema.Boolean,
 });

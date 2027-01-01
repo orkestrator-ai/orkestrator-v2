@@ -49,8 +49,7 @@ import path from "node:path";
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { portableWorker } from "../portable-worker.js";
 import { resolveAgentBinary, resolveBunBinary, resolveManagedAcpBinary } from "./agent-support.js";
-import { peekLocalAgentBridge, prepareBridgePath } from "./servers.js";
-import { HttpBridgeProvider } from "../http-bridge/index.js";
+import { prepareBridgePath } from "./servers.js";
 import type { CommandContext } from "./context.js";
 import { ASYNC_HANDLER, asyncHandlerCheckingFirst } from "./registry-async-decode.js";
 import type {
@@ -85,7 +84,6 @@ import {
   markContainersForClaudeLoginRefresh,
   markLocalBridgesForLoginRefresh,
   stripInheritedAgentCredentials,
-  antigravityLoginStatus,
   hostPlatform,
   ensureBrowserShim,
   envWithoutBrowser,
@@ -96,6 +94,7 @@ import {
 import { accountSwitchGrantState } from "../nodes/index.js";
 import { readSessionAgentAccount } from "../agent-accounts/session.js";
 import { cachedPlanUsage, readProjectUsageLimits } from "../agent-usage-limits.js";
+import { readHostSignInStatus } from "../agent-sign-in-sources.js";
 import { openAgentSignInTerminal, readHostAgentSignIns } from "../agent-sign-ins.js";
 import {
   refreshHostModelCatalog,
@@ -162,57 +161,7 @@ export function registerAgentAccountCommands(
   define(getAgentSignInStatusCommand, async (args, context) => {
     const platform = asNonBlankString(args.platform, "platform");
     if (!isAgentPlatform(platform)) throw new Error("Agent platform is invalid");
-    const { readAgentSignInStatus } = await import("../agent-sign-in-status.js");
-    return readAgentSignInStatus(platform, {
-      listAccounts: () => listAgentAccounts(context),
-      portable: portableWorker(),
-      loginHost: context.runtime.accounts.hostLogins.loginHost,
-      antigravityStatus: async () => {
-        const executable = resolveManagedAcpBinary(context, "antigravity");
-        if (executable && context.runtimeFlavor !== "agent-test") {
-          const status = await antigravityLoginStatus(executable);
-          if (status !== "unknown") return status;
-        }
-        const environments = await context.storage.loadEnvironments();
-        const local = environments.filter((environment) => environment.environmentType === "local");
-        const bridges = await Promise.all(
-          local.map((environment) =>
-            peekLocalAgentBridge(environment.id, context, "antigravity").catch(() => null),
-          ),
-        );
-        const statuses = await Promise.all(
-          bridges.flatMap((bridge) =>
-            bridge
-              ? [
-                  new HttpBridgeProvider(
-                    {
-                      agent: "antigravity",
-                      baseUrl: `http://127.0.0.1:${bridge.port}`,
-                      authToken: bridge.authToken,
-                      placement: "host",
-                      requestTimeoutMs: 2_000,
-                    },
-                    fetch,
-                  )
-                    .authStatus()
-                    .then(
-                      ({ state }) => state,
-                      () => "unknown" as const,
-                    ),
-                ]
-              : [],
-          ),
-        );
-        if (statuses.includes("needs-auth")) return "needs-auth";
-        return statuses.includes("signed-in") ? "signed-in" : "unknown";
-      },
-      cursorStatus: async () => {
-        const { cursorSdkAuthStatus } = await import("../cursor-sdk-bridge.js");
-        const config = await context.storage.loadConfig();
-        // The stored key only says which credential is in play; never returned.
-        return cursorSdkAuthStatus(context, config.global.cursorApiKey);
-      },
-    });
+    return readHostSignInStatus(context, platform);
   });
   define(listMachineAgentAccountsCommand, async (_args, context) => {
     return listMachineAgentAccounts(context);

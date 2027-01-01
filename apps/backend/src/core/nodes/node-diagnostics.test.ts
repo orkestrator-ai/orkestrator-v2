@@ -26,6 +26,7 @@ import type { Environment } from "../models.js";
 import { NodeService } from "./node-service.js";
 import { diagnosticsLink, LINK_HEADER } from "./diagnostics-link.js";
 import { parseLogEvent, readNodeDiagnostics, setupOutput } from "./node-diagnostics.js";
+import { composeNodeSetup } from "./node-setup-facts.js";
 import { installNodeLog, renderNodeLogLine, scrubDiagnostic } from "./node-log.js";
 import { stopTestNodeNetworks, TestNodeNetwork } from "./node-network-test-support.js";
 import { SHELL_TARGET } from "./remote-access-authority.js";
@@ -341,6 +342,7 @@ test("only the attached link can read, through the gateway, until detached", asy
         command: name,
         args: { controllerId: "bk_desk" },
         diagnosticsLink: link,
+        ownDiagnostics: { redactGateway: "x" },
       }),
     });
     expect(reply.ok).toBe(false);
@@ -370,6 +372,113 @@ test("only the attached link can read, through the gateway, until detached", asy
   await leaf.service.detachController("bk_desk");
   await expect(active.invoke(name, {})).rejects.toThrow("attached command node");
   await expect(readNodeDiagnostics({}, context)).rejects.toThrow("attached command node");
+});
+
+const heartbeat = (at = stamp) =>
+  `${at} info [bridge-diagnostics] heartbeat source=turn payload=${"h".repeat(900)}`;
+
+test("heartbeats are left out on request and counted, and do not hide older events", async () => {
+  const { file, context } = await fixture();
+  const early = "2026-12-01T11:00:00.000Z";
+  // Twice the scan limit of heartbeats, newer than the event that matters.
+  await writeFile(
+    file,
+    `${early} error [backend] the cause\n${heartbeat(early)}\n` + `${heartbeat()}\n`.repeat(600),
+  );
+  const crowded = await readNodeDiagnostics({ lines: 5 }, context, invoke);
+  expect(crowded.logs.every((line) => line.includes("heartbeat"))).toBe(true);
+  expect(crowded).not.toHaveProperty("heartbeatsOmitted");
+  const clear = { lines: 5, omitHeartbeats: true };
+  expect(await readNodeDiagnostics(clear, context, invoke)).toMatchObject({
+    logs: [`${early} error [backend] the cause`],
+    heartbeatsOmitted: 601,
+    truncated: false,
+  });
+  expect(await readNodeDiagnostics({ ...clear, since: stamp }, context, invoke)).toMatchObject({
+    logs: [],
+    heartbeatsOmitted: 600,
+  });
+  // A full answer counts only what it left out between its own lines.
+  await writeFile(
+    file,
+    `${early} a\n${heartbeat(early)}\n${stamp} b\n${heartbeat()}\n${stamp} c\n`,
+  );
+  expect(await readNodeDiagnostics({ ...clear, lines: 2 }, context, invoke)).toMatchObject({
+    logs: [`${stamp} b`, `${stamp} c`],
+    heartbeatsOmitted: 1,
+    truncated: true,
+  });
+});
+
+test("the other lines keep their scan limit when heartbeats are left out", async () => {
+  const { file, context } = await fixture();
+  const line = (i: number) => `${stamp} line${i} ${"x.".repeat(500)}\n`;
+  await writeFile(file, Array.from({ length: 600 }, (_, i) => line(i)).join(""));
+  const read = (filter: string) =>
+    readNodeDiagnostics({ filter, omitHeartbeats: true }, context, invoke);
+  expect((await read("line599 ")).logs).toHaveLength(1);
+  // 256 KiB back from the end, and no further.
+  expect(await read("line100 ")).toMatchObject({ logs: [], truncated: true });
+});
+
+test("without the link's proof, a setup read answers that part and names the rest", async () => {
+  const { file, context } = await fixture();
+  await writeFile(file, `${stamp} private line\n`);
+  const setup = composeNodeSetup({ run: { kind: "desktop" }, enabled: [], signIns: {} });
+  context.readSetup = async () => setup;
+  await expect(readNodeDiagnostics({}, context)).rejects.toMatchObject({
+    code: "node-diagnostics-link",
+  });
+  const wrong = { diagnosticsLink: { ...link, controllerId: "bk_desk" } };
+  for (const invocation of [undefined, wrong]) {
+    const answer = await readNodeDiagnostics({ setup: true }, context, invocation);
+    expect(answer).toMatchObject({
+      setup,
+      logs: [],
+      failures: [],
+      freeDiskBytes: null,
+      withheld: { reason: "link", parts: ["logs", "failures", "free disk"] },
+    });
+    expect(JSON.stringify(answer)).not.toContain("private line");
+  }
+  expect(await readNodeDiagnostics({ setup: true }, context, invoke)).toMatchObject({
+    setup,
+    logs: [`${stamp} private line`],
+  });
+  // Bad filters are refused before anything is read, with or without the proof.
+  await expect(readNodeDiagnostics({ setup: true, lines: 0 }, context)).rejects.toMatchObject({
+    code: "node-diagnostics-filters",
+  });
+});
+
+test("logs that hang or fail cost only themselves when the setup part was asked for", async () => {
+  const { context } = await fixture();
+  context.readSetup = async () => composeNodeSetup({ signIns: {} });
+  for (const readEnvironmentsSnapshot of [
+    () => new Promise<never>(() => undefined),
+    async () => {
+      throw new Error("/home/someone");
+    },
+  ]) {
+    Object.assign(context.storage, { readEnvironmentsSnapshot });
+    const answer = await readNodeDiagnostics({ setup: true }, context, invoke, 30);
+    expect(answer.withheld?.reason).toBe("unreadable");
+    expect(answer.setup?.unknown).toContain("how it runs");
+    await expect(readNodeDiagnostics({}, context, invoke, 30)).rejects.toThrow(
+      "The node could not provide diagnostics.",
+    );
+  }
+});
+
+test("this machine's own coordinator reads everything without a link, minus the gateway token", async () => {
+  const { file, context } = await fixture();
+  await writeFile(file, `${stamp} saw ${custom}\n`);
+  context.nodes = undefined;
+  const own = { ownDiagnostics: { redactGateway: exact } };
+  expect(await readNodeDiagnostics({}, context, own)).toMatchObject({
+    logs: [`${stamp} saw [redacted]`],
+    freeDiskBytes: expect.any(Number),
+  });
 });
 
 test("portable probes cap captures, select only public fields, and tolerate missing tools", async () => {

@@ -24,6 +24,7 @@
  *     .activation-lock/              held while an install or update activates
  *     launcher.js                    the launcher, copied from the release
  */
+import { createHash } from "node:crypto";
 import {
   lstatSync,
   existsSync,
@@ -107,6 +108,25 @@ export function standaloneLayout(dataDir: string): StandaloneLayout {
     launcher: path.join(root, "launcher.js"),
     logs: path.join(root, "logs"),
   };
+}
+
+/**
+ * The launchd label or systemd unit `orkestrator service install` gives the
+ * service of `dataDir`. A second data directory gets its own, named by a
+ * digest of its path.
+ */
+export function serviceUnitName(
+  platform: NodeJS.Platform,
+  dataDir: string,
+  defaultDataDir: string,
+): string {
+  const tag =
+    path.resolve(dataDir) === path.resolve(defaultDataDir)
+      ? ""
+      : `-${createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 8)}`;
+  return platform === "darwin"
+    ? `ai.orkestrator.backend${tag}`
+    : `orkestrator-backend${tag}.service`;
 }
 
 export interface ServiceBun {

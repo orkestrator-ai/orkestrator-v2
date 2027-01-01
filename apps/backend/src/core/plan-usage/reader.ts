@@ -708,6 +708,9 @@ export type PlanUsageRead = (
   options?: PlanUsageReadOptions,
 ) => Promise<PlanUsageSnapshot>;
 
+/** Whether a provider took the stored sign-in, from its own answer to a usage request. */
+export type SignInVerdict = { accepted: boolean; at: number };
+
 export type PlanUsageReader = PlanUsageRead & {
   /**
    * Fold account windows a running session just reported into the cache.
@@ -717,6 +720,13 @@ export type PlanUsageReader = PlanUsageRead & {
    */
   recordSessionWindows: (platform: AgentPlatform, windows: NativeAgentAccountUsageWindow[]) => void;
   invalidate: (platform: PlanUsagePlatform) => void;
+  /**
+   * The last answer that settled whether the provider takes the sign-in: a 2xx
+   * accepts it and a 401 rejects it. Anything else (a 403, a rate limit, no
+   * network) says nothing about it and leaves the earlier verdict, with its
+   * time. A session's windows never count: they prove no request of ours.
+   */
+  signInVerdict: (platform: AgentPlatform) => SignInVerdict | undefined;
 };
 
 type CursorTokenCache = { entry?: { apiKey: string; token: string; expiresAt: number } };
@@ -735,6 +745,8 @@ type ReaderRuntime = {
    * opt-out only governs the host login, so it must not hide an added one.
    */
   claudeUsesAddedAccount: (context: CommandContext) => Promise<boolean>;
+  /** Told the status of each request that carried the stored credential. */
+  onCredentialAnswer?: (status: number) => void;
 };
 
 async function defaultClaudeUsesAddedAccount(context: CommandContext): Promise<boolean> {
@@ -761,6 +773,7 @@ async function readOpenCodePlanUsage(
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
   });
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status);
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "opencode",
@@ -825,6 +838,7 @@ async function readClaudePlanUsage(
     response = await requestJson(runtime.fetchImpl, claudeUrl, claudeInit);
   }
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status);
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "claude",
@@ -926,6 +940,7 @@ async function readCodexPlanUsage(
     },
   );
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status);
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "codex",
@@ -971,6 +986,7 @@ async function cursorDashboardToken(
       body: "{}",
     },
   );
+  runtime.onCredentialAnswer?.(status);
   if (status < 200 || status >= 300) return undefined;
   const token = cursorExchangeAccessToken(body);
   if (!token) return undefined;
@@ -1017,6 +1033,8 @@ async function readCursorPlanUsage(
     },
   );
   const { status, body } = response;
+  // A refusal here is about the exchanged token, not the stored key.
+  if (status !== 401) runtime.onCredentialAnswer?.(status);
   if (status === 401 || status === 403) {
     // The exchanged token, not the key, is what the dashboard rejected: drop it
     // so the next read mints a fresh one instead of repeating the rejection.
@@ -1058,7 +1076,8 @@ export function createPlanUsageReader(
   const flights = new Map<PlanUsagePlatform, Promise<PlanUsageSnapshot>>();
   const readGenerations = new Map<PlanUsagePlatform, number>();
   const rateLimits = new Map<PlanUsagePlatform, { until: number; snapshot: PlanUsageSnapshot }>();
-  const runtime: ReaderRuntime = {
+  const verdicts = new Map<PlanUsagePlatform, SignInVerdict>();
+  const sharedRuntime: ReaderRuntime = {
     fetchImpl: overrides.fetchImpl ?? fetch,
     env: overrides.env ?? process.env,
     now,
@@ -1100,6 +1119,15 @@ export function createPlanUsageReader(
     }
     const generation = (readGenerations.get(platform) ?? 0) + 1;
     readGenerations.set(platform, generation);
+    const runtime: ReaderRuntime = {
+      ...sharedRuntime,
+      onCredentialAnswer: (status) => {
+        // A read that an account change or a newer read overtook says nothing now.
+        if (readGenerations.get(platform) !== generation) return;
+        const accepted = status >= 200 && status < 300;
+        if (accepted || status === 401) verdicts.set(platform, { accepted, at: now() });
+      },
+    };
     const read = (async (): Promise<PlanUsageSnapshot> => {
       try {
         const snapshot =
@@ -1155,8 +1183,11 @@ export function createPlanUsageReader(
     readGenerations.set(platform, (readGenerations.get(platform) ?? 0) + 1);
     flights.delete(platform);
     rateLimits.delete(platform);
+    verdicts.delete(platform);
     cache.invalidate(platform);
   };
+  reader.signInVerdict = (platform) =>
+    isPlanUsagePlatform(platform) ? verdicts.get(platform) : undefined;
 
   return reader;
 }

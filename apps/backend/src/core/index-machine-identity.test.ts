@@ -39,9 +39,9 @@ test("a real backend tells its environment agents and coordinators its machine's
       (await backend.invoke<{ nodeId: string }>("get_node_status")).nodeId,
     );
     expect(machine?.load().cpuCores).toBeGreaterThan(0);
-    // This fresh backend is standalone, where the name is all there is to say.
-    expect(await backend["nativeAgents"]["options"].coordinatorNodeContext?.()).toBe(
-      'This machine: you run on the machine named "Mini" in Orkestrator.\n',
+    // This fresh backend is standalone: the name, and how to read this machine.
+    expect(await backend["nativeAgents"]["options"].coordinatorNodeContext?.()).toMatch(
+      /^This machine: you run on the machine named "Mini" in Orkestrator\.\nMachine setup: [^\n]+\n$/,
     );
   } finally {
     await backend.shutdown();

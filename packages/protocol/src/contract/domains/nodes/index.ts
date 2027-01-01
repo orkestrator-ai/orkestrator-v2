@@ -2,6 +2,7 @@
 export * from "./domain.js";
 export * from "./remote-access.js";
 export * from "./diagnostics.js";
+export * from "./setup.js";
 export * from "./schemas.js";
 export * from "./commands.js";
 export * from "./file-sync-commands.js";

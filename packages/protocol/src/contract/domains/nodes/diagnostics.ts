@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { nodesDomain } from "./domain.js";
+import { clipNodeSetup, nodeSetupSchema, nodeSetupWithinBounds } from "./setup.js";
 
 export const NODE_LOG_LIMITS = {
   lines: 500,
@@ -8,6 +9,15 @@ export const NODE_LOG_LIMITS = {
   bytes: 64 * 1024,
   filter: 128,
 } as const;
+
+/**
+ * A bridge's periodic look at a running turn, as a node log line. Each is
+ * about 1 KB and one is written per turn and minute while bridge diagnostics
+ * are on, so they crowd everything else out of a tail.
+ */
+export function isHeartbeatLine(line: string): boolean {
+  return /^\S+ \w+ \[bridge-diagnostics\] heartbeat(?:\s|$)/.test(line);
+}
 
 const optionalText = Schema.optionalKey(Schema.String);
 const textOrNull = Schema.NullOr(Schema.String);
@@ -25,6 +35,17 @@ export const nodeDiagnosticsSchema = Schema.Struct({
   truncated: Schema.Boolean,
   /** Older failures were left out. Absent from a leaf that predates the mark. */
   failuresTruncated: Schema.optionalKey(Schema.Boolean),
+  /** Heartbeat lines passed over on the way to `logs`, when `omitHeartbeats` asked for that. */
+  heartbeatsOmitted: Schema.optionalKey(Schema.Number),
+  /** How Orkestrator is set up there, when `setup` asked for it. */
+  setup: Schema.optionalKey(nodeSetupSchema),
+  /**
+   * Parts left empty in an answer that `setup` asked for, and why: `link` (the
+   * caller did not prove it is an attached command node) or `unreadable`.
+   */
+  withheld: Schema.optionalKey(
+    Schema.Struct({ reason: Schema.String, parts: Schema.Array(Schema.String) }),
+  ),
   failures: Schema.Array(
     Schema.Struct({
       environmentId: Schema.String,
@@ -81,6 +102,7 @@ export const NODE_DIAGNOSTICS_BOUNDS = {
   outputRows: 6,
   outputRow: 320,
   containers: 25,
+  withheldParts: 8,
 } as const;
 
 /**
@@ -117,6 +139,12 @@ export function assertNodeDiagnosticsBounds(value: NodeDiagnostics): NodeDiagnos
     if (failure.output.length > B.outputRows) fail("output");
     for (const row of failure.output) text(row, B.outputRow, "output");
   }
+  if (value.setup && !nodeSetupWithinBounds(value.setup)) fail("setup");
+  if (value.withheld) {
+    text(value.withheld.reason, B.label, "withheld");
+    if (value.withheld.parts.length > B.withheldParts) fail("withheld");
+    for (const part of value.withheld.parts) text(part, B.label, "withheld");
+  }
   const portable = value.portable;
   if (portable) {
     text(portable.docker?.version ?? null, B.label, "Docker");
@@ -150,7 +178,7 @@ export function clipNodeDiagnostics(value: NodeDiagnostics): NodeDiagnostics {
     if (bytes > NODE_LOG_LIMITS.bytes) break;
     first -= 1;
   }
-  const { portable } = value;
+  const { portable, setup, withheld } = value;
   return {
     ...value,
     capturedAt: value.capturedAt.slice(0, B.timestamp),
@@ -168,6 +196,15 @@ export function clipNodeDiagnostics(value: NodeDiagnostics): NodeDiagnostics {
       output: failure.output.slice(-B.outputRows).map((row) => row.slice(0, B.outputRow)),
     })),
     ...(value.failures.length > B.failures ? { failuresTruncated: true } : {}),
+    ...(setup ? { setup: clipNodeSetup(setup) } : {}),
+    ...(withheld
+      ? {
+          withheld: {
+            reason: label(withheld.reason),
+            parts: withheld.parts.slice(0, B.withheldParts).map(label),
+          },
+        }
+      : {}),
     ...(portable
       ? {
           portable: {
@@ -205,6 +242,14 @@ export const getNodeDiagnosticsCommand = defineCommand({
     since: optionalText,
     filter: optionalText,
     regex: Schema.optionalKey(Schema.Boolean),
+    /**
+     * Also say how Orkestrator is set up. It needs no link proof, so with this
+     * a caller without one gets an answer that names what was withheld instead
+     * of a refusal. A leaf that predates it ignores it.
+     */
+    setup: Schema.optionalKey(Schema.Boolean),
+    /** Leave heartbeat lines out of `logs` and count them. Ignored by an older leaf. */
+    omitHeartbeats: Schema.optionalKey(Schema.Boolean),
   }),
   result: nodeDiagnosticsSchema,
   critical: [],

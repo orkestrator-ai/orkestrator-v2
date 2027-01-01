@@ -14,13 +14,14 @@ import {
   type NodeStatus,
   type NodeView,
 } from "@orkestrator/protocol/command-nodes";
-import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
 
 import { chooseFixturePorts } from "../../../scripts/two-node/harness.js";
 import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import type { CommandContext } from "../src/core/commands/context.js";
+import type { ControlMcpInvoker } from "../src/core/control-shared-actions.js";
+import type { MachineDiagnostics } from "../src/core/control-mcp/node-diagnostics-read.js";
 import { registerNodeTools } from "../src/core/control-mcp/nodes.js";
 import { OrkestratorBackend } from "../src/core/index.js";
 import { leavePortableWorker } from "../src/core/portable-worker-test-support.js";
@@ -59,14 +60,14 @@ function gatewayBound(command: OrkestratorBackend) {
 }
 
 type Input = Record<string, unknown>;
-type Handler = (input: Input) => Promise<{ structuredContent: NodeDiagnostics }>;
+type Handler = (input: Input) => Promise<{ structuredContent: MachineDiagnostics }>;
 
-/** The registered coordinator tool itself, over the command node's own `invoke`. */
+/** The registered coordinator tool itself, over the command node's own Control MCP invoker. */
 function diagnosticsTool(command: OrkestratorBackend, timeoutMs?: number) {
   const tools = new Map<string, Handler>();
   registerNodeTools(
     { registerTool: (name: string, _: unknown, run: Handler) => tools.set(name, run) } as never,
-    (name, args, options) => command.invoke(name, args, options),
+    (command as unknown as { controlMcp: { invoke: ControlMcpInvoker } }).controlMcp.invoke,
     { projectId: "p", coordinatorId: "c", conversationId: "v" },
     { diagnosticsTimeoutMs: timeoutMs },
   );
@@ -172,8 +173,14 @@ test("a coordinator reads a leaf's diagnostics, also after links that opened bef
       expect.objectContaining(expected),
     );
     await nodes.restartCommand();
-    expect(await answer(nodes.command(), { nodeId, lines: 5 })).toEqual(
-      expect.objectContaining(expected),
+    const linked = await answer(nodes.command(), { nodeId, lines: 5 });
+    expect(linked).toEqual(expect.objectContaining(expected));
+    // The command node reads itself the same way, without any link.
+    const own = await answer(nodes.command(), { lines: 5 });
+    expect(own).toMatchObject({ freeDiskBytes: expect.any(Number), failures: [] });
+    expect(own).not.toHaveProperty("missing");
+    expect(Object.keys((own as MachineDiagnostics).setup!)).toEqual(
+      Object.keys((linked as MachineDiagnostics).setup!),
     );
   } finally {
     await nodes.stop();
@@ -223,9 +230,24 @@ test("a leaf bound to an older command node's lost proof says so, and answers on
     // No key of this command node is trusted there, so nothing shows that the
     // new proof comes from the same one. The user has to add the machine again.
     const nodeId = await nodes.attach();
-    expect(await answer(nodes.command(), { nodeId })).toContain(
-      "forget the machine in Settings → Machines and add it again",
-    );
+    // How it is set up needs no proof, so the answer holds that and says what is missing.
+    const refused = await answer(nodes.command(), { nodeId });
+    expect(refused).toMatchObject({
+      nodeId,
+      freeDiskBytes: null,
+      setup: { providers: expect.any(Array), github: { signIn: { state: "not-checked" } } },
+      missing: [
+        {
+          part: "logs",
+          why: expect.stringContaining(
+            "forget the machine in Settings → Machines and add it again",
+          ),
+        },
+        { part: "failures" },
+        { part: "free disk" },
+      ],
+    });
+    expect(refused).not.toHaveProperty("logs");
     await nodes.command().invoke("forget_node", { nodeId });
     await nodes.attach();
     expect(await answer(nodes.command(), { nodeId })).toEqual(expect.objectContaining({ nodeId }));
@@ -256,8 +278,8 @@ test("long logs and many failures are cut and marked; a failed read names its re
     const cut = await read({ nodeId, lines: 500 });
     environments.mockRestore();
     expect(cut).toMatchObject({ truncated: true, failuresTruncated: true });
-    expect(cut.logs.length).toBeGreaterThan(0);
-    expect(Buffer.byteLength(cut.logs.join("\n"))).toBeLessThanOrEqual(64 * 1024);
+    expect(cut.logs!.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(cut.logs!.join("\n"))).toBeLessThanOrEqual(64 * 1024);
     expect(cut.failures).toHaveLength(10);
 
     // Refused by the leaf's own rules, across the wire.
@@ -269,13 +291,19 @@ test("long logs and many failures are cut and marked; a failed read names its re
     const override = spyOn(leaf, "invoke").mockImplementation((async (
       ...args: Parameters<typeof real>
     ) => (args[0] === COMMAND ? reply(args[2]?.signal) : real(...args))) as typeof leaf.invoke);
-    await expect(read({ nodeId })).rejects.toThrow("without this read");
+    // A leaf from before the read still answers the commands Settings uses.
+    expect(await read({ nodeId })).toMatchObject({
+      setup: { run: { kind: null }, unknown: expect.arrayContaining(["how it runs"]) },
+      missing: expect.arrayContaining([
+        { part: "logs", why: expect.stringContaining("without this read") },
+      ]),
+    });
 
     reply = async () => {
       throw new Error("ENOENT: /home/someone/.config/token=hunter2");
     };
-    const hidden = await read({ nodeId }).catch((error: Error) => error.message);
-    expect(hidden).toStartWith("Could not read diagnostics: ");
+    const hidden = JSON.stringify(await read({ nodeId }));
+    expect(hidden).toContain("for a reason this version does not know");
     expect(hidden).not.toMatch(/ENOENT|someone|hunter2/);
 
     // The leaf's own call is told to stop too, rather than running on unread.

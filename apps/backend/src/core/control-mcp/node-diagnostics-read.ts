@@ -1,5 +1,6 @@
 import {
   clipNodeDiagnostics,
+  isHeartbeatLine,
   NODE_LOG_LIMITS,
   nodeDiagnosticsSchema,
   type NodeDiagnostics,
@@ -11,8 +12,9 @@ import { Schema } from "effect";
 import { runWithTimeout, WorkTimeoutError } from "../abortable-timing.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { isInvalidNodeResponse } from "../nodes/index.js";
+import { readOlderNodeSetup } from "./node-setup-read.js";
 
-/** A read scans one small log tail, and a portable worker's probes stop after 3 seconds. */
+/** A machine stops its own slowest part after 12 seconds and answers with the rest. */
 export const NODE_DIAGNOSTICS_TIMEOUT_MS = 20_000;
 
 const COMMAND = "get_node_diagnostics";
@@ -39,6 +41,7 @@ const REASONS = {
   "bad-answer":
     "that machine's answer was too large or not in a form this version can read. Update Orkestrator on both machines.",
   unknown: "that machine refused the read for a reason this version does not know.",
+  unreadable: "that machine could not read it within its time limit.",
 } as const;
 type Reason = keyof typeof REASONS | "timeout";
 
@@ -75,29 +78,39 @@ function reasonOf(error: unknown): Reason {
   return Object.hasOwn(UNCODED_REFUSALS, message) ? UNCODED_REFUSALS[message]! : "unknown";
 }
 
-function failure(reason: Reason, timeoutMs: number): Error {
-  const detail =
-    reason === "timeout"
-      ? `that machine did not answer within ${timeoutMs / 1000} seconds. It may be busy; try again.`
-      : REASONS[reason];
-  return new Error(`Could not read diagnostics: ${detail}`);
+function why(reason: Reason, timeoutMs: number): string {
+  return reason === "timeout"
+    ? `that machine did not answer within ${timeoutMs / 1000} seconds. It may be busy; try again.`
+    : REASONS[reason];
 }
 
-/** One leaf's diagnostics, cut to their limits, or an error that names why there are none. */
+/** A read that gave nothing. The message is fixed wording; `reason` is for the caller's fallback. */
+function failure(reason: Reason, timeoutMs: number): Error & { diagnosticsReason: Reason } {
+  return Object.assign(new Error(`Could not read diagnostics: ${why(reason, timeoutMs)}`), {
+    diagnosticsReason: reason,
+  });
+}
+
+/**
+ * One machine's diagnostics, cut to their limits, or an error that names why
+ * there are none. `null` reads this machine itself, in process.
+ */
 export async function readNodeDiagnosticsFrom(
   invoke: ControlMcpInvoker,
-  nodeId: string,
+  nodeId: string | null,
   args: NodeDiagnosticsOptions,
   timeoutMs = NODE_DIAGNOSTICS_TIMEOUT_MS,
 ): Promise<NodeDiagnostics> {
   // The deadline aborts the routed request, so the leaf sees its caller go away.
   const routed = await runWithTimeout(
-    (signal) =>
-      invoke<{ outcome?: string; result?: unknown }>(
-        "invoke_on_node",
-        { nodeId, command: COMMAND, args },
-        { signal },
-      ),
+    async (signal) =>
+      nodeId === null
+        ? { outcome: "ok", result: await invoke<unknown>(COMMAND, { ...args }, { signal }) }
+        : invoke<{ outcome?: string; result?: unknown }>(
+            "invoke_on_node",
+            { nodeId, command: COMMAND, args },
+            { signal },
+          ),
     { timeoutMs },
   ).catch((error: unknown) => {
     throw failure(reasonOf(error), timeoutMs);
@@ -108,4 +121,97 @@ export async function readNodeDiagnosticsFrom(
   } catch {
     throw failure("bad-answer", timeoutMs);
   }
+}
+
+/** What a machine without the setup part gets to answer the older commands. */
+const OLDER_SETUP_MS = 8_000;
+/** Refusals about the diagnostics alone: the machine still answers other commands. */
+const ONLY_DIAGNOSTICS: ReadonlySet<Reason> = new Set<Reason>([
+  "link",
+  "too-old",
+  "leaf-failed",
+  "bad-answer",
+  "unknown",
+]);
+const OLDER_VERSION =
+  "that machine runs an older Orkestrator version. Update it to get the rest; setup.unknown lists what is missing.";
+
+export type MachineDiagnostics = Partial<Omit<NodeDiagnostics, "withheld">> & {
+  /** What the answer leaves out, and why. */
+  missing?: Array<{ part: string; why: string }>;
+};
+
+/** An older machine sends its heartbeat lines; they are left out here. */
+function withoutHeartbeats(snapshot: NodeDiagnostics): NodeDiagnostics {
+  if (snapshot.heartbeatsOmitted !== undefined) return snapshot;
+  const logs = snapshot.logs.filter((line) => !isHeartbeatLine(line));
+  return { ...snapshot, logs, heartbeatsOmitted: snapshot.logs.length - logs.length };
+}
+
+/**
+ * What a coordinator reads about one machine: how Orkestrator is set up there,
+ * and its logs and failures when the machine lets this command node have them.
+ * A refusal of those alone does not fail the read. The answer then has no
+ * `logs` at all, so nobody takes an empty list for a quiet machine, and
+ * `missing` says why.
+ */
+export async function readMachineDiagnostics(
+  invoke: ControlMcpInvoker,
+  nodeId: string | null,
+  args: NodeDiagnosticsOptions & { heartbeats?: boolean },
+  timeoutMs = NODE_DIAGNOSTICS_TIMEOUT_MS,
+): Promise<MachineDiagnostics> {
+  const { heartbeats, ...options } = args;
+  const started = Date.now();
+  let snapshot: NodeDiagnostics | undefined;
+  let refusal: (Error & { diagnosticsReason?: Reason }) | undefined;
+  try {
+    snapshot = await readNodeDiagnosticsFrom(
+      invoke,
+      nodeId,
+      { ...options, setup: true, ...(heartbeats ? {} : { omitHeartbeats: true }) },
+      timeoutMs,
+    );
+    if (!heartbeats) snapshot = withoutHeartbeats(snapshot);
+  } catch (error) {
+    refusal = error as Error & { diagnosticsReason?: Reason };
+    if (nodeId === null || !ONLY_DIAGNOSTICS.has(refusal.diagnosticsReason!)) throw error;
+  }
+  if (snapshot?.setup || nodeId === null) {
+    const { withheld, ...answer } = snapshot!;
+    if (!withheld) return answer;
+    const { logs: _, truncated: __, failures: ___, heartbeatsOmitted: ____, ...rest } = answer;
+    const reason = Object.hasOwn(REASONS, withheld.reason)
+      ? (withheld.reason as keyof typeof REASONS)
+      : "unknown";
+    return { ...rest, missing: withheld.parts.map((part) => ({ part, why: REASONS[reason] })) };
+  }
+  const startedAt = snapshot
+    ? new Date(Date.parse(snapshot.capturedAt) - snapshot.uptimeSeconds * 1000)
+    : null;
+  const setup = await readOlderNodeSetup(
+    invoke,
+    nodeId,
+    startedAt && Number.isFinite(startedAt.getTime()) ? startedAt.toISOString() : null,
+    Math.min(OLDER_SETUP_MS, Math.max(timeoutMs / 4, timeoutMs - (Date.now() - started))),
+  );
+  if (!snapshot) {
+    if (!setup) throw refusal;
+    const reason = why(refusal!.diagnosticsReason!, timeoutMs);
+    return {
+      setup,
+      missing: [
+        ...["logs", "failures", "version, uptime, memory and free disk"].map((part) => ({
+          part,
+          why: reason,
+        })),
+        ...(setup.unknown.length ? [{ part: "some of setup", why: OLDER_VERSION }] : []),
+      ],
+    };
+  }
+  return {
+    ...snapshot,
+    ...(setup ? { setup } : {}),
+    missing: [{ part: setup ? "some of setup" : "setup", why: OLDER_VERSION }],
+  };
 }

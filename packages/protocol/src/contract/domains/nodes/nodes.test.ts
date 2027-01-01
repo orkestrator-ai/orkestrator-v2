@@ -19,6 +19,7 @@ import {
   RoutedResultSchema,
   assertNodeDiagnosticsBounds,
   clipNodeDiagnostics,
+  isHeartbeatLine,
   forgetNodeCommand,
   invokeOnNodeCommand,
   listNodesCommand,
@@ -260,6 +261,46 @@ describe("a diagnostics snapshot over its bounds", () => {
     expect(cut.portable?.containers).toHaveLength(25);
   });
 
+  it("cuts the setup part and what was withheld too", () => {
+    const signIn = { state: long, checkedAt: long, note: long };
+    const tool = { state: long, version: long, pinnedVersion: long };
+    const task = {
+      kind: long,
+      state: long,
+      stage: long,
+      error: long,
+      version: long,
+      startedAt: long,
+      completedAt: long,
+    };
+    const over = {
+      ...within,
+      withheld: { reason: long, parts: Array.from({ length: 9 }, () => long) },
+      setup: {
+        run: { kind: long, unit: long, startedAt: long, restart: long },
+        providers: Array.from({ length: 17 }, () => ({ platform: long, tool, signIn })),
+        github: { credential: long, tool, signIn },
+        tasks: Array.from({ length: 9 }, () => task),
+        image: {
+          state: long,
+          name: long,
+          builtForVersion: long,
+          olderThanBackend: null,
+          outdatedEnvironments: null,
+        },
+        restartInterrupts: null,
+        unknown: Array.from({ length: 33 }, () => long),
+      },
+    };
+    expect(() => assertNodeDiagnosticsBounds(over)).toThrow("setup");
+    const cut = assertNodeDiagnosticsBounds(clipNodeDiagnostics(over));
+    expect(cut.setup!.providers).toHaveLength(16);
+    expect(cut.setup!.tasks).toHaveLength(8);
+    expect(cut.setup!.unknown).toHaveLength(32);
+    expect(cut.setup!.run.restart).toHaveLength(300);
+    expect(cut.withheld!.parts).toHaveLength(8);
+  });
+
   it("is unchanged within them, and one line over the log budget is left out", () => {
     expect(clipNodeDiagnostics(within)).toEqual(within);
     expect(clipNodeDiagnostics({ ...within, logs: ["y".repeat(70 * 1024)] })).toMatchObject({
@@ -267,4 +308,16 @@ describe("a diagnostics snapshot over its bounds", () => {
       truncated: true,
     });
   });
+});
+
+it("a heartbeat line is known by its tag and event, not by what a line mentions", () => {
+  const at = "2026-12-18T00:00:00.000Z";
+  expect(isHeartbeatLine(`${at} info [bridge-diagnostics] heartbeat source=turn`)).toBe(true);
+  expect(isHeartbeatLine(`${at} info [bridge-diagnostics] heartbeat`)).toBe(true);
+  for (const line of [
+    `${at} info [bridge-diagnostics] heartbeat-lost source=turn`,
+    `${at} warn [backend] starting text="[bridge-diagnostics] heartbeat"`,
+    "heartbeat",
+  ])
+    expect(isHeartbeatLine(line)).toBe(false);
 });

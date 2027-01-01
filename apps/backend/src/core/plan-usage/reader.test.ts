@@ -1712,3 +1712,76 @@ describe("limit resets", () => {
     expect(stale.resets).toBeUndefined();
   });
 });
+
+describe("the sign-in verdict of a usage read", () => {
+  const usage = { five_hour: { utilization: 1, resets_at: "2026-09-11T22:00:00.000Z" } };
+  function claudeReader(answer: () => Response | Promise<Response>) {
+    let now = 1_000;
+    const read = createPlanUsageReader({
+      fetchImpl: async () => answer(),
+      now: () => now,
+      credentials: { claude: async () => "token" },
+    });
+    return { read, advance: (ms: number) => (now += ms) };
+  }
+
+  test("only a 2xx or a 401 settles it; anything else keeps the earlier one and its time", async () => {
+    let status = 200;
+    const { read, advance } = claudeReader(() => jsonResponse(usage, status));
+    const context = contextWithGlobal();
+    expect(read.signInVerdict("claude")).toBeUndefined();
+    await read(context, "claude", { force: true });
+    expect(read.signInVerdict("claude")).toEqual({ accepted: true, at: 1_000 });
+    for (status of [403, 500]) {
+      advance(1_000);
+      await read(context, "claude", { force: true });
+      expect(read.signInVerdict("claude")).toEqual({ accepted: true, at: 1_000 });
+    }
+    status = 401;
+    await read(context, "claude", { force: true });
+    expect(read.signInVerdict("claude")).toEqual({ accepted: false, at: 3_000 });
+  });
+
+  test("windows a session reported and a read without a credential prove nothing", async () => {
+    const read = createPlanUsageReader({
+      fetchImpl: async () => jsonResponse(usage),
+      credentials: { codex: async () => JSON.stringify({ OPENAI_API_KEY: "key" }) },
+    });
+    read.recordSessionWindows("codex", [{ window: "primary", usedPercent: 3 }]);
+    await read(contextWithGlobal(), "codex");
+    await read(contextWithGlobal(), "codex", { force: true });
+    expect(read.signInVerdict("codex")).toBeUndefined();
+  });
+
+  test("a changed account drops it, and a read from before the change cannot bring it back", async () => {
+    const answer = Promise.withResolvers<Response>();
+    const asked = Promise.withResolvers<void>();
+    const { read } = claudeReader(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+    const before = read(contextWithGlobal(), "claude", { force: true });
+    await asked.promise;
+    read.invalidate("claude");
+    answer.resolve(jsonResponse(usage));
+    await before;
+    expect(read.signInVerdict("claude")).toBeUndefined();
+  });
+
+  test("Cursor's key is judged by its exchange, not by the short-lived token", async () => {
+    const statuses: Record<string, number> = { exchange: 401, usage: 401 };
+    const read = createPlanUsageReader({
+      fetchImpl: async (input) =>
+        String(input).includes("GetCurrentPeriodUsage")
+          ? jsonResponse({}, statuses.usage)
+          : jsonResponse({ accessToken: tokenExpiringAt(4_000_000_000) }, statuses.exchange),
+      credentials: { cursor: async () => "key" },
+    });
+    const context = contextWithGlobal();
+    await read(context, "cursor", { force: true });
+    expect(read.signInVerdict("cursor")).toMatchObject({ accepted: false });
+    statuses.exchange = 200;
+    await read(context, "cursor", { force: true });
+    expect(read.signInVerdict("cursor")).toMatchObject({ accepted: true });
+  });
+});

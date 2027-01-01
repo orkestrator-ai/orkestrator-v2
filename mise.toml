@@ -323,7 +323,11 @@ description = "Run the given component browser specs (e2e/*.spec.ts), with the s
 raw_args = true
 depends = ["playwright:install"]
 env = { NODE_ENV = false }
-run = "bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts"
+# With ORKESTRATOR_E2E_BROWSER=webkit on a Linux x64 host whose WebKit lacks libraries, this
+# points the run at a private copy that has them (scripts/playwright-browsers-env.ts);
+# in every other case it changes nothing. It runs outside the loopback namespace: the
+# copy is downloaded the first time.
+run = 'browsers_env=$(bun scripts/playwright-browsers-env.ts) && eval "$browsers_env" && bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts'
 
 [tasks."test:browser:public-files"]
 description = "Run the given public-site browser specs (e2e/public-site/*.spec.ts), as test:browser runs them"

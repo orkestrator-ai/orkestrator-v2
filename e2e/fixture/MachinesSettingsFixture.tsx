@@ -80,10 +80,6 @@ const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 const refusedMode = new URLSearchParams(window.location.search).get("refused");
 const repairEnds = (refusedMode ?? "").split(",").filter(Boolean);
 let linkRefused = refusedMode !== null;
-const withLink = (node: typeof deskNode) => ({
-  ...node,
-  connection: { ...node.connection, ...(linkRefused ? { linkRefused } : {}) },
-});
 
 const deskNode = {
   nodeId: "bk_desk",
@@ -118,6 +114,11 @@ const deskNode = {
             }),
       }
     : {}),
+};
+
+const refusedDeskNode = {
+  ...deskNode,
+  connection: { ...deskNode.connection, linkRefused: true },
 };
 
 // `?fleet`: a command node with several machines, for ordering and the CPU readings.
@@ -410,7 +411,8 @@ function installMachinesFixture() {
               revision: 1,
               mode: "command",
               suspended: false,
-              nodes: fleetMode ? fleetNodes : [withLink(deskNode)],
+              // The same object on every read: a new one counts as newer than a save's answer.
+              nodes: fleetMode ? fleetNodes : [linkRefused ? refusedDeskNode : deskNode],
               pendingDetaches: [],
             };
           case "get_node_summaries":

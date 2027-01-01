@@ -311,42 +311,42 @@ test("describeHostUpdateJob names the machine when given one, else says the host
     [
       job({ state: "waiting-for-idle" }),
       null,
-      "2.37.4-beta is ready. Waiting until nothing is running on mini.",
+      "2.37.4-beta is ready. Waiting until nothing is running on mill.",
       "2.37.4-beta is ready. Waiting until nothing is running on the host.",
     ],
     [
       job({ state: "waiting-for-idle", idleDeadline: deadline }),
       null,
-      `2.37.4-beta is ready. Waiting until nothing is running on mini (at most until ${until}).`,
+      `2.37.4-beta is ready. Waiting until nothing is running on mill (at most until ${until}).`,
       `2.37.4-beta is ready. Waiting until nothing is running on the host (at most until ${until}).`,
     ],
     [
       job({ state: "awaiting-restart" }),
       30,
-      "2.37.4-beta is ready. mini restarts in 30 s unless someone there postpones it.",
+      "2.37.4-beta is ready. mill restarts in 30 s unless someone there postpones it.",
       "2.37.4-beta is ready. The host restarts in 30 s unless someone there postpones it.",
     ],
     [
       job({ state: "awaiting-restart" }),
       null,
-      "2.37.4-beta is ready. mini is restarting…",
+      "2.37.4-beta is ready. mill is restarting…",
       "2.37.4-beta is ready. The host is restarting…",
     ],
     [
       job({ state: "restarting" }),
       null,
-      "Restarting mini to install 2.37.4-beta. This page reconnects when it is back.",
+      "Restarting mill to install 2.37.4-beta. This page reconnects when it is back.",
       "Restarting the host to install 2.37.4-beta. This page reconnects when it is back.",
     ],
     [
       job({ state: "postponed" }),
       null,
-      "Postponed on mini. 2.37.4-beta installs the next time Orkestrator quits there.",
+      "Postponed on mill. 2.37.4-beta installs the next time Orkestrator quits there.",
       "Postponed on the host. 2.37.4-beta installs the next time Orkestrator quits there.",
     ],
   ];
   for (const [updateJob, secondsLeft, named, unnamed] of cases) {
-    expect(describeHostUpdateJob(updateJob, secondsLeft, "mini")).toBe(named);
+    expect(describeHostUpdateJob(updateJob, secondsLeft, "mill")).toBe(named);
     expect(describeHostUpdateJob(updateJob, secondsLeft)).toBe(unnamed);
   }
 });
@@ -436,7 +436,7 @@ test("an update by the helper describes the container and what is left to do", (
     describeHostUpdateJob(
       job({ helper: true, fromVersion: "2.43.0-beta", targetVersion: "2.43.1-beta", ...overrides }),
       overrides.state === "awaiting-restart" ? 42 : null,
-      "mini",
+      "mill",
     );
   expect(helped({ state: "downloading", progressPercent: 0 })).toBe(
     "The update helper is downloading and checking the new worker…",
@@ -444,7 +444,7 @@ test("an update by the helper describes the container and what is left to do", (
   expect(helped({ state: "awaiting-restart" })).toBe(
     "2.43.1-beta is ready. The worker is replaced in 42 s.",
   );
-  expect(helped({ state: "restarting" })).toContain("Replacing the worker on mini");
+  expect(helped({ state: "restarting" })).toContain("Replacing the worker on mill");
   expect(helped({ state: "succeeded", note: "One thing is left." })).toBe(
     "Updated the container, backend and ork-worker command from 2.43.0-beta to 2.43.1-beta. One thing is left.",
   );

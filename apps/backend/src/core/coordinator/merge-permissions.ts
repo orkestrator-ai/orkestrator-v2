@@ -2,7 +2,7 @@
  * How a user's merge request stands after their message: it waits while
  * Orkestrator tests first, follows Orkestrator's own update of the branch, and
  * ends when somebody else changed the pull request. Nothing here creates one;
- * only an admitted user turn does (`merge-request.ts`).
+ * only a message the user sent does (`merge-request.ts`, `sent-merges.ts`).
  */
 import {
   coordinatorRuntimeId,
@@ -13,6 +13,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { parseRelayedPrPipelineResult } from "@orkestrator/protocol/pr-merge-readiness";
 import type { CommandContext } from "../commands/index.js";
 import {
+  MERGE_REQUEST_MAX_AGE_MS,
   mergeRequestRules,
   sameMergeRequest,
   sameMergeUrl,
@@ -20,7 +21,9 @@ import {
 } from "../merge-requests.js";
 import type { StorageService } from "../storage/index.js";
 import { actionHash, type CoordinatorCaller } from "./action-scope.js";
+import { MERGE_TAKEN_BACK } from "./merge-request.js";
 import { prKeyTag } from "./pr-status.js";
+import { withdrawSentMerge } from "./sent-merges.js";
 
 const log = createLogger("coordinator");
 
@@ -99,15 +102,16 @@ export async function endMergeRequest(
 }
 
 /**
- * The user takes back whichever request stands for the pull request. True when
- * there was one. Refused once the merge is on its way to GitHub: saying that it
- * ended would be wrong.
+ * The user takes back whichever request stands for the pull request, and one
+ * that a message in this turn is about to make. True when there was one. Refused
+ * once the merge is on its way to GitHub: saying that it ended would be wrong.
  */
 export async function cancelMergeRequest(
   storage: MergeRequestStorage,
   caller: CoordinatorCaller,
   url: string,
 ): Promise<boolean> {
+  const withdrawn = await withdrawSentMerge(storage, caller, url);
   const result = await changeMergeRequests<"none" | "sending" | "ended">(
     storage,
     caller,
@@ -122,8 +126,13 @@ export async function cancelMergeRequest(
     throw new Error(
       "Too late to take back: this merge was already sent to GitHub. Check the pull request and tell the user how it ended.",
     );
-  if (result === "ended") log.info("pr.merge-request-ended", { ...caller });
-  return result === "ended";
+  if (result !== "ended" && !withdrawn) return false;
+  storage.coordinators.mergeActivity.noteRefused(runtimeIdOf(caller), {
+    url,
+    reason: MERGE_TAKEN_BACK,
+  });
+  log.info("pr.merge-request-ended", { ...caller });
+  return true;
 }
 
 /**
@@ -147,7 +156,8 @@ export async function claimMergeRequest(
 }
 
 /**
- * Holds the merges of one message to its order, for the first try of each. A
+ * Holds the merges of one message to its order, for the first try of each. That
+ * includes what it names first and an earlier message had asked for. A
  * refusal or a wait counts as a try, so it never holds up the next one. Call it
  * where the merges of the repository run one after another.
  */
@@ -161,16 +171,23 @@ export async function assertMergeOrder(
   if (!mergeActivity.attempted(runtimeId, request)) {
     const rules = await mergeRequestRules(storage, caller, Date.now());
     const workspace = await storage.coordinators.getCoordinatorWorkspaceById(caller.coordinatorId);
-    const asked = standingMergeRequests(
+    const standing = standingMergeRequests(
       workspace?.conversations.find((item) => item.id === caller.conversationId),
       rules,
-    ).filter((item) => item.requestedAt === request.requestedAt);
-    const before = asked
-      .slice(
+    );
+    const asked = standing.filter((item) => item.requestedAt === request.requestedAt);
+    const before = [
+      ...standing.filter((item) =>
+        request.after?.some(
+          (earlier) =>
+            sameMergeUrl(earlier.url, item.url) && earlier.requestedAt === item.requestedAt,
+        ),
+      ),
+      ...asked.slice(
         0,
         asked.findIndex((item) => sameMergeUrl(item.url, request.url)),
-      )
-      .find((item) => !mergeActivity.attempted(runtimeId, item));
+      ),
+    ].find((item) => !mergeActivity.attempted(runtimeId, item));
     if (before) {
       const number = before.url.split("/").at(-1);
       throw new Error(
@@ -204,6 +221,11 @@ export async function keepMergeRequest(
   { environmentId, nodeId, prUrl }: MergeRequestPlace,
 ): Promise<KeptMergeRequest> {
   const { url, requestedAt } = request;
+  // Asked for a day ago, in a message that waited in the queue since.
+  if (Date.now() - Date.parse(requestedAt) >= MERGE_REQUEST_MAX_AGE_MS) {
+    await endMergeRequest(context.storage, caller, request);
+    return "ended";
+  }
   if (!(await changeMergeRequest(context.storage, caller, request, { ...request, waiting: true })))
     return "ended";
   try {
@@ -278,6 +300,10 @@ export async function assertRequestedPull(
   const { url, headSha, baseBranch } = request;
   const ended = async (why: string): Promise<never> => {
     await endMergeRequest(context.storage, caller, request);
+    context.storage.coordinators.mergeActivity.noteRefused(runtimeIdOf(caller), {
+      url,
+      reason: why,
+    });
     throw new Error(
       `${why} The user's request ended with that. Tell them and wait for a new direct user message.`,
     );

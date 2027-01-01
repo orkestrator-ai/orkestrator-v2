@@ -123,8 +123,8 @@ No change. Every recurrence is on macOS and the Linux stress passes; the EINVAL 
 
 ## Investigation (2026-11-19, status stays open)
 
-Not reproduced on macOS (arktech-mini, APFS temporary root) at base
-`fe9d1f5d6`: 120 serial single-case runs, 100 single-case runs under
+Not reproduced on macOS (Mac A, Apple M5 Pro, 18 cores, APFS temporary root) at
+base `fe9d1f5d6`: 120 serial single-case runs, 100 single-case runs under
 `scripts/test-under-contention.ts --burners 8`, and 80 whole-file runs under
 the same contention all passed. A standalone script that swaps a relative
 symlink with `rename` 10,701 times while reading a file through it
@@ -138,9 +138,9 @@ second run the private `TMPDIR` the preload set is gone, `tmpdir()` returns
 
 - **CI:** The failed-job logs of 509 failed CI runs from 2026-11-16 to 2026-12-07 (`gh run view --log-failed`) were searched for this case's test names and owning file; it did not fail. The CI jobs scanned run Linux, and every
   recorded failure was on macOS, so their absence says little.
-- **Not reproduced:** this sweep ran on Linux (omarchy-hp), where the
-  `EINVAL` from opening a file through a replaced symlink has not been seen;
-  the 2026-11-19 macOS attempts also passed.
+- **Not reproduced:** this sweep ran on Linux host C (x64, 12 cores),
+  where the `EINVAL` from opening a file through a replaced symlink has not been
+  seen; the 2026-11-19 macOS attempts also passed.
 - **Needed:** a macOS run of repeated processes (not `--rerun-each`; see
   above) under contention, or the next failure's full error with its path.
 

@@ -89,14 +89,14 @@ describe("agent mail conversations", () => {
   });
 
   test.each([
-    ["Project coordinator", "Project Coordinator on mini"],
-    ["Release lead", "Release lead on mini"],
+    ["Project coordinator", "Project Coordinator on mill"],
+    ["Release lead", "Release lead on mill"],
   ])("formats retained Coordinator mail with title %s", (title, displayName) => {
     const from = {
       kind: "node" as const,
       role: "coordinator" as const,
-      nodeId: "bk_mini",
-      nodeName: "mini",
+      nodeId: "bk_mill",
+      nodeName: "mill",
       projectId: "p",
       environmentId: "coordinator:c:v",
       tabId: "coordinator-tab",
@@ -122,16 +122,16 @@ describe("agent mail conversations", () => {
   });
 
   test.each([
-    ["worker", "worker on omarchy-hp", undefined],
-    ["Claude 2", "Claude 2 on omarchy-hp", "worker"],
+    ["worker", "worker on orchard-hq", undefined],
+    ["Claude 2", "Claude 2 on orchard-hq", "worker"],
   ])(
     "keeps the node sender's environment distinct from title %s",
     (title, displayName, environmentName) => {
       const from = {
         kind: "node" as const,
         role: "agent" as const,
-        nodeId: "bk_hp",
-        nodeName: "omarchy-hp",
+        nodeId: "bk_hq",
+        nodeName: "orchard-hq",
         projectId: "p",
         environmentId: "leaf-env",
         tabId: "tab",

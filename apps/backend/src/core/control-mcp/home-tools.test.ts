@@ -66,7 +66,7 @@ describe("Orkestrator home credential", () => {
         }),
       ).toThrow();
       harness.overrides.set("get_node_status", () => ({ mode: "command", nodeId: "bk_self" }));
-      harness.overrides.set("get_backend_profile", () => ({ revision: 1, displayName: "Mini" }));
+      harness.overrides.set("get_backend_profile", () => ({ revision: 1, displayName: "Mill" }));
       harness.overrides.set("list_nodes", () => ({
         nodes: [
           {
@@ -83,7 +83,7 @@ describe("Orkestrator home credential", () => {
       });
       expect(machines.body.result?.structuredContent).toEqual({
         localNodeId: "bk_self",
-        localName: "Mini",
+        localName: "Mill",
         connected: [{ nodeId: "bk_other", name: "Other" }],
       });
     },

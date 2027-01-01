@@ -31,7 +31,7 @@ Not changed. The `Open beside` action was missing for 15 s after a rename while 
 
 ## Sweep runs on Linux (2026-12-08): separate whole-test timeout
 
-Six runs of the complete owner on Linux (omarchy-hp, 12 cores, headless,
+Six runs of the complete owner on Linux host C (12 cores, headless,
 credential-free), base `922113751`, each
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name design-isolated-N -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex`
 on a fresh disposable profile (one worker); no renderer source was edited

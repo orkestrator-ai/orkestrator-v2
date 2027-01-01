@@ -4,18 +4,18 @@
 
 Analysed 2026-11-22 against `main` at `af78acfbf`. From the self-improvement
 ticket for `backend:crashed` (digest 20261122T183223Z-99f9081d), which counted
-two backend runs on omarchy-hp that ended without a clean-exit marker on
-2026-11-15.
+two backend runs on Linux host C (x64, 12 cores) that ended without a clean-exit
+marker on 2026-11-15.
 
 ### Tasks
 
-1. **Name the process that SIGKILLed the production backend on omarchy-hp**: an audit trail during a heavy validation plan. Status: open (needs the user's `sudo`; item in 7568).
+1. **Name the process that SIGKILLed the production backend on Linux host C**: an audit trail during a heavy validation plan. Status: open (needs the user's `sudo`; item in 7568).
 2. **Keep validation commands out of the production backend's reach on Linux**: decide whether to run them in their own PID namespace. Status: open (depends on 1).
 
-### 1. Name the process that SIGKILLed the production backend on omarchy-hp
+### 1. Name the process that SIGKILLed the production backend on Linux host C
 
 **Problem.** On 2026-11-15 at 21:26:31 UTC the production backend on
-omarchy-hp (app 2.38.2-beta) died with `SIGKILL` while its desktop survived.
+Linux host C (app 2.38.2-beta) died with `SIGKILL` while its desktop survived.
 The next start logged `previous-run outcome=crashed ranForMs=600304`. The same
 thing happened three times on 2026-10-26, and the sender was never named.
 
@@ -26,7 +26,7 @@ kill. A build pipeline's review had submitted its validation plan at 21:19:00
 in workspace `orkestrator-v2-20261115-154953-c67437548ea4`: `mise run
 test:full`, `test:browser`, `test:agent:electron`, `test:package:security`
 and `test:agent:browser:isolated`, run together as descendants of the
-production backend. `coredumpctl` on omarchy-hp lists, all in the production
+production backend. `coredumpctl` on Linux host C lists, all in the production
 app's own cgroup (`app-orkestrator\x2dv2-4721.scope`):
 
 - 21:26:30, one second before the kill: a Playwright Chromium
@@ -58,7 +58,8 @@ and [process-crashes-and-kills.md](../../debugging/process-crashes-and-kills.md#
 **Decisions.**
 
 - **How to catch the sender.**
-  - **Audit rules on omarchy-hp while a pipeline runs the same plan (recommended).**
+  - **Audit rules on Linux host C while a pipeline runs the same plan
+    (recommended).**
     - Pros: names the sender's pid, parent and command line; costs nothing until it fires.
     - Cons: needs `sudo` from the user, and the rules go at a reboot.
   - **Reproduce on purpose in a disposable environment with the same plan.**
@@ -95,7 +96,7 @@ namespace pids. Not tried.
 
 ## Current state
 
-The other ending the digest counted was not a backend failure: omarchy-hp
+The other ending the digest counted was not a backend failure: Linux host C
 itself stopped at about 16:23 UTC on 2026-11-15 (the boot's journal ends with
 no shutdown record, and the machine booted again at 21:12), so its 38.5-hour
 backend run could not write a marker. Since that fix, a backend records the

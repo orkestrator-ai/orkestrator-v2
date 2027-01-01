@@ -10,7 +10,7 @@ import { benchOption as option, createAgentMailBenchFixture } from "./agent-mail
  *     [--environments 100] [--tabs 6] [--messages 600] [--sequential 600] \
  *     [--concurrent 40]
  *
- * The defaults approximate arktech-mini on 2026-10-28: about 600 mailboxes
+ * The defaults approximate an 18-core Mac on 2026-10-28: about 600 mailboxes
  * and a 1.2 MB agent mail store. Reports sequential handshake latency, the
  * wall time and backend CPU per handshake of a concurrent burst, and the cost
  * of one `listAgentMailboxes` read. Figures are machine- and load-specific;

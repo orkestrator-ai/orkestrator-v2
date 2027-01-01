@@ -39,12 +39,13 @@ case 1320 remains open for that distinct symptom.
 
 ## 2026-11-09 Vim readiness follow-up
 
-Electron 45.2.3 qualification on mini at `4087ff472` reported 68 passed,
-5 skipped and 1 failed with one worker (652.2 s): terminal resume waited for
-`resume.txt` and `0,0-1`, but the empty editor displayed no ruler. The unchanged
-owner reproduced the same assertion alone (1 failed, 13.6 s), so this symptom
-is deterministic rather than a new flake recurrence. Mini uses `/usr/bin/vim`
-9.1; `vim -u NONE -N -n -es -c 'set ruler?' -c 'qa!'` reports `noruler`.
+Electron 45.2.3 qualification on Mac A (Apple M5 Pro, 18 cores) at `4087ff472`
+reported 68 passed, 5 skipped and 1 failed with one worker (652.2 s): terminal
+resume waited for `resume.txt` and `0,0-1`, but the empty editor displayed no
+ruler. The unchanged owner reproduced the same assertion alone (1 failed, 13.6
+s), so this symptom is deterministic rather than a new flake recurrence. Mac A
+uses `/usr/bin/vim` 9.1; `vim -u NONE -N -n -es -c 'set ruler?' -c 'qa!'`
+reports `noruler`.
 
 The fixture now starts its editor with `-c "set ruler"`. It retains the
 readiness assertion, saved-file check and same-shell PID checks. The owning
@@ -71,7 +72,7 @@ An intervening adjacent-port setup failure is tracked separately as
 
 ## Recurrence (2026-12-06)
 
-**Recurrence.** On `arktech-mini` (macOS 27.2, Apple silicon, 1920x1080
+**Recurrence.** On Mac A (macOS 27.2, Apple silicon, 1920x1080
 display, load average 11 to 21), branch based on `main` at `5124c9a58`
 (`mise run flaky:recurrence -- 1320 --base 5124c9a58`: open, record as a
 recurrence), with the spec's window hidden (`a55a1aebd`). The command was

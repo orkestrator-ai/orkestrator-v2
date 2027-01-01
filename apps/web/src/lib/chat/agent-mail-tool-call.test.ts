@@ -99,8 +99,8 @@ describe("agentMailToolCall", () => {
   test("keeps the names another node reported for a recipient there", () => {
     const result = {
       message: {
-        nodeId: "bk_hp",
-        node: "omarchy-hp",
+        nodeId: "bk_hq",
+        node: "orchard-hq",
         messageId: "m2",
         toEnvironmentId: "leaf-env",
         toTabId: "startup-agent",
@@ -112,7 +112,7 @@ describe("agentMailToolCall", () => {
     const call = agentMailToolCall(
       toolPart(
         "mcp__orkestrator__send_message",
-        { requestId: "r2", toEnvironmentId: "leaf-env", nodeId: "bk_hp", body: "Fix it." },
+        { requestId: "r2", toEnvironmentId: "leaf-env", nodeId: "bk_hq", body: "Fix it." },
         { toolOutput: JSON.stringify(result) },
       ),
     );
@@ -121,7 +121,7 @@ describe("agentMailToolCall", () => {
       tabId: "startup-agent",
       environmentName: "fix-login-bug",
       tabName: "Claude 2",
-      node: "omarchy-hp",
+      node: "orchard-hq",
     });
   });
 

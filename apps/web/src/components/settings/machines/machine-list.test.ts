@@ -129,38 +129,38 @@ describe("buildMachineList", () => {
   });
 
   test("a machine is listed once however many ways it is saved or reached", () => {
-    // The window is on mini, a remote command node; mbp3 is this device (Local) and
+    // The window is on mill, a remote command node; lab3 is this device (Local) and
     // also saved at its Tailscale address without a proved identity.
     const entries = buildMachineList({
-      status: { ...status, nodeId: "bk_mini" as never },
-      nodes: nodes(node("mbp3", "mbp3"), node("gram", "omarchy-gram")),
+      status: { ...status, nodeId: "bk_mill" as never },
+      nodes: nodes(node("lab3", "lab3"), node("glen", "orchard-glen")),
       connections: {
-        activeConnectionId: "mini",
+        activeConnectionId: "mill",
         connections: [
-          { ...local, active: false, backendId: "bk_mbp3" as never },
-          remote("mini", {
+          { ...local, active: false, backendId: "bk_lab3" as never },
+          remote("mill", {
             active: true,
-            backendId: "bk_mini" as never,
-            address: "https://mini.tailnet.ts.net",
+            backendId: "bk_mill" as never,
+            address: "https://mill.tailnet.ts.net",
           }),
-          remote("mini-again", { address: "https://mini.tailnet.ts.net" }),
-          remote("mbp3-tailnet", { address: "https://mbp3.tailnet.ts.net" }),
-          remote("gram", { address: "https://gram.tailnet.ts.net" }),
-          remote("hp", { address: "https://hp.tailnet.ts.net", backendId: "bk_hp" as never }),
-          remote("hp-ssh", { address: null, backendId: "bk_hp" as never }),
+          remote("mill-again", { address: "https://mill.tailnet.ts.net" }),
+          remote("lab3-tailnet", { address: "https://lab3.tailnet.ts.net" }),
+          remote("glen", { address: "https://glen.tailnet.ts.net" }),
+          remote("hq", { address: "https://hq.tailnet.ts.net", backendId: "bk_hq" as never }),
+          remote("hq-ssh", { address: null, backendId: "bk_hq" as never }),
         ],
       },
-      selfProfile: { revision: 1, displayName: "mini", colorToken: "violet", updatedAt: "t" },
+      selfProfile: { revision: 1, displayName: "mill", colorToken: "violet", updatedAt: "t" },
       workspaceNodeId: null,
     });
     expect(entries.map((entry) => [entry.name, entry.role])).toEqual([
-      ["mini", "self"],
-      ["mbp3", "node"],
-      ["omarchy-gram", "node"],
-      ["hp.example", "device"],
+      ["mill", "self"],
+      ["lab3", "node"],
+      ["orchard-glen", "node"],
+      ["hq.example", "device"],
     ]);
     // The node keeps the saved connection with its proved identity.
-    expect(entries.find((entry) => entry.name === "mbp3")?.connection?.id).toBe("local");
+    expect(entries.find((entry) => entry.name === "lab3")?.connection?.id).toBe("local");
   });
 
   test("the node the window's workspace is on is the current machine but does not move", () => {

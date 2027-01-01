@@ -1,6 +1,6 @@
 /**
  * The ledger's periodic work must not scan its large tables (to-do 0741 task
- * 6). `bun:sqlite` runs on the event loop, and at arktech-mini's size (2.8M
+ * 6). `bun:sqlite` runs on the event loop, and at the size of a busy Mac's ledger (2.8M
  * rows, 1.26 GB) one statement over a whole table took 1 to 24 s with a cold
  * page cache: the hourly pass's superseded-measurement query, the provider
  * turn diffs past the window, the open tool windows, and a purged binding's

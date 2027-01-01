@@ -14,7 +14,10 @@ import {
   type NodeStatus,
   type NodeView,
 } from "@orkestrator/protocol/command-nodes";
-import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
+import type {
+  NodeDiagnostics,
+  NodeLinkRepairResult,
+} from "@orkestrator/protocol/contract/domains/nodes";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
 
@@ -77,6 +80,9 @@ function diagnosticsTool(command: OrkestratorBackend, timeoutMs?: number) {
 const answer = (command: OrkestratorBackend, input: Input) =>
   diagnosticsTool(command)(input).catch((error: Error) => error.message);
 
+const coordinationOf = (node: OrkestratorBackend) =>
+  (node as unknown as { context: CommandContext }).context.nodeCoordination!;
+
 /** The link is up and the command node has recorded it, so it is in command mode. */
 async function connected(command: OrkestratorBackend) {
   const deadline = Date.now() + 10_000;
@@ -93,13 +99,12 @@ async function pair() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ork-node-diagnostics-"));
   const commandDir = path.join(dir, "command");
   const leafDir = path.join(dir, "leaf");
-  const leaf = backend(leafDir);
+  let leaf = backend(leafDir);
   let command = backend(commandDir);
   await Promise.all([leaf.init(), command.init()]);
   // Chosen before they are bound, so neither is one the production app uses.
-  const remote = await retryOnAddressInUse(async () => {
-    const [port, controlPort] = await chooseFixturePorts(2);
-    return startGateway({
+  const serveLeaf = (port: number, controlPort: number) =>
+    startGateway({
       port,
       strictPort: true,
       controlPort,
@@ -107,7 +112,12 @@ async function pair() {
       backendHello: () => leaf.backendHelloIdentity(),
       nodeHooks: leaf.nodeGateway(),
     });
+  let ports: number[] = [];
+  const remote = await retryOnAddressInUse(async () => {
+    ports = await chooseFixturePorts(2);
+    return serveLeaf(ports[0]!, ports[1]!);
   });
+  let gateway = remote.gateway;
   await command.invoke("set_command_node_enabled", { enabled: true });
   const logs = path.join(leafDir, "backend", "logs");
   await mkdir(logs, { recursive: true });
@@ -118,6 +128,18 @@ async function pair() {
     leaf,
     remote,
     command: () => command,
+    /** A new process over the same data, at the same address. */
+    restartLeaf: async () => {
+      await gateway.stop();
+      await leaf.shutdown();
+      leaf = backend(leafDir);
+      await leaf.init();
+      ({ gateway } = await serveLeaf(ports[0]!, ports[1]!));
+      await command.invoke("reconnect_node", {
+        nodeId: (await command.invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!.nodeId,
+      });
+      await connected(command);
+    },
     writeLog: (text: string) => writeFile(path.join(logs, "node.log"), text),
     attach: async () => {
       const { nodeId } = await command.invoke<NodeView>("add_node", {
@@ -195,7 +217,7 @@ test("an imported machine that adopted its identity still answers after the comm
   }
 }, 30_000);
 
-test("a leaf bound to an older command node's lost proof says so, and answers once added again", async () => {
+test("a leaf bound to an older command node's lost proof names the repair, and answers after it and after restarts", async () => {
   const nodes = await pair();
   try {
     const { nodeId: controllerId } = await nodes
@@ -221,18 +243,103 @@ test("a leaf bound to an older command node's lost proof says so, and answers on
     expect(bound.status).toBe(200);
     gatewayBound(nodes.command());
     // No key of this command node is trusted there, so nothing shows that the
-    // new proof comes from the same one. The user has to add the machine again.
+    // new proof comes from the same one. The user has to repair the link.
     const nodeId = await nodes.attach();
-    expect(await answer(nodes.command(), { nodeId })).toContain(
-      "forget the machine in Settings → Machines and add it again",
-    );
-    await nodes.command().invoke("forget_node", { nodeId });
-    await nodes.attach();
-    expect(await answer(nodes.command(), { nodeId })).toEqual(expect.objectContaining({ nodeId }));
+    expect(await answer(nodes.command(), { nodeId })).toContain("choose Repair link");
+    const view = async () =>
+      (await nodes.command().invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!;
+    await nodes.command().invoke("update_node", { nodeId, fallbackName: "Shed" });
+    // The command node's own record of the machine, and work the leaf has queued for it.
+    const stored = async () => {
+      const { storage } = (nodes.command() as unknown as { context: CommandContext }).context;
+      const record = (await storage.nodes.getNodeRegistry()).nodes[0]!;
+      const { lastConnectedAt: _, ...kept } = record as typeof record & {
+        lastConnectedAt?: unknown;
+      };
+      return kept;
+    };
+    const before = await stored();
+    expect((await view()).connection.linkRefused).toBe(true);
+    // A result a worker there has queued, which the coordinator has no room for yet.
+    const { leafMail } = coordinationOf(nodes.leaf);
+    let room = false;
+    const results: string[] = [];
+    const inbox = coordinationOf(nodes.command()) as unknown as {
+      deliverToCoordinator(input: { body: string }): Promise<void>;
+    };
+    const deliveries = spyOn(inbox, "deliverToCoordinator").mockImplementation(async (input) => {
+      if (!room) throw new Error("No room.");
+      results.push(input.body);
+    });
+    await leafMail.enqueue(controllerId as never, {
+      requestId: "result-1",
+      fromEnvironmentId: "env-worker",
+      fromTabId: "tab-1",
+      toCoordinator: { environmentId: "coordinator:c1:conv-1", tabId: "coord-tab" },
+      body: "The build finished.",
+    });
+
+    // A second command node of the same leaf. A result sent while the link is
+    // between its two proofs must not go there.
+    const other = "bk_other" as never;
+    await nodes.leaf.invoke("attach_controller", {
+      controllerId: other,
+      displayName: "Other",
+      portalOrigins: [],
+    });
+    await leafMail.recordOrigin("env-worker", {
+      controllerId: controllerId as never,
+      coordinatorEnvironmentId: "coordinator:c1:conv-1",
+      coordinatorTabId: "coord-tab",
+    });
+    const router = (nodes.leaf as unknown as { context: CommandContext }).context.storage
+      .nodeMailRouter!;
+    const sender = { fromEnvironmentId: "env-worker", fromTabId: "tab-1" };
+    const real = nodes.leaf.invoke.bind(nodes.leaf);
+    const destinations: unknown[] = [];
+    const attaching = spyOn(nodes.leaf, "invoke").mockImplementation((async (
+      ...args: Parameters<typeof real>
+    ) => {
+      if (args[0] === "attach_controller") {
+        const destination = await router.route({ ...sender, toEnvironmentId: "coordinator" });
+        destinations.push(destination?.controllerId);
+        await router.enqueue(destination!, {
+          ...sender,
+          requestId: "result-2",
+          body: "The tests passed.",
+        });
+      }
+      return real(...args);
+    }) as typeof nodes.leaf.invoke);
+
+    expect(
+      await nodes.command().invoke<NodeLinkRepairResult>("repair_node_link", { nodeId }),
+    ).toEqual({ outcome: "repaired", ends: [] });
+    attaching.mockRestore();
+    expect(destinations).toEqual([controllerId]);
+    expect((await leafMail.collect(other, 0)).items).toEqual([]);
+    const read = expect.objectContaining({ nodeId });
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+    expect((await view()).connection.linkRefused).toBeUndefined();
+    expect(await stored()).toEqual(before);
+    room = true;
+    await coordinationOf(nodes.command()).collector.collect(nodeId as never);
+    expect(results).toEqual([
+      expect.stringContaining("The build finished."),
+      expect.stringContaining("The tests passed."),
+    ]);
+    expect((await leafMail.collect(controllerId as never, 0)).items).toEqual([]);
+    deliveries.mockRestore();
+
+    await nodes.restartCommand();
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+    await nodes.restartLeaf();
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+    expect(await stored()).toEqual(before);
   } finally {
     await nodes.stop();
   }
-}, 30_000);
+}, 60_000);
 
 test("long logs and many failures are cut and marked; a failed read names its reason", async () => {
   const nodes = await pair();

@@ -389,7 +389,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
       invoke: async () => ({
         workspaceId: "w",
         nodeId: "bk_c",
-        nodeName: "omarchy-hp",
+        nodeName: "orchard-hq",
         grant: { token: "grant-secret", expiresAt: Date.now() + 60_000 },
         directOrigins: ["https://wrong.example.ts.net", "https://c.example.ts.net"],
         relayBase: "/__orkestrator/nodes/bk_c",
@@ -409,7 +409,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
     expect(records[0]).toEqual({
       level: "info",
       event: "workspace.opened",
-      fields: { nodeId: "bk_c", nodeName: "omarchy-hp", durationMs: 25, directRoutes: 2 },
+      fields: { nodeId: "bk_c", nodeName: "orchard-hq", durationMs: 25, directRoutes: 2 },
     });
     expect(records.slice(1)).toEqual([
       {
@@ -417,7 +417,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
         event: "workspace.route-probed",
         fields: {
           nodeId: "bk_c",
-          nodeName: "omarchy-hp",
+          nodeName: "orchard-hq",
           route: "direct",
           attempt: 1,
           outcome: "unreachable",
@@ -429,7 +429,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
         event: "workspace.route-probed",
         fields: {
           nodeId: "bk_c",
-          nodeName: "omarchy-hp",
+          nodeName: "orchard-hq",
           route: "direct",
           attempt: 2,
           outcome: "authentication-required",

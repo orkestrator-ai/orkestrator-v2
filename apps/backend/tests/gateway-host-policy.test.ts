@@ -15,10 +15,10 @@ describe("GatewayHostPolicy", () => {
     ["localhost", "localhost:5173"],
     ["localhost in capitals", "LOCALHOST:5173"],
     ["a name under localhost", "preview.localhost:8080"],
-    ["a MagicDNS short name", "beelink:34121"],
-    ["a MagicDNS full name", "beelink.tailnet-1234.ts.net"],
-    ["a Serve name with a port", "beelink.tailnet-1234.ts.net:8443"],
-    ["a name with a trailing dot", "beelink.tailnet-1234.ts.net."],
+    ["a MagicDNS short name", "birch:34121"],
+    ["a MagicDNS full name", "birch.tailnet.ts.net"],
+    ["a Serve name with a port", "birch.tailnet.ts.net:8443"],
+    ["a name with a trailing dot", "birch.tailnet.ts.net."],
     ["this machine's host name", "desk.example.org:34121"],
     ["this machine's mDNS name", "desk.local:34121"],
   ])("allows %s", (_label, host) => {
@@ -32,7 +32,7 @@ describe("GatewayHostPolicy", () => {
   test.each([
     ["a public name", "attacker.example:34121"],
     ["a name that embeds an address", "127.0.0.1.attacker.example"],
-    ["a name that embeds an allowed suffix", "beelink.ts.net.attacker.example"],
+    ["a name that embeds an allowed suffix", "tailnet.ts.net.attacker.example"],
     ["a name ending like the suffix", "attacker-ts.net"],
     ["a name ending like localhost", "attackerlocalhost.example"],
     ["another machine's mDNS name", "other.local"],

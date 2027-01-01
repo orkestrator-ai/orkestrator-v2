@@ -42,6 +42,7 @@ export {
   LAST_ASSISTANT_TEXT_READ_LIMIT,
   lastAssistantText,
   missingWorkflowResultMessage,
+  workflowProviderStopContinuationPrompt,
   workflowRestartContinuationPrompt,
   workflowResultRefusals,
   workflowResultReminderPrompt,

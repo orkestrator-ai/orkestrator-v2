@@ -62,10 +62,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("nodes definitions", () => {
-  it("defines the domain's 64 commands once each, at version 1", () => {
+  it("defines the domain's 65 commands once each, at version 1", () => {
     const names = NODES_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(64);
-    expect(new Set(names).size).toBe(64);
+    expect(names).toHaveLength(65);
+    expect(new Set(names).size).toBe(65);
     expect(nodesDomain).toMatchObject({ name: "nodes", version: 1, min: 1 });
     for (const def of NODES_COMMANDS) {
       expect(def.domain).toBe(nodesDomain);
@@ -141,10 +141,10 @@ describe("nodes definitions", () => {
         {
           nodeId: "bk_a",
           enabled: true,
-          displayName: "Mini",
-          fallbackName: "mini",
+          displayName: "Mill",
+          fallbackName: "mill",
           hasCredential: true,
-          routes: [{ id: "r1", kind: "https", enabled: true, origin: "https://mini" }],
+          routes: [{ id: "r1", kind: "https", enabled: true, origin: "https://mill" }],
           routeOrder: ["r1"],
           attachment: { status: "attached" },
           connection: { state: "connected", epoch: 2 },

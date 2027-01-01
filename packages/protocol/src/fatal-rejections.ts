@@ -111,11 +111,12 @@ export function installFatalRejectionGuard(options: FatalRejectionGuardOptions):
      * `OPENAI_API_KEY`, because `_` is a word character and there is no boundary
      * before `API`. The lookahead keeps this from swallowing an auth *scheme* whose
      * token an earlier rule has already replaced, and `&` is excluded from the
-     * value so it stops at the end of one query parameter.
+     * value so it stops at the end of one query parameter. A quoted value is
+     * taken whole, up to its quote or the end of the line.
      */
     {
       pattern:
-        /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))("?\s*[:=]\s*)("?)(?!Bearer\b|Basic\b|\[redacted\])[^\s"',;)&]{6,}\3/gi,
+        /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))(["']?\s*[:=]\s*)(?!["']?(?:Bearer\b|Basic\b|\[redacted\]))(?:"[^"\r\n]{6,}"?|'[^'\r\n]{6,}'?|[^\s"',;)&]{6,})/gi,
       replacement: "$1$2[redacted]",
     },
     {

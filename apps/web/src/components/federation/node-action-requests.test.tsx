@@ -579,8 +579,8 @@ test("an account switch past the standing permission's limit says why it asks", 
             kind: "switch-agent-account",
             targets: [
               {
-                nodeId: "bk_beelink",
-                nodeName: "beelink",
+                nodeId: "bk_birch",
+                nodeName: "birch",
                 platform: "claude",
                 accountId: "acct-work",
                 accountLabel: "Work",
@@ -588,7 +588,7 @@ test("an account switch past the standing permission's limit says why it asks", 
             ],
             reason: "Limit soon.",
             askedBecause:
-              "Coordinators already switched the active Claude account on beelink 3 times in the last 60 minutes, the most Settings allows without asking.",
+              "Coordinators already switched the active Claude account on birch 3 times in the last 60 minutes, the most Settings allows without asking.",
             state: "pending",
           },
         ]
@@ -601,7 +601,7 @@ test("an account switch past the standing permission's limit says why it asks", 
   );
   const dialog = await screen.findByTestId("node-action-request");
   expect(dialog.textContent).toContain(
-    "You are asked because: Coordinators already switched the active Claude account on beelink 3 times",
+    "You are asked because: Coordinators already switched the active Claude account on birch 3 times",
   );
 });
 

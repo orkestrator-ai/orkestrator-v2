@@ -239,7 +239,7 @@ describe("host OpenCode server", () => {
   test("a missing managed binary says so instead of trying PATH", async () => {
     const { context, localServers } = await setup({ binary: false });
     await expect(ensureOpenCode2HostServer(context, "env-1")).rejects.toThrow(
-      /OpenCode .*not installed yet/,
+      /OpenCode is not installed .*Settings → OpenCode/,
     );
     expect(localServers.processCount()).toBe(0);
   });

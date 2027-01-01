@@ -377,6 +377,80 @@ login expires, the card clears its link and code and offers a fresh sign-in.
 Moving to another step leaves the sign-in on its machine and ends the previous
 card's automatic follow-up.
 
+The card's own Retry starts the step in a new session. The backend also
+continues the step by itself, as described next, and whichever comes first
+wins: a Retry that arrives within five minutes after the build went on answers
+with the build as it is.
+
+### Steps that go on by themselves
+
+A build names why its provider stopped a step, in its error, its notice to a
+coordinator and `get_build_pipeline`: the account is signed out, its limit is
+reached, the provider is overloaded, the network failed, and so on, with the
+provider's name (`provider-stop.ts`). The cause is the bridge's structured reason,
+else the error text. When neither names one, the error keeps the provider's own
+message, scrubbed of credentials and cut to 400 characters.
+
+Two kinds of stop pass, and the build does not wait for a person then
+(`build-pipeline/provider-recovery.ts`):
+
+- **Signed out.** The build fails and says so, then looks every 15 seconds
+  whether its machine has another login for the step: one that is signed in and
+  is not the one the step was refused on. An automatic move brings one, and so
+  does signing in, also to the same account. A login is its account and when that
+  account was last signed in or renewed, stored as a digest; renewing another
+  account changes nothing. A login without a date, such as a Codex API key, is
+  told apart by a digest of itself. When the login could not be read as the step
+  stopped, the first signed-in one that can be read is tried. The build goes on
+  when no other work holds the environment's bridge on the old login and no graph
+  run holds the checkout. At most three times per step
+  (`MAX_ACCOUNT_CONTINUATIONS`), then it stays stopped and says how often it was
+  refused.
+- **Overloaded, rate limited or no network.** The step stays active and is tried
+  again after 30 seconds, 2, 5 and 10 minutes, or later when the provider asks
+  for it. A wait over 15 minutes, or a fifth failure, fails the build.
+
+Billing, a refused request, an unavailable model and an unknown error are never
+tried again. A used-up limit has its own path
+([Resending what the limit stopped](#resending-what-the-limit-stopped)).
+
+The step goes on in its own session with one continuation message. Before it is
+sent, the session is read again: a turn that runs is left alone, and a result
+that was already submitted is taken, also when the session itself is gone. A
+prompt whose arrival is unsettled is settled first. A prompt the provider refused
+because nobody was signed in was never sent, so it goes out itself instead of the
+continuation. Without a result, a session that is gone starts the step again.
+
+A review keeps its finished reports and runs again only what the stop ended:
+
+- A stopped consolidation runs again alone, on its own cause. A reviewer that
+  failed before it does not start again.
+- Without any report, the reviewers that met a passing error run again together,
+  after the longest wait one of their providers asked for. Without such an error,
+  the signed-out reviewers of the provider that has an account again do.
+- A reviewer with another failure (billing, a refused request, another provider's
+  sign-in) waits for Retry, as does a review the user stopped a reviewer of. When
+  the review package cannot be verified any more and such a reviewer exists, the
+  build stops and asks for Retry, because a new panel would start all of them.
+
+While a build waits for an account it has not ended: its ticket keeps its column
+and its issue gets no comment. Both hear once how it ended. A ticket that a later
+build took over keeps that build's column.
+
+All of it is in the build's record (`providerRecovery`), so a restart neither
+loses nor repeats it. Retry, restart and pause drop it, and a cancel ends it.
+The build stops waiting for an account after seven days, or once a later build
+took its ticket or environment. It does not go on while its environment is
+stopped.
+
+For a provider without managed accounts here, and for a container signed in on
+its own, the step's bridge is asked whether it is signed in. A bridge that said
+it was signed in while the provider refused it shows no change, so such a step
+may need Retry. Not covered: a Multi Review outside a build, graph runs and
+plain tabs name the cause where they share the code, and do not go on by
+themselves. No real provider was signed out or overloaded to test this; the tests
+use fakes.
+
 ### Shared container recovery
 
 Chat, pipeline steps and Agent Info consult the environment on the owning node.
@@ -667,10 +741,22 @@ it. It calls OpenCode 2's integration and credential routes
 (`opencode2/provider-login.ts`, `opencode2/credentials.ts`):
 
 - **List:** `GET /api/integration` and `GET /api/provider`, read field by
-  field (provider rows carry their settings, API keys included, so only id,
-  name and activation are read). `storedLogin` means OpenCode reports a stored
+  field. Provider rows carry their settings, API keys included, so only id, name
+  and activation are passed on, and a key is only compared with OpenCode's
+  shared free-access one. `storedLogin` means OpenCode reports a stored
   credential connection for the provider; a provider enabled only by the
-  user's own configuration cannot be signed out here.
+  user's own configuration cannot be signed out here. OpenCode's own provider
+  is enabled without any login for its free models (with the shared key
+  `public`), which does not count as connected. OpenCode and OpenCode Go are
+  listed first, signed in or not, and so is the default model's provider while
+  it is not signed in; the rest are found by search. None of this changes
+  which providers' models are offered (`openCodeModelProviders`).
+- **Loading:** a server answers before its providers have loaded, with an empty
+  or partial list, so `withOpenCode2HostDatabaseServer` hands it over only once
+  they have (sign-out, which reads stored credentials only, does not wait).
+  When that takes longer than 50 seconds, waiting for other OpenCode starts
+  included, the pane says so and offers to try again. That is below the 60
+  seconds a command to a connected machine may take.
 - **API key:** `POST /api/integration/:id/connect/key`. The key goes straight
   through; nothing in Orkestrator stores, returns or logs it.
 - **OAuth:** `POST /api/integration/:id/connect/oauth` returns the link and
@@ -859,7 +945,8 @@ the same everywhere:
 - **When.** "Updated 9 Nov 2026, 14:03 (3m ago)": the reading's `fetchedAt` in
   the reader's own locale and time zone, with its age, which moves on every half
   minute while the page is open. A [shared reading](#shared-readings) adds the
-  machine that took it ("… on beelink"); a reading this machine took names none.
+  machine that took it ("… on Linux host A"); a reading this machine took names
+  none.
 - **Stale.** Past `PLAN_USAGE_DISPLAY_STALE_MS` (30 minutes), or served as the
   last known reading after a failed read (`stale: true`), or with an unreadable
   time, the bars are muted and the line carries a **Stale** label
@@ -883,10 +970,10 @@ without a refresh.
 
 Each machine reads usage only for its own logins, and the same login is often
 signed in on several machines under different local account ids (`default` is
-the host login). On 2026-11-08 omarchy-hp moved to a login on its own
-2.5-day-old 31% reading while another machine had just read it at 100%. So the
-newest reading of each login, from any machine, is kept by the command node and
-handed to every machine with the same login.
+the host login). On 2026-11-08 Linux host C (x64, 12 cores) moved to a login on
+its own 2.5-day-old 31% reading while another machine had just read it at 100%.
+So the newest reading of each login, from any machine, is kept by the command
+node and handed to every machine with the same login.
 
 - **Identity.** A login is its provider, its email (trimmed, lower case) and,
   where the provider reports one, its organisation or workspace id: Claude's
@@ -1222,9 +1309,11 @@ apart from these two by reading usage, never by its words. Claude's refusal arri
 result with `is_error` and its words only in `result`; the bridge now carries
 those words as the turn's error when they name a usage limit, where it used to
 substitute a fixed sentence the classifier could not match
-(`session-manager-prompt-handlers/result.ts`). Other API errors keep the fixed
-sentence, because `result` can hold the model's own text. A container running an
-older bridge still sends the fixed sentence, and so stays stopped.
+(`session-manager-prompt-handlers/result.ts`). Other API errors never take their
+words from `result`, because it can hold the model's own text. They add what the
+CLI's synthetic reply said, when that reply carried an error code
+(`claudeApiErrorText`), scrubbed and cut. A container running an older bridge
+still sends the fixed sentence, and so stays stopped.
 
 ### When it moves
 
@@ -1429,11 +1518,11 @@ On 2026-11-16 two machines moved between two logins every few minutes: a fresh
 reading it idle from an earlier, lower reading, moved back because its week ended
 sooner (`soonest-reset`). `agent-accounts/auto-switch-flap.test.ts` replays that
 for both limits on Claude and Codex. On 2.39.2-beta, with that hold in place,
-beelink2 and omarchy-hp (where the other login was the host login) still cycled
-the same way: the hold skipped any idle entry whose reading was fresh, and a
-fresh weekly window with no percentage counted as room, so the login came back
-first in the order. `agent-accounts/auto-switch-flap-replay.test.ts` replays both
-machines' sequences, with the reset-only reading, a failed read, an older reading
+Linux host B (x64, 16 cores) and Linux host C (where the other login was the
+host login) still cycled the same way: the hold skipped any idle entry whose
+reading was fresh, and a fresh weekly window with no percentage counted as room,
+so the login came back first in the order.
+`agent-accounts/auto-switch-flap-replay.test.ts` replays both machines' sequences, with the reset-only reading, a failed read, an older reading
 below 98% and a stale lower one, and checks that a later fresh reading below 98%
 or the weekly reset still lets the login back.
 
@@ -1466,15 +1555,15 @@ the second one disputes it. Every automatic move is now logged too, as
 ([logging.md](logging.md#the-essential-event-log)), so a machine's own record says
 why it moved.
 
-On 2026-11-17, on 2.39.3-beta, mbp3 shared a reading filed under one login
-(84% weekly, its week ending on the 21st on every other machine) that matched a
-different login to the digit: 0%, ending on the 24th, with the other login's
-limit-reset grants. Whichever of the two was newest won
-([Shared readings](#shared-readings)), so machines with that login and one whose
-week ended between the two moved off it and back (`soonest-reset` both ways)
-every time the newest reading changed sides; neither reading was near 98%, so the
-hold did not apply. `agent-accounts/auto-switch-reset-dispute.test.ts` replays
-it on Claude and Codex. How mbp3 came to read the other login's usage was not
+On 2026-11-17, on 2.39.3-beta, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
+shared a reading filed under one login (84% weekly, its week ending on the 21st
+on every other machine) that matched a different login to the digit: 0%, ending
+on the 24th, with the other login's limit-reset grants. Whichever of the two was
+newest won ([Shared readings](#shared-readings)), so machines with that login
+and one whose week ended between the two moved off it and back (`soonest-reset`
+both ways) every time the newest reading changed sides; neither reading was near
+98%, so the hold did not apply.
+`agent-accounts/auto-switch-reset-dispute.test.ts` replays it on Claude and Codex. How Mac B came to read the other login's usage was not
 established; this rule keeps any such reading from moving machines back and forth.
 
 ### Paid overage
@@ -1549,6 +1638,10 @@ left until it shows up in use.
 
 A workflow's continuation keeps its turn's mode without any of this, because each
 owner resends with its stage's own options: a read-only reviewer stays `dontAsk`.
+
+A turn that stopped because its account was signed out is not resent, whatever
+the machine moves to. A build's step is the exception:
+[Steps that go on by themselves](#steps-that-go-on-by-themselves).
 
 A goal's turn is resent like any other, and the goal itself stays paused until the
 user resumes it. A public CLI run still settles `failed` on the stopped request,

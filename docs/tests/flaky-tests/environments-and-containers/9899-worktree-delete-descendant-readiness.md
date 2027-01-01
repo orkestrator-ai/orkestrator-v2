@@ -30,7 +30,7 @@
 
 ## Resolution (2026-12-08)
 
-- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
 - **Root cause (test):** the fixture's `echo $$ > pid-file` creates the file
   before it writes the PID. The test waited only for the file to exist, then
   fired the deadline. When the deadline's SIGKILL reached the fixture shell

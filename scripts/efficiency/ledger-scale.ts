@@ -7,7 +7,7 @@
  *     [--dir <path>] [--keep] [--out <file.json>]
  *
  * Builds a synthetic `change-tracking.sqlite` in a throwaway data directory
- * (2.8M rows and 1.28 GB at `--scale 1`, the shape of arktech-mini's
+ * (2.8M rows and 1.28 GB at `--scale 1`, the shape of a busy Mac's
  * ledger on 2026-11-06), then runs the real `ChangeTrackingService` on it and
  * records the longest event-loop stall of each ledger operation:
  *
@@ -99,7 +99,7 @@ const OUT = argument("--out");
 const DISK_WRITERS = numberArgument("--disk-writers", 0);
 
 const DAY_MS = 86_400_000;
-/** The synthetic history spans this many days before now, like mini's two weeks. */
+/** The synthetic history spans this many days before now, like that Mac's two weeks. */
 const HISTORY_DAYS = 14;
 const PROBE_INTERVAL_MS = 2;
 /** Tables large enough that a scan of one is a stall risk at this scale. */

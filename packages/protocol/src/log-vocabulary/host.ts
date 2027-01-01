@@ -9,6 +9,14 @@ export const HOST_LOG_AREAS = defineLogAreas({
       "tool.available": "A host tool's availability was read.",
       "tool.missing": "A host tool was not found.",
       "maintenance.listener-failed": "A host maintenance listener threw; the others still run.",
+      "toolchain.switched":
+        "An install or repair added tools and the running backend now uses the new set (tools: how many it has).",
+      "toolchain.switch-refused":
+        "An installed set lacks tools the running backend has (lacking: their names, or all), so the backend keeps its own set until a restart.",
+      "toolchain.optional-failed":
+        "A support tool (tool) could not be installed and was left out of the new set; the agent tools were installed without it.",
+      "toolchain.follow-up-failed":
+        "The installed tools are in use, but refreshing what was read while one was missing failed.",
       "suspend.reconcile-failed": "Reconciling due work after a host suspension failed.",
       "load.sample-failed": "Sampling machine load failed; the next sample retries.",
       "load.history-restored":

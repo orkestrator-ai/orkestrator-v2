@@ -5,7 +5,7 @@
 - **Date observed:** 2026-11-15 to 2026-11-16
 - **Test:** `worktree watcher on this platform's real watch > the per-directory plan leaves a large ignored tree unwatched and withdraws coverage`; `… > replacing an ignored directory with a symlink refreshes proof and reports it`; less often `… > an install into a new node_modules goes unreported`, `… > removing the ignore rule makes node_modules visible again`, `… > a file in a directory created after the watch began is noticed` and `… > a directory removed and created again is still noticed`
 - **File:** `apps/backend/tests/worktree-watcher-real.test.ts`
-- **Host:** arktech-mini, macOS arm64, external APFS volume, Bun 1.4.4. `fseventsd` at 99.6% of a core after 10 days 9 hours of uptime, load average about 2.3.
+- **Host:** Mac A (Apple M5 Pro, 18 cores), macOS arm64, external APFS volume, Bun 1.4.4. `fseventsd` at 99.6% of a core after 10 days 9 hours of uptime, load average about 2.3.
 - **Observing head:** `796bcb9ad` (branch `macos-burst-rescans-34ffd546b9bc-r1`, to-do 8171 (retired)).
 - **Observing branch base:** `b89ba0509`.
 
@@ -62,7 +62,7 @@ skip was changed.
 
 ## Next step
 
-Rerun the file alone on a healthy `fseventsd` (after a reboot of arktech-mini,
+Rerun the file alone on a healthy `fseventsd` (after a reboot of Mac A,
 step 4 of the "8171 (retired) task 1" item in the
 [manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md)). A pass
 there confirms the host; a failure there means the large-tree cleanup should
@@ -72,9 +72,9 @@ so that it no longer starves the next test.
 ## Flaky sweep — 2026-12-08 (stays open)
 
 Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`. The only change to the owner since this observation is the
-`08e22d577` move, so no fix is on `main`. Not attempted on beelink: every
-failing test injects an in-process `fs.watch` on macOS, and Linux uses
-inotify. The next step above still stands. It needs arktech-mini after a
+`08e22d577` move, so no fix is on `main`. Not attempted on Linux host A (x64, 16
+cores): every failing test injects an in-process `fs.watch` on macOS, and Linux
+uses inotify. The next step above still stands. It needs Mac A after a
 reboot, a person's action listed in the
 [manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md).
 

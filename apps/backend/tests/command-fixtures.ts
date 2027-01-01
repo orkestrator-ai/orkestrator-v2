@@ -263,6 +263,18 @@ export async function createCommandFixtures() {
   const DEFAULT_DATA_DIR = path.join(fixtureRoot, "data");
   await fs.mkdir(DEFAULT_DATA_DIR);
 
+  // A launch refuses an agent whose command is neither managed nor on PATH
+  // (`agent-tool-missing.ts`). These suites start bridges with fake entrypoints
+  // that never run it, so whether this host has the CLIs must not decide them.
+  // Last on PATH: a real one still comes first.
+  const originalPath = process.env.PATH;
+  const agentCliStubs = path.join(fixtureRoot, "agent-cli-stubs");
+  await fs.mkdir(agentCliStubs);
+  for (const name of ["claude", "codex", "pi"]) {
+    await fs.writeFile(path.join(agentCliStubs, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  process.env.PATH = [originalPath, agentCliStubs].filter(Boolean).join(path.delimiter);
+
   const SETUP_DONE_OSC = "\u001b]9999;setup_done\u0007";
 
   const SETUP_FAILED_OSC = "\u001b]9999;setup_failed\u0007";
@@ -1705,6 +1717,8 @@ exit 0
       shutdownRuntimes();
       if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
       else process.env.DOCKER_HOST = originalDockerHost;
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
       if (originalLocalServerPoll === undefined) delete process.env[LOCAL_SERVER_POLL_OVERRIDE_ENV];
       else process.env[LOCAL_SERVER_POLL_OVERRIDE_ENV] = originalLocalServerPoll;
       cancelScheduledEnvironmentCleanup(DEFAULT_DATA_DIR);

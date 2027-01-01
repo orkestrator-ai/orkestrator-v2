@@ -51,6 +51,7 @@ import {
 } from "./operator-tools.js";
 import { goalForModel, type NativeAgentGoalView } from "@orkestrator/protocol/native-agent-goal";
 import {
+  coordinatorMergeTests,
   coordinatorPrFields,
   nodePrHealth,
   prReadingFrom,
@@ -86,6 +87,10 @@ const TERMINAL_TAB_TYPES = new Set([
 /** What a coordinator's environment reads say about a worker's pull request. */
 const COORDINATOR_PR_FIELDS_NOTE =
   " A worker with a pull request also has prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing checks GitHub requires, null when it did not say) and prReadyToMerge (with prNotReadyReason when false), from the PR monitor; follow Authorized merge when ready.";
+
+/** What only `get_environment` adds to them. */
+const COORDINATOR_MERGE_TESTS_NOTE =
+  " While a merge waits for repeated tests, prMergeTests counts done, running, left and failed, and names what runs now and since when.";
 
 /** Whether this tab plans, waits on a plan or had one answered: worth a second read. */
 function mayHavePlan(projection: JsonRecord): boolean {
@@ -287,7 +292,7 @@ export function registerEnvironmentTools(
       title: "Get an Orkestrator environment",
       description:
         "Read the authoritative lifecycle and activity state of one environment." +
-        (coordinatorScope ? COORDINATOR_PR_FIELDS_NOTE : ""),
+        (coordinatorScope ? COORDINATOR_PR_FIELDS_NOTE + COORDINATOR_MERGE_TESTS_NOTE : ""),
       inputSchema: toolInput(
         Schema.Struct({
           environmentId: str({ trim: true, min: 1, max: 200 }),
@@ -311,9 +316,11 @@ export function registerEnvironmentTools(
       const health = target
         ? await nodePrHealth(invoke, target.nodeId)
         : await thisNodePrHealth(invoke, coordinatorScope?.projectId, [environment]);
+      const reading = prReadingFrom(environment, health.get(environmentId));
       const summary = {
         ...environmentSummary(environment),
-        ...coordinatorPrFields(prReadingFrom(environment, health.get(environmentId))),
+        ...coordinatorPrFields(reading),
+        ...coordinatorMergeTests(reading),
         ...onNodeResult(target),
       };
       const guidance = pollGuard?.(

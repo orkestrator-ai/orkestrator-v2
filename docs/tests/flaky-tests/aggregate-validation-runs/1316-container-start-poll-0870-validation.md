@@ -11,7 +11,7 @@
   Workspace failed: backend 11,262 passed, 89 skipped, one failed; web,
   desktop, protocol, toolchain, CLI and web-public passed. Root and
   agent-support: 3,304 passed, one skipped, one failed.
-- **Host:** omarchy-hp, 12 CPUs, load average about 20 to 28 during the run,
+- **Host:** Linux host C, 12 CPUs, load average about 20 to 28 during the run,
   with several other worktrees' aggregate and browser suites running.
 - **Evidence:** `/tmp/orkestrator-test-run.fSibuj` (compressed group logs).
 

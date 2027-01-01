@@ -201,6 +201,42 @@ export function coordinatorPrFields(reading: CoordinatorPrReading): JsonRecord {
   };
 }
 
+/**
+ * How far the tests are that run again before this pull request may merge, for
+ * `get_environment`. Empty unless such a check runs or is on hold, and while
+ * GitHub's checks decide, because those tests then hold no merge.
+ */
+export function coordinatorMergeTests(reading: CoordinatorPrReading): JsonRecord {
+  const result = reading.pipelineResult;
+  if (
+    reading.requireChecks ||
+    reading.prState !== "open" ||
+    result?.source !== "merge-check" ||
+    (result.status !== "running" && !result.held)
+  )
+    return {};
+  const { tests } = result;
+  return {
+    prMergeTests: {
+      state: result.held ? "on-hold" : tests?.running ? "running" : "waiting",
+      ...(result.since ? { startedAt: result.since } : {}),
+      ...(tests
+        ? {
+            done: tests.done,
+            // A machine with an older version does not say how many run.
+            ...(tests.running === undefined ? {} : { running: tests.running }),
+            left: tests.total - tests.done - (tests.running ?? 0),
+            total: tests.total,
+            ...(tests.failed === undefined ? {} : { failed: tests.failed }),
+            ...(tests.now ? { now: tests.now } : {}),
+          }
+        : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
+      ...(result.retryAt ? { retryAt: result.retryAt } : {}),
+    },
+  };
+}
+
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 /**

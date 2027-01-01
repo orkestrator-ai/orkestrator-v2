@@ -63,9 +63,10 @@ const DIRECTION_HOLD_MS = 250;
 /**
  * Resolves once `scroller` has not scrolled for longer than Virtuoso holds its
  * scroll direction. For 200 ms after a `scrollBy` of its own, Virtuoso keeps the
- * direction it had: after an upward scroll it takes a downward one for upward
- * too, and moves the list by what the newly measured rows differ from their
- * estimate (flake 10971). Every scroll starts the wait again. It is a timer, as
+ * direction it had. Until our patch tracked a reader who turns in that time, it
+ * took their downward scroll for upward too, and moved the list by what the
+ * newly measured rows differ from their estimate (flake 10971). Every scroll
+ * starts the wait again. It is a timer, as
  * Virtuoso's is, set after it and for longer, so on a slow page it also ends
  * after it.
  */

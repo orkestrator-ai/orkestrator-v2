@@ -57,7 +57,7 @@ retired number.
   imports.
 - **Original command:**
   `env -u NODE_ENV mise run test:logged -- --name review-default-tests-rerun2 -- mise run test`
-  on beelink2 (Linux x86_64, 16 cores, Bun 1.4.4, mise 2026.11.3). The
+  on Linux host B (Linux x86_64, 16 cores, Bun 1.4.4, mise 2026.11.3). The
   browser suite ran alongside it, and the host load average was 35 to 67 from
   other worktrees' suites.
 - **Failure:** `this test timed out after 5000ms` at 5027.76 ms, followed by
@@ -95,7 +95,7 @@ retired number.
 The test runs a real, synchronous `spawnSync(mise, ["where", "bun"])` with
 the environment `prepareIsolatedBackendEnvironment` builds. That environment
 points `MISE_CONFIG_DIR` and `MISE_DATA_DIR` at the fixture, but mise also
-loads its system configuration from `/etc/mise/conf.d/`. On beelink2 that
+loads its system configuration from `/etc/mise/conf.d/`. On Linux host B that
 directory holds Omarchy's `omarchy-tools.toml`, which declares about thirty
 tools at `version = "latest"`. The fixture's `HOME` is new on every run and
 the test passes no cache directory, so mise's version cache is always cold and
@@ -112,7 +112,7 @@ version index that the test never meant to make.
 
 ## Reproduction
 
-Reproduced on beelink2 on 2026-11-11 by running the same `mise where bun`
+Reproduced on Linux host B on 2026-11-11 by running the same `mise where bun`
 outside the test, with a fixture laid out as the test lays it out (a fresh
 `HOME`, a `config.toml` pinning the running Bun, and an install symlink):
 
@@ -141,7 +141,7 @@ Leading hypothesis: the failure depends on the host having a system mise
 config with remote `latest` versions and on how quickly those version indexes
 answer, not on the branch or on CPU load. Hosts without such a config (CI,
 macOS without Omarchy) never make the request, which fits the case being seen
-only on beelink2.
+only on Linux host B.
 
 A fix belongs in the test, not the timeout: give the `mise where bun` spawn
 `MISE_SYSTEM_CONFIG_DIR` pointing at an empty fixture directory, so it reads

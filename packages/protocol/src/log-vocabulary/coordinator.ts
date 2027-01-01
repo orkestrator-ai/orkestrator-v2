@@ -26,6 +26,12 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
       "pr.merge-request-kept":
         "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",
+      "pr.merge-instruction-unanswered":
+        "GitHub's answer about a merge instruction could not be stored, so it permits nothing.",
+      "pr.merge-instruction-unbound":
+        "A merge instruction could not be tied to the turn it was sent into, or released from it.",
+      "pr.merge-instruction-unrecorded":
+        "A merge instruction could not be recorded, so it permits nothing. The message was still sent.",
       "pr.merge-request-unread":
         "GitHub gave no answer about a pull request the user asked to merge, so nothing was permitted.",
       "pr.merge-wait-unfollowed":

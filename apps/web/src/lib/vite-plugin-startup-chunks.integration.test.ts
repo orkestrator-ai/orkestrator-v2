@@ -9,7 +9,7 @@ import {
   STARTUP_GROUPS,
 } from "../../vite-plugin-startup-chunks";
 import { RENDERER_ENTRY_MODULE, WORKSPACE_SHELL_MODULE } from "../../vite-plugin-renderer-preload";
-import { MONACO_LANGUAGES } from "../../vite-plugin-lazy-chunks";
+import { DOMAIN_CONTRACT, MONACO_LANGUAGES } from "../../vite-plugin-lazy-chunks";
 import { rendererEntryKey } from "../../scripts/build-size-report";
 
 const web = resolve(import.meta.dir, "../..");
@@ -118,13 +118,19 @@ test("the production build ships the startup closure as a few groups and keeps e
     // split is still a chunk of its own, and none loads at startup. The
     // exceptions are the renderer entry, which ships in `startup-app`, and what
     // the lazy groups (`vite-plugin-lazy-chunks.ts`) merge: Monaco's tokenizer
-    // grammars and the workspace shell with everything it loads.
+    // grammars, the workspace shell with everything it loads, and the small
+    // domain contracts.
     const grammars = dynamicEntries(defaultManifest).filter((key) => MONACO_LANGUAGES.test(key));
     expect(grammars.length).toBeGreaterThan(50);
+    const mergedContracts = dynamicEntries(defaultManifest).filter(
+      (key) => DOMAIN_CONTRACT.test(`/${key}`) && !manifest[key],
+    );
+    expect(mergedContracts).toContain("../../packages/protocol/src/contract/domains/mcp/index.ts");
     expect(dynamicEntries(manifest)).toEqual(
       dynamicEntries(defaultManifest).filter(
         (key) =>
           !MONACO_LANGUAGES.test(key) &&
+          !mergedContracts.includes(key) &&
           key !== RENDERER_ENTRY_MODULE &&
           key !== WORKSPACE_SHELL_MODULE,
       ),
@@ -133,6 +139,11 @@ test("the production build ships the startup closure as a few groups and keeps e
       1,
     );
     expect(Object.values(manifest).some((chunk) => chunk.name === "monaco-languages")).toBe(true);
+    const contracts = Object.keys(manifest).filter(
+      (key) => manifest[key]?.name === "domain-contracts",
+    );
+    expect(contracts).toHaveLength(1);
+    expect(startup.has(contracts[0]!)).toBe(false);
     expect(dynamicEntries(manifest).length).toBeGreaterThan(50);
     for (const key of dynamicEntries(manifest)) {
       expect(startup.has(key)).toBe(false);

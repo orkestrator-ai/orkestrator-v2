@@ -244,9 +244,10 @@ function parseArguments(args: string[], options: ParseOptions): DevArguments {
  * Toolchains default the same way, and for a sharper reason than convenience:
  * Cursor and Grok resolve only through the managed toolchain, so a profile that
  * provisions nothing cannot start them at all — and the failure surfaces late,
- * as "enabled but not installed yet" during session creation, rather than as
- * anything a caller would connect to a missing flag. Seeding from the host
- * installation makes the default cheap; `--agent-platforms` narrows it.
+ * as "not installed on the machine this runs on" during session creation,
+ * rather than as anything a caller would connect to a missing flag. Seeding
+ * from the host installation makes the default cheap; `--agent-platforms`
+ * narrows it.
  */
 export function applyAgentTestDefaults(args: DevArguments): DevArguments {
   const agentPlatforms =

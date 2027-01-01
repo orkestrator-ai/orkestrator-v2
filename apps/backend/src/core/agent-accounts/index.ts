@@ -99,6 +99,7 @@ export {
   type LoginHost,
   type SpawnLike,
 } from "./login.js";
+export { stepSignInReader } from "./step-sign-in.js";
 export { agentAccountLoginKey, parseAgentAccountStore, type AgentAccountStore } from "./store.js";
 export {
   applySharedUsageReadings,

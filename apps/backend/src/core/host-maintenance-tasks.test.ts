@@ -1,8 +1,35 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type {
+  InstallToolchainOptions,
+  InstallToolchainResult,
+} from "@orkestrator/toolchain/install";
+import {
+  ensurePinnedToolchains,
+  leaseActivatedToolchainSet,
+  type EnsurePinnedToolchainsOptions,
+  type PinnedToolchainResult,
+} from "@orkestrator/toolchain/manager";
+import { pinnedToolchainArtifacts, type ToolchainArtifact } from "@orkestrator/toolchain/manifest";
+import {
+  envWithManagedBinaries,
+  resolveAgentBinary,
+  resolveBunBinary,
+} from "./commands/agent-support.js";
 import type { CommandContext } from "./commands/context.js";
 import { gitHubCli, GitHubCliSelection } from "./git/index.js";
 import { HostMaintenanceError, HostMaintenanceService } from "./host-maintenance.js";
@@ -48,6 +75,8 @@ function context(): CommandContext {
     hostMaintenance: service,
     storage: { getDataDir: () => dataDir },
     runtime: { gitHubCli: selection },
+    resourceRoot: dataDir,
+    appRoot: dataDir,
   } as unknown as CommandContext;
 }
 
@@ -392,9 +421,20 @@ describe("ensureEnvironmentImage", () => {
   });
 });
 
-test.each([false, true])(
-  "desktop toolchain repair preserves activation and reports restartRequired=%s",
-  async (changed) => {
+/** An activation directory holding `tools`, named as the real ones are. */
+async function toolSet(id: string, tools: string[]): Promise<string> {
+  const binDir = path.join(dataDir, "toolchains", "bin", id.repeat(64));
+  await mkdir(binDir, { recursive: true });
+  for (const tool of tools) await writeFile(path.join(binDir, tool), "");
+  return binDir;
+}
+
+const unused = async (): Promise<never> => {
+  throw new Error("unexpected toolchain call");
+};
+
+describe("toolchain repair", () => {
+  function desktopService(): void {
     service.close();
     service = new HostMaintenanceService({
       dataDir,
@@ -403,78 +443,322 @@ test.each([false, true])(
       emit: () => undefined,
     });
     service.init();
-    const { pinnedToolchainArtifacts } = await import("@orkestrator/toolchain/manifest");
-    const artifacts = pinnedToolchainArtifacts(process.platform, process.arch);
-    const inUse = path.join(dataDir, "toolchains", "bin", "in-use");
-    const selected = changed ? path.join(dataDir, "toolchains", "bin", "new-set") : inUse;
-    const install = mock(async () => {
-      throw new Error("must not change desktop activation");
-    });
-    let ensureOptions: { fullVerification?: boolean } | undefined;
-    const task = startToolchainRepair(
-      { ...context(), toolchainBinDir: inUse },
-      {
-        plan: async () => ({
-          artifacts,
-          tools: artifacts.map((artifact) => artifact.name),
-          source: "explicit",
-        }),
-        ensure: async (options) => {
-          ensureOptions = options;
-          return {
-            rootDir: dataDir,
-            binDir: selected,
-            executables: {} as Awaited<
-              ReturnType<typeof import("@orkestrator/toolchain/manager").ensurePinnedToolchains>
-            >["executables"],
-          };
-        },
-        install,
-      },
-    );
+  }
+
+  async function settled(task: { id: string }) {
     await until(() => service.task(task.id)?.state !== "running");
-    expect(service.task(task.id)).toMatchObject({
+    return service.task(task.id);
+  }
+
+  const artifactsFor = (tools: string[]) =>
+    pinnedToolchainArtifacts(process.platform, process.arch).filter((artifact) =>
+      tools.includes(artifact.name),
+    );
+
+  /** A manager that activates `binDir`, whatever it was asked for. */
+  function ensureOf(binDir: string) {
+    return mock(async (_options: EnsurePinnedToolchainsOptions) => ({
+      rootDir: path.join(dataDir, "toolchains"),
+      binDir,
+      executables: {} as PinnedToolchainResult["executables"],
+    }));
+  }
+
+  function planOf(tools: string[]) {
+    return mock(async (_options: { dataDir: string; keep?: readonly string[] }) => ({
+      artifacts: artifactsFor(tools),
+      tools: artifactsFor(tools).map((artifact) => artifact.name),
+      source: "config" as const,
+    }));
+  }
+
+  test("a desktop backend keeps its unchanged set and hashes every file", async () => {
+    desktopService();
+    const inUse = await toolSet("a", ["claude", "gh"]);
+    const running = { ...context(), toolchainBinDir: inUse };
+    const refreshModels = mock(() => undefined);
+    const ensure = ensureOf(inUse);
+    const task = startToolchainRepair(running, {
+      plan: planOf(["claude", "gh"]),
+      ensure,
+      install: unused,
+      refreshModels,
+    });
+    expect(await settled(task)).toMatchObject({
       state: "succeeded",
       result: {
-        restartRequired: changed,
+        restartRequired: false,
+        activeSet: "a".repeat(64),
         versions: Object.fromEntries(
-          artifacts.map((artifact) => [artifact.name, artifact.version]),
+          artifactsFor(["claude", "gh"]).map((artifact) => [artifact.name, artifact.version]),
         ),
       },
     });
-    expect(install).not.toHaveBeenCalled();
+    expect(running.toolchainBinDir).toBe(inUse);
     // A repair hashes every file rather than trusting verified stamps.
-    expect(ensureOptions?.fullVerification).toBe(true);
-  },
-);
+    expect(ensure.mock.calls[0]?.[0].fullVerification).toBe(true);
+    expect(refreshModels).not.toHaveBeenCalled();
+  });
 
-test("standalone toolchain repair forces full verification through the installer", async () => {
-  const binDir = path.join(dataDir, "toolchains", "bin", "installed");
-  const install: typeof import("@orkestrator/toolchain/install").installPinnedToolchains = mock(
-    async (options) => {
-      expect(options.dataDir).toBe(dataDir);
-      expect(options.fullVerification).toBe(true);
+  test("a running desktop backend uses a newly installed tool at once", async () => {
+    desktopService();
+    const before = await toolSet("a", ["claude", "gh"]);
+    const after = await toolSet("b", ["claude", "gh", "grok"]);
+    const invalidateInventory = mock(() => undefined);
+    const running = {
+      ...context(),
+      toolchainBinDir: before,
+      capabilities: { invalidateInventory },
+    } as unknown as CommandContext;
+    expect(() => resolveAgentBinary(running, "grok")).toThrow("Grok Build is not installed");
+    const plan = planOf(["claude", "gh", "grok"]);
+    const refreshModels = mock((_context: CommandContext, _platform: string) => undefined);
+    const task = startToolchainRepair(running, {
+      plan,
+      ensure: ensureOf(after),
+      install: unused,
+      refreshModels,
+    });
+    expect(await settled(task)).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, activeSet: "b".repeat(64) },
+    });
+    // The next agent runs the new tool; the set older sessions run from stays.
+    expect(resolveAgentBinary(running, "grok")).toBe(path.join(after, "grok"));
+    expect(await readFile(path.join(before, "claude"), "utf8")).toBe("");
+    // The running set's tools are asked for too, so none of them is dropped.
+    expect([...(plan.mock.calls[0]?.[0].keep ?? [])].sort()).toEqual(["claude", "gh"]);
+    // Only the added platform's models are loaded.
+    expect(refreshModels.mock.calls.map((call) => call[1])).toEqual(["grok"]);
+    expect(invalidateInventory).toHaveBeenCalledTimes(1);
+  });
+
+  test("a standalone backend keeps its tools and switches through the installer", async () => {
+    const before = await toolSet("a", ["pi"]);
+    const after = await toolSet("b", ["codex", "pi"]);
+    const running = { ...context(), toolchainBinDir: before };
+    const install = mock(async (options: InstallToolchainOptions) => {
+      expect(options).toMatchObject({ dataDir, fullVerification: true, keep: ["pi"] });
       expect(options.onProgress).toBeFunction();
-      return { binDir, versions: { codex: "1.2.3" } } as Awaited<ReturnType<typeof install>>;
+      return { binDir: after, versions: { codex: "1.2.3" } } as InstallToolchainResult;
+    });
+    const task = startToolchainRepair(running, { plan: unused, ensure: unused, install });
+    expect(await settled(task)).toMatchObject({
+      state: "succeeded",
+      result: { versions: { codex: "1.2.3" }, restartRequired: false },
+    });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(running.toolchainBinDir).toBe(after);
+  });
+
+  test("a set that lacks a running tool is not switched to and asks for a restart", async () => {
+    desktopService();
+    const before = await toolSet("a", ["claude", "codex"]);
+    const after = await toolSet("b", ["claude", "grok"]);
+    const running = { ...context(), toolchainBinDir: before };
+    const task = startToolchainRepair(running, {
+      plan: planOf(["claude", "grok"]),
+      ensure: ensureOf(after),
+      install: unused,
+    });
+    const result = await settled(task);
+    expect(result).toMatchObject({ state: "succeeded", result: { restartRequired: true } });
+    expect(result?.result).not.toHaveProperty("activeSet");
+    expect(running.toolchainBinDir).toBe(before);
+  });
+
+  test("a failed install leaves the running set alone and can be tried again", async () => {
+    const before = await toolSet("a", ["claude"]);
+    const after = await toolSet("b", ["claude", "grok"]);
+    const running = { ...context(), toolchainBinDir: before };
+    const failed = startToolchainRepair(running, {
+      plan: unused,
+      ensure: unused,
+      install: async () => {
+        throw new Error("digest mismatch");
+      },
+    });
+    expect(await settled(failed)).toMatchObject({ state: "failed", error: "digest mismatch" });
+    expect(running.toolchainBinDir).toBe(before);
+
+    const retried = startToolchainRepair(running, {
+      plan: unused,
+      ensure: unused,
+      install: async () => ({ binDir: after, versions: {} }) as unknown as InstallToolchainResult,
+    });
+    expect(await settled(retried)).toMatchObject({ state: "succeeded" });
+    expect(running.toolchainBinDir).toBe(after);
+  });
+
+  test("a running directory that cannot be read fails before anything is installed", async () => {
+    const loop = path.join(dataDir, "loop");
+    await symlink(loop, loop);
+    const running = { ...context(), toolchainBinDir: loop };
+    const install = mock(unused);
+    const task = startToolchainRepair(running, { plan: unused, ensure: unused, install });
+    expect(await settled(task)).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("ELOOP"),
+    });
+    expect(install).not.toHaveBeenCalled();
+    expect(running.toolchainBinDir).toBe(loop);
+  });
+
+  test("a support tool that cannot be downloaded does not stop a provider's install", async () => {
+    desktopService();
+    const before = await toolSet("a", ["claude"]);
+    const after = await toolSet("b", ["claude", "grok"]);
+    const running = { ...context(), toolchainBinDir: before };
+    const ensure = mock(async (options: EnsurePinnedToolchainsOptions) => {
+      options.onOptionalFailure?.("gh", new Error("github.com is unreachable"));
+      return { ...(await ensureOf(after)(options)), omitted: ["gh"] as const };
+    });
+    const task = startToolchainRepair(running, {
+      plan: planOf(["claude", "gh", "grok"]),
+      ensure,
+      install: unused,
+    });
+    const result = await settled(task);
+    expect(result).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, activeSet: "b".repeat(64) },
+    });
+    expect(Object.keys(result?.result?.versions as object).sort()).toEqual(["claude", "grok"]);
+    expect(ensure.mock.calls[0]?.[0].optionalArtifacts).toEqual(["gh"]);
+    expect(running.toolchainBinDir).toBe(after);
+  });
+
+  test.each(["desktop", "standalone"])(
+    "a %s backend requires the support tool it already runs",
+    async (kind) => {
+      if (kind === "desktop") desktopService();
+      const inUse = await toolSet("a", ["claude", "gh"]);
+      const ensure = ensureOf(inUse);
+      const install = mock(
+        async (_options: InstallToolchainOptions) =>
+          ({ binDir: inUse, versions: {} }) as unknown as InstallToolchainResult,
+      );
+      const task = startToolchainRepair(
+        { ...context(), toolchainBinDir: inUse },
+        { plan: planOf(["claude", "gh"]), ensure, install },
+      );
+      expect(await settled(task)).toMatchObject({ state: "succeeded" });
+      const options = kind === "desktop" ? ensure.mock.calls[0]?.[0] : install.mock.calls[0]?.[0];
+      expect(options?.optionalArtifacts).toEqual([]);
     },
   );
-  const task = startToolchainRepair(
-    { ...context(), toolchainBinDir: binDir },
-    {
-      plan: async () => {
-        throw new Error("unexpected desktop branch");
-      },
-      ensure: async () => {
-        throw new Error("unexpected desktop branch");
-      },
-      install,
-    },
-  );
-  await until(() => service.task(task.id)?.state !== "running");
-  expect(install).toHaveBeenCalledTimes(1);
-  expect(service.task(task.id)).toMatchObject({
-    state: "succeeded",
-    result: { versions: { codex: "1.2.3" }, restartRequired: false },
+
+  test("keeps the Bun of an explicitly supplied directory across switches", async () => {
+    const supplied = path.join(dataDir, "supplied-bin");
+    await mkdir(supplied);
+    for (const name of ["bun", "claude"]) await writeFile(path.join(supplied, name), "");
+    const running: CommandContext = { ...context(), toolchainBinDir: supplied };
+    const repairTo = async (binDir: string) =>
+      settled(
+        startToolchainRepair(running, {
+          plan: unused,
+          ensure: unused,
+          install: async () => ({ binDir, versions: {} }) as unknown as InstallToolchainResult,
+        }),
+      );
+    for (const binDir of [
+      await toolSet("a", ["claude", "grok"]),
+      await toolSet("b", ["claude", "codex", "grok"]),
+    ]) {
+      expect(await repairTo(binDir)).toMatchObject({ state: "succeeded" });
+      // Bridges run on the supplied Bun; agents run the pinned set.
+      expect(resolveBunBinary(running)).toBe(path.join(supplied, "bun"));
+      expect(resolveAgentBinary(running, "claude")).toBe(path.join(binDir, "claude"));
+      expect(envWithManagedBinaries(running, { PATH: "/usr/bin" }).PATH).toBe(
+        [binDir, supplied, "/usr/bin"].join(path.delimiter),
+      );
+    }
+  });
+
+  test("the old and the new set both survive a later prune", async () => {
+    desktopService();
+    const script = Buffer.from("#!/bin/sh\n");
+    const work = path.join(dataDir, "fixture");
+    await mkdir(work);
+    await writeFile(path.join(work, "tool"), script);
+    await runCommand("tar", ["-czf", "tool.tar.gz", "tool"], { cwd: work, timeoutMs: 30_000 });
+    const archive = new Uint8Array(await readFile(path.join(work, "tool.tar.gz")));
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const codex = (version: string) =>
+      ({
+        name: "codex",
+        version,
+        platform: process.platform,
+        architecture: process.arch,
+        archive: {
+          format: "tar.gz",
+          url: "https://downloads.example.test/codex.tar.gz",
+          entryPath: "tool",
+          size: archive.byteLength,
+          sha256: sha256(archive),
+          allowedHosts: ["downloads.example.test"],
+        },
+        executable: { fileName: "codex", size: script.byteLength, sha256: sha256(script) },
+      }) as ToolchainArtifact;
+    // The real manager, keeping no superseded version that nothing holds.
+    const ensure = (options: EnsurePinnedToolchainsOptions) =>
+      ensurePinnedToolchains({
+        ...options,
+        fetchImpl: async () =>
+          new Response(new Blob([archive as BlobPart]), {
+            headers: { "content-length": String(archive.byteLength) },
+          }),
+        skipExecutableProbeForTests: true,
+        timingsForTests: { retainSupersededMs: 0 },
+      });
+    const versionDir = (version: string) => path.join(dataDir, "toolchains", "codex", version);
+    const age = async (version: string) => {
+      const past = new Date(Date.now() - 60_000);
+      await utimes(versionDir(version), past, past);
+    };
+    /** As another process does: it holds nothing in this one. */
+    const installElsewhere = (version: string) =>
+      ensure({ dataDir, artifacts: [codex(version)], skipVersionLeaseForTests: true });
+
+    // The app installs the first set, and the backend leases it as it starts.
+    const first = await installElsewhere("1.0.0");
+    await leaseActivatedToolchainSet(dataDir, first.binDir);
+    const running = { ...context(), toolchainBinDir: first.binDir };
+    const task = startToolchainRepair(running, {
+      plan: async () => ({ artifacts: [codex("2.0.0")], tools: ["codex"], source: "config" }),
+      ensure,
+      install: unused,
+    });
+    expect(await settled(task)).toMatchObject({
+      state: "succeeded",
+      result: { restartRequired: false, versions: { codex: "2.0.0" } },
+    });
+    expect(running.toolchainBinDir).not.toBe(first.binDir);
+
+    await installElsewhere("3.0.0");
+    for (const version of ["1.0.0", "2.0.0", "3.0.0"]) await age(version);
+    await installElsewhere("4.0.0");
+    // The prune ran: the version nobody held is gone.
+    await expect(stat(versionDir("3.0.0"))).rejects.toThrow("ENOENT");
+    for (const binDir of [first.binDir, running.toolchainBinDir]) {
+      const target = path.resolve(binDir, await readlink(path.join(binDir, "codex")));
+      expect(await readFile(target, "utf8")).toBe("#!/bin/sh\n");
+    }
+  });
+
+  test("a second install on the same machine is refused while one runs", async () => {
+    const gate = Promise.withResolvers<InstallToolchainResult>();
+    const install = mock(() => gate.promise);
+    const inUse = await toolSet("a", ["claude"]);
+    const running = { ...context(), toolchainBinDir: inUse };
+    const dependencies = { plan: unused, ensure: unused, install };
+    const task = startToolchainRepair(running, dependencies);
+    expect(() => startToolchainRepair(running, dependencies)).toThrow(
+      "A toolchain-repair is already running",
+    );
+    gate.resolve({ binDir: inUse, versions: {} } as unknown as InstallToolchainResult);
+    expect(await settled(task)).toMatchObject({ state: "succeeded" });
+    expect(install).toHaveBeenCalledTimes(1);
   });
 });
 

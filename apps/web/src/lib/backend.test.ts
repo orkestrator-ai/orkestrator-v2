@@ -1325,7 +1325,7 @@ describe("backend setup wrappers", () => {
 
 describe("backend web client wrappers", () => {
   test("uses the Electron preload API for status and transitions", async () => {
-    const status = { enabled: true, running: true, url: "http://100.88.12.3:34121/", error: null };
+    const status = { enabled: true, running: true, url: "http://100.64.0.12:34121/", error: null };
     const getStatus = mock(async () => status);
     const setEnabled = mock(async (enabled: boolean) => ({
       ...status,

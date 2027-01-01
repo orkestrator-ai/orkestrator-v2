@@ -1,6 +1,6 @@
 # A Cursor reviewer fails every round on a standalone backend without its bridge
 
-A Build Pipeline on the `beelink` host (standalone backend 2.34.4-beta) ran a Cursor reviewer in both review rounds of the `docker-settings-tab` pipeline (2026-10-31). Both times it failed before a session existed: `cursor bridge directory not found: <data-dir>/backend/releases/2.34.4-beta/node_modules/orkestrator/resources/cursor-bridge`. The installed release ships only `claude-bridge` and `codex-bridge`. #1491 (on demand bridge runtimes) has since changed what the package ships; this file is to confirm that it fixes reviewers and to decide what a reviewer should do when its agent cannot start.
+A Build Pipeline on Linux host A (x64, 16 cores; standalone backend 2.34.4-beta) ran a Cursor reviewer in both review rounds of the `docker-settings-tab` pipeline (2026-10-31). Both times it failed before a session existed: `cursor bridge directory not found: <data-dir>/backend/releases/2.34.4-beta/node_modules/orkestrator/resources/cursor-bridge`. The installed release ships only `claude-bridge` and `codex-bridge`. #1491 (on demand bridge runtimes) has since changed what the package ships; this file is to confirm that it fixes reviewers and to decide what a reviewer should do when its agent cannot start.
 
 ## Task analysis
 

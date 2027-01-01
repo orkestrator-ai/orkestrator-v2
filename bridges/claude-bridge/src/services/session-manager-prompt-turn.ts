@@ -208,6 +208,8 @@ export interface TurnState {
    * A later real answer clears it. Read only if the turn fails.
    */
   apiErrorCode: SDKAssistantMessageError | undefined;
+  /** That synthetic reply's own words, scrubbed and cut; see `claudeApiErrorText`. */
+  apiErrorText: string | undefined;
   /**
    * Set by the result handler when the turn failed on the account's or the
    * service's state (`providerStateApiError`), which it logged as
@@ -329,6 +331,7 @@ export function createTurnState(
     localCommandOutputSeen: false,
     rateLimitRejected: false,
     apiErrorCode: undefined,
+    apiErrorText: undefined,
     providerStateFailure: undefined,
     accountSwitchRefusal: undefined,
     resuming: false,

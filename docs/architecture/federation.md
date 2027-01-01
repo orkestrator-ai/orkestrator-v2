@@ -741,10 +741,10 @@ command node). Click to terminal showing, ms:
 | Warm switch between leaves (12 switches) | 178–289 | 185–297 | 231–437 | 191–245 |
 | Reopen of a leaf from summary | 304 | 234 | 928 | 271 |
 
-- Mac: arktech-mini, 2026-11-07 at `9d061d7aa`, Chromium and Electron.
-  Linux: beelink, 2026-12-09 at `c99e02ba0`, shared host at load about 6,
-  Electron on Xvfb. The single-sample rows (command node, reopen) are one run
-  each.
+- Mac: Mac A (Apple M5 Pro, 18 cores), 2026-11-07 at `9d061d7aa`, Chromium and
+  Electron. Linux: Linux host A (x64, 16 cores), 2026-12-09 at `c99e02ba0`,
+  shared host at load about 6, Electron on Xvfb. The single-sample rows (command
+  node, reopen) are one run each.
 - **Memory.** A warm in-tree scope cost 1.2–1.6 MB of collected JS heap on
   the Mac and 0.4–0.6 MB on Linux, against the 24 MiB per scope the iOS
   estimate assumes. With six leaves warm the estimate was 168 MiB against a
@@ -927,7 +927,8 @@ A window's start, and a node scope opened again after the lifecycle took
 it back to `summary`, read the node's data afresh (a snapshot paints first,
 [Snapshots](#snapshots)). Three things keep that short and measurable
 (2026-11-06, measured on the realm boots of the time: cold opens of
-omarchy-hp from mbp3 were slow, warm opens fast):
+Linux host C from Mac B were
+slow, warm opens fast):
 
 - **Render does not wait on the catalogue seed.** `startApp`
   (`apps/web/src/lib/app-startup.ts`) reads the stored host model catalogues
@@ -1008,8 +1009,8 @@ button):
   set or as all (`sanitizePersisted`).
 - **Machine tiles** (`MachineTiles`, design EL01) sit between the sidebar
   header and the list: one rounded square per machine, in machine order, its top half
-  the machine's colour with three dark initials (`machineInitials`: omarchy-hp
-  → OHP, beelink2 → BE2, mini → MIN), its bottom half a darker shade with the
+  the machine's colour with three dark initials (`machineInitials`: orchard-hq
+  → OHQ, birch2 → BI2, mill → MIL), its bottom half a darker shade with the
   CPU percentage in white (`useMachineCpu`, one coordinated read per machine
   that the title bar's meters join for the machine on screen). The machines
   read through the command node share one request per cadence
@@ -1702,8 +1703,8 @@ history (open tabs, loaded messages, past sessions) around these results ([comma
   every machine share the Projects and Environments sections; a project on
   five machines is five rows. In a multi-machine view every row carries a
   `MachineBadge` (dot and name) and an accessible name naming the machine and
-  project (`"telegram-scraper, project on mbp3"`, `"run-desktop-app,
-  environment of orkestrator-v2 on mbp3"`). Remote rows are keyed by machine
+  project (`"telegram-scraper, project on lab3"`, `"run-desktop-app,
+  environment of orkestrator-v2 on lab3"`). Remote rows are keyed by machine
   (`<connectionId>:<id>`); this machine's rows keep their plain IDs. "No
   projects or environments match that search." appears only when nothing
   matches on any machine in scope.
@@ -1753,10 +1754,10 @@ history (open tabs, loaded messages, past sessions) around these results ([comma
   until it detaches. Reopening ranks the current inputs.
   `e2e/perf/project-search-open-perf.ts` measures closed updates, first opens
   after fresh fixture loads, warm reopens and open updates (from to-do 8311,
-  retired 2026-11-20). In the original comparison on beelink (Intel Core Ultra
-  9 285H, headless Chromium 158, production React, 50 projects), the median
-  closed update went from 0.8 to 0.2 ms at 500 environments and from 2.1 to
-  0.2 ms at 2,000. The original warm-reopen figures, from button press to
+  retired 2026-11-20). In the original comparison on Linux host A (Intel Core
+  Ultra 9 285H, headless Chromium 158, production React, 50 projects), the
+  median closed update went from 0.8 to 0.2 ms at 500 environments and from 2.1
+  to 0.2 ms at 2,000. The original warm-reopen figures, from button press to
   the first row, were 7.7 to 7.0 ms at 500 and 6.4 to 7.9 ms at 2,000.
   A later run on the same CPU and Chromium version measured ten fresh loads
   per size. Median first open to the first row was 9.00 ms at 500 environments

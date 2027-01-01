@@ -122,10 +122,16 @@ import { ReviewLensPresetsEditor } from "./agent/ReviewLensPresetsEditor";
 import { MultiReviewEngineSetting } from "./agent/MultiReviewEngineSetting";
 import { ReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
+import { ManagedToolSection } from "./agent/ManagedToolSection";
 import { PlanUsageSection } from "./PlanUsageSection";
 import { AgentAccountsSection } from "./AgentAccountsSection";
 import { AgentSignInCard } from "./AgentSignInCard";
 import { OpenCodeProvidersSection } from "./OpenCodeProvidersSection";
+import type { OpenCodeProviderAuthSnapshot } from "@orkestrator/protocol/opencode-provider-auth";
+import {
+  openCodeProviderNeedingSignIn,
+  showOpenCodeProviderSignIn,
+} from "@/lib/opencode-provider-rows";
 import { isAgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import { useSettingsModelCatalog } from "./agent/useSettingsModelCatalog";
 import {
@@ -703,6 +709,19 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
 
   const [accountStatusToken, setAccountStatusToken] = useState(0);
   const accountsChanged = useCallback(() => setAccountStatusToken((token) => token + 1), []);
+  const [toolInstalls, setToolInstalls] = useState(0);
+
+  // What the sign-in section shows right now (null while it shows no rows), for
+  // the default-model warning below it, which links to one of them.
+  const [openCodeProviders, setOpenCodeProviders] = useState<OpenCodeProviderAuthSnapshot | null>(
+    null,
+  );
+  const openCodeDefaultModel = agentSettings.platforms?.opencode?.model;
+  const openCodeNeededProvider = openCodeProviderNeedingSignIn(
+    openCodeProviders,
+    openCodeDefaultModel,
+    catalog.opencode ?? [],
+  );
 
   const renderPlatform = (
     platform: AgentPlatform,
@@ -711,34 +730,62 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   ) => (
     <SettingsPageLayout title={AGENT_PLATFORM_LABELS[platform]}>
       <SettingField setting={`${platform}.sign-in`} className="space-y-8">
-        {/* Read without a session, so it is there before any environment runs it. */}
-        {enabledAgentPlatforms.includes(platform) ? (
-          <AgentSignInCard
-            key={`sign-in-${platform}`}
-            platform={platform}
-            reloadToken={planUsageRefreshToken + accountStatusToken}
-          >
-            {signInControls}
-          </AgentSignInCard>
-        ) : (
-          signInControls
-        )}
-        {/* Platforms with accounts show usage on each account instead. */}
-        {isAgentAccountPlatform(platform) ? (
-          <AgentAccountsSection
-            key={`accounts-${platform}`}
-            platform={platform}
-            onAccountsChanged={accountsChanged}
-            reloadToken={planUsageRefreshToken}
-          />
-        ) : (PLAN_USAGE_PLATFORMS as readonly AgentPlatform[]).includes(platform) ? (
-          <PlanUsageSection
-            key={platform}
-            platform={platform}
-            reloadToken={planUsageRefreshToken}
-          />
-        ) : null}
-        {platform === "opencode" ? <OpenCodeProvidersSection onChanged={accountsChanged} /> : null}
+        <ManagedToolSection
+          platform={platform}
+          enabled={(global.enabledAgentPlatforms ?? ["claude", "codex", "opencode"]).includes(
+            platform,
+          )}
+          onInstalled={() => {
+            accountsChanged();
+            setToolInstalls((count) => count + 1);
+            // The saved list stays when this cannot read a new one (not signed in yet).
+            void refresh(platform).catch(() => undefined);
+          }}
+        >
+          {(missing) => (
+            <>
+              {/* Read without a session, so it is there before any environment runs it.
+                  Only Pi can sign in without its tool. */}
+              {missing && platform !== "pi" ? null : enabledAgentPlatforms.includes(platform) ? (
+                <AgentSignInCard
+                  key={`sign-in-${platform}`}
+                  platform={platform}
+                  reloadToken={planUsageRefreshToken + accountStatusToken}
+                >
+                  {signInControls}
+                </AgentSignInCard>
+              ) : (
+                signInControls
+              )}
+              {/* Platforms with accounts show usage on each account instead. */}
+              {isAgentAccountPlatform(platform) ? (
+                <AgentAccountsSection
+                  key={`accounts-${platform}`}
+                  platform={platform}
+                  onAccountsChanged={accountsChanged}
+                  reloadToken={planUsageRefreshToken + toolInstalls}
+                />
+              ) : (PLAN_USAGE_PLATFORMS as readonly AgentPlatform[]).includes(platform) ? (
+                <PlanUsageSection
+                  key={platform}
+                  platform={platform}
+                  reloadToken={planUsageRefreshToken + toolInstalls}
+                />
+              ) : null}
+              {platform === "opencode" && !missing ? (
+                <OpenCodeProvidersSection
+                  onChanged={accountsChanged}
+                  onSnapshot={setOpenCodeProviders}
+                  needed={
+                    openCodeNeededProvider && openCodeDefaultModel
+                      ? { providerId: openCodeNeededProvider.id, modelId: openCodeDefaultModel }
+                      : undefined
+                  }
+                />
+              ) : null}
+            </>
+          )}
+        </ManagedToolSection>
       </SettingField>
       <AgentPlatformPane
         platform={platform}
@@ -754,6 +801,14 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
         refreshModelsDisabled={platform === "opencode" && !catalogProjectId}
         modelCatalogScopeDescription={
           platform === "opencode" ? openCodeCatalogScopeDescription : undefined
+        }
+        missingModelSignIn={
+          platform === "opencode" && openCodeNeededProvider
+            ? {
+                providerLabel: openCodeNeededProvider.label,
+                onShow: () => showOpenCodeProviderSignIn(openCodeNeededProvider.id),
+              }
+            : undefined
         }
         showMcpServersLink
         renderSettingExplanation={(setting) => <SettingExplanation setting={setting} />}

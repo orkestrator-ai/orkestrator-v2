@@ -23,7 +23,7 @@ Analysed 2026-11-11 against `main` at `498b68766`.
 ### Tasks
 
 1. **Mixed real-provider scale run: the harness**: the scale case takes any platform mix, asserts the scheduler's own per-pass peaks against the caps and records process-tree RSS; a credential-free Pi mode passed at 8, 16 and 32 reviewers (2026-11-11). The signed-in mixed run is on the manual-test checklist (7568). Status: done.
-3. **Content-addressed evidence store**: a backend-owned, read-only evidence store. Status: open (deferred until a container verification measurement, which needs a host with Docker running; rkmbp's daemon was down on 2026-11-11).
+3. **Content-addressed evidence store**: a backend-owned, read-only evidence store. Status: open (deferred until a container verification measurement, which needs a host with Docker running; Mac C's daemon was down on 2026-11-11).
 4. **Provider batch status observation**: one bridge call for many reviewers' settlement and usage. Status: open (depends on 7568, 0027 task 1: deferred until the signed-in 32-reviewer run times its passes).
 5. **Hierarchical consolidation**: map/reduce merges when evidence exceeds `CONSOLIDATION_MAX_EVIDENCE_BYTES`. Overflows are now counted in the essential log (2026-11-11). Status: open (deferred until that log records an overflow).
 6. **`queuedAt` reviewer field**: a queue timestamp for the flow graph. Status: done (retired 2026-11-11, as recommended).
@@ -845,7 +845,7 @@ covers the reviewer tab.
 
 ## Scale harness on a loopback model (2026-11-11)
 
-Built on `498b68766` plus this branch, on rkmbp (macOS arm64), with other
+Built on `498b68766` plus this branch, on Mac C (arm64; macOS arm64), with other
 live environments on the host. Disposable profile `mr-scale-0027`
 (`dev:test --fixture --headless --no-agent-credentials --agent-platforms pi`,
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`; managed Pi 1.5.0). Every slot ran

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DOMAIN_CONTRACT,
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
@@ -10,6 +11,7 @@ import {
   lazyChunksPlugin,
   lazyLibraryChunks,
   mergeableSmallModules,
+  smallContractModules,
   workspaceChunkFiles,
 } from "../../vite-plugin-lazy-chunks";
 import type { ReferenceChunk, StartupReference } from "../../vite-plugin-startup-chunks";
@@ -353,6 +355,52 @@ test("the Monaco grammar pattern matches tokenizer definitions only", () => {
   expect(MONACO_LANGUAGES.test(`${root}/features/css/cssMode.js`)).toBe(false);
 });
 
+describe("smallContractModules", () => {
+  const domain = (name: string) => `/w/packages/protocol/src/contract/domains/${name}/index.ts`;
+  const contract = (name: string, overrides: Partial<ReferenceChunk> = {}) =>
+    chunk(`${name}.js`, {
+      isDynamicEntry: true,
+      facadeModuleId: domain(name),
+      moduleIds: [domain(name), domain(name).replace("index", "schemas")],
+      ...overrides,
+    });
+  const shared = [
+    chunk("app.js", { moduleIds: ["/m/app.js"] }),
+    chunk("helper.js", { moduleIds: ["/m/helper.js"] }),
+    chunk("library.js", { moduleIds: ["/m/library.js"], size: 90_000 }),
+  ];
+  const plan = (...contracts: ReferenceChunk[]) => {
+    const split = reference([...shared, ...contracts]);
+    return [...smallContractModules(split, mergeableSmallModules(split))].sort();
+  };
+
+  test("merges whole small contracts that import startup code or merged chunks", () => {
+    const mcp = contract("mcp", { imports: ["app.js"] });
+    const transcripts = contract("transcripts", { imports: ["app.js", "helper.js"] });
+    expect(plan(mcp, transcripts)).toEqual([...mcp.moduleIds, ...transcripts.moduleIds].sort());
+  });
+
+  test("leaves a contract apart when it is large or would bring a large chunk with it", () => {
+    expect(plan(contract("graphs", { size: LAZY_CHUNK_FLOOR }))).toEqual([]);
+    expect(plan(contract("rich", { imports: ["app.js", "library.js"] }))).toEqual([]);
+    expect(plan(contract("odd", { imports: ["missing.js"] }))).toEqual([]);
+  });
+
+  test("never takes startup code, an entry, a shared chunk or another lazy boundary", () => {
+    expect(plan(contract("nodes", { moduleIds: [domain("nodes"), "/m/app.js"] }))).toEqual([]);
+    expect(plan(contract("entry", { isEntry: true }))).toEqual([]);
+    expect(plan(contract("shared", { isDynamicEntry: false }))).toEqual([]);
+    expect(plan(contract("view", { facadeModuleId: "/w/apps/web/src/View.tsx" }))).toEqual([]);
+  });
+
+  test("the pattern matches a domain's own contract module only", () => {
+    expect(DOMAIN_CONTRACT.test(domain("mcp"))).toBe(true);
+    expect(DOMAIN_CONTRACT.test(domain("mcp").replaceAll("/", "\\"))).toBe(true);
+    expect(DOMAIN_CONTRACT.test(domain("mcp").replace("index", "schemas"))).toBe(false);
+    expect(DOMAIN_CONTRACT.test("/w/packages/protocol/src/contract/client.ts")).toBe(false);
+  });
+});
+
 describe("imageViewerModules", () => {
   const gallery = "/m/components/chat/rich/MediaGallery.tsx";
   const viewer = "/m/components/chat/rich/useImageViewer.tsx";
@@ -440,6 +488,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   const grammar = "/n/node_modules/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js";
   const app = "/m/helper.js";
   const workspaceEntry = "/w/apps/web/src/components/layout/workspace-shell.ts";
+  const contract = "/w/packages/protocol/src/contract/domains/mcp/index.ts";
   let split: StartupReference | undefined;
   const plugin = lazyChunksPlugin({ enabled: true, reference: () => split });
   const outputOptions = plugin.outputOptions as (output: object) => {
@@ -462,7 +511,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 4, 2, 1, 1, 1, 0]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 4, 2, 1, 1, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -479,6 +528,12 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     chunk("icons.js", { moduleIds: [vendor] }),
     chunk("helper.js", { moduleIds: [app] }),
     chunk("grammar.js", { isDynamicEntry: true, moduleIds: [grammar] }),
+    chunk("mcp.js", {
+      isDynamicEntry: true,
+      facadeModuleId: contract,
+      moduleIds: [contract],
+      imports: ["app.js", "helper.js"],
+    }),
     chunk("Editor-AbCd1234.js", {
       isDynamicEntry: true,
       moduleIds: ["/m/Editor.tsx", library],
@@ -515,6 +570,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   expect(matches(grammar)).toEqual(["monaco-languages"]);
   expect(matches(vendor)).toEqual(["lazy-small-vendor"]);
   expect(matches(app)).toEqual(["lazy-small-app"]);
+  expect(matches(contract)).toEqual(["domain-contracts"]);
   expect(matches(library)).toEqual(["Editor-vendor"]);
   expect(matches("/m/app.js")).toEqual([]);
 });

@@ -2,7 +2,7 @@
 
 - **ID:** 0749
 - **Status:** resolved
-- **Date observed:** 2026-10-24, node mbp3
+- **Date observed:** 2026-10-24, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
 - **Tests:** `subagent compact usage fits alongside the header and remains accessible after reload`; `task-group compact usage fits alongside the header and remains accessible after reload`.
 - **Owner:** `e2e/AgentUsage.spec.ts:38`.
 - **Original command:** `mise run test:logged -- --name merge-browser-fixed -- mise run test:browser`, nine workers alongside repository and Electron validation on the shared host.

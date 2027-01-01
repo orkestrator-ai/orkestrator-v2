@@ -68,7 +68,7 @@ describe("the notice of an automatic switch", () => {
 
   test("carries the two accounts as facts and rides along instead of waking the coordinator", async () => {
     const send = mock(async () => ({}));
-    await mailAutoSwitchNotice(storageWith(send), NOTICE, "mini");
+    await mailAutoSwitchNotice(storageWith(send), NOTICE, "mill");
     const [, , options] = send.mock.calls[0] as unknown as [
       unknown,
       unknown,
@@ -76,7 +76,7 @@ describe("the notice of an automatic switch", () => {
     ];
     expect(options.rideAlong).toBe(true);
     expect(options.notice).toEqual({
-      resource: { kind: "account-switch", id: "codex", label: "mini" },
+      resource: { kind: "account-switch", id: "codex", label: "mill" },
       accountSwitch: { provider: "Codex", from: "a@example.com", to: "b@example.com" },
       state: "account-switched",
       tone: "info",

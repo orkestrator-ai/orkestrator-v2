@@ -55,6 +55,7 @@ describe("Coordinator Codex server", () => {
   let root: string;
   let checkout: string;
   let managedBin: string;
+  let previousPath: string | undefined;
   let storage: StorageService;
   let previousBridgeStateDir: string | undefined;
   let previousCodexHome: string | undefined;
@@ -79,7 +80,13 @@ describe("Coordinator Codex server", () => {
     await runCommand("git", ["add", "README.md"], { cwd: checkout });
     await runCommand("git", ["commit", "-m", "initial"], { cwd: checkout });
     await fs.mkdir(path.join(root, "bin"));
-    await fs.writeFile(path.join(root, "bin", "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const name of ["claude", "codex"]) {
+      await fs.writeFile(path.join(root, "bin", name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    // A launch refuses a CLI that is nowhere on the machine; last on PATH, so a
+    // host without them runs these tests too.
+    previousPath = process.env.PATH;
+    process.env.PATH = [previousPath, path.join(root, "bin")].filter(Boolean).join(path.delimiter);
     // Production resolves managed tools through a stable activation directory
     // of symlinks into the version-pinned toolchain directory. Only a test
     // that puts this in `toolchainBinDir` can tell a launch of the link apart
@@ -130,6 +137,8 @@ describe("Coordinator Codex server", () => {
     }
     restoreHostCredentialRead?.();
     restoreHostCredentialRead = undefined;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     if (previousBridgeStateDir === undefined) delete process.env.CODEX_BRIDGE_STATE_DIR;
     else process.env.CODEX_BRIDGE_STATE_DIR = previousBridgeStateDir;
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME;

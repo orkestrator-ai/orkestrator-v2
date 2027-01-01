@@ -56,50 +56,50 @@ describe("handing command to another node", () => {
   test("the new command node takes the machines and the old one, and detaches its controllers", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
-    const gram = await network.add("gram");
-    const hp = await network.add("hp");
+    const mill = await addCommandable(network, "mill");
+    const glen = await network.add("glen");
+    const hq = await network.add("hq");
     const other = await network.add("other", { forceRegistration: true });
-    await attach(desktop, mini);
-    await attach(desktop, gram);
-    await attach(desktop, hp);
-    await attach(other, mini);
-    expect((await mini.service.status()).mode).toBe("leaf");
+    await attach(desktop, mill);
+    await attach(desktop, glen);
+    await attach(desktop, hq);
+    await attach(other, mill);
+    expect((await mill.service.status()).mode).toBe("leaf");
 
-    const preview = await desktop.service.previewHandover(id(mini));
-    expect(preview.targetName).toBe("mini machine");
+    const preview = await desktop.service.previewHandover(id(mill));
+    expect(preview.targetName).toBe("mill machine");
     expect(preview.candidates.map((entry) => String(entry.nodeId)).sort()).toEqual([
-      "bk_gram",
-      "bk_hp",
+      "bk_glen",
+      "bk_hq",
     ]);
     expect(preview.self).toMatchObject({ nodeId: "bk_desktop", reachable: true });
 
     const result = await desktop.service.handOverCommand({
-      nodeId: id(mini),
+      nodeId: id(mill),
       includeSelf: true,
       entries: [],
     });
     expect(result).toMatchObject({
-      targetNodeId: "bk_mini",
+      targetNodeId: "bk_mill",
       transferred: 3,
       selfIncluded: true,
       detachedControllers: 2,
     });
     await settle(60);
 
-    expect(await registryOf(mini)).toEqual(["bk_desktop", "bk_gram", "bk_hp"]);
-    expect((await mini.service.status()).mode).toBe("command");
-    expect(await controllersOf(mini)).toEqual([]);
+    expect(await registryOf(mill)).toEqual(["bk_desktop", "bk_glen", "bk_hq"]);
+    expect((await mill.service.status()).mode).toBe("command");
+    expect(await controllersOf(mill)).toEqual([]);
     // The other command node was detached as by the user, so it does not come back by itself.
     expect(
-      (await mini.service.status()).detachedControllers.map((entry) => entry.controllerId),
+      (await mill.service.status()).detachedControllers.map((entry) => entry.controllerId),
     ).toEqual(["bk_other" as BackendId]);
 
     // The old command node follows as a leaf, reached over its HTTPS address only.
-    expect(await controllersOf(desktop)).toEqual(["bk_mini"]);
+    expect(await controllersOf(desktop)).toEqual(["bk_mill"]);
     expect((await desktop.service.status()).mode).toBe("leaf");
     expect(await registryOf(desktop)).toEqual([]);
-    const desktopRecord = (await mini.service.listNodes()).nodes.find(
+    const desktopRecord = (await mill.service.listNodes()).nodes.find(
       (entry) => entry.nodeId === "bk_desktop",
     );
     expect(
@@ -107,8 +107,8 @@ describe("handing command to another node", () => {
     ).toEqual(["https://desktop.test"]);
 
     // Each machine has one command node.
-    expect(await controllersOf(gram)).toEqual(["bk_mini"]);
-    expect(await controllersOf(hp)).toEqual(["bk_mini"]);
+    expect(await controllersOf(glen)).toEqual(["bk_mill"]);
+    expect(await controllersOf(hq)).toEqual(["bk_mill"]);
   });
 
   test("the target and the machines it takes are released as handed over", async () => {
@@ -122,73 +122,73 @@ describe("handing command to another node", () => {
           released.push({ nodeIds: nodes.map((node) => node.nodeId).sort(), reason }),
       },
     });
-    const mini = await addCommandable(network, "mini");
-    const gram = await network.add("gram");
-    const hp = await network.add("hp");
-    await attach(desktop, mini);
-    await attach(desktop, gram);
-    await attach(desktop, hp);
+    const mill = await addCommandable(network, "mill");
+    const glen = await network.add("glen");
+    const hq = await network.add("hq");
+    await attach(desktop, mill);
+    await attach(desktop, glen);
+    await attach(desktop, hq);
 
     await desktop.service.handOverCommand({
-      nodeId: id(mini),
-      nodeIds: [id(gram)],
+      nodeId: id(mill),
+      nodeIds: [id(glen)],
       includeSelf: false,
       entries: [],
     });
     await settle(60);
-    expect(released).toEqual([{ nodeIds: ["bk_gram", "bk_mini"], reason: "handed-over" }]);
+    expect(released).toEqual([{ nodeIds: ["bk_glen", "bk_mill"], reason: "handed-over" }]);
     // The machine left behind is still controlled here.
-    expect(await desktop.service.registeredNodeIds()).toEqual(new Set(["bk_hp"]));
+    expect(await desktop.service.registeredNodeIds()).toEqual(new Set(["bk_hq"]));
   });
 
   test("command can be handed back, and only the chosen machines move", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
-    const gram = await network.add("gram");
-    const hp = await network.add("hp");
-    await attach(desktop, mini);
-    await attach(desktop, gram);
-    await attach(desktop, hp);
+    const mill = await addCommandable(network, "mill");
+    const glen = await network.add("glen");
+    const hq = await network.add("hq");
+    await attach(desktop, mill);
+    await attach(desktop, glen);
+    await attach(desktop, hq);
 
     await desktop.service.handOverCommand({
-      nodeId: id(mini),
-      nodeIds: [id(gram)],
+      nodeId: id(mill),
+      nodeIds: [id(glen)],
       includeSelf: true,
       entries: [],
     });
     await settle(60);
-    expect(await registryOf(mini)).toEqual(["bk_desktop", "bk_gram"]);
+    expect(await registryOf(mill)).toEqual(["bk_desktop", "bk_glen"]);
     // A machine left behind stays registered, suspended while its command node is a leaf.
-    expect(await registryOf(desktop)).toEqual(["bk_hp"]);
+    expect(await registryOf(desktop)).toEqual(["bk_hq"]);
     expect((await desktop.service.listNodes()).suspended).toBe(true);
 
-    await mini.service.handOverCommand({ nodeId: id(desktop), includeSelf: true, entries: [] });
+    await mill.service.handOverCommand({ nodeId: id(desktop), includeSelf: true, entries: [] });
     await settle(60);
     expect((await desktop.service.status()).mode).toBe("command");
-    expect(await registryOf(desktop)).toEqual(["bk_gram", "bk_hp", "bk_mini"]);
-    expect(await controllersOf(mini)).toEqual(["bk_desktop"]);
-    expect(await controllersOf(gram)).toEqual(["bk_desktop"]);
-    expect(await controllersOf(hp)).toEqual(["bk_desktop"]);
+    expect(await registryOf(desktop)).toEqual(["bk_glen", "bk_hq", "bk_mill"]);
+    expect(await controllersOf(mill)).toEqual(["bk_desktop"]);
+    expect(await controllersOf(glen)).toEqual(["bk_desktop"]);
+    expect(await controllersOf(hq)).toEqual(["bk_desktop"]);
   });
 
   test("machines saved on the client arrive with the handover; a failed handover changes nothing", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
+    const mill = await addCommandable(network, "mill");
     const saved = await network.add("saved");
-    await attach(desktop, mini);
+    await attach(desktop, mill);
 
-    mini.online = false;
+    mill.online = false;
     await expect(
-      desktop.service.handOverCommand({ nodeId: id(mini), includeSelf: true, entries: [] }),
+      desktop.service.handOverCommand({ nodeId: id(mill), includeSelf: true, entries: [] }),
     ).rejects.toThrow();
-    expect(await registryOf(desktop)).toEqual(["bk_mini"]);
-    mini.online = true;
-    await desktop.service.reconnectNode(id(mini));
+    expect(await registryOf(desktop)).toEqual(["bk_mill"]);
+    mill.online = true;
+    await desktop.service.reconnectNode(id(mill));
 
     await desktop.service.handOverCommand({
-      nodeId: id(mini),
+      nodeId: id(mill),
       includeSelf: false,
       entries: [
         {
@@ -203,21 +203,21 @@ describe("handing command to another node", () => {
       ],
     });
     await settle(60);
-    expect(await registryOf(mini)).toEqual(["bk_saved"]);
-    expect(await controllersOf(saved)).toEqual(["bk_mini"]);
+    expect(await registryOf(mill)).toEqual(["bk_saved"]);
+    expect(await controllersOf(saved)).toEqual(["bk_mill"]);
     // Not sent itself, the old command node is left on its own and cannot re-attach.
     expect(await controllersOf(desktop)).toEqual([]);
-    expect(await controllersOf(mini)).toEqual([]);
+    expect(await controllersOf(mill)).toEqual([]);
   });
 
   test("the old command node, refused while registered under its leaf, attaches after the handover", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
-    await attach(desktop, mini);
-    // Registered under mini while mini is desktop's leaf: desktop refused the attachment.
-    // Leaving leaf mode restarts mini's suspended links, so it attaches now.
-    await mini.storage.mutateNodeRegistry((current) => ({
+    const mill = await addCommandable(network, "mill");
+    await attach(desktop, mill);
+    // Registered under mill while mill is desktop's leaf: desktop refused the attachment.
+    // Leaving leaf mode restarts mill's suspended links, so it attaches now.
+    await mill.storage.mutateNodeRegistry((current) => ({
       next: {
         ...current,
         registrationEnabled: true,
@@ -238,67 +238,67 @@ describe("handing command to another node", () => {
       },
       result: undefined,
     }));
-    await mini.service.stop();
-    await mini.service.start();
+    await mill.service.stop();
+    await mill.service.start();
     await settle(30);
     expect(await controllersOf(desktop)).toEqual([]);
 
-    await desktop.service.handOverCommand({ nodeId: id(mini), includeSelf: true, entries: [] });
+    await desktop.service.handOverCommand({ nodeId: id(mill), includeSelf: true, entries: [] });
     await settle(60);
-    expect(await controllersOf(desktop)).toEqual(["bk_mini"]);
-    expect((await mini.service.status()).mode).toBe("command");
+    expect(await controllersOf(desktop)).toEqual(["bk_mill"]);
+    expect((await mill.service.status()).mode).toBe("command");
   });
 
   test("a target that lists its command node as a machine refuses it until a client clears the loop", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
-    const gram = await network.add("gram");
-    await attach(desktop, gram);
-    await attach(desktop, mini);
-    // The loop a real fleet got into: desktop is detached on mini, then
-    // desktop is added from mini's window. Each now refuses the other.
-    await mini.service.detachController(id(desktop), { byUser: true });
-    await mini.service.setRegistrationEnabled(true);
-    expect((await attach(mini, desktop)).connection.lastError?.code).toBe(
+    const mill = await addCommandable(network, "mill");
+    const glen = await network.add("glen");
+    await attach(desktop, glen);
+    await attach(desktop, mill);
+    // The loop a real fleet got into: desktop is detached on mill, then
+    // desktop is added from mill's window. Each now refuses the other.
+    await mill.service.detachController(id(desktop), { byUser: true });
+    await mill.service.setRegistrationEnabled(true);
+    expect((await attach(mill, desktop)).connection.lastError?.code).toBe(
       "controller-is-subordinate",
     );
-    const relinked = await desktop.service.reconnectNode(id(mini));
+    const relinked = await desktop.service.reconnectNode(id(mill));
     expect(relinked.connection.lastError?.code).toBe("controller-is-subordinate");
 
     // The refusal, not "connect first", says what is wrong.
-    const refused = await desktop.service.previewHandover(id(mini)).catch((caught) => caught);
+    const refused = await desktop.service.previewHandover(id(mill)).catch((caught) => caught);
     expect(String((refused as Error).message)).toContain("registered under this node");
-    // A client that read mini directly supplies what mini controls.
-    const preview = await desktop.service.previewHandover(id(mini), []);
+    // A client that read mill directly supplies what mill controls.
+    const preview = await desktop.service.previewHandover(id(mill), []);
     expect(preview.targetNodeIds).toEqual([]);
-    expect(preview.candidates.map((entry) => entry.nodeId)).toEqual([id(gram)]);
-    const invalid = await desktop.service.previewHandover(id(mini), [42]).catch((caught) => caught);
+    expect(preview.candidates.map((entry) => entry.nodeId)).toEqual([id(glen)]);
+    const invalid = await desktop.service.previewHandover(id(mill), [42]).catch((caught) => caught);
     expect(String((invalid as Error).message)).toContain("targetNodeIds");
 
-    // What the desktop does on confirm: clear the loop on mini, reconnect, hand over.
-    await mini.service.forgetNode({ nodeId: id(desktop) });
-    await mini.service.allowController(id(desktop));
-    expect((await desktop.service.reconnectNode(id(mini))).connection.state).toBe("connected");
-    await desktop.service.handOverCommand({ nodeId: id(mini), includeSelf: true, entries: [] });
+    // What the desktop does on confirm: clear the loop on mill, reconnect, hand over.
+    await mill.service.forgetNode({ nodeId: id(desktop) });
+    await mill.service.allowController(id(desktop));
+    expect((await desktop.service.reconnectNode(id(mill))).connection.state).toBe("connected");
+    await desktop.service.handOverCommand({ nodeId: id(mill), includeSelf: true, entries: [] });
     await settle(60);
-    expect(await registryOf(mini)).toEqual([id(desktop), id(gram)].map(String).sort());
+    expect(await registryOf(mill)).toEqual([id(desktop), id(glen)].map(String).sort());
     expect((await desktop.service.status()).mode).toBe("leaf");
   });
 
   test("only an attached command node can hand command to a node", async () => {
     const network = new TestNodeNetwork();
-    const mini = await addCommandable(network, "mini");
-    const error = await mini.service.acceptHandover("bk_stranger", []).catch((caught) => caught);
+    const mill = await addCommandable(network, "mill");
+    const error = await mill.service.acceptHandover("bk_stranger", []).catch((caught) => caught);
     expect(parseNodeRefusal(String((error as Error).message))?.code).toBe("not-controller");
   });
 
   test("a leaf cannot hand over command it does not have", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCommandable(network, "desktop");
-    const mini = await addCommandable(network, "mini");
-    await attach(desktop, mini);
-    const error = await mini.service
+    const mill = await addCommandable(network, "mill");
+    await attach(desktop, mill);
+    const error = await mill.service
       .handOverCommand({ nodeId: id(desktop), includeSelf: true, entries: [] })
       .catch((caught) => caught);
     expect(parseNodeRefusal(String((error as Error).message))?.code).toBe("node-is-subordinate");

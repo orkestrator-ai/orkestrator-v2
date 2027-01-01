@@ -224,7 +224,7 @@ The complete unchanged owner passed: `mise run test:logged -- --name cleanup-dis
 
 ## 0050 item 3 validation — 2026-10-26
 
-- **Original command:** `env -u PORT mise run test` on branch `todo-0050-transcript-history-9f95ba1af36f` (`930189337` plus the change), node mbp3, standard group reservations, heavily loaded host.
+- **Original command:** `env -u PORT mise run test` on branch `todo-0050-transcript-history-9f95ba1af36f` (`930189337` plus the change), Mac B (MacBook Pro, Apple M5 Max, 18 cores), standard group reservations, heavily loaded host.
 - **Failure:** the isolated-checkout report exceeded the five-second deadline (5,020.68 ms), null subprocess status at `tests/unit/disk-report.test.ts:54`, reported as an error between tests. Root/support: 3,469 passed, 3 failed across 166 files (328.95 s).
 - **Complete unchanged owner:** `env -u PORT mise run test:logged -- --name disk-report -- bun test ./tests/unit/disk-report.test.ts` passed (1.9 s).
 - **Evidence:** `/var/folders/y3/xxg06qlx09d2x3mjf0cv3wjc0000gn/T/orkestrator-test-run.ZrjtAX`.
@@ -565,7 +565,7 @@ implementation, timeout, assertion or skip changed.
   real host tools. `collectReport` calls `docker system df` and lists probe
   networks, runs `du` over every `orkestrator-*`, browser-profile and
   `ork-test-tmp-*` directory in the host temporary directories, and runs
-  `ps -axww`. On mbp3 with five builds running, `docker system df` alone took
+  `ps -axww`. On Mac B with five builds running, `docker system df` alone took
   4.9 s; one report invocation took 7.6 s and 15.7 s with the real tools,
   1.3–1.8 s with only Docker stubbed, and 0.4–0.9 s with Docker, `du` and
   `ps` stubbed and its own `TMPDIR`. Two invocations plus `git init` could not

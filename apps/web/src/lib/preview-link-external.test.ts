@@ -19,8 +19,8 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { createDesktopNodeClient } from "@/lib/node-scope/desktop-node-client";
 import type { NodeClient } from "@orkestrator/protocol/node-client";
 
-const LEAF = "bk_leaf-mbp" as BackendId;
-const COMMAND_NODE = "bk_command-mini" as BackendId;
+const LEAF = "bk_leaf-lab" as BackendId;
+const COMMAND_NODE = "bk_command-mill" as BackendId;
 const LEAF_PROXY = `https://workstation.tailnet.ts.net/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback`;
 const COMMAND_PROXY = "https://workstation.tailnet.ts.net/__orkestrator/proxy/loopback";
 

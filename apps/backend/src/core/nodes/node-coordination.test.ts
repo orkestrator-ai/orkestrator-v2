@@ -311,7 +311,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
     const world = await MailWorld.create();
     worlds.push(world);
     const agent = await world.addEnvironment("agent");
-    coordination(world, [{ id: "bk_cmd", name: "arktech-mini" }]);
+    coordination(world, [{ id: "bk_cmd", name: "atelier-mill" }]);
     expect(await world.storage.coordinators.getCoordinatorWorkspace(world.projectId)).toBeTruthy();
     expect(
       await world.storage.nodeMailRouter!.route({
@@ -319,7 +319,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
         fromTabId: agent.tabId,
         toEnvironmentId: "coordinator",
       }),
-    ).toMatchObject({ controllerId: "bk_cmd", controllerName: "arktech-mini" });
+    ).toMatchObject({ controllerId: "bk_cmd", controllerName: "atelier-mill" });
   });
 
   // Delegations are not the only local contact: a leaf coordinator's build
@@ -329,7 +329,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
       const world = await MailWorld.create();
       worlds.push(world);
       const worker = await world.addEnvironment("pipeline-worker");
-      coordination(world, [{ id: "bk_cmd", name: "arktech-mini" }]);
+      coordination(world, [{ id: "bk_cmd", name: "atelier-mill" }]);
       const route = () =>
         world.storage.nodeMailRouter!.route({
           fromEnvironmentId: worker.environmentId,
@@ -389,7 +389,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
       const world = await MailWorld.create();
       worlds.push(world);
       const agent = await world.addEnvironment("agent");
-      const { instance } = coordination(world, [{ id: "bk_cmd", name: "arktech-mini" }]);
+      const { instance } = coordination(world, [{ id: "bk_cmd", name: "atelier-mill" }]);
       const router = world.storage.nodeMailRouter!;
       const destination = await router.route({
         fromEnvironmentId: agent.environmentId,
@@ -417,7 +417,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
         messages[0]!.id,
       );
       expect(message.fallbackNotice).toContain(
-        "arktech-mini has no coordinator for this repository",
+        "atelier-mill has no coordinator for this repository",
       );
       expect(message.body).toBe(body);
       expect(message.from).toMatchObject({ kind: "tab", environmentId: agent.environmentId });
@@ -466,7 +466,7 @@ describe("CO-05/UP-02 coordinator mail to and from a leaf agent", () => {
     const world = await MailWorld.create();
     worlds.push(world);
     const worker = await world.addEnvironment("worker", { launched: true });
-    const { instance } = coordination(world, [{ id: "bk_cmd", name: "arktech-mini" }]);
+    const { instance } = coordination(world, [{ id: "bk_cmd", name: "atelier-mill" }]);
     const router = world.storage.nodeMailRouter!;
     const route = () =>
       router.route({

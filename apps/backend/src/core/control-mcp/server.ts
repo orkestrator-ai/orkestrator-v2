@@ -16,6 +16,7 @@ import {
   ORKESTRATOR_WORKSPACE_ID,
   readCoordinatorMachineFilter,
 } from "@orkestrator/protocol/coordinator";
+import { mergeSteeredIntoTurn } from "../merge-requests.js";
 import { AgentVoiceChats, type AgentVoiceChatHost } from "../agent-voice-chats.js";
 import { ConfirmTokens } from "./confirm.js";
 import {
@@ -180,6 +181,8 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // and only the command node's own service speaks to a target.
   "manage_remote_access",
   "remote_shell_exchange",
+  // Ends what the other machine's user trusted, so only the user starts it.
+  "repair_node_link",
   // A coordinator saves its project's notes only through
   // `save_coordinator_project_notes`, which checks who asked.
   "commit_project_notes",
@@ -807,7 +810,10 @@ export class ControlMcpServer {
         ...coordinatorScope,
         // A scheduled fire stands for the turn that set it, not the newest one.
         ...(isRecord(conversation.statusTurn) && !coordinatorScope.turnOrigin
-          ? { statusTurn: true as const }
+          ? {
+              statusTurn: true as const,
+              ...(mergeSteeredIntoTurn(conversation) ? { mergeSteered: true as const } : {}),
+            }
           : {}),
       },
       ...(typeof conversation.tabId === "string" && conversation.tabId

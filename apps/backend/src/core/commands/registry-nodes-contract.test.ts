@@ -24,7 +24,7 @@ test("registers every nodes command with its definition", () => {
 const view = {
   nodeId: "bk_a",
   enabled: true,
-  displayName: "Mini",
+  displayName: "Mill",
   hasCredential: true,
   routes: [],
   connection: { state: "connected", epoch: 1 },
@@ -53,7 +53,7 @@ test.each([
   ],
   [
     "add_node",
-    { routes: [{ id: "r1" }], routeOrder: ["r1"], token: "t", displayName: "Mini" },
+    { routes: [{ id: "r1" }], routeOrder: ["r1"], token: "t", displayName: "Mill" },
     "addNode",
     view,
   ],
@@ -77,9 +77,9 @@ test.each([
   ],
   [
     "probe_node_host_key",
-    { destination: "user@mini", sshPort: 2222 },
+    { destination: "user@mill", sshPort: 2222 },
     "probeHostKey",
-    { probeId: "p", destination: "user@mini", fingerprints: [] },
+    { probeId: "p", destination: "user@mill", fingerprints: [] },
   ],
 ])("%s hands its service every key it declares", async (name, args, method, answer) => {
   const [input] = await received(
@@ -156,4 +156,24 @@ test("invoke_on_node routes the call unchanged and never sets the envelope itsel
     { outcome: "ok", result: [] },
   );
   expect(calls).toEqual([args]);
+});
+
+test("repair_node_link hands over the machine and what the user agreed to end", async () => {
+  const input = await received(
+    "repair_node_link",
+    { nodeId: "bk_a", accepted: ["remote-access-key"] },
+    (repair) => ({ nodeCoordination: { linkRepair: { repair } } }),
+    { outcome: "repaired", ends: ["remote-access-key"] },
+  );
+  expect(input).toEqual(["bk_a", ["remote-access-key"]]);
+});
+
+test("detach_controller with linkOnly releases the link and detaches nothing", async () => {
+  const input = await received(
+    "detach_controller",
+    { controllerId: "bk_a", linkOnly: true, linkDigest: "d", endTrustedKey: "yes" },
+    (releaseControllerLink) => ({ nodes: { releaseControllerLink } }),
+    { detached: false, keyTrusted: true },
+  );
+  expect(input).toEqual([{ controllerId: "bk_a", linkDigest: "d", endTrustedKey: false }]);
 });

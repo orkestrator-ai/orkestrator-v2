@@ -104,6 +104,8 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // clear_worker_goal became pause_worker_goal with `clear` to make room for it.
 // 2027-01-01: 114,950 bytes once standing_instruction took `needs_user` too
 // (docs/architecture/coordinator.md, "Waking an idle coordinator").
+// 2027-01-01: 115,082 bytes once get_environment showed a waiting merge's tests
+// (docs/architecture/coordinator.md, `prMergeTests`).
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

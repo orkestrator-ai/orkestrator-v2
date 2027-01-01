@@ -11,6 +11,7 @@ import {
   AGENT_TEST_HIDDEN_WINDOWS_ENV,
   resolveRuntimeProfile,
 } from "../../apps/desktop/electron/runtime-profile";
+import { shellWord, waitForFileScript } from "../../tests/helpers/fake-script-wait";
 import { stopProcessGroup, withCleanup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
 import { recordElectronDiagnostics } from "./electron-diagnostics";
@@ -32,14 +33,18 @@ const web = path.join(repository, "apps/web");
  */
 const RENDERER_BUILD_DEADLINE_MS = 240_000;
 
+/**
+ * How often the held backend start looks for its release before it gives up
+ * without starting a backend. Each look sleeps 10 ms, so this is at least six
+ * and a half minutes, and longer on a busy host: more than the whole test may
+ * take (two minutes and the build above). It ends the start of a killed run.
+ */
+const HELD_BACKEND_LOOKS = 39_000;
+
 /** The part of the preload's connections API this spec reads. */
 type Connections = {
   list(): Promise<{ startupState?: "starting" | "failed" }>;
 };
-
-function shellWord(word: string): string {
-  return "'" + word.replaceAll("'", "'\\''") + "'";
-}
 
 async function fakeBackend(root: string): Promise<void> {
   const program = path.join(root, "backend.ts");
@@ -416,7 +421,7 @@ test("the grouped production renderer evaluates App only after the connection an
       `#!/bin/sh
 case "$1" in
   */apps/backend/src/main.ts)
-    while [ ! -f ${shellWord(release)} ]; do sleep 0.05; done ;;
+${waitForFileScript(shellWord(release), HELD_BACKEND_LOOKS)} ;;
 esac
 exec ${shellWord(bun)} "$@"
 `,

@@ -468,6 +468,8 @@ export async function withPipeline(
     artifactDispatch?: BuildPipelineServiceOptions["artifactDispatch"];
     structuredResultDeadlineMs?: number;
     longCheckPollMs?: number;
+    providerRetryDelaysMs?: BuildPipelineServiceOptions["providerRetryDelaysMs"];
+    stepSignIn?: BuildPipelineServiceOptions["stepSignIn"];
     /**
      * Workers get their own mail identity on turns without a result tool:
      * `worker:<tabId>` connections, and OpenCode's signed capability. Result
@@ -613,6 +615,8 @@ export async function withPipeline(
         return providers.get(agent)!;
       },
       transcriptPersistIntervalMs: options.transcriptPersistIntervalMs,
+      providerRetryDelaysMs: options.providerRetryDelaysMs,
+      stepSignIn: options.stepSignIn,
       ...(options.structuredResultDeadlineMs !== undefined
         ? { structuredResultDeadlineMs: options.structuredResultDeadlineMs }
         : {}),

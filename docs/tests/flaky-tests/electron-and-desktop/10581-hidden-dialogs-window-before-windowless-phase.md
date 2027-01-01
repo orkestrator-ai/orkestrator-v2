@@ -13,8 +13,8 @@
 - **Failure:** `early.windowsBefore` at line 289 was 1, expected 0: "main
   created a window before the windowless phase ran".
 - **Original command:** `mise run test:agent:electron` in review preparation,
-  one worker, no retries, on `arktech-mini` (macOS): 1 failed, 12 skipped, 90
-  passed in 21.4 minutes.
+  one worker, no retries, on Mac A (Apple M5 Pro, 18 cores; macOS): 1 failed, 12
+  skipped, 90 passed in 21.4 minutes.
 - **Alone:** `mise run test:agent:electron -- hidden-dialogs-electron.spec.ts`
   passed on the same head plus test-only review fixes. It also passed in a run
   with `machine-names-electron.spec.ts`.

@@ -88,9 +88,9 @@ ignores `apps/backend/tests/**`, so a repository-root path matches no file.
 | Registry | `scripts/measure-registry-image.sh [--transfer <platform>] [--dind <platform>] [--json <file>] <image-ref>` | Compressed manifest and layer bytes, blob transfer time, cold pull |
 | Upgrade and rollback | `bun scripts/qualify-backend-upgrade-rollback.ts [--old-ref <ref>] [--floor-ref <ref>] [--main-ref <ref>] [--report <file>]` | Backend upgrade over an older release's data and containers; the floor's refusal of a newer directory |
 | Real stack, signed-out terminal Claude | Included in `test:agent:docker`; any Docker fixture profile started with `--no-agent-credentials`. It skips when the container has a Claude login | A prompt the image's own `claude` refuses while signed out, with its `StopFailure` hook removed, leaves working and rings `agent_failed` within 15 s (`container-claude-signed-out.spec.ts`; [turns no hook ends](../architecture/container-lifecycle.md#turns-no-hook-ends)) |
-| Real stack, terminal Claude | The Docker profile above started with `--credential-source claude`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL=1 mise run test:agent:docker`. With no login and no billed turn: start the profile with `--no-agent-credentials --agent-platforms claude` and set `ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_API=1` instead, which points the image's `claude` at a fixture Messages API on the container's loopback (`container-fake-claude-api.ts`). Add `ORKESTRATOR_AGENT_TEST_CLAUDE_TERMINAL_FAILED_TURN=1` (fake API only) for a third, refused turn. On beelink, run the profile and the spec on `mise run docker:disposable -- start --host-loopback` with its `DOCKER_HOST`; the host-loopback daemon lets the ring through the firewall | A real `claude` turn in a **Claude CLI** tab, foreground and background: the Claude state signal's working and waiting latency against the activity and completion budgets, no missed ring, no bypass-consent or auto-mode offer, and nothing of the tab left in the container after close (`container-claude-terminal-signal.spec.ts`). With the refused turn: the CLI retries the 401 for about three minutes, then the sidebar leaves working, the environment rings `agent_failed` and the toast shows; a fresh signed-out CLI in the same container (the fixture removes its settings token and omits StopFailure to require fallback recovery) must refuse its prompt locally, leave working and ring `agent_failed` again: the backend settles it from the CLI's notice ([container-lifecycle.md](../architecture/container-lifecycle.md#turns-no-hook-ends), from to-do 8092, retired). Passed on beelink on 2026-11-17 three times with both signals `confirmed` behind its firewall on `--agent-tools-port 31500` ([evidence](#container-state-signals-on-a-firewalled-linux-engine-host-2026-11-17)); with the refused turn, passed on beelink on 2026-11-14 in 224 s, when the follow-up prompt was still a recorded known gap (to-do 5160 (retired) task 4; the native, container-restart and `claude-tmux` failed-turn checks are in [agent-testing.md](agent-testing.md#failed-turn-bell-refused-login-model)). The containers must reach the profile's agent tools port: a Linux host firewall that drops it fails the spec at its first check, naming the port; start the profile with `--agent-tools-port` in the range one firewall rule admits, or `--agent-tools-port auto` to take a free one there ([agent-testing.md](agent-testing.md#containers-behind-a-host-firewall---agent-tools-port); beelink's ufw admits 31500–31509 since 2026-11-17) |
-| Real stack, Claude read-only Multi Review | A Docker profile started with `--no-agent-credentials --agent-platforms claude`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_REVIEW=1 mise run test:agent:docker -- container-multi-review-read-only.spec.ts`. No login and no billed turn: the image's `claude` answers from a scripted Messages API on the container's loopback (`container-fake-claude-review-api.ts`), staged as Claude managed settings, which reach every turn (the entrypoint rewrites the container's user settings file at start). On a host whose firewall drops container traffic to the profile, run the profile on `mise run docker:disposable -- start --host-loopback` (its `DOCKER_HOST` exported for both the profile and the spec) | A two-reviewer Multi Review with Claude reviewers and a Claude consolidation, every read-only turn without the CLI's command sandbox (the image ships neither bubblewrap nor socat): the review settles `ready`; reviewers and consolidation carry the sandbox-off note in the snapshot and the inspector, worded for a container; `ls` runs, the package's `diffCommand` and a write are refused by the hook, the reviewers read the sealed diff file instead, and that file matches `diffCommand`'s output; while the reviewers are held before submitting (the fake's `--hold`), Reviewer 1's Agent Info says "No sandbox, approvals denied" with the container reason (`container-multi-review-read-only.spec.ts`, to-do 0190 (retired); behaviour in [coordinator.md](../architecture/coordinator.md#read-only-review-turns-without-a-working-sandbox)). Passed on beelink on 2026-11-10 in 51 s, before the Agent Info step was added, and with it on 2026-11-14 in 29 s (Claude CLI 2.1.319, disposable rootless daemon with `--host-loopback`) |
-| Real stack, Codex read-only Multi Review | A Docker profile started fresh with `--no-agent-credentials --agent-platforms codex`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_FAKE_CODEX_REVIEW=1 mise run test:agent:docker -- container-multi-review-codex-read-only.spec.ts` (alone: the other Docker fixture specs start Codex in `fixture-container`, and its app-server must first start after the spec has pointed it at the fake). No login and no billed turn: the spec writes the fake's `openai_base_url` and a made-up API key into the container's own `~/.codex` before the first Codex session and restores both afterwards, and the image's `codex` answers from a scripted Responses WebSocket on the container's loopback (`container-fake-codex-review-api.ts`). The containers must reach the profile's agent tools server, as in the Claude row | A two-reviewer Multi Review with Codex reviewers, consolidation and preparation, every read-only turn `danger-full-access` under `untrusted`: the review settles `ready`; reviewers and consolidation carry Codex's sandbox-off note; `cat` and `ls` run through the bridge's exec-policy rules, the package's `git diff`, a `touch` and an `apply_patch` are declined, the reviewers read the sealed diff file instead and submit through the `orkestrator` MCP server; nothing reaches the checkout and the rules file is in the container's Codex home (`container-multi-review-codex-read-only.spec.ts`, to-do 7872 (retired); behaviour in [coordinator.md](../architecture/coordinator.md#codex-read-only-turns-in-a-container)). The scripted reviewer speaks only Codex code mode, so the spec uses Codex's default model, which the pinned catalogue marks `code_mode_only` (`gpt-5.5` is not, and fails at preparation). Passed on beelink on 2026-11-14 in 34 s (Codex 0.167.0, disposable rootless daemon with `--host-loopback`); the reviewer turn alone also passed on the host (`live-read-only-reviewer-turn.test.ts`, 2026-11-13) |
+| Real stack, terminal Claude | The Docker profile above started with `--credential-source claude`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL=1 mise run test:agent:docker`. With no login and no billed turn: start the profile with `--no-agent-credentials --agent-platforms claude` and set `ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_API=1` instead, which points the image's `claude` at a fixture Messages API on the container's loopback (`container-fake-claude-api.ts`). Add `ORKESTRATOR_AGENT_TEST_CLAUDE_TERMINAL_FAILED_TURN=1` (fake API only) for a third, refused turn. On Linux host A (x64, 16 cores), run the profile and the spec on `mise run docker:disposable -- start --host-loopback` with its `DOCKER_HOST`; the host-loopback daemon lets the ring through the firewall | A real `claude` turn in a **Claude CLI** tab, foreground and background: the Claude state signal's working and waiting latency against the activity and completion budgets, no missed ring, no bypass-consent or auto-mode offer, and nothing of the tab left in the container after close (`container-claude-terminal-signal.spec.ts`). With the refused turn: the CLI retries the 401 for about three minutes, then the sidebar leaves working, the environment rings `agent_failed` and the toast shows; a fresh signed-out CLI in the same container (the fixture removes its settings token and omits StopFailure to require fallback recovery) must refuse its prompt locally, leave working and ring `agent_failed` again: the backend settles it from the CLI's notice ([container-lifecycle.md](../architecture/container-lifecycle.md#turns-no-hook-ends), from to-do 8092, retired). Passed on Linux host A on 2026-11-17 three times with both signals `confirmed` behind its firewall on `--agent-tools-port 31500` ([evidence](#container-state-signals-on-a-firewalled-linux-engine-host-2026-11-17)); with the refused turn, passed on Linux host A on 2026-11-14 in 224 s, when the follow-up prompt was still a recorded known gap (to-do 5160 (retired) task 4; the native, container-restart and `claude-tmux` failed-turn checks are in [agent-testing.md](agent-testing.md#failed-turn-bell-refused-login-model)). The containers must reach the profile's agent tools port: a Linux host firewall that drops it fails the spec at its first check, naming the port; start the profile with `--agent-tools-port` in the range one firewall rule admits, or `--agent-tools-port auto` to take a free one there ([agent-testing.md](agent-testing.md#containers-behind-a-host-firewall---agent-tools-port); Linux host A's ufw admits 31500–31509 since 2026-11-17) |
+| Real stack, Claude read-only Multi Review | A Docker profile started with `--no-agent-credentials --agent-platforms claude`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_REVIEW=1 mise run test:agent:docker -- container-multi-review-read-only.spec.ts`. No login and no billed turn: the image's `claude` answers from a scripted Messages API on the container's loopback (`container-fake-claude-review-api.ts`), staged as Claude managed settings, which reach every turn (the entrypoint rewrites the container's user settings file at start). On a host whose firewall drops container traffic to the profile, run the profile on `mise run docker:disposable -- start --host-loopback` (its `DOCKER_HOST` exported for both the profile and the spec) | A two-reviewer Multi Review with Claude reviewers and a Claude consolidation, every read-only turn without the CLI's command sandbox (the image ships neither bubblewrap nor socat): the review settles `ready`; reviewers and consolidation carry the sandbox-off note in the snapshot and the inspector, worded for a container; `ls` runs, the package's `diffCommand` and a write are refused by the hook, the reviewers read the sealed diff file instead, and that file matches `diffCommand`'s output; while the reviewers are held before submitting (the fake's `--hold`), Reviewer 1's Agent Info says "No sandbox, approvals denied" with the container reason (`container-multi-review-read-only.spec.ts`, to-do 0190 (retired); behaviour in [coordinator.md](../architecture/coordinator.md#read-only-review-turns-without-a-working-sandbox)). Passed on Linux host A on 2026-11-10 in 51 s, before the Agent Info step was added, and with it on 2026-11-14 in 29 s (Claude CLI 2.1.319, disposable rootless daemon with `--host-loopback`) |
+| Real stack, Codex read-only Multi Review | A Docker profile started fresh with `--no-agent-credentials --agent-platforms codex`, then `ORKESTRATOR_AGENT_TEST_PROFILE=<p> ORKESTRATOR_AGENT_TEST_FAKE_CODEX_REVIEW=1 mise run test:agent:docker -- container-multi-review-codex-read-only.spec.ts` (alone: the other Docker fixture specs start Codex in `fixture-container`, and its app-server must first start after the spec has pointed it at the fake). No login and no billed turn: the spec writes the fake's `openai_base_url` and a made-up API key into the container's own `~/.codex` before the first Codex session and restores both afterwards, and the image's `codex` answers from a scripted Responses WebSocket on the container's loopback (`container-fake-codex-review-api.ts`). The containers must reach the profile's agent tools server, as in the Claude row | A two-reviewer Multi Review with Codex reviewers, consolidation and preparation, every read-only turn `danger-full-access` under `untrusted`: the review settles `ready`; reviewers and consolidation carry Codex's sandbox-off note; `cat` and `ls` run through the bridge's exec-policy rules, the package's `git diff`, a `touch` and an `apply_patch` are declined, the reviewers read the sealed diff file instead and submit through the `orkestrator` MCP server; nothing reaches the checkout and the rules file is in the container's Codex home (`container-multi-review-codex-read-only.spec.ts`, to-do 7872 (retired); behaviour in [coordinator.md](../architecture/coordinator.md#codex-read-only-turns-in-a-container)). The scripted reviewer speaks only Codex code mode, so the spec uses Codex's default model, which the pinned catalogue marks `code_mode_only` (`gpt-5.5` is not, and fails at preparation). Passed on Linux host A on 2026-11-14 in 34 s (Codex 0.167.0, disposable rootless daemon with `--host-loopback`); the reviewer turn alone also passed on the host (`live-read-only-reviewer-turn.test.ts`, 2026-11-13) |
 | Linux Engine, CI | `.github/workflows/container-live-qualification.yml` (weekly, on demand, and on pull requests that change the suites, the signal scripts, the benchmark harness or a product file its `paths` list names, such as the claude-tmux tab loop's sources in `apps/backend/src/core/tmux/`) | Every live suite on `ubuntu-24.04` and `ubuntu-24.04-arm`, both container change-signal live tests, the design export test (`export-container.test.ts`), review validation's `docker exec -i` launch (`validation-worker.docker-live.test.ts`), the exec-cost script, then the benchmarks (C28); the numbers are uploaded as `container-benchmarks-<platform>` |
 | Egress gateway prototype | `scripts/qualify-egress-gateway.sh [image]` | The 2026-10-22 prototype of the gateway topology; the backend's own gateway is covered by the live firewall, network, readiness and replacement suites above |
 
@@ -205,7 +205,7 @@ variables clear Docker context and TLS selection so the private socket wins.
   (`ORKESTRATOR_DISPOSABLE_DOCKER_ROOT` or `--root` choose another). It is
   kept out of the checkout because the backend watches every environment's
   worktree, and on Linux Bun walks a watched tree on the backend's event
-  loop: three data roots in worktrees stalled beelink2's backend for 30 to
+  loop: three data roots in worktrees stalled Linux host B's backend for 30 to
   60 s at a time (to-do 7560). Instances started before 2026-11-11 are under
   the old default, `output/disposable-docker/` in the checkout; `status`
   names that root when it still holds any, and `stop --root
@@ -230,7 +230,7 @@ variables clear Docker context and TLS selection so the private socket wins.
   the image id matches, or, when the two daemons use different image stores
   (the containerd store's id is the manifest digest, overlay2's the config
   digest), that the layer digests, creation time and architecture do. A
-  5.45 GB environment image took about 100 s on beelink.
+  5.45 GB environment image took about 100 s on Linux host A.
 - **Restart.** `restart` stops the whole RootlessKit tree and starts it
   again on the same data root, so the daemon, RootlessKit, its network
   namespace and slirp4netns are all new: a real rootless daemon restart.
@@ -369,7 +369,7 @@ The following results close the last tasks in the five retired to-dos.
   The seeded step skips that case. **C15** restarted Docker while the copy
   helper was writing, kept the original storage set and succeeded on retry.
 
-## Reference-host benchmarks at the base commit on omarchy-hp (2026-12-06)
+## Reference-host benchmarks at the base commit on Linux host C (2026-12-06)
 
 The user's two target decisions of 2026-12-06, taken in
 to-do 0729 (retired 2026-12-06; `git show 180f2eb85:docs/todo/containers-and-environments/0729-container-benchmark-target-misses.md`) task 3 and
@@ -387,9 +387,9 @@ The [targets](#benchmarks) now read accordingly. These are the first runs
 since efficiency item
 2002's batched gateway firewall load, which was not measured on this host before.
 
-- **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs),
+- **Host:** Linux host C (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs),
   rootful Docker Engine 29.9.1, the same daemon and storage as on
-  [2026-12-03](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
+  [2026-12-03](#reference-host-benchmarks-at-head-on-linux-host-c-2026-12-03).
   No other container ran on the daemon. The one-minute load average was 3.0
   as run 1 began, just after the image build, then 2.4 and 1.5.
 - **Code and image:** `main` at `5124c9a58`, image
@@ -437,7 +437,8 @@ room for ordinary variance while still catching a loss of 2002's gain.
 The runtime's own path, 2.67 to 2.68 s, is inside the 3 s it was always
 held to. The CI runners were not re-measured; their 2026-11-30 figures
 (3.15 s x64 and 3.70 s arm64, before 2002) are in the
-[2026-12-03 section](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
+[2026-12-03
+section](#reference-host-benchmarks-at-head-on-linux-host-c-2026-12-03).
 
 **Calls.** After resolving the image, every steady fresh start cost the
 same 17 calls as on 2026-12-03, and every warm start cost 5. The fresh
@@ -464,16 +465,17 @@ removed, deleting its image, and the full-id image list matched the one
 taken before the build. Nothing was pruned and no other image was touched;
 the build's cache entries stay in the daemon's build cache.
 
-## Reference-host benchmarks at HEAD on omarchy-hp (2026-12-03)
+## Reference-host benchmarks at HEAD on Linux host C (2026-12-03)
 
 To-do 0729 (retired 2026-12-06)
 task 5: the first run of the attributed harness on the host the
 [targets](#benchmarks) were set on since the egress gateway, and the first
 since the bounded waits of to-do 0870 (retired 2026-12-06). The targets in its table are those in force that day; the
-[2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)
+[2026-12-06
+runs](#reference-host-benchmarks-at-the-base-commit-on-linux-host-c-2026-12-06)
 re-baselined them.
 
-- **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs), rootful
+- **Host:** Linux host C (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs), rootful
   Docker Engine 29.9.1, `default` context, `overlayfs` through the containerd
   snapshotter on btrfs (zstd), host uid 1000. No other container ran on the
   daemon. The one-minute load average was 4.5 as run 1 began, just after the
@@ -498,7 +500,7 @@ on Docker Desktop 29.9.2 arm64 (18 CPUs, pre-gateway image
 `orkestrator-v2:q0022-arm64`, built-in default of 5,888 MiB and 4,096 PIDs).
 The calls target for that run was ≤ 21. A dash marks an unreported metric.
 
-| Measure (target) | omarchy-hp run 1 | run 2 | run 3, unrestricted | CI x64 | CI arm64 | Desktop arm64 |
+| Measure (target) | Linux host C run 1 | run 2 | run 3, unrestricted | CI x64 | CI arm64 | Desktop arm64 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Fresh to ready (≤ 3 s) | **4.27 s** | **4.24 s** | **4.17 s** | **3.15 s** | **3.70 s** | 2.75 s |
 | storage / create / gateway / runtime start / ready | 0.60 / 0.47 / 1.25 / 0.14 / 1.71 s | 0.59 / 0.49 / 1.20 / 0.14 / 1.71 s | 0.58 / 0.45 / 1.20 / 0.14 / 1.66 s | 0.21 / 0.13 / 1.00 / 0.09 / 1.66 s | 0.25 / 0.15 / 1.12 / 0.10 / 1.88 s | — |
@@ -581,7 +583,8 @@ step split:
 
 The miss was recorded in 0729 task 3. On 2026-12-06 the user chose to
 re-baseline with the gateway's share stated, as the calls target was; the
-[2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)
+[2026-12-06
+runs](#reference-host-benchmarks-at-the-base-commit-on-linux-host-c-2026-12-06)
 set the new target and meet it.
 
 **Cleanup.** Before and after the runs the daemon had the same 3 networks
@@ -592,13 +595,13 @@ volumes and networks, the timing probe removed its own, and the run's image
 tag was removed at the end. Nothing was pruned and `orkestrator-v2:latest`
 was kept.
 
-## Probe-network sweep on omarchy-hp's pre-fix backlog (2026-11-26)
+## Probe-network sweep on Linux host C's pre-fix backlog (2026-11-26)
 
 This completes 0241 (retired) task 1. The user approved the first run of
 `mise run disk:report -- --fix probe-networks` against a real backlog on
-omarchy-hp. Nothing else was removed and no other prune ran.
+Linux host C. Nothing else was removed and no other prune ran.
 
-- **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64), rootful Docker
+- **Host:** Linux host C (Omarchy Linux, kernel 7.2.8, x86_64), rootful Docker
   Engine 29.9.1, `default` context; branch at `main` `76cd71b58`.
 - **Before** (19:32 UTC): 29 networks with
   `orkestrator-resource-role=host-reachability-probe`, all named
@@ -636,17 +639,18 @@ omarchy-hp. Nothing else was removed and no other prune ran.
   network and left no probe network.
 
 This unblocks the reference-host runs of 0729 task 5 and 0870 task 3 (both
-to-dos retired 2026-12-06; the runs are above). The Beelink sweep ran the same day and is recorded below.
+to-dos retired 2026-12-06; the runs are above). The Linux host A sweep ran the
+same day and is recorded below.
 
-## Probe-network sweep on beelink's backlog (2026-11-26)
+## Probe-network sweep on Linux host A's backlog (2026-11-26)
 
 This completes 3320 (retired) task 2. The user approved one sweep on
-beelink, which ran after the omarchy-hp sweep. Nothing else was removed and
-no other prune ran.
+Linux host A, which ran after the Linux host C sweep. Nothing else was removed
+and no other prune ran.
 
-- **Host:** beelink (Omarchy Linux, kernel 7.1.8, x86_64), rootful Docker
+- **Host:** Linux host A (Omarchy Linux, kernel 7.1.8, x86_64), rootful Docker
   Engine 29.9.2, `default` context; branch at `main` `76cd71b58` plus
-  omarchy-hp's record.
+  Linux host C's record.
 - **Not the backlog the checklist named.** The 29 networks from 2026-10-31
   to 2026-11-02 that the
   [historical trace](#exhausted-docker-pools-and-historical-probe-network-trace-2026-11-06)
@@ -713,7 +717,7 @@ from the backend on both probe networks before selecting a candidate
 Run in worktree `orkestrator-v2-20261118-010826-536a339f5f4d` from `main` at
 `b2c91abb9` with the change applied.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8-arch1-3, x86_64), the same
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8-arch1-3, x86_64), the same
   static `vpnkit` at `~/.local/bin/vpnkit` (`vpnkit --version` prints
   `7f0eff0dd99b576c5474de53b4454a157c642834`) and `pasta` from the `passt`
   package as on 2026-11-17. The host's rootful daemon was only read, for the
@@ -796,9 +800,9 @@ Run in worktree `orkestrator-v2-20261118-010826-536a339f5f4d` from `main` at
   cover.
 
 **Review follow-up (2026-11-18).** On disposable VPNKit and slirp4netns
-daemons on beelink with the same environment image, the production agent tools
-listener and the pinned BusyBox probe selected VPNKit's `192.168.65.2` with
-signed replies on both networks. The VPNKit host-loopback and live network
+daemons on Linux host A with the same environment image, the production agent
+tools listener and the pinned BusyBox probe selected VPNKit's `192.168.65.2`
+with signed replies on both networks. The VPNKit host-loopback and live network
 suites passed. A restricted workload used a throwaway bearer over
 `host.docker.internal` to complete `tools/list` against the production listener.
 With slirp4netns host loopback refused, discovery reported `blocked` with no
@@ -814,13 +818,13 @@ task 4 and 7390 (retired 2026-11-17) task 2: the gateway's name checks
 network drivers that need host binaries. Run in worktree
 `orkestrator-v2-20261117-004600-d3e61f366d91` from `main` at `0265e7882`.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8-arch1-3, x86_64, cgroup v2).
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8-arch1-3, x86_64, cgroup v2).
   The user installed the binaries on 2026-11-17: the `passt` package
   `2026_10_02.cba3570-1` (pacman, 00:40 UTC; `pasta --version` prints
   `pasta 2026_10_02.cba3570`) and a static `vpnkit` at `~/.local/bin/vpnkit`
   (`vpnkit --version` prints `7f0eff0dd99b576c5474de53b4454a157c642834`).
   `command -v pasta vpnkit` printed `/usr/bin/pasta` and
-  `/home/arkaydeus/.local/bin/vpnkit`: both were already on `PATH`, so
+  `/home/me/.local/bin/vpnkit`: both were already on `PATH`, so
   nothing was prepended. The host's rootful daemon was only read, for the
   images; its firewall and network were not touched.
 - **Daemons:** disposable host rootless daemons from `mise run
@@ -952,7 +956,7 @@ tracked until they were retired on this date (read them with
 `git log -1 --diff-filter=D -- docs/todo/containers-and-environments/0020-container-state-observation.md`
 and the same for `7080-linux-host-firewall-blocks-profile-signals.md`).
 
-- **Host:** beelink, Arch Linux, kernel 7.1.8-arch1-3, x86_64, rootful
+- **Host:** Linux host A, Arch Linux, kernel 7.1.8-arch1-3, x86_64, rootful
   Docker Engine 29.9.2 (overlayfs, cgroup v2). ufw drops input by default;
   since 2026-11-17 it admits TCP from `172.16.0.0/12` to the agent-test
   range (`-A ufw-user-input -p tcp -m multiport --dports 31500:31509 -s 172.16.0.0/12 -j ACCEPT`,
@@ -993,7 +997,7 @@ read 222–307 / 159–308 ms to the sidebar showing working and 257–356 /
 **Profile sample** (`container-signal-profile-sample.ts`, 120 s windows) on
 the same profile straight afterwards:
 
-| What | No `--demote` (signal) | `--demote` (fallback) | beelink 2026-11-06, firewall closed (fallback, both runs) | Docker Desktop, signal confirmed (2026-10-26) | Docker Desktop, fallback (2026-10-24) |
+| What | No `--demote` (signal) | `--demote` (fallback) | Linux host A 2026-11-06, firewall closed (fallback, both runs) | Docker Desktop, signal confirmed (2026-10-26) | Docker Desktop, fallback (2026-10-24) |
 | --- | --- | --- | --- | --- | --- |
 | Idle, a minute | Claude reads 2, diff scans 1.5, tree walks 0 | Claude reads 2, diff scans 4.5, tree walks 0 | Claude reads 2, diff scans 4.5, tree walks 0 | Claude reads 2, diff scans 1.5, tree walks 0 | diff scans 4 |
 | Files panel open, a minute | Claude reads 2, diff scans 2, tree walks 1.5 | Claude reads 2, diff scans 11.8, tree walks 5.9 | Claude reads 1.9, diff scans 11.6–12.1, tree walks 5.8 | plus 1.5 tree walks | about 11 status scans and 6 tree walks |
@@ -1017,7 +1021,7 @@ re-armed and confirmed again 5 min later, as designed.
   both signals stayed `armed` with 0 rings on the same host: the profile's
   random agent tools port (37525) was dropped by ufw, the spec stopped at its
   first check naming that port, and both samples measured only the
-  fallback (the beelink column above). That run found the auto-mode offer
+  fallback (the Linux host A column above). That run found the auto-mode offer
   returning on every container start (fixed by to-do 7081, retired
   2026-11-10) and led to `--agent-tools-port` and the `unconfirmed` signal
   state.
@@ -1036,21 +1040,21 @@ re-armed and confirmed again 5 min later, as designed.
   containers, two volumes and one network, and the image was removed by its
   tag. No firewall, network or Docker daemon setting was changed.
 
-## beelink as the firewall host for the signed-in upgrade runs (2026-11-28)
+## Linux host A as the firewall host for the signed-in upgrade runs (2026-11-28)
 
 The 1031 (retired) task 9 decision item asked for the host firewall rule
 to be applied, or for another host whose firewall already lets containers
-reach the agent tools port. The user chose beelink, which has carried the
+reach the agent tools port. The user chose Linux host A, which has carried the
 agent-test range rule since 2026-11-17
 ([above](#container-state-signals-on-a-firewalled-linux-engine-host-2026-11-17)).
 This run rechecked it with fake models only: no login, no billed turn.
 
-- **Host:** beelink, rootful Docker Engine 29.9.2, ufw enabled with default
+- **Host:** Linux host A, rootful Docker Engine 29.9.2, ufw enabled with default
   incoming policy DROP and the 2026-11-17 rule unchanged.
-- **Profile:** `fw-1031-beelink` from `main` at `a8e5ea708`, started from a
+- **Profile:** `fw-1031-linux-host-a` from `main` at `a8e5ea708`, started from a
   shell with the inherited `ORKESTRATOR_*`, `CLAUDE*`, `ANTHROPIC*` and
   `NODE_ENV` variables unset and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`:
-  `mise run dev:test --profile fw-1031-beelink --fixture
+  `mise run dev:test --profile fw-1031-linux-host-a --fixture
   --fixture-environments local,container --no-agent-credentials
   --no-host-seed --agent-platforms claude --headless --agent-tools-port auto`.
   `auto` gave port **31500**. The image was `orkestrator-v2:dev-4caad292fa92`;
@@ -1073,9 +1077,9 @@ This run rechecked it with fake models only: no login, no billed turn.
 - **Fake-model spec:** to replay against the profile above, run:
 
   ```bash
-  ORKESTRATOR_AGENT_TEST_PROFILE=fw-1031-beelink \
+  ORKESTRATOR_AGENT_TEST_PROFILE=fw-1031-linux-host-a \
     ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_API=1 \
-    mise run test:logged -- --name fw-1031-beelink -- \
+    mise run test:logged -- --name fw-1031-linux-host-a -- \
     mise run test:agent:docker -- container-claude-terminal-signal.spec.ts --workers=1
   ```
 
@@ -1094,7 +1098,7 @@ This run rechecked it with fake models only: no login, no billed turn.
   (`orkestrator-v2:dev-4caad292fa92`) was left in place. No firewall,
   network or Docker daemon setting was changed.
 
-## GitHub ranges seed directory bind on beelink (2026-11-15)
+## GitHub ranges seed directory bind on Linux host A (2026-11-15)
 
 To-do [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md)
 task 2: the GitHub ranges seed is bound as a directory into the container that
@@ -1104,7 +1108,7 @@ Run in worktree `orkestrator-v2-20261115-154905-9a38fe722162` (branch
 existing image `orkestrator-v2:dev-4d8f7a0a70c6` (the change needs no image
 change; the firewall already read `/etc/orkestrator-seed/github-ranges`).
 
-- **Host:** beelink (kernel 7.1.8-arch1-3, x86_64), `/tmp` a `nosuid,nodev`
+- **Host:** Linux host A (kernel 7.1.8-arch1-3, x86_64), `/tmp` a `nosuid,nodev`
   tmpfs. No `ORKESTRATOR_LIVE_GITHUB_RANGES_SEED`, so each run's backend
   fetched GitHub's ranges once, anonymously, as for a host's first restricted
   container.
@@ -1157,8 +1161,8 @@ the one spawned and that an unset path fails with `Native CLI binary for
 <platform>-<arch> not found`. Patching the copied `sdk.mjs` to ignore the
 passed path makes it fail.
 
-**Run.** beelink (x86_64, kernel 7.1.8-arch1-3), rootful Docker Engine 29.9.2
-with the containerd image store, worktree
+**Run.** Linux host A (x86_64, kernel 7.1.8-arch1-3), rootful Docker Engine
+29.9.2 with the containerd image store, worktree
 `orkestrator-v2-20261115-154754-e32e099ead21` from `main` at `a8b89f154`.
 Both images were built with the same build arguments
 (`scripts/docker-image-build-args.ts`): `orkestrator-v2:6780-before` from
@@ -1260,13 +1264,13 @@ The confirming runs, from `main` at `a8b89f154` (worktree
 `orkestrator-v2-20261115-154928-533d455b8c9b`, branch
 `container-suite-failures-533d455b8c9b-r1`):
 
-- **Docker Desktop:** arktech-mini, macOS 27.2, arm64, Docker Desktop 4.98.0
-  (245422), Engine 29.9.2, context `desktop-linux`. A `git archive` of the
-  commit in a temporary directory under the home directory, dependencies
-  installed with `bun install --frozen-lockfile --ignore-scripts`, Bun 1.4.4
-  through mise, image `ghcr.io/orkestrator-ai/orkestrator-v2:2.38.2-beta`
-  (`sha256:a72497b45c675d5078e991563c7d0fcb58bc2a8480ef026a9909c23a06e844ac`,
-  arm64, `egress-gateway=1`, `egress-filter=1`, `network-policy=3`).
+- **Docker Desktop:** Mac A (Apple M5 Pro, 18 cores), macOS 27.2, arm64, Docker
+  Desktop 4.98.0 (245422), Engine 29.9.2, context `desktop-linux`. A
+  `git archive` of the commit in a temporary directory under the home directory,
+  dependencies installed with `bun install --frozen-lockfile --ignore-scripts`,
+  Bun 1.4.4 through mise, image
+  `ghcr.io/orkestrator-ai/orkestrator-v2:2.38.2-beta`
+  (`sha256:a72497b45c675d5078e991563c7d0fcb58bc2a8480ef026a9909c23a06e844ac`, arm64, `egress-gateway=1`, `egress-filter=1`, `network-policy=3`).
   `RUN_LIVE_DOCKER_TESTS=1 ORKESTRATOR_QUALIFICATION_IMAGE=<image> bun test
   ./tests/container-live-network.test.ts` from `apps/backend`: **5 pass,
   0 fail, 52 assertions, 47.9 s**. C22's live case passed in 14.1 s with the
@@ -1274,7 +1278,7 @@ The confirming runs, from `main` at `a8b89f154` (worktree
   cases) and C26 passed. The `git-mirror.refresh-failed` log line in the run
   is the fixture's `https://example.invalid` project URL, not a failure.
   `afterAll` found no leftovers; the temporary directory was removed.
-- **Rootless Docker:** beelink (x86_64), `mise run docker:disposable --
+- **Rootless Docker:** Linux host A (x86_64), `mise run docker:disposable --
   start --name q6103 --host-loopback --image orkestrator-v2:dev-5f4767c83385`
   (Engine 29.9.2, slirp4netns, builtin port driver), image capabilities as
   above. Same command with the daemon's `env` variables: **5 pass, 0 fail,
@@ -1289,13 +1293,13 @@ The confirming runs, from `main` at `a8b89f154` (worktree
 To-do 4982 (retired on 2026-11-14; in Git history at `git show
 dc90609bf:docs/todo/containers-and-environments/4982-bridge-credential-live-evidence.md`)
 task 2: the real-container bridge credential suite on a rootless daemon,
-which had passed on rootful Linux Engine (beelink, amd64, 2026-11-04) and
+which had passed on rootful Linux Engine (Linux host A, amd64, 2026-11-04) and
 Docker Desktop (arm64, 2026-11-06) only, and whether `/proc`, `ptrace` and
 root's reach into `/run/orkestrator-bridge` differ there. Run in worktree
 `orkestrator-v2-20261114-020754-edaea1903344` (branch
 `docker-credential-bridge-edaea1903344-r1`, from `main` at `dc90609bf`).
 
-- **Host:** beelink (kernel 7.1.8-arch1-3, x86_64, 16 cores, 62 GB), Yama
+- **Host:** Linux host A (kernel 7.1.8-arch1-3, x86_64, 16 cores, 62 GB), Yama
   `ptrace_scope` 1, `fs.suid_dumpable` 2, `/tmp` a `nosuid,nodev` tmpfs.
   Other pipelines were running their own disposable daemons at the same time.
 - **Daemon:** `mise run docker:disposable -- start --name q4982 --image
@@ -1395,7 +1399,7 @@ never that user; it is `node`, which maps to an unprivileged subordinate uid.
   read-only bind). The real-provider approval and denial turns are a
   manual-test checklist item (4982 (retired) task 1).
 
-## `docker cp` busy probe, copy-stream stall and port-collision runs on beelink2 (2026-11-13)
+## `docker cp` busy probe, copy-stream stall and port-collision runs on Linux host B (2026-11-13)
 
 To-dos [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md)
 task 2, [7705](../todo/containers-and-environments/7705-rootless-copy-stream-stdin-never-closes.md)
@@ -1403,12 +1407,13 @@ tasks 1 and 2, and 7750 (retired 2026-11-13), run in worktree
 `orkestrator-v2-20261113-000432-1c9f451a929a` (branch
 `rootless-docker-copy-1c9f451a929a-r1`, from `main` at `17d28238c`).
 
-- **Host:** beelink2 (Omarchy, kernel 7.2.15-1-omarchy, x86_64), the host
-  whose 2026-11-09 run refused copies with `device or resource busy`, with
-  other pipelines' builds and tests running. Its overlayfs module has
-  `index=Y` (`CONFIG_OVERLAY_FS_INDEX=y`), so a second overlay mount of an
-  upper directory another live overlay mount still uses fails with `EBUSY`
-  unless the mount passes `index=off`; with the default off it only warns.
+- **Host:** Linux host B (x64, 16 cores; Omarchy, kernel 7.2.15-1-omarchy,
+  x86_64), the host whose 2026-11-09 run refused copies with
+  `device or resource busy`, with other pipelines' builds and tests running. Its
+  overlayfs module has `index=Y` (`CONFIG_OVERLAY_FS_INDEX=y`), so a second
+  overlay mount of an upper directory another live overlay mount still uses
+  fails with `EBUSY` unless the mount passes `index=off`; with the default off
+  it only warns.
 - **Daemons:** `mise run docker:disposable -- start --name r7549` (rootless
   Engine 29.9.2, slirp4netns, containerd image store), plus `r7549o`
   (`--storage overlay2`) and `r7549l` (containerd store). The data roots were
@@ -1463,7 +1468,7 @@ tasks 1 and 2, and 7750 (retired 2026-11-13), run in worktree
   (slow tier) runs the real `pipeContainerPath` into the real
   `orkestrator-migrate.sh copy-stream` on the host, with a `docker` stand-in
   that runs each side, for 3,000 1 KiB files, three 16 MiB files and a Git
-  repository (about 55 MB of archive). On beelink2 at load average 0.8 the
+  repository (about 55 MB of archive). On Linux host B at load average 0.8 the
   helper took 0.63 s after its input ended against a 138 s window (14.3 s of
   streaming), and 0.83 s against 135 s with the whole run pinned to one CPU.
   A one-off probe with 5,000 4 KiB files took 0.34 s after 24 s of
@@ -1481,7 +1486,7 @@ tasks 1 and 2, and 7750 (retired 2026-11-13), run in worktree
   fixture for that reason.
 - **7750 (retired), what it found** (retired here; its text is `git show
   17d28238c:docs/todo/containers-and-environments/7750-rootless-automatic-port-collisions-outlast-retries.md`):
-  on 2026-11-11 on beelink2, disposable daemon `idle0049` (slirp4netns, host
+  on 2026-11-11 on Linux host B, disposable daemon `idle0049` (slirp4netns, host
   loopback), two container starts in a row collided on four Docker-chosen
   ports each (32792, 32794, 32800 then the fourth attempt; 32808, 32814,
   32816 then the fourth) and failed with `port-conflict` after three retries;
@@ -1513,7 +1518,7 @@ environment and for detached-transcript media). Run in worktree
 `orkestrator-v2-20261113-000504-4156bad5e3b0` (branch at `17d28238c` plus
 this change). No agent ran and no provider was called.
 
-- **Host:** beelink2 (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores),
+- **Host:** Linux host B (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores),
   shared with other builds. The build account cannot use the host's rootful
   Docker socket; it was not touched.
 - **Daemon:** `mise run docker:disposable -- start --name lv5120`: the host's
@@ -1625,7 +1630,7 @@ current backend. Run in worktree `orkestrator-v2-20261111-021326-54502c8baf98`
 (branch at `498b68766` plus this change). The 2026-11-09 run below used a
 variant of the current image instead.
 
-- **Host:** beelink2 (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores,
+- **Host:** Linux host B (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores,
   load average 3–6). The host's rootful Docker socket is not usable by the
   build user (no sudo) and ufw is active; neither was touched.
 - **Daemon:** `mise run docker:disposable -- start --name q5510h --host-loopback`:
@@ -1718,7 +1723,7 @@ repeated on an image that carries the drain change
 ([Stop attribution](#stop-attribution-the-drain-waited-on-interactive-shells-2026-11-02)),
 and the live lifecycle suite and full benchmark on that image.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
   Docker Engine 29.9.2. Other agents' container work kept the load average
   at 33–56 and the host CPU 97–99% busy throughout.
 - **Image:** `orkestrator-v2:dev-a8114303dc70` (`be94a74fcf9b`), the
@@ -1798,8 +1803,9 @@ two misses are the same on both daemons, so they are not rootless effects,
 and neither path is touched by the drain: the targets were set on a quiet
 12-CPU host, and this one ran at a load average of 33–66. Judging them needs
 the quiet reference-host run that 0729 tracked (retired 2026-12-06; run on
-[2026-12-03](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)
-and [2026-12-06](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)).
+[2026-12-03](#reference-host-benchmarks-at-head-on-linux-host-c-2026-12-03)
+and
+[2026-12-06](#reference-host-benchmarks-at-the-base-commit-on-linux-host-c-2026-12-06)).
 
 - **Cleanup.** The probe deleted its environments; `dev:stop` and `dev:reset`
   removed the profile (2 containers, 2 volumes, 1 network) and its state.
@@ -1819,8 +1825,8 @@ automatic host port itself (`container-host-ports.ts`) and labels it
 `orkestrator-backend-host-ports`, and the start path retries a collision on
 a labelled port on the same port after a pause.
 
-- **Host:** beelink (kernel 7.1.8-arch1-3), other pipelines running tests at
-  the same time (about 880 TCP sockets in `TIME-WAIT`).
+- **Host:** Linux host A (kernel 7.1.8-arch1-3), other pipelines running tests
+  at the same time (about 880 TCP sockets in `TIME-WAIT`).
 - **Daemon:** `mise run docker:disposable -- start --name p7549 --image
   oven/bun:1.4.4` (host rootless Engine 29.9.2, slirp4netns, containerd
   image store, `live-restore` off), with
@@ -1863,7 +1869,7 @@ tasks 1 and 2 and [7549](../todo/containers-and-environments/7549-rootless-docke
 tasks 1 to 3, run in worktree `orkestrator-v2-20261111-021109-288b6a679fea`
 (branch `rootless-docker-fixes-288b6a679fea-r1`, from `main` at `498b68766`).
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8-arch1-3, x86_64), `/tmp` a
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8-arch1-3, x86_64), `/tmp` a
   tmpfs (`rw,nosuid,nodev`). Neither `pasta`, `passt`, `vpnkit` nor
   `slirp4netns` is on the host's `PATH`. The host's rootful daemon was only
   read. Other pipelines were running tests on the host at the same time
@@ -1969,7 +1975,7 @@ record is in Git history,
 recording the Linux Engine CI results (task 1) and a daemon-wide Docker
 restart during a launch and during a rebuild copy (task 5). Run in worktree
 `orkestrator-v2-20261111-021056-7529cd0810ee` at `main` `498b68766` plus
-this change, on beelink.
+this change, on Linux host A.
 
 ### Linux Engine CI (task 1)
 
@@ -2050,7 +2056,7 @@ Image `orkestrator-v2:qual-0019-498b6876` (`sha256:cf14de85…`, built with
 `docker/build.sh` from this worktree). Daemons: `docker:disposable`'s nested
 rootful daemon (`docker:29.9.3-dind`) with `live-restore` off and, as a
 second instance, on; and its rootless daemon (Docker 29.9.2 under
-RootlessKit, slirp4netns, `live-restore` off), all on beelink (Linux
+RootlessKit, slirp4netns, `live-restore` off), all on Linux host A (Linux
 7.1.8, x86_64). Observations come from each scenario's evidence line.
 
 | Daemon | Launch restart | Rebuild-copy restart |
@@ -2137,7 +2143,7 @@ is not allowed on the host it was built on, and the [scheduled C15 run](#schedul
 
 **Also run.** The whole readiness file on the rootful daemon: 9/10, the
 tenth being the C22 host-service reply, which reports itself INCOMPLETE
-because beelink's host firewall closes the agent-tools path from the nested
+because Linux host A's host firewall closes the agent-tools path from the nested
 daemon's containers (see the disposable daemon's "Not covered by it" above
 and to-do 7080, retired 2026-11-17, whose
 [evidence](#container-state-signals-on-a-firewalled-linux-engine-host-2026-11-17)
@@ -2158,12 +2164,12 @@ To-do 0022 (retired 2026-11-11) task 5 asked whether the 5,000-file copy
 still meets its target, the condition for building an
 [in-process tar hasher](#optimisations-measured-and-not-taken). The baseline
 case (`container-benchmarks.test.ts -t "fresh environment, warm stop"`) ran
-once on beelink (16 CPUs, Docker Engine 29.9.2 rootful) with image
+once on Linux host A (16 CPUs, Docker Engine 29.9.2 rootful) with image
 `orkestrator-v2:dev-3f9489ce4342` (`main` at `498b6876`), under the built-in
 default (applied: no CPU cap, 8 GiB, 4,096 PIDs), Docker through
 `apps/desktop/scripts/dev/docker-qualification-bin`. Other builds saturated
 the host throughout: load average 56 at the start and 44–49 at the end, on
-a daemon shared with other worktrees' containers. beelink is not the
+a daemon shared with other worktrees' containers. Linux host A is not the
 reference host, so these numbers do not gate anything; they are recorded
 because they are the nearest the copy has come to its condition.
 
@@ -2198,7 +2204,7 @@ Like that run it is a sample of a busy shared host, not a reference figure;
 a run on a quiet reference host is item "0022 (retired) task 3" in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
   Docker Engine 29.9.2 rootful. Other builds rose through the run: the load
   average was 36.5, 44.6 and 57.7 at the three phase starts, and the host CPU
   was 96.3–99.6% busy. Unlike the first run, the daemon was shared: 15–22
@@ -2263,7 +2269,7 @@ To-do 0018 (retired 2026-11-11) task 1 asked for the egress gateway to be
 qualified on rootful Linux Engine, amd64 and arm64. It is closed on the
 evidence already recorded in this guide, with no new run:
 
-- **amd64:** the self-managed rootful run on beelink
+- **amd64:** the self-managed rootful run on Linux host A
   ([Egress name checks on rootful Linux Engine](#egress-name-checks-on-rootful-linux-engine-2026-11-06)),
   the gateway conditions on a disposable rootful daemon
   ([Egress gateway conditions on Linux Engine](#egress-gateway-conditions-on-linux-engine-2026-10-31)),
@@ -2305,7 +2311,7 @@ where the container network lives in RootlessKit's namespace. Run in
 worktree `orkestrator-v2-20261110-012508-43321f71f84f` at `main`
 `04639b12b` plus this change.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, cgroup v2). The
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, cgroup v2). The
   host's rootful Engine 29.9.2 was only read, for the images.
 - **Daemons:** `mise run docker:disposable -- start` twice, each a host
   rootless Engine 29.9.2 (containerd v2.4.2, runc 1.5.2) under RootlessKit
@@ -2382,10 +2388,10 @@ GitHub's anonymous allowance stayed above 40 throughout.
   `docker:disposable -- stop` took 3.9 s and 2.9 s and left no instance,
   runtime directory or `docker-*` user scope. Other builds' disposable
   daemons running on the host at the same time were not touched.
-- **Not covered:** pasta (not installed on beelink; 6101 (retired) task 4), VPNKit,
-  arm64, host loopback enabled, `live-restore` on, a real addressed upstream
-  on rootless (the daemon here named its upstream through `host(...)`), and
-  a rootless daemon restart on gvisor-tap-vsock (to-do 7390, retired: it
+- **Not covered:** pasta (not installed on Linux host A; 6101 (retired) task 4),
+  VPNKit, arm64, host loopback enabled, `live-restore` on, a real addressed
+  upstream on rootless (the daemon here named its upstream through `host(...)`),
+  and a rootless daemon restart on gvisor-tap-vsock (to-do 7390, retired: it
   ran on gvisor-tap-vsock on 2026-11-11, and on pasta and VPNKit on
   [2026-11-17](#rootless-name-checks-and-restarts-on-pasta-and-vpnkit-2026-11-17)).
   No provider turns, credentials or app profile were used.
@@ -2396,7 +2402,7 @@ To-do 6820 (retired)
 task 1: `apps/backend/scripts/agent-tools-peer-evidence.ts` on a rootful
 Linux daemon, through the launcher's [nested rootful mode](#nested-rootful-mode).
 
-- **Host:** beelink (Omarchy, kernel 7.1.8, x86_64), host Engine 29.9.2,
+- **Host:** Linux host A (Omarchy, kernel 7.1.8, x86_64), host Engine 29.9.2,
   rootful, which this account may use. It was the outer daemon
   (`outerRootless: false`), so the dind container was privileged on a rootful
   host. The script's networks were created on the inner daemon only.
@@ -2432,7 +2438,7 @@ task 2: on a rootless daemon whose user is delegated `memory pids` but not
 does the budget read-back stay truthful?
 
 - **Why a container as the host.** The launcher's rootless daemon gets the
-  delegation of the user manager it runs under, and beelink's
+  delegation of the user manager it runs under, and Linux host A's
   `user@1000.service` delegates `cpu memory pids`. Changing that needs root
   and a user-manager restart that would end this user's sessions on a shared
   host, so a throwaway systemd host was built instead (the 0019 decision
@@ -2479,7 +2485,7 @@ does the budget read-back stay truthful?
 - **The check.** `DOCKER_HOST=<its socket> bun
   apps/backend/scripts/rootless-budget-readback-evidence.ts`, then the same
   script against a `docker:disposable` rootless daemon started directly on
-  beelink (`s0019rl`) as the control.
+  Linux host A (`s0019rl`) as the control.
 
   | | `memory pids` delegated | `cpu memory pids` delegated (control) |
   | --- | --- | --- |
@@ -2516,13 +2522,13 @@ does the budget read-back stay truthful?
   (git-ignored): `output/agent-testing/s0019/memory-pids.json` and
   `cpu-memory-pids-control.json`.
 
-## Nested rootful disposable daemon on beelink2 (2026-11-09)
+## Nested rootful disposable daemon on Linux host B (2026-11-09)
 
 To-do 4730 (retired 2026-11-10)
 task 1: the launcher's [nested rootful mode](#nested-rootful-mode), live.
 
-- **Host:** beelink2 (Arch Linux, kernel 7.2.15, x86_64), host Engine 29.9.2.
-  This user is not in the `docker` group, so the host daemon was neither
+- **Host:** Linux host B (Arch Linux, kernel 7.2.15, x86_64), host Engine
+  29.9.2. This user is not in the `docker` group, so the host daemon was neither
   used nor touched. The outer daemon was the launcher's own rootless one
   (`start --name outer`, slirp4netns, 3.1 s), so the nested daemon was root
   only inside that daemon's user namespace (`start` says so). A rootful
@@ -2573,13 +2579,13 @@ daemon with the pulled environment image, removed by its own `stop` (2.5 s),
 and the launcher's downloaded tools. Another worktree's rootless instance
 running at the time was left alone.
 
-## Rootless host loopback and `docker cp` refusals on beelink (2026-11-10)
+## Rootless host loopback and `docker cp` refusals on Linux host A (2026-11-10)
 
 To-dos 7548 (done, and retired with this run) and [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md),
 run in worktree `orkestrator-v2-20261110-012450-21c9283e4a80` (branch
 `rootless-loopback-docker-21c9283e4a80-r1`, from `main` at `04639b12b`).
 
-- **Host:** beelink (Omarchy, Arch Linux, kernel 7.1.8, x86_64, 16 cores),
+- **Host:** Linux host A (Omarchy, Arch Linux, kernel 7.1.8, x86_64, 16 cores),
   `/home` on btrfs (`rw,noatime`), `/tmp` a tmpfs (`rw,nosuid,nodev`).
   Neither slirp4netns, pasta nor vpnkit is installed on the host. The host's
   rootful daemon was only read (`docker save` of the images named below).
@@ -2629,7 +2635,7 @@ Output was kept under `output/agent-testing/r7548/` (local, git-ignored).
   `oven/bun:1.4.4` and the 78-layer environment image, on the containerd
   store (`r7548g`) and on overlay2 (`r7549o`); so did the tar-stream form,
   a copy after start and stop, and a created container with two named
-  volumes and a read-only bind (the runtime's shape). beelink2's failures
+  volumes and a read-only bind (the runtime's shape). Linux host B's failures
   were on kernel 7.2.15 with the containerd store; which of the kernel, the
   host's storage or something else decides it is still open. The rootful
   containerd-store comparison was not run: with nothing failing rootless on
@@ -2649,7 +2655,7 @@ task 5: C20, C22 and readiness on a rootless daemon with an image built from
 current `main`, which the 2026-10-26 review run did not have. Run in worktree
 `orkestrator-v2-20261109-224622-88ac356e9705` at `main` `c6de4733c`.
 
-- **Host:** beelink2 (Omarchy, kernel 7.2.15, x86_64, 16 cores, 62 GB),
+- **Host:** Linux host B (Omarchy, kernel 7.2.15, x86_64, 16 cores, 62 GB),
   `cpu memory pids` delegated to the user slice. The user cannot reach the
   host's rootful socket, so nothing was read from it.
 - **Daemon:** `mise run docker:disposable -- start --name q0109
@@ -2742,7 +2748,7 @@ To-do 5510 (retired 2026-11-11)
 tasks 2 and 3, run in worktree `orkestrator-v2-20261109-224629-a4b698fad8f5`
 (branch at `c6de4733c` plus this change).
 
-- **Host:** beelink2 (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores,
+- **Host:** Linux host B (Omarchy, Arch Linux, kernel 7.2.15, x86_64, 16 cores,
   load average 50–60 from other work during the runs). The host's rootful
   Docker socket is not usable by the build user (not in the `docker` group,
   no sudo) and ufw is active; neither was touched.
@@ -2917,25 +2923,26 @@ DOCKER_HOST=unix:///tmp/ork-q5510-dind.sock docker run --rm --network host -u ro
   Both suites now accept `ORKESTRATOR_LIVE_GITHUB_RANGES_SEED`: a seed
   fetched once from `api.github.com/meta`, in the backend's own format.
 - **Not covered:** a bare-metal rootful host with no firewall, an image built
-  before the gateway (run on 2026-11-11, above), arm64 (beelink2 is x86_64),
+  before the gateway (run on 2026-11-11, above), arm64 (Linux host B is x86_64),
   and a real gateway on a Tailscale address (task 1). The three still unrun
   are in the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
 ## Exhausted Docker pools and historical probe-network trace (2026-11-06)
 
 Evidence migrated from retired to-do 7041 on 2026-11-10. These are historical
-observations on beelink at `c1724ab74`, not new qualification runs. Present-tense
-statements below describe the state observed during that investigation.
+observations on Linux host A at `c1724ab74`, not new qualification runs.
+Present-tense statements below describe the state observed during that
+investigation.
 
 ### Manual container profiles on an exhausted pool
 
-**Problem.** On beelink on 2026-11-05 a manual `dev:test` with a container fixture failed at startup with `ContainerLifecycleError:resource-exhausted: Docker has no free address range for another environment network`. The documented manual workflow for `mise run test:agent:docker` is therefore unusable on that host until networks are freed, which agents may not do.
+**Problem.** On Linux host A on 2026-11-05 a manual `dev:test` with a container fixture failed at startup with `ContainerLifecycleError:resource-exhausted: Docker has no free address range for another environment network`. The documented manual workflow for `mise run test:agent:docker` is therefore unusable on that host until networks are freed, which agents may not do.
 
 **Context.** `test:agent:docker:isolated` puts `apps/desktop/scripts/dev/docker-qualification-bin` on PATH with `ORKESTRATOR_QUALIFICATION_DOCKER` (`apps/desktop/scripts/dev/isolated-browser.ts`). That shim retries only labelled `network create` calls on unrouted /29s in 172.16.240.0/22. The manual workflow in `docs/development/agent-testing.md` did not mention it.
 
 **Investigation.** Starting the same profile with the shim on PATH (`ORKESTRATOR_QUALIFICATION_DOCKER="$(command -v docker)" PATH="$PWD/apps/desktop/scripts/dev/docker-qualification-bin:$PATH" mise run dev:test …`) succeeded, and the fixture network was created on a /29.
 
-Done 2026-11-06: `agent-testing.md` now has a section, "Container profiles on an exhausted Docker address pool", after the manual container fixture commands, and the manual `test:agent:docker` example points at it. The documented command was then run on beelink:
+Done 2026-11-06: `agent-testing.md` now has a section, "Container profiles on an exhausted Docker address pool", after the manual container fixture commands, and the manual `test:agent:docker` example points at it. The documented command was then run on Linux host A:
 
 - A labelled `docker network create` without a subnet failed with `all predefined address pools have been fully subnetted`, so the pools were exhausted at the time.
 - `ORKESTRATOR_HOST_REACHABILITY_CHECK=off ORKESTRATOR_QUALIFICATION_DOCKER="$(command -v docker)" PATH="$PWD/apps/desktop/scripts/dev/docker-qualification-bin:$PATH" mise run dev:test --profile qa-7041-shim --fixture --fixture-environments local,container --no-agent-credentials --agent-platforms codex --headless` reached `ready`.
@@ -2958,7 +2965,7 @@ The CLI container matrix failed the same way (2026-11-06, to-do [0014](../todo/c
 
 **Problem.** The host held 29 unattached reach-probe networks, created in clusters on 2026-10-31 (15:51–17:45 UTC), 2026-11-01 (03:40–04:33 UTC) and 2026-11-02 (04:57–05:50 UTC). 0241 task 4 recorded no new probe networks after a full run on 2026-10-31.
 
-**Context.** To-do 0241 (retired 2026-11-10) found and fixed the earlier sources, and `mise run disk:report --fix probe-networks` removes unattached probe networks older than a day. Removing them is the user's call; this work did not. A backend removes its own probe network when the check ends and when it gets SIGTERM or SIGINT (`ContainerHostReachabilityService.dispose`). A backend that dies without its shutdown (SIGKILL, or a killed process group) while a check holds the network can leak it. Failed or timed-out network creation is another unruled-out path: Docker may create the network despite the client command failing, after which `createProbeNetwork` clears `probeNetwork` and returns null when the service is not closed. The caller then has no network to remove, and later normal shutdown may leave it behind. Neither path is proven to have caused the historical clusters. The check holds it for about 6 s on beelink, whose ufw drops Docker traffic, so each probe waits out its 5 s connect timeout. Each disposable data directory is a new owner that no reaper revisits.
+**Context.** To-do 0241 (retired 2026-11-10) found and fixed the earlier sources, and `mise run disk:report --fix probe-networks` removes unattached probe networks older than a day. Removing them is the user's call; this work did not. A backend removes its own probe network when the check ends and when it gets SIGTERM or SIGINT (`ContainerHostReachabilityService.dispose`). A backend that dies without its shutdown (SIGKILL, or a killed process group) while a check holds the network can leak it. Failed or timed-out network creation is another unruled-out path: Docker may create the network despite the client command failing, after which `createProbeNetwork` clears `probeNetwork` and returns null when the service is not closed. The caller then has no network to remove, and later normal shutdown may leave it behind. Neither path is proven to have caused the historical clusters. The check holds it for about 6 s on Linux host A, whose ufw drops Docker traffic, so each probe waits out its 5 s connect timeout. Each disposable data directory is a new owner that no reaper revisits.
 
 **Investigation.** Not traced to one teardown. What the evidence shows:
 
@@ -2966,7 +2973,7 @@ The CLI container matrix failed the same way (2026-11-06, to-do [0014](../todo/c
 - **Owners against data directories.** No owner matches `dockerOwnerNamespace` of any of the 176 profile directories under `~/.config/orkestrator-v2-dev/profiles/` (as `<profile>` or `<profile>/data`), of the production data directory, or of the development root. Persistent `dev:test` profiles are therefore ruled out. The owners belong to temporary data directories that no longer exist, so they cannot be named.
 - **Run history.** The production backend's service log has no timestamps between 2026-11-01 02:00 and 11:00 UTC, and the Kanban store keeps no comments from those windows. Pull requests opened in and just after the windows place them in concurrent pipeline builds:
   - 2026-10-31: about fifteen merges, among them #1501 (native menu qualification on Linux, its Electron spec) and #1500 (the 0241 sweep).
-  - 2026-11-01: #1537 (service-preview Electron flakes, opened 04:35 UTC, right after the window), #1539 (Linux design-canvas Electron qualification) and #1542 (Electron focus checks). #1537's commit records, on beelink, that the spec's "probe network outlived each disposable profile". Until that commit (merged 11:12 UTC that day) agent-test backends dropped `ORKESTRATOR_HOST_REACHABILITY_CHECK` from their environment, so every agent-test Electron spec backend ran the boot probe even when the spec set the variable to `off`.
+  - 2026-11-01: #1537 (service-preview Electron flakes, opened 04:35 UTC, right after the window), #1539 (Linux design-canvas Electron qualification) and #1542 (Electron focus checks). #1537's commit records, on Linux host A, that the spec's "probe network outlived each disposable profile". Until that commit (merged 11:12 UTC that day) agent-test backends dropped `ORKESTRATOR_HOST_REACHABILITY_CHECK` from their environment, so every agent-test Electron spec backend ran the boot probe even when the spec set the variable to `off`.
   - 2026-11-02: #1594 (the design journey against the packaged Linux app), #1601 (container stop drain) and #1603 (federated sidebar). The packaged and design-canvas Electron specs still do not set the variable.
 - **Likeliest source.** Agent-test Electron spec backends: windows 1 and 2 fall in Electron spec qualification builds while the switch was being dropped, and window 3 in the packaged Electron journey's build, whose specs still run the probe.
 - **Reruns.** Each was diffed against the probe-network list from before it, with `docker events --filter type=network` recording every create and destroy:
@@ -2985,7 +2992,7 @@ Additional inventory on 2026-11-06: On 2026-11-06 the host still held 29 unattac
 **Decisions.**
 
 - **How to find the source?**
-  - **Match the cluster times against build and test runs on beelink in those windows, then rerun the likeliest harness and diff the probe-network list (recommended, done).**
+  - **Match the cluster times against build and test runs on Linux host A in those windows, then rerun the likeliest harness and diff the probe-network list (recommended, done).**
     - Pros: the method 0241 used; decisive when the leak reproduces.
     - Cons: the run history of those days is thin, the pools are full, and the likeliest harnesses need a display. It did not reproduce.
   - **Add an owner-to-data-directory log line when a probe network is created.**
@@ -3006,7 +3013,8 @@ To-do 3320 (retired 2026-11-10)
 task 1 is closed as a duplicate of this trace. Its task 2, removing the 29
 networks, remained the user's call; this work left them untouched. When the
 sweep ran on 2026-11-26 those 29 were already gone, and it removed a newer
-set of 20 instead ([beelink sweep](#probe-network-sweep-on-beelinks-backlog-2026-11-26)).
+set of 20 instead ([Linux host A
+sweep](#probe-network-sweep-on-linux-host-as-backlog-2026-11-26)).
 
 The manual-profile workaround and its live proof were complete, so no work
 remained in 7041. Its file and index row were removed under the to-do retirement
@@ -3022,7 +3030,7 @@ the telemetry hosts the default allowlist carried (`sentry.io`,
 removed from `DEFAULT_ALLOWED_DOMAINS` and the image fallback, and the to-do
 was deleted.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
   29.9.2 rootful. The default address pools were full, so the run used the
   test-only network shim (`apps/desktop/scripts/dev/docker-qualification-bin`
   with `ORKESTRATOR_QUALIFICATION_DOCKER`, as in
@@ -3104,7 +3112,7 @@ arrives through `BidiService/BidiAppend`. Under `/cursor/broken` that stream
 ends on a Connect `internal` error. The SDK's Statsig bootstrap and analytics
 go to the Cursor backend, not to a Statsig host.
 
-- **Host:** omarchy-hp (Omarchy Linux, x86_64), host Docker Engine 29.9.1
+- **Host:** Linux host C (Omarchy Linux, x86_64), host Docker Engine 29.9.1
   rootful, with the test-only network shim
   (`apps/desktop/scripts/dev/docker-qualification-bin`). Every container and
   network the run made carried its private owner label and was removed by it.
@@ -3150,7 +3158,7 @@ task 2's last open check and
 tasks 1 to 3, run in worktree `orkestrator-v2-20261106-034211-c21c9a597669`
 (branch at `c1724ab74` plus this change).
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64); the host's rootful
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64); the host's rootful
   Engine 29.9.2 was only read, for the image.
 - **Daemon:** `mise run docker:disposable -- start --name q4730`: host
   rootless Engine 29.9.2 (the host's `dockerd`), RootlessKit 3.3.0,
@@ -3290,7 +3298,7 @@ refused connections and DNS queries since the gateway booted, shown in the
 Network section. How they are counted and kept content-free is in
 [container lifecycle](../architecture/container-lifecycle.md#name-checks-egress-filter1).
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
   29.9.2 rootful. Docker, its networks and the host firewall were not
   restarted, reconfigured or pruned. The host's address pools were full, so
   both runs used the test-only Docker shim
@@ -3334,8 +3342,8 @@ task 1 and 0018 (retired 2026-11-11)
 task 1: the gateway's name checks (`egress-filter=1`) and the gateway suites
 on rootful Linux Engine, x64.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, cgroup v2), host Docker
-  Engine 29.9.2 rootful. Its `daemon.json` names the upstream resolver by
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, cgroup v2), host
+  Docker Engine 29.9.2 rootful. Its `daemon.json` names the upstream resolver by
   address (`"dns": ["172.17.0.1"]`). The host daemon was not restarted,
   reconfigured or pruned, and the host firewall was not touched.
 - **Image:** `orkestrator-q6101:e6c3da899`, built here from `main` at
@@ -3366,7 +3374,7 @@ on rootful Linux Engine, x64.
     restricted and a full runtime through `createDockerContainer` after
     pre-creating each environment network with its exact name and labels
     on an explicit subnet (`172.16.250.0/28`, `172.16.250.16/28`), which
-    `ensureEnvironmentNetwork` adopts, as the 2026-11-05 omarchy-hp run did.
+    `ensureEnvironmentNetwork` adopts, as the 2026-11-05 Linux host C run did.
 - **The five cases, by hand, on the host's own Engine 29.9.2** (outputs
   abbreviated):
   1. Allowed name: `curl https://registry.npmjs.org/` → `200`.
@@ -3722,7 +3730,7 @@ uses owned processes and real PTYs to cover delayed cleanup before hangup,
 stopped jobs, delayed EOF flushing, ignored TERM/HUP survivors, and the shared
 deadline without requiring an image.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs), Docker
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs), Docker
   Engine 29.9.2 rootful, load average 7–20 from other builds.
 - **Images:** before, the released `2.34.4-beta` (`ba91a0125f81`); after,
   a local image built `FROM` it with only the working tree's
@@ -3759,7 +3767,7 @@ To-do 0022 (retired 2026-11-11) task 3, with the
 `5616f272`. This is a first sample on a busy shared host, not a reference
 figure.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64, 16 CPUs, 62 GiB),
   Docker Engine 29.9.2 rootful. Other builds were running on the host
   throughout. The load average was 58.7, 66.1 and 62.7 at the start of the
   three phases, and the host CPU was 97.6–99.9% busy in every phase. All 10
@@ -3814,7 +3822,7 @@ Todo 0018 (retired 2026-11-11)
 task 3: IPv6, a Docker daemon restart and DNS rotation behind the egress
 gateway.
 
-- **Host:** beelink (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
+- **Host:** Linux host A (Arch Linux, kernel 7.1.8, x86_64), host Docker Engine
   29.9.2 rootful. The host daemon was neither restarted nor reconfigured.
 - **Disposable daemon:** `docker:29-dind` (Engine 29.9.2) in a privileged
   container with its own volume, reached through a socket in a private
@@ -3897,11 +3905,11 @@ passed every step on `ubuntu-24.04` and `ubuntu-24.04-arm`: replacement
 now also runs `container-live-egress-conditions.test.ts` with
 `ORKESTRATOR_LIVE_IPV6_NETWORK=1`; the daemon-restart case stays manual.
 
-## Bounded readiness probe on omarchy-hp, and a blocked reference-host run (2026-10-30)
+## Bounded readiness probe on Linux host C, and a blocked reference-host run (2026-10-30)
 
-Todos 0870 and 0729 task 5 (both retired 2026-12-06). Host: omarchy-hp, the reference host (Linux x86_64, 12 CPUs, Docker
-Engine 29.9.1, rootful, host uid 1000). Image
-`orkestrator-v2:qual-0870-cd7bbe3e` (`sha256:52af95deb105…`, `main`
+Todos 0870 and 0729 task 5 (both retired 2026-12-06). Host: Linux host C, the
+reference host (Linux x86_64, 12 CPUs, Docker Engine 29.9.1, rootful, host uid
+1000). Image `orkestrator-v2:qual-0870-cd7bbe3e` (`sha256:52af95deb105…`, `main`
 `cd7bbe3e`), built with `docker/build.sh`. The change is backend-only, so
 one image serves both sides.
 
@@ -4074,7 +4082,8 @@ six runs after it. Warm starts went from 12 calls to 10 or 11. On CI the same
 arithmetic gives 24 to 26 calls. The October 29 CI benchmark reports are
 unavailable. The later weekly run of 2026-11-30, with both 0729 and 0870,
 measured 17 on both architectures
-([reference-host and CI results](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
+([reference-host and CI
+results](#reference-host-benchmarks-at-head-on-linux-host-c-2026-12-03)).
 
 **Start time.** The runtime's warm start path in the backend did not change
 with 0109. The benchmark's warm stop leaves the gateway running, and on the
@@ -4097,16 +4106,17 @@ the boot's readiness step, and it is quantised:
   here. Removing the quantisation was todo 0870 (retired 2026-12-06).
   The reference-host run (0729 task 5) was blocked on 2026-10-30 by
   exhausted address pools (above) and ran on 2026-12-03
-  ([Reference-host benchmarks at HEAD on omarchy-hp](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
-  The later runs with both 0729 and 0870 meet the calls and warm-start
+  ([Reference-host benchmarks at HEAD on
+  Linux host C](#reference-host-benchmarks-at-head-on-linux-host-c-2026-12-03)). The later runs with both 0729 and 0870 meet the calls and warm-start
   targets on CI and the reference host. Fresh to ready still missed, for a
   different reason recorded there, until the
-  [2026-12-06 re-baseline](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06).
+  [2026-12-06
+  re-baseline](#reference-host-benchmarks-at-the-base-commit-on-linux-host-c-2026-12-06).
 
 ## C14 staged inputs on any host uid, Linux Engine (2026-10-28)
 
 Todo 0728 (retired 2026-11-11, once CI passed; `git show 498b68766:docs/todo/containers-and-environments/0728-container-ci-c14-assumes-uid-1000.md`),
-on omarchy-hp (rootful Docker Engine 29.9.1, x86_64, cgroup v2), with the
+on Linux host C (rootful Docker Engine 29.9.1, x86_64, cgroup v2), with the
 workspace image `orkestrator-v2:qual-0728-2ddc39c4` (`sha256:d2a42ea4…`,
 `docker build $(bun scripts/docker-image-build-args.ts)`). This host's user
 is uid 1000. The CI runners' shape (a rootful daemon whose host user is not
@@ -4196,7 +4206,7 @@ The build showed no consistent difference (typecheck 10.3–20.3 s against
 10.0–11.4 s, Vite 4.4–7.6 s against 3.9–5.6 s): its tools finish in seconds
 and contention dominates.
 
-**Linux Engine 29.9.1 rootful, amd64.** omarchy-hp, kernel 7.2.8, 12
+**Linux Engine 29.9.1 rootful, amd64.** Linux host C, kernel 7.2.8, 12
 threads, 31 GiB, cgroup v2, systemd driver, driven from the Mac with
 `DOCKER_HOST=ssh://`. The default there is 8,192 MiB and 4,096 PIDs. The
 image was the host's own `orkestrator-v2:dev-f7622900ba3f` (2026-09-28): its
@@ -4226,7 +4236,7 @@ to 1.8 GB of `shmem`. That is more than the 1 GiB `/dev/shm` mount, so it
 includes memfd shared memory, which counts against the memory limit as well.
 
 **Enforcement.** All three daemons report CPU, memory and PID support:
-Desktop's VM, rootful Engine, and omarchy-hp's rootless Engine (systemd
+Desktop's VM, rootful Engine, and Linux host C's rootless Engine (systemd
 driver, `cpu memory pids` delegated). On the rootless daemon, a container
 started with the default's arguments read `memory.max` 8 GiB,
 `memory.swap.max` 0, `pids.max` 4096 and `cpu.max` unlimited. Its throwaway
@@ -4337,7 +4347,7 @@ The same two checks on Linux Engine, rootful and rootless: can a container reach
 the gateway, which accepting a leaked session rests on, and does H3's delivery
 hold when the host user maps to container root?
 
-- **Host:** omarchy-hp, Omarchy (Arch), kernel 7.2.8, x86_64. Docker Engine
+- **Host:** Linux host C, Omarchy (Arch), kernel 7.2.8, x86_64. Docker Engine
   29.9.1: the rootful daemon and the user's existing rootless daemon (systemd
   user service, cgroup v2). Neither was restarted or reconfigured. ufw is active
   and drops unsolicited input; its rules were not changed. Tailscale is up, with
@@ -4402,7 +4412,7 @@ hold when the host user maps to container root?
   | Real gateway (loopback), by `host.docker.internal`, network gateway, `10.0.2.2`, LAN or Tailscale address | Rejected | Refused |
   | `0.0.0.0` stand-in, by `host.docker.internal` or `10.0.2.2` | Rejected | Refused |
   | `0.0.0.0` stand-in, by LAN or Tailscale address | Rejected | **Answered**, peer is the address dialled |
-  | Tailscale stand-in, by its address | Rejected | **Answered**, peer `100.71.88.77` |
+  | Tailscale stand-in, by its address | Rejected | **Answered**, peer is a Tailscale address |
   | Tailscale Serve, TCP connect to 443 | Rejected | **Connected** |
   | Backend's named service port, by `host.docker.internal` | Exit 7 | Exit 7 |
 
@@ -4867,7 +4877,8 @@ a rise in either part stays visible:
   (to-do 0729 task 3, retired 2026-12-06): the runtime's own path keeps the
   3 s it always had, and the gateway's share is stated as 1.2 s, the
   reference host's measured 1.13 to 1.14 s rounded up to the next tenth
-  ([2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)).
+  ([2026-12-06
+  runs](#reference-host-benchmarks-at-the-base-commit-on-linux-host-c-2026-12-06)).
 - **Calls** were re-baselined on 2026-10-28 to ≤ 27 (21 for the runtime, 6
   for the gateway), and tightened on 2026-12-06 by the user's decision
   (to-do 0870 task 3, retired 2026-12-06) to ≤ 18 per fresh start, 12 for
@@ -4939,7 +4950,7 @@ merging, and the matching entry here is the first candidate.
   runners. Measured: 17.5 s under the default and 19.0 s unrestricted on
   Docker Desktop arm64 at load average about 50 (3.5–3.8 ms per file, both
   sides); 13.0–15.0 s on the 4-CPU CI runners (2026-10-26); 30.7 s on
-  beelink saturated by other builds, where every other timed step also
+  Linux host A saturated by other builds, where every other timed step also
   missed (2026-11-11,
   [Benchmarks on a saturated host](#benchmarks-on-a-saturated-host-2026-11-11)).
   The last is not the reference host and does not meet the condition, but
@@ -5057,7 +5068,10 @@ lists their titles. In each `busy` phase, every
 `ui-load-busy-N` container runs a load through `docker exec`, and only after
 its `environment-id` label has been checked. The load is `--workers` shell
 spin loops (one CPU each), a workspace file rewritten every second, and an
-optional `--memory-mib` held by Node. The containers keep the budget the
+optional `--memory-mib` held by Node. The load ends by itself after the sum of
+the phase's own deadlines (printed when it starts, about 37 minutes with the
+default options), so a killed probe leaves nothing running for longer. A phase
+that outlasts this limit fails the run. The containers keep the budget the
 backend gave them. `idle` phases measure with the same environments running
 and no load. Each phase records:
 

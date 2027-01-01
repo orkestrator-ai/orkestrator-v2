@@ -47,7 +47,7 @@ stall duration on a real disk.
 
 On 2026-11-14 the recommended route was taken: an isolated `dev:test` profile with a hand-aged ledger, with no provider login and nothing billed. The policy's window was not shortened (it has no setting); every timestamp was moved 40 days back instead, which reaches the same rows.
 
-- Profile: `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile ledger-5821 --fixture --no-agent-credentials --no-host-seed --agent-platforms pi --headless` on beelink2, at commit `1add7b492` (this branch). No Docker.
+- Profile: `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile ledger-5821 --fixture --no-agent-credentials --no-host-seed --agent-platforms pi --headless` on Linux host B (x64, 16 cores), at commit `1add7b492` (this branch). No Docker.
 - Model: `e2e/agent-testing/idle-observation-fake-pi.ts` on loopback, named in the profile's own Pi `models.json` and set as Pi's saved default in its `settings.json`.
 - Turn: the `orkestrator` CLI created a local fixture environment and started one Pi session with "run this shell command and wait for it: printf … > retention-probe.txt". The ledger recorded a finalized turn, an open segment, turn, segment and operation measurements, and five frames.
 - Before: headless Chromium (Playwright) showed the thread header "Thread changes +1 -0 · Final", the turn history row "This turn's changes +1 -0 · Final" with a control to open the turn, and the tool card's "Tool change: measured in the workspace around this tool +1 -0".

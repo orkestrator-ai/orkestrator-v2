@@ -15,7 +15,7 @@
 ## Observations
 
 1. `mise run test:logged -- --name test-browser -- mise run test:browser` on
-   beelink (16 cores), 5 workers, host load 15 to 25 from other worktrees:
+   Linux host A (16 cores), 5 workers, host load 15 to 25 from other worktrees:
    2,006 passed, 165 skipped, 3 failed (13.3 min). The other two failures were
    flake [1012](../web-ui/1012-live-tool-fold-threshold-gap.md). Mobile project,
    113.75 px.

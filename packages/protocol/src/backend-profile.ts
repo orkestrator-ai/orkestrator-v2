@@ -287,6 +287,13 @@ export const BACKEND_CAPABILITIES = {
    * leaf would ignore the kind, so the command node refuses the launch there.
    */
   coordinatorWorkerPlans: "coordinator-worker-plans",
+  /**
+   * `detach_controller` takes `linkOnly`: a command node repairing its link
+   * replaces the proof it is bound to and stays attached, so mail, ticket
+   * changes and file transfers keep their destination. An older leaf would
+   * ignore the key and detach, so the command node asks its user first there.
+   */
+  nodeLinkRelease: "node-link-release",
 } as const;
 
 /** Smallest invoke body a client codes: below it the header costs more than it saves. */

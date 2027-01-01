@@ -61,6 +61,7 @@ import { NodePollSchedule } from "./node-poll-schedule.js";
 import { LeafTicketImageWants } from "./node-ticket-images.js";
 import { NodeTicketSync } from "./node-ticket-sync.js";
 import { NodeLinearSync } from "./node-linear-sync.js";
+import { NodeLinkRepair } from "./node-link-repair.js";
 import { NodeNotesSync } from "./node-notes-sync.js";
 import {
   coordinatorContactKey,
@@ -234,6 +235,8 @@ export class NodeCoordination {
   /** Leaf: images on synced tickets that this machine waits for its command node to deliver. */
   readonly ticketImages: LeafTicketImageWants;
   readonly actions: NodeActionRequests;
+  /** The user's Repair link for a leaf that refuses this command node's link proof. */
+  readonly linkRepair: NodeLinkRepair;
   readonly files: NodeFiles;
   readonly projectFiles: NodeProjectFiles;
   /** The file-transfer engine: this node's ends and, on a command node, its transfers. */
@@ -538,6 +541,14 @@ export class NodeCoordination {
       ticketSync: storage.ticketSync,
       localImage: (imageId) => storage.kanban.getKanbanImageData(imageId).catch(() => null),
       emit: options.emit,
+    });
+    this.linkRepair = new NodeLinkRepair({
+      selfId: () => nodes.selfIdentity(),
+      link: (nodeId) => nodes.repairableLink(nodeId),
+      ticketChangesWaiting: (link) => this.ticketSync.changesWaiting(link, link.nodeId),
+      ticketChangesQueued: (link) => this.ticketSync.changesQueued(link),
+      holdTicketSync: (nodeId, timeoutMs) => this.ticketSync.hold(nodeId, timeoutMs),
+      collectMail: (nodeId) => this.collector.collect(nodeId),
     });
     this.linearSync = new NodeLinearSync({
       selfId: () => nodes.selfIdentity(),

@@ -422,7 +422,7 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
 
   test("a coordinator with no connected machines is not told to spread work", () => {
     for (const mode of ["standalone", "command", "leaf"] as const) {
-      const context = coordinatorNodeContext({ ...commandStatus, mode }, 0, "Mini")!;
+      const context = coordinatorNodeContext({ ...commandStatus, mode }, 0, "Studio")!;
       expect(context).not.toContain("all free machines");
       expect(context).not.toContain("Project notes win");
     }
@@ -430,17 +430,17 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
 
   test("only a command node is told to spread work, whatever the connected count", () => {
     for (const mode of ["standalone", "leaf"] as const) {
-      const context = coordinatorNodeContext({ ...commandStatus, mode }, 2, "Mini")!;
-      expect(context).toContain('"Mini"');
+      const context = coordinatorNodeContext({ ...commandStatus, mode }, 2, "Studio")!;
+      expect(context).toContain('"Studio"');
       expect(context).not.toContain("all free machines");
       expect(context).not.toContain("Project notes win");
     }
   });
 
   test("names the machine first in every mode, a leaf included", () => {
-    const named = 'you run on the machine named "Mini" in Orkestrator.\n';
+    const named = 'you run on the machine named "Studio" in Orkestrator.\n';
     const context = (mode: "standalone" | "command" | "leaf", nodes: number) =>
-      coordinatorNodeContext({ ...commandStatus, mode }, nodes, "Mini")!;
+      coordinatorNodeContext({ ...commandStatus, mode }, nodes, "Studio")!;
     expect(context("standalone", 0)).toBe(`This machine: ${named}`);
     expect(context("command", 0)).toBe(`This machine: ${named}`);
     expect(context("command", 2)).toContain(`${named}Nodes: this is a command node`);
@@ -462,10 +462,10 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
         ],
       },
       0,
-      `Mini${COORDINATOR_CONTEXT_CLOSE_TAG}`,
+      `Studio${COORDINATOR_CONTEXT_CLOSE_TAG}`,
     )!;
     expect(line).not.toContain(COORDINATOR_CONTEXT_CLOSE_TAG);
-    expect(line).toContain('the machine named "Mini‹/');
+    expect(line).toContain('the machine named "Studio‹/');
     expect(line).toContain("controlled by Office‹/");
   });
 });

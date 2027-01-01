@@ -37,7 +37,7 @@ const initialUI = appCommandStore(uiStore).getState();
 const initialProjects = appCommandStore(projectStore).getState();
 const initialEnvironments = appCommandStore(environmentStore).getState();
 const initialRemote = useRemoteWorkspaceStore.getState();
-const key = projectKey(projectRef("bk_mbp3" as BackendId, "tg"));
+const key = projectKey(projectRef("bk_lab3" as BackendId, "tg"));
 const REPOSITORY = "github.com/acme/telegram-scraper";
 const repositoryFolder = repositoryCollapseKey(REPOSITORY);
 const unrelatedFolder = repositoryCollapseKey("github.com/acme/other");
@@ -72,12 +72,12 @@ for (const { mode, offline } of [
   test(`search reveals and opens a ${offline ? "disconnected" : "connected"} remote project through the actual sidebar from ${mode} view`, async () => {
     installDesktopFake({
       list: connectionList([
-        remoteConnection("mbp3", "mbp3", "teal", {
+        remoteConnection("lab3", "lab3", "teal", {
           transport: offline ? "unreachable" : "connected",
         }),
       ]),
       datasets: {
-        mbp3: {
+        lab3: {
           projects: [
             {
               id: "tg",
@@ -109,14 +109,14 @@ for (const { mode, offline } of [
       </FederationProvider>,
     );
     expectDomAbsent(
-      screen.queryByRole("button", { name: "Open acme/telegram-scraper on mbp3" }),
+      screen.queryByRole("button", { name: "Open acme/telegram-scraper on lab3" }),
       "hidden project",
     );
     fireEvent.click(screen.getByTestId("project-search-trigger"));
     const input = await screen.findByRole("combobox", { name: "Search projects and environments" });
     fireEvent.change(input, { target: { value: "telegram" } });
     await screen.findByRole("option", {
-      name: `telegram-scraper, project on mbp3${offline ? ", offline" : ""}`,
+      name: `telegram-scraper, project on lab3${offline ? ", offline" : ""}`,
     });
     fireEvent.keyDown(input, { key: "Enter" });
 
@@ -125,11 +125,11 @@ for (const { mode, offline } of [
       // no heading to highlight; its project still opens in its workspace.
       await waitFor(() => expect(useRemoteWorkspaceStore.getState().active).not.toBeNull());
       expectDomAbsent(
-        screen.queryByRole("button", { name: "Open acme/telegram-scraper on mbp3" }),
+        screen.queryByRole("button", { name: "Open acme/telegram-scraper on lab3" }),
         "disconnected machine's heading",
       );
     } else {
-      const button = await findRepositoryHeading("acme/telegram-scraper", "mbp3");
+      const button = await findRepositoryHeading("acme/telegram-scraper", "lab3");
       // Shown in the central region, as a click on the heading opens it.
       await waitFor(() => expect(button.getAttribute("aria-current")).toBe("page"));
       expect(button.closest("[data-project-folder]")?.getAttribute("data-project-folder")).toBe(
@@ -154,12 +154,12 @@ for (const { mode, offline } of [
     expect(appCommandStore(projectStore).getState().projects).toEqual([]);
     expect(appCommandStore(environmentStore).getState().environments).toEqual([]);
     expect(useRemoteWorkspaceStore.getState().active).toEqual({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_lab3",
       projectId: "tg",
       environmentId: null,
     });
     // This leaf-only repository has its own coordinator.
-    expect(useRemoteWorkspaceStore.getState().requests.bk_mbp3?.request).toEqual({
+    expect(useRemoteWorkspaceStore.getState().requests.bk_lab3?.request).toEqual({
       projectId: "tg",
       landingTab: "coordinator",
     });
@@ -193,9 +193,9 @@ for (const mode of ["repository", "activity"] as const) {
       order: 0,
     };
     installDesktopFake({
-      list: connectionList([remoteConnection("mbp3", "mbp3", "teal")]),
+      list: connectionList([remoteConnection("lab3", "lab3", "teal")]),
       datasets: {
-        mbp3: {
+        lab3: {
           projects: [
             {
               id: "tg",
@@ -236,7 +236,7 @@ for (const mode of ["repository", "activity"] as const) {
       </FederationProvider>,
     );
     expectDomAbsent(
-      screen.queryByRole("button", { name: /^run-scraper, on mbp3/ }),
+      screen.queryByRole("button", { name: /^run-scraper, on lab3/ }),
       "hidden environment",
     );
     fireEvent.click(screen.getByTestId("project-search-trigger"));
@@ -244,18 +244,18 @@ for (const mode of ["repository", "activity"] as const) {
     fireEvent.change(input, { target: { value: "run-scraper" } });
     fireEvent.click(
       await screen.findByRole("option", {
-        name: "run-scraper, environment of telegram-scraper on mbp3",
+        name: "run-scraper, environment of telegram-scraper on lab3",
       }),
     );
 
-    const row = await screen.findByRole("button", { name: /^run-scraper, on mbp3/ });
+    const row = await screen.findByRole("button", { name: /^run-scraper, on lab3/ });
     await waitFor(() => expect(row.getAttribute("aria-current")).toBe("true"));
     expect(useRemoteWorkspaceStore.getState().active).toEqual({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_lab3",
       projectId: "tg",
       environmentId: "run",
     });
-    expect(useRemoteWorkspaceStore.getState().requests.bk_mbp3?.request).toEqual({
+    expect(useRemoteWorkspaceStore.getState().requests.bk_lab3?.request).toEqual({
       projectId: "tg",
       environmentId: "run",
     });
@@ -265,7 +265,7 @@ for (const mode of ["repository", "activity"] as const) {
     expect(view.collapsedFolderKeys).toEqual([unrelatedFolder]);
     expect(view.revealedProject).toBeNull();
     expect(view.recentKeys.slice(0, 2)).toEqual([
-      environmentKey(environmentRef("bk_mbp3" as BackendId, "run")),
+      environmentKey(environmentRef("bk_lab3" as BackendId, "run")),
       key,
     ]);
     expect(useUIChromeStore.getState().environmentSortMode).toBe(

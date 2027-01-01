@@ -233,6 +233,12 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
    * theirs, as with `userInteraction`, but the delivery is not a new action.
    */
   queuedByPerson?: boolean;
+  /**
+   * Internal: the prompt is only what a person typed and sent before this turn
+   * began, from the queue or as a steer that missed its turn. Such a message can
+   * ask for a merge (`coordinator/sent-merges.ts`). Never taken from a caller.
+   */
+  ownWords?: true;
   /** Internal opt-in for composer sends and the new turn of a missed steer. */
   queueOnBusy?: boolean;
   /** Internal only. The initial Claude request refused before sign-in. */

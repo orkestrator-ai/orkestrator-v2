@@ -63,7 +63,7 @@ in `serializes two requests whose paths differ only in case`. The assertions
 are unchanged in strength: a `second` that resolved would yield `undefined`
 and fail the message match.
 
-Not reproduced locally: on beelink at load average 0.8, eight concurrent copies
-of the unchanged file failed 0 of 8, and two rounds with the fix failed 0 of 16.
-The fix rests on the mechanism and on the matching `main` CI failure, not on a
-stress result.
+Not reproduced locally: on Linux host A (x64, 16 cores) at load average 0.8,
+eight concurrent copies of the unchanged file failed 0 of 8, and two rounds with
+the fix failed 0 of 16. The fix rests on the mechanism and on the matching
+`main` CI failure, not on a stress result.

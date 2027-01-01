@@ -51,10 +51,11 @@ immediately afterwards; the next isolated rerun with the same command passed
 
 ## Remote host upgrades (0033) recurrence — 2026-10-26
 
-- **Original command:** `mise run test` on branch `todo-0033-remote-host-upgrades-e94b3d6c2a08` (base `93018933`), Bun 1.4.4 on Arch Linux x64 (omarchy-hp), host load average 15–17 with other worktrees running suites. The diff touches no OpenCode, provider or coordinator code.
+- **Original command:** `mise run test` on branch `todo-0033-remote-host-upgrades-e94b3d6c2a08` (base `93018933`), Bun 1.4.4 on Arch Linux x64 (Linux host C, x64, 12 cores), host load average 15–17 with other worktrees running suites. The diff touches no OpenCode, provider or coordinator code.
 - **Failure:** the 40-second outer deadline (40,002.96 ms), one dangling process killed.
 - **Isolated reruns:** both failed the same way. `bun test --preload ../../tests/setup-node.ts --parallel=1 src/core/opencode-coordinator-research-live.test.ts` from `apps/backend` (40,019.46 ms), then the documented `mise run test:logged -- --name research-live-owner -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/opencode-coordinator-research-live.test.ts --parallel=1 --only-failures` (40,013.44 ms; load average 10–15). Not yet confirmed as a flake on this host: no passing isolated run was obtained.
-- **Evidence:** `/tmp/orkestrator-test-run.s0jA9M/…toolchain.log.gz` and `/tmp/orkestrator-test-run.LsRgok/` on omarchy-hp.
+- **Evidence:** `/tmp/orkestrator-test-run.s0jA9M/…toolchain.log.gz` and
+  `/tmp/orkestrator-test-run.LsRgok/` on Linux host C.
 - **Assessment:** consistent with the earlier timeout under contention; a host-specific cause (the real `opencode serve` not reaching `connected` within 20 s at this load) is possible. No implementation, deadline or skip changed.
 - **Again after rebasing onto `a51045a4`:** `mise run test` hit the same 40-second deadline (40,001.60 ms) as the backend's only failure (11,742 passed, 142 skipped, 1 failed).
 
@@ -87,8 +88,8 @@ The merged aggregate repeated the 40-second timeout (40003.45 ms). The complete 
 
 - **Run:** `TMPDIR=/tmp/ork0023-full-tmp mise run test:logged -- --name full-test -- mise run test`
   on `todo-0023-environment-disk-cleanup-7f4af662efb4` (`d0de935d`, parent main
-  `93018933`), omarchy-hp, Arch Linux x86_64, 12 CPUs, a host shared with other
-  workers. Recorded with the run's other failures in
+  `93018933`), Linux host C, Arch Linux x86_64, 12 CPUs, a host shared with
+  other workers. Recorded with the run's other failures in
   [1010](../aggregate-validation-runs/1010-environment-disk-cleanup-0023-validation.md).
 - **Failure:** the 40-second deadline (40,005.77 ms).
 - **Isolated reruns** with the preload command above (`--parallel=1 --only-failures`):
@@ -103,14 +104,14 @@ The merged aggregate repeated the 40-second timeout (40003.45 ms). The complete 
   which supports the startup-race hypothesis above over load alone. Still
   open; no implementation, assertion, deadline or skip changed.
 
-## Fails alone on omarchy-hp — 2026-10-26
+## Fails alone on Linux host C — 2026-10-26
 
 - Branch `todo-0058-legacy-migration-symlink-977645ad36e4` (todo 0058; changes only `docker/orkestrator-migrate.sh`, `tests/unit/migrate-copy.test.ts`, a live Docker test and docs), Arch Linux x64, 12 cores.
 - Command: `mise run test:logged -- --name full-test -- mise run test`. The case timed out at 40,000.51 ms.
 - Unlike earlier observations, the complete unchanged owner also timed out **alone**, three times at 40.0–40.9 s: `bun test --preload ../../tests/setup-node.ts src/core/opencode-coordinator-research-live.test.ts` from `apps/backend`, at load average 11–15 on 12 cores. It timed out the same way in a disposable worktree of clean `origin/main` (`a51045a4`), so the branch did not cause it. The binary is the pinned toolchain copy that `policyQualificationCli("opencode")` resolves from the host's data directory (read only).
 - Assessment: on this host the hang is now deterministic rather than load-only, which supports the startup-hang hypothesis above. No implementation, assertion, timeout or skip changed.
 
-## 2026-10-26 observation (omarchy-hp)
+## 2026-10-26 observation (Linux host C)
 
 The test timed out at 40 s in `mise run test` on branch
 `todo-0109-rootless-linux-runtime-d03790b22a6c`, and also when its owning file

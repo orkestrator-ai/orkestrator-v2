@@ -51,6 +51,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "forget_node",
   "discard_node_detach",
   "reconnect_node",
+  "repair_node_link",
   "import_desktop_connections",
   "preview_command_handover",
   "hand_over_command",

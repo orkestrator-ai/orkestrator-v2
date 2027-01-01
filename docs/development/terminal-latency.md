@@ -273,7 +273,7 @@ share another.
 | hidden-tabs | as agent-visible, with the five load terminals as hidden tabs beside the typing tab | the transcript and all five load terminals |
 | hidden-tabs-direct | hidden-tabs with the measurement switch off (writes straight into xterm.js, as before this change) | the same |
 
-Measured on 2026-11-20 on `beelink2` (Linux x64, 16 threads, Bun 1.4.4,
+Measured on 2026-11-20 on Linux host B (Linux x64, 16 threads, Bun 1.4.4,
 the `dev:test` Vite renderer, headless Chromium), against `main` at
 `0b778d995` plus this change. Figures are the medians of the per-round
 percentiles, in ms; variants rotate between rounds. No key timed out.
@@ -335,7 +335,7 @@ What the original runs suggested:
 
 ### Why the echo seemed to slow as transcripts grew (8312 task 4)
 
-Investigated on 2026-11-22 on `beelink` (Linux x64, 16 threads), against
+Investigated on 2026-11-22 on Linux host A (Linux x64, 16 threads), against
 `main` at `dd1391427`, with `idle,backend-only` over three rounds at the busy
 load shape and a credential-free profile. Figures are per-round p50s in ms;
 no key timed out in any cell.
@@ -419,7 +419,7 @@ keys are not phase-locked. The timer was left at 8 ms.
 
 ### Heavy load, backend only, with the corrected harness (8312 task 1)
 
-Measured on 2026-11-26 on `beelink2` (Linux x64, 16 threads, load average
+Measured on 2026-11-26 on Linux host B (Linux x64, 16 threads, load average
 about 1 to 2), against `main` at `8950e12e2`, with a credential-free profile:
 six build and three tool terminals with unmounted session keys in the typing
 environment, plus four fake-model agents in other environments. Two runs

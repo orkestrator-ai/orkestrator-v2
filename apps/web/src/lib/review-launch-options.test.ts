@@ -391,6 +391,7 @@ describe("includeMissingOpenCodeModels", () => {
         providerLabel: "opencode-go",
         description: "opencode-go",
         reasoningEfforts: [],
+        unlisted: true,
       },
       {
         id: "opencode/claude-sonnet-5",
@@ -398,6 +399,7 @@ describe("includeMissingOpenCodeModels", () => {
         providerLabel: "opencode",
         description: "opencode",
         reasoningEfforts: [],
+        unlisted: true,
       },
     ]);
   });

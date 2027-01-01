@@ -203,7 +203,11 @@ export function openCode2PolicyRules(
 export function openCode2ReviewRules(
   policy: NativeAgentExecutionPolicy,
 ): OpenCode2PermissionRule[] {
-  return toOpenCode2Rules(openCodeReviewPermissionRules(effectiveOpenCodePolicy(policy)));
+  const rules = toOpenCode2Rules(openCodeReviewPermissionRules(effectiveOpenCodePolicy(policy)));
+  // `bash` and `shell` are one action on 2.x, so the shell's patterns come
+  // twice. The last match wins: an earlier copy of a rule never decides.
+  const last = new Map(rules.map((rule, index) => [JSON.stringify(rule), index]));
+  return rules.filter((rule, index) => last.get(JSON.stringify(rule)) === index);
 }
 
 /**

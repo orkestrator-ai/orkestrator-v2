@@ -74,7 +74,7 @@ test("each account says when its reading was taken, and on which machine", async
   await expect(hostAge).toContainText(/^Updated .+ \(3m ago\)$/);
   await expect(hostAge).toHaveAttribute("data-stale", "false");
   const secondAge = second.getByTestId("usage-reading-age");
-  await expect(secondAge).toContainText(/^Updated .+ \(1m ago\) on beelink$/);
+  await expect(secondAge).toContainText(/^Updated .+ \(1m ago\) on birch$/);
   await expect(second.getByText("100% used", { exact: true })).toBeVisible();
   await expect(third.getByText("Usage has not been read yet.", { exact: true })).toBeVisible();
   await page.screenshot({
@@ -115,9 +115,9 @@ test("the account-switch log opens in a dialog, newest first, and closes on Esca
   );
   const rows = dialog.getByRole("listitem");
   await expect(rows).toHaveCount(13);
-  await expect(rows.first()).toHaveAttribute("aria-label", "Switch on omarchy-hp");
-  await expect(rows.last()).toHaveAttribute("aria-label", "Switch on rkmbp");
-  await expect(rows.last()).toContainText("618BTrading → arkaydeusdev");
+  await expect(rows.first()).toHaveAttribute("aria-label", "Switch on orchard-hq");
+  await expect(rows.last()).toHaveAttribute("aria-label", "Switch on rowan");
+  await expect(rows.last()).toContainText("101ATrading → sampledev");
   await expect(rows.last()).toContainText(
     "Asked by orkestrator-v2 Coordinator: “User asked to move off the limited account”",
   );

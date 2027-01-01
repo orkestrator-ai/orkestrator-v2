@@ -151,4 +151,5 @@ The 2026-11-15 run used base `a8b89f1541e7abb6af36d45121593ae14640a3ca`.
   (8 burners pinned to the test's core) did not reproduce it in 30 runs, so
   the injected delay stands in for the host load of the 2026-11-20 run.
 - **Stress:** `mise run test:logged -- --name client-waits-9880-stress -- bun scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/client-waits.test.ts --rerun-each=20`
-  passed (exit 0, 46.0 s) on omarchy-hp, base `922113751`, Bun 1.4.4.
+  passed (exit 0, 46.0 s) on Linux host C (x64, 12 cores), base `922113751`, Bun
+  1.4.4.

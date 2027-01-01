@@ -196,20 +196,20 @@ describe("inventory reads", () => {
     const network = new TestNodeNetwork();
     const desktop = await addCapabilityNode(network, "desktop", { forceRegistration: true });
     const listings = hungCodexListings();
-    const gram = await addCapabilityNode(network, "gram", {
+    const glen = await addCapabilityNode(network, "glen", {
       launchAnswerTimeoutMs: 2_000,
       inventoryPlugins: listings.plugins,
     });
-    await desktop.node.service.addNode({ routes: [route(gram)], token: gram.node.token });
+    await desktop.node.service.addNode({ routes: [route(glen)], token: glen.node.token });
     await settle(40);
     await addSkill(desktop, "docs", "Write docs.");
     await desktop.cap.reconciler.idle();
 
-    gram.cap.invalidateInventory();
+    glen.cap.invalidateInventory();
     const runs = listings.total();
-    const observe = spyOn(gram.cap, "observeSelf");
+    const observe = spyOn(glen.cap, "observeSelf");
     try {
-      const effective = await gram.cap.preflightSession(launch("s1"));
+      const effective = await glen.cap.preflightSession(launch("s1"));
       expect(effective?.resolvedPackages).toHaveLength(1);
       expect(effective?.launchBlockers).toEqual([]);
       expect(observe).toHaveBeenCalledTimes(1);

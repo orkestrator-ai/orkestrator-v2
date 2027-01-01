@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:dcac45f60a617643f1fcb098dfc7ac98c06c61964fbb1c30fb94e10708a87331",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "accepted": {},
+        "nodeId": {}
+      },
+      "type": "object"
+    }
+  }
+}

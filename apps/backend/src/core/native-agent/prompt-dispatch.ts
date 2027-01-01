@@ -2,9 +2,14 @@ import { standingInstructionEndTold } from "@orkestrator/protocol/coordinator-st
 import { coordinatorStandingContext, withStandingNotice } from "./coordinator-standing-context.js";
 import {
   admittedMergeRequests,
+  MERGE_SETTING_CHANGED,
+  nothingPermitted,
   readStandingInstructionNotice,
+  SentMergeInstructions,
+  sentTextDigest,
   turnMayRequestMerge,
   turnMergeRequest,
+  type SettledMerge,
 } from "../coordinator/index.js";
 import { mergeRequestRules, sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
@@ -61,9 +66,14 @@ import {
   createHash,
   ProviderUnavailableError,
 } from "./service-shared.js";
-import { promptQueueMessageMatches, steerSentByPerson } from "../storage/index.js";
+import {
+  promptQueueMessageMatches,
+  steerSentByPerson,
+  type PromptQueueEditFinishResult,
+} from "../storage/index.js";
 import {
   ORKESTRATOR_WORKSPACE_ID,
+  COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
@@ -89,6 +99,7 @@ import { pipelineReviewTurn } from "./pipeline-review-turn.js";
 import { readSteerSupport } from "./steer-support.js";
 import { deliverMissedSteer, MissedSteerRefusedError } from "./missed-steer.js";
 import { busyPromptMessage } from "./queue-message.js";
+import { queuedSentMessage } from "./queue-sender.js";
 import { randomUUID } from "node:crypto";
 import { PromptRejectedError, type ProviderSendOptions } from "../agent-provider-contract.js";
 import { sessionTakesAgentTools } from "./opencode-server.js";
@@ -227,6 +238,13 @@ export interface NativeAgentPromptDispatchHost {
   wakeWaitingSteers(session: PersistedNativeAgentSession): void;
 }
 
+/**
+ * What a coordinator is told beside a steer, framed as the context block of a
+ * turn, which transcripts leave out.
+ */
+const besideSteer = (note: string, text: string): string =>
+  `${COORDINATOR_CONTEXT_OPEN_TAG}\n${note}\n${COORDINATOR_CONTEXT_CLOSE_TAG}\n\n${text}`;
+
 /** Thrown inside the dispatch window when `stillEligible` withdraws a send. */
 class DispatchNoLongerEligible extends Error {}
 
@@ -297,6 +315,43 @@ export class NativeAgentPromptDispatch {
     this.passiveSteerHold ??= Promise.withResolvers<void>();
   }
 
+  /** Ends the GitHub reads for messages that ask for a merge. For shutdown. */
+  stopSentMerges(): Promise<void> {
+    return this.sentMerges.stop();
+  }
+
+  /**
+   * Records what a queued message covers if it asks for a merge, before it
+   * enters the queue. Only the user's own words count (`queue-sender.ts`).
+   * `settled` is what it was found to cover when it was first sent.
+   */
+  async noteQueuedMessage(
+    environmentId: string,
+    message: unknown,
+    sentAt = this.host.now(),
+    settled?: SettledMerge,
+  ): Promise<void> {
+    const sent = queuedSentMessage(environmentId, message, sentAt);
+    if (sent) await this.sentMerges.note({ ...sent, ...(settled ? { settled } : {}) }, false);
+  }
+
+  /** Saves an edit of a queued message, and records what the saved one covers. */
+  async saveQueuedEdit(
+    environmentId: string,
+    messageId: string,
+    save: () => Promise<PromptQueueEditFinishResult>,
+  ): Promise<PromptQueueEditFinishResult> {
+    const sentAt = this.host.now();
+    return this.sentMerges.whileSaving(environmentId, async () => {
+      const result = await save();
+      if (result.status !== "committed") return result;
+      const saved = result.queue?.messages.find((item) => asRecord(item)?.id === messageId);
+      const sent = queuedSentMessage(environmentId, saved, sentAt);
+      if (sent) await this.sentMerges.note({ ...sent, edited: true }, false);
+      return result;
+    });
+  }
+
   releasePassiveSteerChecks(): void {
     this.passiveSteerHold?.resolve();
     this.passiveSteerHold = null;
@@ -327,7 +382,25 @@ export class NativeAgentPromptDispatch {
     return true;
   }
 
-  constructor(private readonly host: NativeAgentPromptDispatchHost) {}
+  private readonly sentMerges: SentMergeInstructions;
+  /**
+   * What the merge instructions of direct sends under way covered when they
+   * were first read, by environment and request id. Null where the setting gave
+   * them no meaning. A send that has to wait in the queue keeps that.
+   */
+  private readonly directMerges = new Map<string, { sent?: SettledMerge | null }>();
+
+  constructor(private readonly host: NativeAgentPromptDispatchHost) {
+    this.sentMerges = new SentMergeInstructions({
+      storage: host.storage,
+      // Read on use: a service assembled from the prototype alone has no options
+      // yet, and must still reach the real dispatch admission.
+      get readTarget() {
+        return host.options.readMergeTarget;
+      },
+      now: () => host.now(),
+    });
+  }
 
   async dispatchIntent(input: DispatchNativeAgentPromptInput): Promise<NativeAgentDispatchOutcome> {
     return this.dispatchIntentInternal(input, false);
@@ -506,7 +579,11 @@ export class NativeAgentPromptDispatch {
     ) => Promise<PromptDispatchPreparation>,
   ): Promise<NativeAgentDispatchOutcome> {
     const original = input;
+    const sentAt = this.host.now();
     input = await this.host.trustedSessionInput(input, !preserveExistingPending);
+    const mergeKey = `${input.environmentId}\0${input.requestId}`;
+    const directMerge: { sent?: SettledMerge | null } = {};
+    this.directMerges.set(mergeKey, directMerge);
     // A manual prompt to a session with automatic turn recovery claims it
     // first, so a stale automatic continuation cannot be sent alongside.
     let manualClaimSession: PersistedNativeAgentSession | null = null;
@@ -542,10 +619,19 @@ export class NativeAgentPromptDispatch {
       }
       const result = await this.attemptDispatch(input, true, preserveExistingPending, prepare);
       if (result.outcome !== "busy") return result;
+      const queued = busyPromptMessage(original);
+      // A missed steer was recorded when it was sent, and keeps that record.
+      if (
+        original.userInteraction &&
+        !original.signInResendOf &&
+        !original.failureSessionId &&
+        directMerge.sent !== null
+      )
+        await this.noteQueuedMessage(original.environmentId, queued, sentAt, directMerge.sent);
       const { status } = await this.host.storage.enqueuePromptQueueMessageIfAbsent(
         queueKey,
         input.environmentId,
-        busyPromptMessage(original),
+        queued,
       );
       if (status === "consumed") return { outcome: "accepted", requestId: input.requestId };
       if (status === "queued" && original.userInteraction) {
@@ -580,6 +666,7 @@ export class NativeAgentPromptDispatch {
         ...(transient ? { transient: true as const } : {}),
       };
     } finally {
+      if (this.directMerges.get(mergeKey) === directMerge) this.directMerges.delete(mergeKey);
       if (manualClaimSession) {
         this.host.turnRecovery.releaseManualPrompt({
           environmentId: input.environmentId,
@@ -1306,11 +1393,20 @@ export class NativeAgentPromptDispatch {
     if (active.state === "idle") return { outcome: "idle" };
     if (active.state !== "running") throw new Error("The active turn is not ready to steer");
     const machineFilter = await this.homeMainMachineFilter(resolved.session.environmentId);
+    const message = queue?.messages.find((item) => asRecord(item)?.id === input.messageId);
+    const sent = queuedSentMessage(input.environmentId, message, this.host.now());
+    const mergeNote = sent && (await this.sentMerges.note({ ...sent, earlier: true }, true));
     const pending = await this.host.storage.reservePromptQueueSteer(
       resolved.key,
       input.messageId,
       active.runId,
-      { ...(machineFilter ? { machineFilter } : {}), interrupt: input.interrupt === true },
+      {
+        ...(machineFilter ? { machineFilter } : {}),
+        interrupt: input.interrupt === true,
+        ...(mergeNote
+          ? { mergeNote: { textDigest: sentTextDigest(sent.text), note: mergeNote } }
+          : {}),
+      },
     );
     if (!pending) return null;
     const outcome = await this.dispatchPersistedSteer(
@@ -1407,6 +1503,9 @@ export class NativeAgentPromptDispatch {
    * steer that misses its turn starts a new turn or waits in the queue for the
    * next one (`missed-steer.ts`), unless the caller bound it to
    * one run and asked to be told instead (`onMissedTurn: "refuse"`).
+   *
+   * In a coordinator conversation the user's own steer can ask for a merge. It
+   * is recorded first, for the turn it joins or the one it becomes.
    */
   async performProjectionSteer(
     input: NativeAgentProjectionInput,
@@ -1417,6 +1516,7 @@ export class NativeAgentPromptDispatch {
     },
     action: Extract<NativeAgentSessionAction, { kind: "steer" }>,
   ): Promise<NativeAgentSessionActionOutcome> {
+    const sentAt = this.host.now();
     const turnRequestId = action.turnRequestId;
     const steerRequestId = turnRequestId
       ? `steer:${createHash("sha256").update(turnRequestId).digest("hex")}`
@@ -1440,7 +1540,28 @@ export class NativeAgentPromptDispatch {
         return { outcome: "applied", deliveredAs: "queued", requestId: turnRequestId };
       }
     }
-    const outcome = await this.steerProjectionOnce(input, resolved, action, steerRequestId, "user");
+    const missedTurnId = turnRequestId ?? randomUUID();
+    const mergeNote =
+      action.automated === true
+        ? undefined
+        : await this.sentMerges.note(
+            {
+              environmentId: input.environmentId,
+              requestIds: [steerRequestId, missedTurnId],
+              text: action.text,
+              attachments: false,
+              sentAt,
+            },
+            true,
+          );
+    const outcome = await this.steerProjectionOnce(
+      input,
+      resolved,
+      // A parked steer names the turn its record is also for.
+      mergeNote ? { ...action, turnRequestId: missedTurnId } : action,
+      steerRequestId,
+      { origin: "user", ...(mergeNote ? { mergeNote } : {}) },
+    );
     if (
       (outcome.outcome !== "idle" && outcome.outcome !== "mismatch") ||
       action.onMissedTurn === "refuse"
@@ -1452,7 +1573,7 @@ export class NativeAgentPromptDispatch {
       action.text.trim(),
       outcome.outcome,
       action.automated !== true,
-      action.turnRequestId,
+      missedTurnId,
     );
   }
 
@@ -1483,7 +1604,7 @@ export class NativeAgentPromptDispatch {
     },
     action: Extract<NativeAgentSessionAction, { kind: "steer" }>,
     requestId: string = randomUUID(),
-    origin?: "user",
+    sender: { origin?: "user"; mergeNote?: string } = {},
     stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     const text = action.text.trim();
@@ -1538,7 +1659,7 @@ export class NativeAgentPromptDispatch {
       expectedRunId: active.runId,
       ...(action.onMissedTurn ? { onMissedTurn: action.onMissedTurn } : {}),
       ...(action.turnRequestId ? { turnRequestId: action.turnRequestId } : {}),
-      ...(origin ? { origin } : {}),
+      ...sender,
       ...(action.automated ? { automated: true as const } : {}),
       ...(action.interrupt ? { interrupt: true as const } : {}),
       state: "prepared",
@@ -1577,7 +1698,7 @@ export class NativeAgentPromptDispatch {
       resolved,
       { kind: "steer", text },
       requestId,
-      undefined,
+      {},
       stillEligible,
     );
   }
@@ -1607,15 +1728,22 @@ export class NativeAgentPromptDispatch {
         this.host.storage.dispatchNativeAgentSteerOnce(
           key,
           pending,
-          () =>
-            provider.performSessionAction!(providerSessionId, {
+          async (live) => {
+            const undoJoin = pending.mergeNote
+              ? await this.sentMerges.join(live, pending)
+              : undefined;
+            const sent = await provider.performSessionAction!(providerSessionId, {
               kind: "steer",
-              text: pending.text,
+              text: pending.mergeNote ? besideSteer(pending.mergeNote, pending.text) : pending.text,
               requestId: pending.requestId,
               expectedRunId: pending.expectedRunId,
               ...(pending.origin ? { origin: pending.origin } : {}),
               ...(pending.interrupt ? { interrupt: true as const } : {}),
-            }),
+            });
+            // Uncertain, it may be in the turn: it stays tied to that one alone.
+            if (sent.outcome !== "applied" && sent.outcome !== "unknown") await undoJoin?.();
+            return sent;
+          },
           options,
         );
       // A state read that starts before this steer must still see it when it
@@ -1787,13 +1915,16 @@ export class NativeAgentPromptDispatch {
       const provider = await this.host.provider(input);
       // Whether this turn may still grant a merge is checked again at admission.
       const mergeTurn = {
-        userInteraction: input.userInteraction === true,
+        userInteraction: input.userInteraction === true || input.ownWords === true,
         mailInject,
         recovery,
         signInResend: Boolean(input.signInResendOf),
         failureRetry,
-        attachments: hasAttachments,
       };
+      const directMerge = input.ownWords
+        ? undefined
+        : this.directMerges.get(`${input.environmentId}\0${input.requestId}`);
+      const firstRead = directMerge?.sent;
       const mergeRequest =
         input.owner?.kind === "coordinator" &&
         input.owner.projectId !== ORKESTRATOR_WORKSPACE_ID &&
@@ -1808,11 +1939,36 @@ export class NativeAgentPromptDispatch {
                 projectId: input.owner.projectId,
                 runtimeId: input.environmentId,
                 prompt: userPrompt,
+                attachments: hasAttachments,
                 submittedAt,
-                mayGrant: turnMayRequestMerge({
-                  ...mergeTurn,
-                  pendingDispatch: Boolean(session.pendingDispatch),
-                }),
+                ...(input.ownWords
+                  ? {
+                      sentAnswer: (epoch) =>
+                        this.sentMerges.answerFor(
+                          input.environmentId,
+                          input.requestId,
+                          userPrompt,
+                          epoch,
+                        ),
+                    }
+                  : firstRead
+                    ? {
+                        // A second attempt of one send covers what the first did.
+                        sentAnswer: async (epoch) =>
+                          epoch === firstRead.epoch
+                            ? firstRead.answer
+                            : nothingPermitted(MERGE_SETTING_CHANGED),
+                      }
+                    : {}),
+                onRead: (sent) => {
+                  if (directMerge && directMerge.sent === undefined) directMerge.sent = sent;
+                },
+                mayGrant:
+                  firstRead !== null &&
+                  turnMayRequestMerge({
+                    ...mergeTurn,
+                    pendingDispatch: Boolean(session.pendingDispatch),
+                  }),
               },
             )
           : null;
@@ -2384,6 +2540,20 @@ export class NativeAgentPromptDispatch {
                     .catch(() => undefined);
                 }
               }
+              // Nothing was sent, and the turn that kept the agent busy goes on
+              // under its own authority, with the merges asked for in it.
+              if (
+                coordinatorTurnWrite &&
+                error instanceof ProviderUnavailableError &&
+                error.sessionBusy &&
+                !(error instanceof AmbiguousPromptDispatchError)
+              )
+                await this.restoreWithdrawnCoordinatorTurn(coordinatorTurnWrite).catch(
+                  (restoreError: unknown) =>
+                    log.warn("coordinator-turn.restore-failed", {
+                      error: formatLogError(restoreError),
+                    }),
+                );
               // Cleanup above settled the turn as rejected; nothing was sent.
               if (error instanceof DispatchNoLongerEligible) {
                 withdrawn = true;
@@ -2461,8 +2631,9 @@ export class NativeAgentPromptDispatch {
               );
             }
             // Persist authority before the provider can execute this request.
-            // Never restore a prior user origin on rejection or ambiguity: a
-            // lost acknowledgement can still mean the non-user turn is running.
+            // Never restore a prior user origin on ambiguity or another refusal
+            // than "busy": a lost acknowledgement can still mean the non-user
+            // turn is running.
             // A replay of a parked request is not a new user instruction, even
             // when retried through the ordinary prompt endpoint.
             const userTurn = !(mailInject || recovery || durable.pendingDispatch);
@@ -2472,15 +2643,17 @@ export class NativeAgentPromptDispatch {
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
               const mergeRules = await this.mergeRulesFor(owner, input.environmentId);
-              const mergeRequests =
+              const asked =
                 mergeRequest &&
                 turnMayRequestMerge({
                   ...mergeTurn,
                   pendingDispatch: Boolean(durable.pendingDispatch),
                 })
-                  ? // None when the setting changed while GitHub was read.
-                    mergeRequest.requests.filter(({ epoch }) => epoch === mergeRules.epoch)
-                  : [];
+                  ? mergeRequest
+                  : undefined;
+              // None when the setting changed while GitHub was read.
+              const mergeRequests =
+                asked?.requests.filter(({ epoch }) => epoch === mergeRules.epoch) ?? [];
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
               // The user's own device's zone, for self-timers' absolute times.
@@ -2535,6 +2708,7 @@ export class NativeAgentPromptDispatch {
                               ),
                               mergeRequests,
                               startedAt,
+                              asked?.askedAt,
                             ),
                             requestedMergeUrl: undefined,
                             statusTurn: nextStatusTurn(conversation, {
@@ -2563,19 +2737,20 @@ export class NativeAgentPromptDispatch {
                 },
               );
               // Its requests count from here until the turn ends (`settleArtifactTurn`).
-              if (mergeRequests.length > 0)
-                this.host.storage.coordinators.mergeActivity.beginTurn(
-                  input.environmentId,
-                  input.requestId,
-                  startedAt,
-                );
+              // Every turn is known, because the user can steer a merge into any.
+              this.host.storage.coordinators.mergeActivity.beginTurn(
+                input.environmentId,
+                input.requestId,
+                startedAt,
+                asked?.refused,
+              );
             }
             return this.host.applySessionHeldDispatchModel(input, durable, provider);
           },
         );
         // Nothing reached the provider: undo the turn authority admission
         // recorded, unless a later attempt has since written its own.
-        // Rejections and ambiguous sends keep it (see admission above).
+        // Other rejections and ambiguous sends keep it (see admission above).
         if (!result.dispatched && withdrawn && coordinatorTurnWrite) {
           await this.restoreWithdrawnCoordinatorTurn(coordinatorTurnWrite);
         }

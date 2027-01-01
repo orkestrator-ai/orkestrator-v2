@@ -110,7 +110,8 @@ client's `localPort` and returns `{ client, peer }`; the case ends and writes
 to its own peer. No timeout, poll budget, assertion or skip changed, and the
 pool implementation is untouched.
 
-Verification on arktech-mini (macOS, loaded host), base `7b48c23fb`:
+Verification on Mac A (Apple M5 Pro, 18 cores; macOS, loaded host), base
+`7b48c23fb`:
 
 - Before the fix: `--rerun-each=5` failed five of five (30 passed, 5 failed),
   line 85 via 199.

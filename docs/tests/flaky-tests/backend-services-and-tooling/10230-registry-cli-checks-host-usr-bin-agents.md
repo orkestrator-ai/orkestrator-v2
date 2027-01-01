@@ -3,7 +3,7 @@
 - **ID:** 10230
 - **Status:** resolved
 - **Date observed:** 2026-12-08 (flake sweeps #2722 and #2723), reproduced
-  2026-12-09 on omarchy-hp.
+  2026-12-09 on Linux host C (x64, 12 cores).
 - **Base:** `c99e02ba0` (`main`).
 - **Tests:** `Electron backend command registry > reports managed AI CLIs in
   priority order and falls back when none are installed` and `Electron backend
@@ -11,7 +11,7 @@
   command context` (`apps/backend/tests/commands-registry-tools.test.ts`).
 - **Failure:** `expect(received).toBe(expected)`, expected `false`, received
   `true`: `check_any_ai_cli` at line 803 and `check_claude_cli` at line 871.
-  Both tests failed every run on omarchy-hp, in the default suite and alone;
+  Both tests failed every run on Linux host C, in the default suite and alone;
   GitHub CI passed them at `da4296984`.
 - **Original command:** `mise run test` (workspace group) in both sweeps; the
   aggregate runner's isolated rerun of the file failed the same way.
@@ -22,7 +22,7 @@
 
 - **Root cause:** the fixture set `PATH` to `<fixture dir>:/usr/bin:/bin`.
   `/usr/bin:/bin` is there only so `commandExists` can spawn `which`, but it
-  also exposes every agent CLI the host has installed there. omarchy-hp has
+  also exposes every agent CLI the host has installed there. Linux host C has
   executable `claude`, `codex` and `pi` in `/usr/bin`, so "no CLI installed"
   read as installed, and removing the fixture's `claude` still left
   `/usr/bin/claude` on the PATH.

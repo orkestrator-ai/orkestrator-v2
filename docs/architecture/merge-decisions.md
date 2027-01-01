@@ -289,9 +289,13 @@ is open.
 The counts (`progress.ts`) are what this check itself runs, by the runs it started
 (`runIds`). Results it took over from the workflow are not in them, and a
 file that runs with its suite is not counted twice. A lone run after a failure can raise the
-total. The stored result carries them as `tests`, `since` and `retryAt`. The same words
-are in the Auto-merge switch's tooltip, and a coordinator that asks for the
-merge gets the reason and the counts in its answer.
+total. The stored result carries them as `tests`, `since` and `retryAt`, with how many
+run now, how many failed so far, and the command that has run longest and since
+when. A failure that runs again alone still counts as failed until it passes.
+The same words are in the Auto-merge switch's tooltip, and a coordinator that
+asks for the merge gets the reason and the counts in its answer. While the check
+waits or runs, its `get_environment` shows them too, as `prMergeTests`
+([coordinator](coordinator.md)).
 
 ### Files that setup copied
 

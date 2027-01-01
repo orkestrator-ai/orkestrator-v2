@@ -9,7 +9,7 @@ import {
   type WindowFocusFacts,
 } from "./window-focus-loss";
 
-// Shape of `lsappinfo info <ASN>` on macOS 27.2 (mbp3, 2026-11-17).
+// Shape of `lsappinfo info <ASN>` on macOS 27.2 (2026-11-17).
 const LSAPPINFO_INFO = `"Other App" ASN:0x0-0x2114112: (in front)
     bundleID="com.example.other"
     pid = 4242 token=[sess=1 pid=4242 uid:501,501,501] type="Foreground" flavor=3

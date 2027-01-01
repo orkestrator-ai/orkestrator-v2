@@ -21,6 +21,7 @@ import {
   openCode2ContainerPlugins,
   publishesOpenCode2Port,
 } from "./container-server.js";
+import { OPENCODE2_REVIEW_SHELL_PLUGIN_ID } from "./review-shell-plugin.js";
 import {
   OPENCODE2_CREDENTIAL_PLUGIN_ID,
   OPENCODE2_FLAGS,
@@ -58,7 +59,7 @@ describe("buildOpenCode2ContainerStartScript", () => {
     expect(script).toContain("cd /workspace");
   });
 
-  test("writes both plugins and the fingerprint the reuse check reads", () => {
+  test("writes the plugins and the fingerprint the reuse check reads", () => {
     for (const { id } of openCode2ContainerPlugins()) {
       expect(script).toContain(`> ${openCode2ContainerPluginPath(id)}`);
     }
@@ -94,6 +95,7 @@ describe("container plugins", () => {
     expect(plugins.map(({ id }) => id)).toEqual([
       OPENCODE2_CREDENTIAL_PLUGIN_ID,
       OPENCODE2_GITHUB_ENV_PLUGIN_ID,
+      OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
     ]);
     expect(plugins[0]!.source).toBe(
       buildOpenCode2CredentialPluginSource({ hardened: "refuse-tools" }),

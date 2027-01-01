@@ -7,6 +7,8 @@ import {
   type NodeDiagnostics,
 } from "@orkestrator/protocol/contract/domains/nodes";
 import { assertNodeDiagnosticsBounds } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
+import type { NodeView } from "@orkestrator/protocol/command-nodes";
+import { hasErrorCode } from "@orkestrator/protocol/contract/ipc-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,6 +16,7 @@ import { writeText } from "@/lib/native/clipboard";
 import { nodesApiOver } from "@/lib/node-scope/domains/nodes";
 import { formatDiagnosticsBytes } from "../DatabaseStorageCard";
 import { machineInvoke } from "./machine-access";
+import { LinkRefusedNotice, type LinkRepair } from "./MachineLinkRepair";
 import { FormError, MachineSection, formatMachineTime } from "./machine-ui";
 
 function uptime(seconds: number) {
@@ -125,15 +128,16 @@ function Snapshot({ data }: { data: NodeDiagnostics }) {
   );
 }
 
-export function MachineDiagnostics({ nodeId }: { nodeId: string }) {
+export function MachineDiagnostics({ node, repair }: { node: NodeView; repair: LinkRepair }) {
+  const { nodeId } = node;
   const [data, setData] = useState<NodeDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"link" | "other" | null>(null);
   const [filter, setFilter] = useState("");
   const [applied, setApplied] = useState("");
   async function read() {
     setLoading(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const invoke = machineInvoke({ role: "node", nodeId });
       if (!invoke) throw new Error();
@@ -142,18 +146,26 @@ export function MachineDiagnostics({ nodeId }: { nodeId: string }) {
         assertNodeDiagnosticsBounds(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(snapshot)),
       );
       setApplied(filter);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      // A machine from before the code says it only in these words.
+      const link = hasErrorCode(
+        error,
+        "node-diagnostics-link",
+        "Diagnostics require an attached command node.",
+      );
+      setFailed(link ? "link" : "other");
     } finally {
       setLoading(false);
     }
   }
+  // The machine is known to refuse before anyone asks for its logs.
+  const refused = !loading && (failed === "link" || (!failed && node.connection.linkRefused));
   return (
     <MachineSection
       title="Logs and diagnostics"
       description="Read a redacted snapshot from this machine."
       action={
-        !data && !loading ? (
+        !data && !loading && !refused ? (
           <Button
             size="sm"
             variant="outline"
@@ -172,7 +184,15 @@ export function MachineDiagnostics({ nodeId }: { nodeId: string }) {
           <Skeleton className="h-32 w-full" />
         </div>
       )}
-      {failed && (
+      {refused && (
+        <LinkRefusedNotice
+          node={node}
+          repair={repair}
+          onRepaired={() => void read()}
+          className="rounded-md border border-amber-500/30 bg-amber-500/[0.07] px-3 py-2 text-sm"
+        />
+      )}
+      {failed === "other" && (
         <FormError
           message={`Could not read diagnostics. Check the connection and machine version.${data ? " The previous snapshot may be out of date." : ""}`}
         />

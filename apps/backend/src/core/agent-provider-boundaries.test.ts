@@ -4,6 +4,7 @@ import path from "node:path";
 
 const PROVIDER_SOURCE_FILES = [
   "agent-provider-contract.ts",
+  "agent-provider-reads.ts",
   "agent-provider-runtime.ts",
   "http-bridge/interactions.ts",
   "http-bridge/provider.ts",

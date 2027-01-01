@@ -18,8 +18,8 @@ and printed the panel's DOM; the test failed after 1918.36 ms.
 
 ## Runs
 
-On beelink2 (Linux x86_64, Bun 1.4.4), host load average about 104 with
-other worktrees' suites running:
+On Linux host B (x64, 16 cores, Bun 1.4.4), host load average
+about 104 with other worktrees' suites running:
 
 - `mise run test:logged -- --name address-default-tests -- mise run test`
   (web package `test:workspace`, `--parallel=2`): web 14721 pass, 10 skip,

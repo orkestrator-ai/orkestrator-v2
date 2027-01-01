@@ -80,7 +80,7 @@ test("credential flags and shared prefixes are scrubbed, assignments keep no val
 test("addresses and account names in home folders are redacted, and nothing else", () => {
   for (const [text, expected] of [
     ["cwd=/home/person/app: failed", "cwd=[home]/app: failed"],
-    ['open "/Users/some.person/Library/x"', 'open "[home]/Library/x"'],
+    ['open "/Users/someone-else/Library/x"', 'open "[home]/Library/x"'],
     ["at /var/home/person", "at [home]"],
     ["file=%2Fhome%2Fperson%2Fapp", "file=[home]%2Fapp"],
     ["C:\\\\Users\\\\person\\\\app", "[home]\\\\app"],

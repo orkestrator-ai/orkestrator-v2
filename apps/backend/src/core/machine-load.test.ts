@@ -808,7 +808,7 @@ describe("what the machine reports about itself", () => {
   });
 
   test("a Linux name with no number gains its version, and a derivative names its base", () => {
-    // beelink's /etc/os-release, read 2026-11-01: the whole PRETTY_NAME is "Omarchy".
+    // An Omarchy host's /etc/os-release, read 2026-11-01: the whole PRETTY_NAME is "Omarchy".
     const omarchy = [
       'NAME="Omarchy"',
       'PRETTY_NAME="Omarchy"',

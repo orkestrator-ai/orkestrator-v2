@@ -797,7 +797,12 @@ export class NativeAgentDeliveries {
      * another selection waits for its own turn: steering would leave the
      * running turn on the old selection (coordinator.md, the Orkestrator home section).
      */
-    options: { machineFilter?: readonly string[]; interrupt?: boolean } = {},
+    options: {
+      machineFilter?: readonly string[];
+      interrupt?: boolean;
+      /** Told beside the message, unless an edit changed its text meanwhile. */
+      mergeNote?: { textDigest: string; note: string };
+    } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
@@ -885,15 +890,19 @@ export class NativeAgentDeliveries {
                 Buffer.byteLength(ahead.id, "utf8") <= MAX_PROMPT_QUEUE_SOURCE_MESSAGE_ID_BYTES
                   ? ahead.id
                   : undefined;
+              const inputDigest = createHash("sha256").update(message.text.trim()).digest("hex");
               return {
                 result: {
                   requestId,
                   text: message.text.trim(),
-                  inputDigest: createHash("sha256").update(message.text.trim()).digest("hex"),
+                  inputDigest,
                   expectedRunId,
                   state: "prepared",
                   sourceQueue: true,
                   ...(options.interrupt ? { interrupt: true as const } : {}),
+                  ...(options.mergeNote?.textDigest === inputDigest
+                    ? { mergeNote: options.mergeNote.note }
+                    : {}),
                   createdAt: nowIso(),
                 },
                 value: {

@@ -624,7 +624,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     async (firstPrompt) => {
       useRealAgentTab = true;
       const projectId = ORKESTRATOR_WORKSPACE_ID;
-      const gitUrl = "https://github.com/arkaydeus/elven-fall.git";
+      const gitUrl = "https://github.com/sampleorg/elven-fall.git";
       const worker = {
         id: "worker",
         projectId: "project-1",
@@ -694,7 +694,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         window.getSelection()!.addRange(caret);
         fireEvent.input(input);
         await screen.findByRole("option", {
-          name: "Project arkaydeus/elven-fall on This computer, Alpha",
+          name: "Project sampleorg/elven-fall on This computer, Alpha",
         });
         const options = () =>
           screen.getAllByRole("option").map((row) => row.getAttribute("aria-label"));
@@ -703,9 +703,9 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         // A name prefix ranks ahead of a name substring.
         expect(options()).toEqual([
           "Project Elven tools on Beta",
-          "Project arkaydeus/elven-fall on This computer, Alpha",
-          "Environment build in arkaydeus/elven-fall on This computer (branch fix/map)",
-          "Environment build in arkaydeus/elven-fall on Alpha (branch fix/remote)",
+          "Project sampleorg/elven-fall on This computer, Alpha",
+          "Environment build in sampleorg/elven-fall on This computer (branch fix/map)",
+          "Environment build in sampleorg/elven-fall on Alpha (branch fix/remote)",
           "Environment build in Elven tools on Beta (branch tools/release)",
         ]);
         act(() => useMachineViewStore.getState().setMachineFilter(["bk_b"]));
@@ -737,8 +737,8 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         const steps = firstPrompt ? 1 : 3;
         for (let i = 0; i < steps; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
         const chosen = firstPrompt
-          ? "Project arkaydeus/elven-fall on This computer, Alpha"
-          : "Environment build in arkaydeus/elven-fall on Alpha (branch fix/remote)";
+          ? "Project sampleorg/elven-fall on This computer, Alpha"
+          : "Environment build in sampleorg/elven-fall on Alpha (branch fix/remote)";
         expect(selected()).toBe(chosen);
         // A project that starts matching while the menu is open lands above
         // the highlighted row; the highlight stays on what the user chose.
@@ -758,7 +758,7 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
           expect(
             input.querySelector(`[data-mention-kind="${firstPrompt ? "project" : "environment"}"]`)
               ?.textContent,
-          ).toBe(firstPrompt ? "@arkaydeus/elven-fall" : "@build"),
+          ).toBe(firstPrompt ? "@sampleorg/elven-fall" : "@build"),
         );
         // The machine view changes after the chip is in the draft. The send
         // names the machines the turn can reach, and says when the chosen
@@ -773,11 +773,11 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
           firstPrompt
             ? `Ask @project ${preamble("project")}` +
-                '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","nodeIds":["bk_a"]},' +
-                '"display":{"name":"arkaydeus/elven-fall","machines":["Alpha"]}})'
+                '{"identity":{"projectKey":"github.com/sampleorg/elven-fall","nodeIds":["bk_a"]},' +
+                '"display":{"name":"sampleorg/elven-fall","machines":["Alpha"]}})'
             : `Ask @environment ${preamble("environment")}` +
-                '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","environmentId":"worker","nodeId":"bk_a","branch":"fix/remote"},' +
-                '"display":{"name":"build","project":"arkaydeus/elven-fall","machine":"Alpha"},' +
+                '{"identity":{"projectKey":"github.com/sampleorg/elven-fall","environmentId":"worker","nodeId":"bk_a","branch":"fix/remote"},' +
+                '"display":{"name":"build","project":"sampleorg/elven-fall","machine":"Alpha"},' +
                 '"status":"not in the current machine view"})',
         );
         expect(assignAgent).toHaveBeenCalledTimes(firstPrompt ? 1 : 0);

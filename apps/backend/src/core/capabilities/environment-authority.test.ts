@@ -46,31 +46,31 @@ function route(node: CapabilityNode): NodeRoute {
 async function fleet() {
   const network = new TestNodeNetwork();
   const desktop = await addCapabilityNode(network, "desktop", { forceRegistration: true });
-  const gram = await addCapabilityNode(network, "gram", {
+  const glen = await addCapabilityNode(network, "glen", {
     launchAnswerTimeoutMs: 2_000,
     leafRequestTimeoutMs: 2_000,
   });
-  await desktop.node.service.addNode({ routes: [route(gram)], token: gram.node.token });
+  await desktop.node.service.addNode({ routes: [route(glen)], token: glen.node.token });
   await settle(40);
-  return { network, desktop, gram };
+  return { network, desktop, glen };
 }
 
 const CONTAINER = { providers: ["claude"], stages: ["claude"] } as const;
 
 /** Creates (or rebuilds) a container on the leaf: stages its inputs, labels it, records it. */
 async function createContainer(
-  gram: CapabilityNode,
+  glen: CapabilityNode,
   environmentId: string,
   containerId: string,
 ): Promise<{ record: ContainerCapabilityRecord; directory: string; digest: string }> {
-  const staging = await gram.environmentsAuthority.prepareContainerStaging({
+  const staging = await glen.environmentsAuthority.prepareContainerStaging({
     environmentId,
     projectId: "proj-c",
     ...CONTAINER,
   });
-  const directory = await fs.mkdtemp(path.join(gram.dir, "inputs-"));
+  const directory = await fs.mkdtemp(path.join(glen.dir, "inputs-"));
   const record = await staging.stage(directory);
-  gram.containers.set(environmentId, {
+  glen.containers.set(environmentId, {
     containerId,
     inputsRevision: path.basename(directory),
     labelDigest: staging.plan.digest,
@@ -82,8 +82,8 @@ async function createContainer(
     environmentType: "container",
     containerId,
   };
-  gram.environments = [
-    ...gram.environments.filter((entry) => entry.id !== environmentId),
+  glen.environments = [
+    ...glen.environments.filter((entry) => entry.id !== environmentId),
     environment,
   ];
   return { record, directory, digest: staging.plan.digest };
@@ -103,14 +103,14 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 
 describe("a leaf's containers", () => {
   test("are staged from the command node's manifest, and the command node's card shows them", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     const { inspection } = await addSkill(desktop, "docs", "Write docs.", { required: true });
     // The leaf's own store holds no setups: only the command node can plan this container.
-    expect(Object.keys((await gram.storage.capabilities.loadCapabilityState()).packages)).toEqual(
+    expect(Object.keys((await glen.storage.capabilities.loadCapabilityState()).packages)).toEqual(
       [],
     );
 
-    const created = await createContainer(gram, "env-c", "ctr-1");
+    const created = await createContainer(glen, "env-c", "ctr-1");
     expect(
       await fs.readFile(
         path.join(created.directory, "claude-config", "skills", "docs", "SKILL.md"),
@@ -129,11 +129,11 @@ describe("a leaf's containers", () => {
     );
 
     // A required component verifies at launch on the leaf against that record.
-    const effective = await gram.cap.preflightSession(containerLaunch("env-c", "ctr-1", "s1"));
+    const effective = await glen.cap.preflightSession(containerLaunch("env-c", "ctr-1", "s1"));
     expect(effective?.launchBlockers).toEqual([]);
     expect(
       Object.values((await desktop.storage.capabilities.loadCapabilityState()).launches).find(
-        (row) => row.sessionKey === "s1" && row.target.nodeId === gram.id,
+        (row) => row.sessionKey === "s1" && row.target.nodeId === glen.id,
       )?.deliveries,
     ).toEqual([
       expect.objectContaining({
@@ -143,7 +143,7 @@ describe("a leaf's containers", () => {
     ]);
 
     // The command node's card for the leaf's container: its plan, the leaf's record.
-    desktop.remoteEnvironments.set(gram.id, [
+    desktop.remoteEnvironments.set(glen.id, [
       { id: "env-c", projectId: "proj-c", environmentType: "container" },
     ]);
     const card = await desktop.environmentsAuthority.getEnvironmentDelivery({
@@ -152,7 +152,7 @@ describe("a leaf's containers", () => {
     expect(card).toEqual(
       expect.objectContaining({
         kind: "container",
-        nodeId: gram.id,
+        nodeId: glen.id,
         stale: false,
         installedDigest: created.digest,
         currentDigest: created.digest,
@@ -163,7 +163,7 @@ describe("a leaf's containers", () => {
     ]);
 
     // The leaf's own window asks its command node for the same card.
-    const own = await gram.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-c" });
+    const own = await glen.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-c" });
     expect(own).toEqual(expect.objectContaining({ kind: "container", stale: false }));
     expect(own.items.map((item) => item.name)).toEqual(["docs"]);
     expect(own.notice).toBeUndefined();
@@ -175,7 +175,7 @@ describe("a leaf's containers", () => {
     });
     expect(stale.stale).toBe(true);
     expect(stale.items.find((item) => item.name === "notes")?.status).toBe("restart-required");
-    const rebuilt = await createContainer(gram, "env-c", "ctr-2");
+    const rebuilt = await createContainer(glen, "env-c", "ctr-2");
     expect(rebuilt.record.items.map((item) => item.status)).toEqual(["staged", "staged"]);
     expect(
       (await desktop.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-c" }))
@@ -184,46 +184,46 @@ describe("a leaf's containers", () => {
   });
 
   test("a cached plan from the previous executor epoch cannot stage", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     await addSkill(desktop, "docs", "Write docs.");
-    await createContainer(gram, "env-c", "ctr-1");
-    gram.reachable = false;
-    gram.cap.executor.admitEpoch("new-controller", 2);
-    const rebuilt = await createContainer(gram, "env-c", "ctr-2");
+    await createContainer(glen, "env-c", "ctr-1");
+    glen.reachable = false;
+    glen.cap.executor.admitEpoch("new-controller", 2);
+    const rebuilt = await createContainer(glen, "env-c", "ctr-2");
     expect(rebuilt.record.items).toEqual([]);
     expect(rebuilt.record.unstaged?.reason).toBe("command-node-unreachable");
   });
 
   test("without the command node: the last manifest for that container if its files are here, otherwise nothing, and required components block", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     const { inspection } = await addSkill(desktop, "docs", "Write docs.", { required: true });
-    const first = await createContainer(gram, "env-c", "ctr-1");
+    const first = await createContainer(glen, "env-c", "ctr-1");
     await expect(
-      gram.cap.preflightSession(containerLaunch("env-c", "ctr-1", "s1")),
+      glen.cap.preflightSession(containerLaunch("env-c", "ctr-1", "s1")),
     ).resolves.toBeTruthy();
 
-    gram.reachable = false;
+    glen.reachable = false;
     // A rebuild of the same container target stages the cached manifest from local artifacts.
-    const cached = await createContainer(gram, "env-c", "ctr-2");
+    const cached = await createContainer(glen, "env-c", "ctr-2");
     expect(cached.digest).toBe(first.digest);
     expect(cached.record.items.map((item) => item.status)).toEqual(["staged"]);
     expect(cached.record.source?.kind).toBe("cached");
 
     // A container never planned before: nothing is staged, and the record says why.
-    const fresh = await createContainer(gram, "env-d", "ctr-3");
+    const fresh = await createContainer(glen, "env-d", "ctr-3");
     expect(fresh.record.items).toEqual([]);
     expect(fresh.record.unstaged).toEqual({ reason: "command-node-unreachable" });
     await expect(fs.readdir(fresh.directory)).resolves.toEqual([]);
     // Its required components block, with that reason, while the command node is away...
     await expect(
-      gram.cap.preflightSession(containerLaunch("env-d", "ctr-3", "s2")),
+      glen.cap.preflightSession(containerLaunch("env-d", "ctr-3", "s2")),
     ).rejects.toThrow(CONTAINER_UNSTAGED_SUMMARY);
     // ...and once it is back, until the container is rebuilt.
-    gram.reachable = true;
+    glen.reachable = true;
     await expect(
-      gram.cap.preflightSession(containerLaunch("env-d", "ctr-3", "s3")),
+      glen.cap.preflightSession(containerLaunch("env-d", "ctr-3", "s3")),
     ).rejects.toThrow(CONTAINER_UNSTAGED_SUMMARY);
-    desktop.remoteEnvironments.set(gram.id, [
+    desktop.remoteEnvironments.set(glen.id, [
       { id: "env-d", projectId: "proj-c", environmentType: "container" },
     ]);
     const card = await desktop.environmentsAuthority.getEnvironmentDelivery({
@@ -232,31 +232,31 @@ describe("a leaf's containers", () => {
     expect(card.notStagedReason).toBe(CONTAINER_UNSTAGED_SUMMARY);
     expect(card.stale).toBe(true);
     expect(card.items[0]?.reason).toContain(CONTAINER_UNSTAGED_SUMMARY);
-    const rebuilt = await createContainer(gram, "env-d", "ctr-4");
+    const rebuilt = await createContainer(glen, "env-d", "ctr-4");
     expect(rebuilt.record.unstaged).toBeUndefined();
     await expect(
-      gram.cap.preflightSession(containerLaunch("env-d", "ctr-4", "s4")),
+      glen.cap.preflightSession(containerLaunch("env-d", "ctr-4", "s4")),
     ).resolves.toBeTruthy();
 
     // A cached manifest whose files are gone is not staged.
-    gram.reachable = false;
-    await gram.cap.artifacts.remove(inspection.artifactDigest);
-    const missing = await createContainer(gram, "env-c", "ctr-5");
+    glen.reachable = false;
+    await glen.cap.artifacts.remove(inspection.artifactDigest);
+    const missing = await createContainer(glen, "env-c", "ctr-5");
     expect(missing.record.unstaged).toEqual({ reason: "command-node-unreachable" });
 
     // The leaf's own card says what it holds, and that it may not be current.
-    const own = await gram.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-c" });
+    const own = await glen.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-c" });
     expect(own.notice).toBe(COMMAND_NODE_UNREACHABLE_NOTICE);
     expect(own.notStagedReason).toBe(CONTAINER_UNSTAGED_SUMMARY);
   });
 
   test("a stale controller's answer is refused, and a peer cannot name a directory", async () => {
-    const { desktop, gram } = await fleet();
+    const { desktop, glen } = await fleet();
     await addSkill(desktop, "docs", "Write docs.");
-    await createContainer(gram, "env-c", "ctr-1");
-    await gram.cap.executorObserve({ controllerId: "bk_newer", epoch: 7 });
+    await createContainer(glen, "env-c", "ctr-1");
+    await glen.cap.executorObserve({ controllerId: "bk_newer", epoch: 7 });
     await expect(
-      gram.environmentsAuthority.receiveAnswer({
+      glen.environmentsAuthority.receiveAnswer({
         controllerId: desktop.id,
         epoch: 1,
         requestId: "cap_leaf_x",
@@ -264,7 +264,7 @@ describe("a leaf's containers", () => {
       }),
     ).resolves.toEqual({ accepted: false });
     await expect(
-      gram.environmentsAuthority.containerDeliveryForController({
+      glen.environmentsAuthority.containerDeliveryForController({
         controllerId: desktop.id,
         epoch: 1,
         environmentId: "env-c",
@@ -275,19 +275,19 @@ describe("a leaf's containers", () => {
 
 describe("the environment card for another machine's worktree", () => {
   test("is answered from the command node's receipts, also when the leaf's own window asks", async () => {
-    const { desktop, gram } = await fleet();
-    const main = path.join(gram.dir, "repo");
+    const { desktop, glen } = await fleet();
+    const main = path.join(glen.dir, "repo");
     await fs.mkdir(main, { recursive: true });
     await fs.writeFile(path.join(main, "README.md"), "Repo.\n");
     await git(main, "init", "-q", "-b", "main");
     await git(main, "-c", "user.email=t@example.com", "-c", "user.name=T", "add", ".");
     await git(main, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
-    const worktree = path.join(gram.dir, "worktree");
+    const worktree = path.join(glen.dir, "worktree");
     await git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    gram.environments = [
+    glen.environments = [
       { id: "env-g", projectId: "proj-g", environmentType: "local", worktreePath: worktree },
     ];
-    desktop.remoteEnvironments.set(gram.id, [
+    desktop.remoteEnvironments.set(glen.id, [
       { id: "env-g", name: "feature", projectId: "proj-g", environmentType: "local" },
     ]);
     const toolkit = await desktop.cap.setSetup({ setup: { name: "Project tools" } });
@@ -303,14 +303,14 @@ describe("the environment card for another machine's worktree", () => {
       environmentId: "env-g",
     });
     expect(card.kind).toBe("worktree");
-    expect(card.nodeId).toBe(gram.id);
+    expect(card.nodeId).toBe(glen.id);
     expect(card.items.length).toBeGreaterThan(0);
     expect(card.items.every((item) => item.name === "review" && item.status !== "pending")).toBe(
       true,
     );
     expect(card.items.map((item) => item.locationLabel)).toContain(".claude/skills");
 
-    const own = await gram.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-g" });
+    const own = await glen.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-g" });
     expect(own.kind).toBe("worktree");
     expect(own.items.map((item) => item.locationId).sort()).toEqual(
       card.items.map((item) => item.locationId).sort(),
@@ -320,11 +320,11 @@ describe("the environment card for another machine's worktree", () => {
     expect(
       (await desktop.environmentsAuthority.getEnvironmentDelivery({ environmentId: "env-x" })).kind,
     ).toBe("none");
-    desktop.remoteEnvironments.set(gram.id, [
+    desktop.remoteEnvironments.set(glen.id, [
       { id: "env-g", projectId: "proj-g", environmentType: "local" },
       { id: "env-c", projectId: "proj-g", environmentType: "container" },
     ]);
-    gram.answersContainerReads = false;
+    glen.answersContainerReads = false;
     const unknown = await desktop.environmentsAuthority.getEnvironmentDelivery({
       environmentId: "env-c",
     });

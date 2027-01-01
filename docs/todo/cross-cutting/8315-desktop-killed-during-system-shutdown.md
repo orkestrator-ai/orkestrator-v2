@@ -2,20 +2,20 @@
 
 ## Task analysis
 
-Analysed 2026-11-22 against `main` at `af78acfbf`. From the self-improvement ticket for `logging:writer-died:desktop` (one occurrence on omarchy-hp, 2026-11-15T21:13:03Z), whose build fixed the two causes inside the app (an AppImage update releasing the single-instance lock before `essential.stopped`, and "Close application" calling `app.exit`).
+Analysed 2026-11-22 against `main` at `af78acfbf`. From the self-improvement ticket for `logging:writer-died:desktop` (one occurrence on Linux host C, x64, 12 cores, 2026-11-15T21:13:03Z), whose build fixed the two causes inside the app (an AppImage update releasing the single-instance lock before `essential.stopped`, and "Close application" calling `app.exit`).
 
 Updated 2026-11-28 against `main` at `a8e5ea708`: task 1 was built without a reproduction (option A of its decision), and the confirmation of the 2026-11-15 occurrence became task 2.
 
 ### Tasks
 
 1. **Make a quit started by a logout, reboot or shutdown write `essential.stopped` inside the session's stop timeout.** Status: done (2026-11-28).
-2. **Confirm whether the 2026-11-15 omarchy-hp occurrence was a system stop**, from the incident's journal and the matching desktop run in the essential log. Status: open (depends on 7568: the user's approval, at the next omarchy-hp reboot or logout, for a read-only look at the real log directory).
+2. **Confirm whether the 2026-11-15 Linux host C occurrence was a system stop**, from the incident's journal and the matching desktop run in the essential log. Status: open (depends on 7568: the user's approval, at the next Linux host C reboot or logout, for a read-only look at the real log directory).
 
 ### 1. Make a quit started by a logout, reboot or shutdown write `essential.stopped` inside the session's stop timeout
 
 **Problem.** If the system stops the app before its quit finishes, the next start reports `logging:writer-died:desktop`, a crash-category signal, for what was an ordinary shutdown.
 
-**Context.** Omarchy sets `DefaultTimeoutStopSec=5s`, and `systemctl show user@1000.service -p TimeoutStopUSec` reads `5s` on beelink2, so the whole user session has 5 s to stop before SIGKILL. The desktop's quit held `will-quit` for up to `BACKEND_EXIT_WAIT_MS` (20 s) while the backend drained, and wrote `essential.stopped` only after that (`registerEssentialShutdown` in `apps/desktop/electron/essential-logging.ts`). Electron turned the first SIGTERM into `app.quit()`; a second one, or the SIGKILL, ended the process at once.
+**Context.** Omarchy sets `DefaultTimeoutStopSec=5s`, and `systemctl show user@1000.service -p TimeoutStopUSec` reads `5s` on Linux host B (x64, 16 cores), so the whole user session has 5 s to stop before SIGKILL. The desktop's quit held `will-quit` for up to `BACKEND_EXIT_WAIT_MS` (20 s) while the backend drained, and wrote `essential.stopped` only after that (`registerEssentialShutdown` in `apps/desktop/electron/essential-logging.ts`). Electron turned the first SIGTERM into `app.quit()`; a second one, or the SIGKILL, ended the process at once.
 
 **Investigation.** To reproduce the system stop on Linux, start a packaged build with a throwaway data directory under a user service with `TimeoutStopSec=5s`. Give the backend a slow drain, stop that service, and check the affected desktop run for `quit.signal-received` followed by `essential.stopped`. The shutdown uses these paths.
 
@@ -38,9 +38,9 @@ Updated 2026-11-28 against `main` at `a8e5ea708`: task 1 was built without a rep
     - Pros: tells an interrupted quit from a crash without changing the quit.
     - Cons: changes the log vocabulary and the signal's meaning; it does not make the quit finish.
 
-### 2. Confirm whether the 2026-11-15 omarchy-hp occurrence was a system stop
+### 2. Confirm whether the 2026-11-15 Linux host C occurrence was a system stop
 
-**Problem.** Task 1 fixed the likely cause without evidence that it was the cause of the one recorded occurrence. If the 2026-11-15 death was something else, `logging:writer-died:desktop` will come back on omarchy-hp and the cause is still unknown.
+**Problem.** Task 1 fixed the likely cause without evidence that it was the cause of the one recorded occurrence. If the 2026-11-15 death was something else, `logging:writer-died:desktop` will come back on Linux host C and the cause is still unknown.
 
 **Context.** The essential log is in the real app's data directory and requires the user's approval to read. The historical journal or the relevant log entries may have rotated. The checklist item is in [7568](../manual-test/7568-manual-test-checklist.md) under Cross-cutting.
 

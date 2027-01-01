@@ -87,6 +87,7 @@ export function includeMissingOpenCodeModels(
       providerLabel: providerId,
       description: providerId,
       reasoningEfforts: [],
+      unlisted: true,
     });
   }
   if (extras.length === 0) return models;

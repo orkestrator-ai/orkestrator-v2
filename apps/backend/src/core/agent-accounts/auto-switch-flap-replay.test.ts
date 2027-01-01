@@ -8,11 +8,11 @@ import type { PlanUsageSnapshot } from "@orkestrator/protocol/plan-usage";
 import { AgentAccountAutoSwitcher, type AutoSwitchNotice } from "./auto-switch.js";
 
 /**
- * The flap seen on 2.39.2-beta (0265e78, with the hold from #2350) on beelink2
- * and omarchy-hp (docs/architecture/agent-accounts.md, "One threshold"): A at
+ * The flap seen on 2.39.2-beta (0265e78, with the hold from #2350) on a 16-core
+ * and a 12-core Linux host (docs/architecture/agent-accounts.md, "One threshold"): A at
  * 98% weekly moved the machine to B (`threshold`), then the next check moved it
  * back because A's week resets sooner (`soonest-reset`), over and over. On
- * omarchy-hp B is the host login.
+ * the 12-core host B is the host login.
  *
  * What let A back in: a fresh reading of A that names its weekly window and
  * reset but no percentage. A Claude `rate_limit_event` may carry a reset time
@@ -153,7 +153,7 @@ const A_RESET_ONLY: Reading = { weeklyResetsAt: A_WEEK_RESET };
 
 const MACHINES = [
   {
-    name: "beelink2",
+    name: "birch2",
     entries: [
       { id: "acct-a", email: "a@example.com" },
       { id: "acct-b", email: "b@example.com" },
@@ -162,7 +162,7 @@ const MACHINES = [
     b: "acct-b",
   },
   {
-    name: "omarchy-hp (B is the host login)",
+    name: "orchard-hq (B is the host login)",
     entries: [
       { id: "default", email: "b@example.com", host: true },
       { id: "acct-a", email: "a@example.com" },

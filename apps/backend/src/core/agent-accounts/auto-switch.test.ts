@@ -352,8 +352,8 @@ describe("two entries for one login", () => {
       running: true,
     }) as AgentSessionAccount;
 
-  test("replaying the rkmbp readings moves nothing across repeated cycles", async () => {
-    // Reset times as read on rkmbp, with the sub-second values trading places.
+  test("replaying the rowan readings moves nothing across repeated cycles", async () => {
+    // Reset times as read on a Mac, with the sub-second values trading places.
     const FIRST = "2026-11-07T17:00:00.404Z";
     const SECOND = "2026-11-07T17:00:00.464Z";
     const weekly = (usedPercent: number, resetsAt: string): PlanUsageSnapshot => ({
@@ -372,7 +372,7 @@ describe("two entries for one login", () => {
         c: weekly(0, "2026-11-09T21:00:00.485Z"),
       },
     });
-    // The gaps between the moves seen on rkmbp, repeated.
+    // The gaps between the moves seen on that Mac, repeated.
     const gaps = [2_254_000, 1_200_000, 13_000, 587_000, 559_000];
     for (let cycle = 0; cycle < 30; cycle += 1) {
       swapped = !swapped;

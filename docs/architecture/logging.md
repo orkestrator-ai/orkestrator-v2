@@ -598,7 +598,7 @@ along. The `source` a relay adds is kept only as a known provider plus an enviro
 | `desktop` | `backend.exited` | error (`exitCode`, `signal`), `exitCause`, `ranForMs`, `oomKills`, `crashReport` | The Local backend exited unexpectedly. `exitCause` is `exit-code`, `crashed` (a fault signal or Bun's crash report on stderr), `killed` (SIGKILL) or `terminated` (another signal). On Linux, `oomKills` records the shared cgroup counter increase from readiness to exit. The counter does not identify the victim. |
 | `desktop` | `backend.exited-recovering` | the same | The same, just after a remote update. |
 | `desktop` | `backend.start-failed` | error (including `code` and `syscall` when available) | Local failed during startup, including when the backend executable could not be spawned. |
-| `desktop` | `uncaught-exception` | error | The main process hit an uncaught exception. |
+| `desktop` | `uncaught-exception` | error | The main process hit an uncaught exception. A failed write to stdout or stderr is not one: `electron/standard-streams.ts` drops it. |
 | `desktop` | `quit.signal-received` | `signal`, `backendWaitMs`, `quitAlreadyRequested` | The desktop received SIGTERM or SIGHUP. The backend drain gets at most 3 s from receipt, with less time if the existing backend hold would end sooner. `quitAlreadyRequested` records whether an earlier request reached Electron's `before-quit`. The log holds release by 4.5 s from the signal. Later signals emit `quit.signal-repeated` in the application log. |
 | `updater` | `install.failed` | `errorDomain`, `errorCode`, `reason`, `fromVersion`, `toVersion` | One attempt of macOS's installer to install an update failed, even if a later one succeeded. Logged at the next start. `errorDomain` is one of a fixed list (any other is left out), or `none` when the installer gave no error. See [host-updates.md](host-updates.md#if-the-app-is-reopened-during-a-macos-install). |
 | `local-server` | `bridge.started` | `key`, `pid` | A local bridge was spawned. `key` is `kind:environmentId`. |
@@ -978,8 +978,8 @@ profile repeatedly with host seeding and agent credentials disabled, reads the
 profile (keeping its toolchains) before each launch. On an installed app the
 same lines are in the desktop's log for the day.
 
-Recorded baselines, all on mini (macOS) with throwaway `dev:test` profiles and
-fake models, medians in ms from process start:
+Recorded baselines, all on Mac A (Apple M5 Pro, 18 cores; macOS) with throwaway
+`dev:test` profiles and fake models, medians in ms from process start:
 
 - **Efficiency item 3001** (launch path, 2026-12-06; commit `78b15689f`
   before, `8ddb2cfdb` after): on a quiet host `first-window-shown` fell from
@@ -1085,9 +1085,10 @@ profile: the desktop's essential log file appears under `logs/essential/` with m
 arrives whole and holds it, a normal quit is followed by `previous-run` `clean`
 (`info`), and a SIGKILL of the app's process tree by `previous-run` `crashed` (`warn`).
 It passed on an unsigned local macOS build (macOS 27.2, arm64) on 2026-11-13, and the
-same day on a `package:linux:unpacked:test` build on beelink (Arch Linux, kernel 7.1.8,
-x64): mode `0600`, a 9,246-byte bundle in one piece, `clean` then `crashed`. The native
-save dialog a release candidate shows for the bundle is a manual check.
+same day on a `package:linux:unpacked:test` build on Linux host A (x64, 16
+cores; Arch Linux, kernel 7.1.8, x64): mode `0600`, a 9,246-byte bundle in one
+piece, `clean` then `crashed`. The native save dialog a release candidate shows
+for the bundle is a manual check.
 
 ## The diagnostics bundle
 

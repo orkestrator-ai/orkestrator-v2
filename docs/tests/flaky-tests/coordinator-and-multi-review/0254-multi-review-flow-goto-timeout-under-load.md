@@ -53,9 +53,9 @@ Four desktop retained-clean-review PR snapshot cases timed out in the aggregate.
 
 ## To-do 4222 fixture change — 2026-11-05
 
-While qualifying the Multi Review fixture change for to-do 4222 on beelink (load
-average about 77), `ORKESTRATOR_E2E_PORT=1467 bunx playwright test --config
-e2e/playwright.config.ts e2e/MultiReviewPackageLayout.spec.ts e2e/MultiReviewFlow.spec.ts`
+While qualifying the Multi Review fixture change for to-do 4222 on Linux host A
+(x64, 16 cores; load average about 77),
+`ORKESTRATOR_E2E_PORT=1467 bunx playwright test --config e2e/playwright.config.ts e2e/MultiReviewPackageLayout.spec.ts e2e/MultiReviewFlow.spec.ts`
 with the default eight workers reported 117 passed, 4 skipped and 1 failed:
 `[desktop-chromium] a retained clean-review PR notice reflects the current consolidating
 snapshot after reload` hit the 30 s test timeout with no `ERR_NETWORK_CHANGED` in its

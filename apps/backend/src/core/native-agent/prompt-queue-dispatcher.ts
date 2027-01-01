@@ -47,7 +47,7 @@ import {
   queueReasoningEffort,
   queueString,
 } from "./queue-message.js";
-import { queuedByPerson } from "./queue-sender.js";
+import { queuedByPerson, queuedOwnWords } from "./queue-sender.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import type { PromptQueueReservation } from "../storage/index.js";
 
@@ -1027,6 +1027,7 @@ export class NativeAgentPromptQueueDispatcher {
         mode: queueDispatchMode(agent, message),
         ...(queueBoolean(message, "preventPlanMode") ? { preventPlanMode: true } : {}),
         ...(queuedByPerson(message) ? { queuedByPerson: true } : {}),
+        ...(queuedOwnWords(message) ? { ownWords: true } : {}),
         ...(requiredMode === "plan" ? { requireSessionMode: requiredMode } : {}),
         ...(destinationId ? { requireProviderSessionId: destinationId } : {}),
         fastMode: queueFastMode(agent, message),

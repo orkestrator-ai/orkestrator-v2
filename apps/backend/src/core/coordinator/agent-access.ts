@@ -117,7 +117,7 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
   },
   {
     id: "all-projects",
-    label: "read every visible project's status and everything waiting on the user",
+    label: "read every visible project's status and what waits on the user",
     brief: "read every visible project's status and what waits on the user",
     capability: "home-projects",
   },
@@ -373,6 +373,10 @@ export const USER_ONLY: ReadonlyArray<{
   {
     label: "set which machines agents may reach",
     commands: ["manage_remote_access"],
+  },
+  {
+    label: "repair a machine's link",
+    commands: ["repair_node_link"],
   },
 ];
 

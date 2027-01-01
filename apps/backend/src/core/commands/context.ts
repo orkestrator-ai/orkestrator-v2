@@ -59,6 +59,12 @@ export type CommandContext = {
    */
   registryWriterLease?: import("../registry-writer-lease.js").RegistryWriter;
   toolchainBinDir?: string;
+  /**
+   * The explicit `--toolchain-bin-dir` this backend moved on from when a repair
+   * switched sets. Searched after `toolchainBinDir`, for the Bun runtime and on
+   * the PATH of terminals and bridges only: agents run the pinned set's tools.
+   */
+  suppliedToolchainBinDir?: string;
   agentTools?: {
     connection(
       environmentId: string,

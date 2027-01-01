@@ -47,7 +47,7 @@ describe("FileMentionMenu", () => {
     const project = {
       filename: identity.name,
       relativePath: "",
-      project: { ...identity, machines: [{ name: "Mini", nodeId: "bk_mini" }] },
+      project: { ...identity, machines: [{ name: "Mill", nodeId: "bk_mill" }] },
     };
     const worker = {
       filename: "build",
@@ -56,8 +56,8 @@ describe("FileMentionMenu", () => {
         id: "env",
         name: "build",
         project: identity,
-        nodeName: "Mini",
-        nodeId: "bk_mini",
+        nodeName: "Mill",
+        nodeId: "bk_mill",
       },
     };
     const onSelect = mock(() => {});
@@ -71,8 +71,8 @@ describe("FileMentionMenu", () => {
     const { rerender } = render(<FileMentionMenu {...props} loading />);
     expect(screen.getByText("Projects")).toBeTruthy();
     expect(screen.getByText("Environments")).toBeTruthy();
-    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Mini");
-    fireEvent.mouseDown(screen.getByRole("option", { name: "Project org/app on Mini" }), {
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Mill");
+    fireEvent.mouseDown(screen.getByRole("option", { name: "Project org/app on Mill" }), {
       button: 0,
     });
     expect(onSelect).toHaveBeenCalledWith(project);
@@ -80,7 +80,7 @@ describe("FileMentionMenu", () => {
     rerender(<FileMentionMenu {...props} onRetry={() => {}} selectedIndex={1} />);
     expect(screen.getByRole("button", { name: "Retry" }).title).toBe("Retry");
     const selected = screen.getByRole("option", { selected: true });
-    expect(selected.textContent).toContain("org/app · Mini");
+    expect(selected.textContent).toContain("org/app · Mill");
     fireEvent.click(selected);
     expect(onSelect).toHaveBeenCalledWith(worker);
 

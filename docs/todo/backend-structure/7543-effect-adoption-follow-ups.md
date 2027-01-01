@@ -287,7 +287,7 @@ For the invoker family that is left:
 - One failure from this work's default-suite runs has no flake case yet.
   `review regressions > concurrent start and restart cannot reap an in-flight
   launch` (`tests/unit/disposable-docker-daemon.test.ts:458`) failed once on
-  2026-11-11 in `mise run test` on beelink2 (Linux x86_64, 16 cores, shared
+  2026-11-11 in `mise run test` on Linux host B (Linux x86_64, 16 cores, shared
   with other worktrees' runs). Base `14df96544`, head `afb5369d1`. It failed
   `expect(isRunning(b)).toBe(true)` (received false, 85.84 ms): the first
   launch, held at its `tools` gate, was running and the second was not. The

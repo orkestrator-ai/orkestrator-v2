@@ -33,12 +33,12 @@ const SAMPLES = {
   // `tailscale up`.
   tailscaleUp: "\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/1a2b3c4d5e6f\n\n",
   sshHostKey:
-    "The authenticity of host 'omarchy-hp (100.101.102.103)' can't be established.\n" +
+    "The authenticity of host 'orchard-hq (100.101.102.103)' can't be established.\n" +
     "ED25519 key fingerprint is SHA256:Qm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg.\n" +
     "This key is not known by any other names.\n" +
     "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
-  sudo: "[sudo] password for arkaydeus: ",
-  sshPassphrase: "Enter passphrase for key '/Users/arkaydeus/.ssh/id_ed25519': ",
+  sudo: "[sudo] password for sampleuser: ",
+  sshPassphrase: "Enter passphrase for key '/Users/me/.ssh/id_ed25519': ",
   gitHttps: "Username for 'https://github.com': ",
   azDevice:
     "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code H7KQ2PZ9X to authenticate.\n",

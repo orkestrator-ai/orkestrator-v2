@@ -421,8 +421,8 @@ the turn's end. An edit to `.git/info/exclude` or a global excludes
 file produces no hint at all, so the next pass that captures picks it up, as
 before. The turn's end capture is never filtered. On this worktree (about
 11,700 tracked files) the check took 3.3 ms p50 and 5.4 ms at most over 20
-runs on beelink (2026-11-11, load average about 2), against a warm capture of
-615 ms to 1.2 s at 10,000 files ([benchmarks](#benchmarks)).
+runs on Linux host A (x64, 16 cores; 2026-11-11, load average about 2), against
+a warm capture of 615 ms to 1.2 s at 10,000 files ([benchmarks](#benchmarks)).
 
 The end capture has `finalizationDeadlineMs` (30 s). A turn that wrote tens of
 thousands of files can run past it on a busy host; it then ends on time as
@@ -1158,7 +1158,7 @@ Method: `scripts/recurring-live-ab.ts --busy-rounds 50 --busy-clients 0,1,2
 --busy-environments 10 --busy-burst-files 2500 --busy-turn-files 2500
 --fixture-environments local --agent-platforms pi --keep-profiles` on a
 headless `dev:test` profile with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, on
-beelink (Linux, 16 cores) on `main` at `c98b20e6f` with this branch's
+Linux host A (Linux, 16 cores) on `main` at `c98b20e6f` with this branch's
 finished-turn pruning (above) and driver changes applied, every model call on the driver's loopback fake model. A
 throwaway sampler read the profile's `change-tracking.sqlite` read-only once a
 minute (rows per owner and scope, page and free-list counts, `dbstat` every
@@ -1303,7 +1303,7 @@ per step on a 200-file repository, cycling through reading a file, editing a
 tracked file, `git status`, a test run that writes only Git-ignored output
 (`dist/`, `coverage/`, `node_modules/.cache/`) and `git diff`. Captures are
 counted from `change_capture_attempts`, moving ones from the provisional
-turn-net measurements written. One run each on beelink2 (Linux, 16 cores,
+turn-net measurements written. One run each on Linux host B (Linux, 16 cores,
 load average 4 to 7) at `14df96544`:
 
 | Measure | 40 calls, 1.5 s apart | 60 calls, 0.5 s apart |
@@ -1325,7 +1325,7 @@ longer spacing would drop moving and unchanged captures alike, delaying the
 live diff during exactly the writing a user watches, so it was left at 1 s
 locally and 5 s remotely. Filtering hints whose paths are all Git-ignored was
 todo 7840 (retired 2026-11-11; [above](#turn-and-thread-boundaries)). The same
-benchmark with the filter, one run each on beelink (Linux, 16 cores, load
+benchmark with the filter, one run each on Linux host A (Linux, 16 cores, load
 average about 2) on 2026-11-11, branch from `963ffa6ab`:
 
 | Measure | 40 calls, 1.5 s apart | 60 calls, 0.5 s apart |

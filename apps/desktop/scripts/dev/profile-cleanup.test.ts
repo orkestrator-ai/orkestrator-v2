@@ -16,6 +16,7 @@ import {
 import { agentToolsPortClaimsDir, claimAgentToolsPort } from "./agent-tools-port-claims.js";
 import { parsePruneArguments } from "./arguments.js";
 import {
+  boundedCommandRunner,
   dockerBuildCacheWarning,
   formatPruneOutcome,
   KEYCHAIN_ITEM_NOT_FOUND_EXIT,
@@ -93,6 +94,14 @@ async function writeStatus(
 }
 
 const gone = () => path.join(root, "deleted-checkout");
+/** A deleted checkout whose folder a browser suite created again for its output. */
+async function recreated(): Promise<{ folder: string; output: string }> {
+  const folder = path.join(root, "recreated-checkout");
+  const output = path.join(folder, "output", "agent-testing", "run", "browser", "trace.txt");
+  await mkdir(path.dirname(output), { recursive: true });
+  await writeFile(output, "trace");
+  return { folder, output };
+}
 const actions = (outcomes: Awaited<ReturnType<typeof pruneProfiles>>) =>
   Object.fromEntries(outcomes.map((outcome) => [outcome.id, outcome.action]));
 
@@ -105,6 +114,7 @@ beforeEach(async () => {
   };
   checkout = path.join(root, "checkout");
   await mkdir(checkout, { recursive: true });
+  await writeFile(path.join(checkout, "mise.toml"), "");
   dockerCalls = [];
   securityCalls = [];
 });
@@ -544,6 +554,109 @@ describe("pruneProfiles", () => {
     expect(existsSync(path.join(roots.developmentRoot, "profiles", "current"))).toBe(true);
   });
 
+  test("removes a stopped profile whose deleted checkout's folder holds only test output", async () => {
+    const { folder, output } = await recreated();
+    const orphan = await createProfile("orphan", folder);
+    await writeStatus(orphan, { status: "stopped", updatedAt: new Date().toISOString() });
+    await writeFile(path.join(orphan.dataDir, "state.json"), "{}");
+    const current = await createProfile("current");
+    await writeStatus(current, { status: "stopped", updatedAt: new Date().toISOString() });
+
+    const outcomes = await pruneProfiles({ roots, run, keychainRoots: roots });
+
+    expect(outcomes).toEqual([
+      { id: "current", action: "kept", reason: "in use" },
+      { id: "orphan", action: "removed", reason: "its checkout no longer exists" },
+    ]);
+    expect(await isRemovedProfileSkeleton(orphan.profileRoot)).toBe(true);
+    expect(existsSync(path.join(current.profileRoot, "profile.json"))).toBe(true);
+    expect(dockerCalls).toContainEqual(["image", "rm", orphan.dockerImage]);
+    // The folder itself is not the clean-up's to delete.
+    expect(await readFile(output, "utf8")).toBe("trace");
+  });
+
+  test.each<[string, (folder: string) => Promise<unknown>]>([
+    [
+      "has .git and test output but no mise.toml",
+      async (folder) => {
+        await mkdir(path.join(folder, "output", "agent-testing"), { recursive: true });
+        await writeFile(path.join(folder, ".git"), "gitdir: elsewhere\n");
+      },
+    ],
+    ["is empty", async () => undefined],
+    ["holds only a stray file", (folder) => writeFile(path.join(folder, ".DS_Store"), "")],
+  ])("keeps a stopped profile whose checkout's folder %s", async (_what, fill) => {
+    const folder = path.join(root, "unproven-checkout");
+    await mkdir(folder);
+    await fill(folder);
+    const profile = await createProfile("unproven", folder);
+    await writeStatus(profile, { status: "stopped", updatedAt: new Date().toISOString() });
+    const state = path.join(profile.dataDir, "state.json");
+    await writeFile(state, "{}");
+
+    const outcomes = await pruneProfiles({ roots, run, keychainRoots: roots });
+
+    expect(outcomes).toEqual([{ id: "unproven", action: "kept", reason: "in use" }]);
+    expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+    expect(await readFile(state, "utf8")).toBe("{}");
+    expect(dockerCalls).toEqual([]);
+  });
+
+  test("a start from another checkout cannot reuse a name while its orphan is removed", async () => {
+    await createProfile("shared", (await recreated()).folder);
+    const replacement = resolveRuntimeProfile({
+      repositoryRoot: checkout,
+      requestedId: "shared",
+      roots,
+    });
+    let start: Promise<string> | undefined;
+
+    const outcomes = await pruneProfiles({
+      roots,
+      keychainRoots: roots,
+      run: (command, args) => {
+        // The removal's first Docker command: the orphan is chosen, its state still there.
+        start ??= initializeProfile(replacement).then(
+          () => "started",
+          (error: Error) => error.message,
+        );
+        return run(command, args);
+      },
+    });
+
+    expect(await start).toContain("pruning is in progress");
+    expect(actions(outcomes)).toEqual({ shared: "removed" });
+    // The removal released the lock, so a retry starts and is then kept.
+    await initializeProfile(replacement);
+    expect(actions(await pruneProfiles({ roots, run }))).toEqual({ shared: "kept" });
+  });
+
+  test.each(["ready", "starting"])(
+    "keeps a %s profile whose folder holds only test output",
+    async (status) => {
+      const profile = await createProfile("live", (await recreated()).folder);
+      await writeStatus(profile, {
+        status,
+        updatedAt: new Date().toISOString(),
+        pids: { launcher: 1 },
+      });
+
+      const outcomes = await pruneProfiles({
+        roots,
+        run,
+        isLive: ({ pids }) => ({
+          launcher: pids.launcher === 1,
+          vite: false,
+          electron: false,
+          backend: false,
+        }),
+      });
+
+      expect(outcomes).toEqual([{ id: "live", action: "kept", reason: "running" }]);
+      expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+    },
+  );
+
   test("keeps running, excluded, and unverifiable profiles even when orphaned", async () => {
     const running = await createProfile("running", gone());
     await writeStatus(running, {
@@ -827,4 +940,20 @@ test("cleanup releases linked worktrees from a persisted non-default internal di
   expect(existsSync(linked)).toBe(false);
   expect(git(checkout, "worktree", "list", "--porcelain")).not.toContain(linked);
   expect(git(checkout, "branch", "--list", "custom-branch")).toBe("");
+});
+
+test("commands over the cleanup budget are killed, and the profile is kept", async () => {
+  const profile = await createProfile("docker-hangs");
+  const started = performance.now();
+  const bounded = boundedCommandRunner(300);
+  // Stands in for a Docker daemon that does not answer.
+  const stalled: CommandRunner = (command, args) =>
+    command === "docker" ? bounded("sleep", ["60"]) : run(command, args);
+  await expect(
+    removeProfile(profile, { roots, run: stalled, force: true, keepToolchains: false }),
+  ).rejects.toThrow("sleep 60 did not finish: cleanup is limited to 300 ms");
+  expect(performance.now() - started).toBeLessThan(30_000);
+  // Its state names the containers, so a later reset can still find them.
+  expect(existsSync(path.join(profile.profileRoot, "profile.json"))).toBe(true);
+  expect(() => bounded("true", [])).toThrow("did not finish");
 });

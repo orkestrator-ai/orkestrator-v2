@@ -34,6 +34,7 @@ import {
   resolveCodexMaxConcurrentThreads,
 } from "../constants.js";
 import { ORKESTRATOR_AGENT_MCP_TOKEN_ENV, ORKESTRATOR_AGENT_MCP_URL_ENV } from "../agent-tools.js";
+import { AgentToolMissingError, assertAgentToolPresent } from "../agent-tool-missing.js";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import {
   coordinatorBridgeEnvironmentFields,
@@ -1160,6 +1161,7 @@ async function startLocalServerAttempt(
     command = resolveBunBinary(context);
     cwd = getBridgePath(context, "claude-bridge");
     env.CLAUDE_CLI_PATH = resolveClaudeBinary(context);
+    await assertAgentToolPresent("claude", env.CLAUDE_CLI_PATH);
     // The managed binary stays on its pin; see CLAUDE_PINNED_RUNTIME_ENV.
     if (env.CLAUDE_CLI_PATH !== "claude") Object.assign(env, CLAUDE_PINNED_RUNTIME_ENV);
     // Read by the Claude CLI the bridge spawns; unset keeps its 2-hour ceiling.
@@ -1208,6 +1210,7 @@ async function startLocalServerAttempt(
     // Point app-server supervision at our shipped Codex binary so it does not
     // depend on a system install / PATH lookup in the packaged app.
     const codexPath = resolveCodexBinary(context);
+    await assertAgentToolPresent("codex", codexPath);
     env.CODEX_PATH = codexPath;
     env[CODEX_MAX_CONCURRENT_THREADS_ENV] = String(
       resolveCodexMaxConcurrentThreads(config.global.codexMaxConcurrentThreads),
@@ -1307,19 +1310,14 @@ async function startLocalServerAttempt(
   } else {
     command = resolveBunBinary(context);
     cwd = getBridgePath(context, "acp-bridge");
-    // Toolchains are downloaded once at app startup from the stored platform
-    // selection, so a platform enabled mid-session has no managed binary yet.
-    // Say that plainly instead of failing with a bare spawn ENOENT. Startup
-    // aborts unless every selected platform activated, so this is reachable
-    // only for a platform enabled after this backend generation started, which
-    // is exactly what the message tells the user to fix.
+    // Toolchains are downloaded at app startup from the stored platform
+    // selection, or later from the provider's Settings section, so a platform
+    // enabled mid-session may have no managed binary yet. Say where to install
+    // it instead of failing with a bare spawn ENOENT.
     const acpKind: AcpLocalServerKind = kind;
     const managedAcpBinary = resolveManagedAcpBinary(context, acpKind);
     if (!managedAcpBinary) {
-      throw new Error(
-        `${AGENT_PLATFORM_LABELS[acpKind]} is enabled but not installed yet.` +
-          " Restart Orkestrator to finish downloading it.",
-      );
+      throw new AgentToolMissingError(acpKind);
     }
     // One launcher record per provider, shared with the catalogue probe and
     // the container launch (`acp-provider-launch.ts`), and a state directory

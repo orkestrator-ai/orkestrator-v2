@@ -35,7 +35,11 @@ function sample(shape: Shape): unknown {
 describe("a status question's turn in a project coordinator", () => {
   const harness = useControlMcpServerHarness();
 
-  function setup(statusTurn: object | undefined, extra: { turnOrigin?: "user" | "mail" } = {}) {
+  function setup(
+    statusTurn: object | undefined,
+    extra: { turnOrigin?: "user" | "mail" } = {},
+    conversation: object = {},
+  ) {
     const credential = harness.coordinatorCredential(
       Array.from(coordinatorRoleCapabilities("main")),
       extra,
@@ -51,6 +55,7 @@ describe("a status question's turn in a project coordinator", () => {
             tabId: "coordinator-tab",
             mailboxIncarnationId: "incarnation-1",
             ...(statusTurn ? { statusTurn } : {}),
+            ...conversation,
           },
         ],
       },
@@ -143,6 +148,43 @@ describe("a status question's turn in a project coordinator", () => {
     // Reads work as in any other turn.
     const read = await call("list_projects");
     expect(read.body.result?.isError).not.toBe(true);
+  });
+
+  test("a merge the user steered into it reaches the merge's own check, and nothing else does", async () => {
+    const startedAt = "2026-12-01T00:00:00.000Z";
+    const steered = (turnStartedAt: string) => ({
+      lastTurnStartedAt: startedAt,
+      sentMerges: [{ requestIds: ["steer"], turn: { startedAt: turnStartedAt } }],
+    });
+    const merge = ["merge_coordinator_pr", "cancel_coordinator_merge"];
+    harness.overrides.set(merge[0]!, () => ({ sha: "a".repeat(40) }));
+    harness.overrides.set(merge[1]!, () => ({ ended: true }));
+    const calls = async (conversation: object) => {
+      const { serve, call } = setup({}, {}, conversation);
+      await serve();
+      const ran: string[] = [];
+      for (const kind of ["merge", "cancel-merge"])
+        ran.push(...(await call("github_write", { kind, number: 7 })).ran);
+      for (const [name, args] of [
+        ["github_write", { kind: "comment", number: 7, body: "Hello" }],
+        ["launch_terminal", launch],
+        ["create_ticket", ticket],
+      ] as const)
+        expect((await call(name, args)).text).toContain(COORDINATOR_STATUS_TURN_REFUSAL);
+      return ran;
+    };
+    const before = harness.invocations.length;
+    expect(await calls(steered(startedAt))).toEqual(merge);
+    // The command is told, and checks which pull requests that message permits.
+    expect(
+      harness.invocations
+        .slice(before)
+        .filter(({ command }) => merge.includes(command))
+        .map(({ args }) => (args as { scope: { statusTurn?: unknown } }).scope.statusTurn),
+    ).toEqual([true, true]);
+    // One sent into an earlier turn, or none, opens nothing.
+    expect(await calls(steered("2026-11-30T00:00:00.000Z"))).toEqual([]);
+    expect(await calls({ lastTurnStartedAt: startedAt })).toEqual([]);
   });
 
   test("the next turn, and a scheduled fire of an earlier one, keep their tools", async () => {

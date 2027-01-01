@@ -38,7 +38,7 @@ const REASONS = {
   "connection-lost":
     "the connection to that machine was lost before it answered. Try again once list_nodes shows it as available.",
   filters: `that machine refused the filters. since is an ISO time with a zone; filter is one line of up to ${NODE_LOG_LIMITS.filter} characters; with regex, only literals, ^, $, ., .* and | are allowed.`,
-  link: "that machine does not recognise this command node's link. Update Orkestrator on both machines and wait a minute. If it still refuses, ask the user to forget the machine in Settings → Machines and add it again.",
+  link: "that machine does not recognise this command node's link. Trying again will not help, and you cannot repair it: ask the user to choose Repair link for that machine in Settings → Machines. Its settings, environments and running work stay as they are.",
   "leaf-failed": "that machine is connected but could not collect its own diagnostics.",
   "bad-answer":
     "that machine's answer was too large or not in a form this version can read. Update Orkestrator on both machines.",

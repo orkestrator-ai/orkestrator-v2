@@ -78,7 +78,7 @@ The aggregate failed this owner and its unchanged owning file passed with one wo
 - **Evidence:** host temporary artifact `orkestrator-test-run.fljCCp/bridges.log` (compressed at aggregate finalization), wrapper `orkestrator-test-run.Aly6dQ/merge-suite-retry.log`.
 - **Assessment:** confirms the known aggregate recurrence. No assertion, timeout or skip changed.
 
-## Agent accounts and sign-in (todo 0003) — 2026-10-24, node mbp3
+## Agent accounts and sign-in (todo 0003) — 2026-10-24, Mac B
 
 - Command: `mise run test:logged -- --name codex-bridge -- bun run --cwd bridges/codex-bridge test:bridge` (one Bun worker), on the todo-0003 branch before its main merge.
 - Exact failure: `runtime environment refresh > sources configured runtime helper and applies refreshed shell environment` timed out at 15000.90 ms; the Codex package reported 2360 passed and one failed across 87 files.

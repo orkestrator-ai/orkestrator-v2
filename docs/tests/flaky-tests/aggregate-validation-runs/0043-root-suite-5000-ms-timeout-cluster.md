@@ -49,7 +49,7 @@ records for the `tmux-backend.test.ts` and `standalone.test.ts` clusters below.
 
 - **Test:** `bounded test diagnostics > never passes a DOM-producing query result directly to toBeNull`, `tests/unit/test-diagnostic-bounds.test.ts`.
 - **Original command:** `env -u PORT mise run test:logged -- --name merge-tests -- mise run test`, with the testing guide's GNU-tool PATH prefix and the merge parents' common ancestor as `ORKESTRATOR_TEST_AREA_BASE`.
-- **Worker configuration:** one root worker; other worktrees validated concurrently on mbp3, with host load average above 100.
+- **Worker configuration:** one root worker; other worktrees validated concurrently on Mac B (MacBook Pro, Apple M5 Max, 18 cores), with host load average above 100.
 - **Failure:** this case exceeded its current 30-second budget at 30008.96 ms. Root/support reported 3,381 passed, 11 failed and one between-test error across 3,392 tests in 162 files (1,001.64 seconds executing, excluding its capacity wait).
 - **Isolated unchanged owner:** the same environment with `mise run test:logged -- --name merge-0050-isolate-diagnostics -- bun test ./tests/unit/test-diagnostic-bounds.test.ts --parallel=1 --only-failures` passed (exit 0, 18.2 seconds).
 - **Evidence:** `orkestrator-test-run.PmXIK0/root-and-agent-support-tests.log` under the host temporary directory (compressed after aggregate finalization); outer run `orkestrator-test-run.xSSTYy`.

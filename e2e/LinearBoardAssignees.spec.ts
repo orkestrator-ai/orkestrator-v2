@@ -12,11 +12,11 @@ test("Linear board cards show the assignee's avatar, initials when there is no i
   const avatar = (title: string) => card(title).getByTestId("linear-assignee-avatar");
 
   const pictured = avatar("Book calls");
-  await expect(pictured).toHaveAttribute("alt", "Assigned to Arkaydeus");
+  await expect(pictured).toHaveAttribute("alt", "Assigned to Sampleuser");
   await expect
     .poll(() => pictured.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth))
     .toBeGreaterThan(0);
-  await expect(card("Book calls")).not.toContainText("Arkaydeus");
+  await expect(card("Book calls")).not.toContainText("Sampleuser");
 
   await expect(avatar("Conduct D&D")).toHaveText("GH");
   await expect(avatar("Conduct D&D")).toHaveCSS("background-color", "rgb(94, 106, 210)");

@@ -5,6 +5,7 @@
 import {
   coordinatorRuntimeId,
   type CoordinatorConversation,
+  type CoordinatorMergeRefusal,
   type CoordinatorMergeRequest,
 } from "@orkestrator/protocol/coordinator";
 
@@ -26,6 +27,12 @@ function isMergeRequest(value: unknown): value is CoordinatorMergeRequest {
     typeof request.headSha === "string" &&
     /^[a-f0-9]{40}$/.test(request.headSha) &&
     (request.epoch === undefined || typeof request.epoch === "string") &&
+    (request.turnStartedAt === undefined || typeof request.turnStartedAt === "string") &&
+    (request.after === undefined ||
+      (Array.isArray(request.after) &&
+        request.after.every(
+          (item) => typeof item?.url === "string" && typeof item.requestedAt === "string",
+        ))) &&
     (request.waiting === undefined || request.waiting === true)
   );
 }
@@ -42,37 +49,83 @@ export const sameMergeRequest = (
   left.epoch === right.epoch;
 
 interface MergeTurn {
-  requestId: string;
+  /** The prompt that started it, and the user's steers that asked for a merge in it. */
+  requestIds: Set<string>;
   startedAt: string;
-  /** The pull requests whose merge was tried, in lower case. */
+  /** The merges that were tried, by request and pull request. */
   attempted: Set<string>;
+  /** Why the user's messages in this turn permit no merge, newest last. */
+  refused: CoordinatorMergeRefusal[];
 }
 
+/** Refusals kept for one turn. */
+const MAX_REFUSALS = 100;
+
+/** The `lastTurnStartedAt` of the turn a request was made in. */
+const turnOf = (request: CoordinatorMergeRequest): string =>
+  request.turnStartedAt ?? request.requestedAt;
+const attemptOf = (request: CoordinatorMergeRequest): string =>
+  `${request.requestedAt}\0${request.url.toLowerCase()}`;
+
 /**
- * What only this process knows about merge requests: which asking turns still
- * run, what they tried, and which merges are on their way to GitHub. Kept in
- * memory on purpose, so that a restart ends every request that does not wait.
+ * What only this process knows about merge requests: which turns still run,
+ * what they tried or may not merge, and which merges are on their way to GitHub. Kept in memory on purpose, so that a
+ * restart ends every request that does not wait.
  *
  * Conversations go by their runtime id. Each holds at most the turn that runs
  * and the one before it, which a withdrawn send gives back.
  */
 export class MergeRequestActivity {
+  /** How long a merge call waits for a message that is still being read. */
+  waitLimitMs = 15_000;
   private readonly turns = new Map<string, MergeTurn[]>();
   private readonly sending = new Set<string>();
 
-  beginTurn(runtimeId: string, requestId: string, startedAt: string): void {
+  beginTurn(
+    runtimeId: string,
+    requestId: string,
+    startedAt: string,
+    refused: readonly CoordinatorMergeRefusal[] = [],
+  ): void {
     const before = this.turns.get(runtimeId)?.at(-1);
     this.turns.set(runtimeId, [
       ...(before ? [before] : []),
-      { requestId, startedAt, attempted: new Set() },
+      {
+        requestIds: new Set([requestId]),
+        startedAt,
+        attempted: new Set(),
+        refused: [...refused],
+      },
     ]);
   }
 
-  /** Ends the turns these prompts started, whether they finished or never ran. */
+  /**
+   * The user steered the turn that runs, so it also ends when one of these
+   * requests does. A turn this process did not see start is known from here on.
+   * The returned function takes that back when nothing was delivered.
+   */
+  joinTurn(runtimeId: string, startedAt: string, requestIds: readonly string[]): () => void {
+    const turn = this.turn(runtimeId, startedAt);
+    if (!turn) {
+      this.beginTurn(runtimeId, requestIds[0]!, startedAt);
+      const begun = this.turn(runtimeId, startedAt)!;
+      for (const id of requestIds) begun.requestIds.add(id);
+      return () => this.keepTurns(runtimeId, (item) => item !== begun);
+    }
+    const added = requestIds.filter((id) => !turn.requestIds.has(id));
+    for (const id of added) turn.requestIds.add(id);
+    return () => {
+      for (const id of added) turn.requestIds.delete(id);
+    };
+  }
+
+  /** Ends the turns these requests belong to, whether they finished or never ran. */
   endTurns(runtimeId: string, requestIds: readonly string[]): void {
-    const turns = this.turns.get(runtimeId);
-    if (!turns) return;
-    const left = turns.filter((turn) => !requestIds.includes(turn.requestId));
+    this.keepTurns(runtimeId, (turn) => !requestIds.some((id) => turn.requestIds.has(id)));
+  }
+
+  private keepTurns(runtimeId: string, keep: (turn: MergeTurn) => boolean): void {
+    const left = this.turns.get(runtimeId)?.filter(keep) ?? [];
     if (left.length > 0) this.turns.set(runtimeId, left);
     else this.turns.delete(runtimeId);
   }
@@ -86,14 +139,29 @@ export class MergeRequestActivity {
   }
 
   noteAttempt(runtimeId: string, request: CoordinatorMergeRequest): void {
-    this.turn(runtimeId, request.requestedAt)?.attempted.add(request.url.toLowerCase());
+    this.turn(runtimeId, turnOf(request))?.attempted.add(attemptOf(request));
   }
 
   attempted(runtimeId: string, request: CoordinatorMergeRequest): boolean {
     return (
       request.waiting === true ||
-      this.turn(runtimeId, request.requestedAt)?.attempted.has(request.url.toLowerCase()) === true
+      this.turn(runtimeId, turnOf(request))?.attempted.has(attemptOf(request)) === true
     );
+  }
+
+  /** Keeps why the newest turn may not merge, for the answer to a later try in it. */
+  noteRefused(runtimeId: string, ...refused: CoordinatorMergeRefusal[]): void {
+    const turn = this.turns.get(runtimeId)?.at(-1);
+    if (turn) turn.refused = [...turn.refused, ...refused].slice(-MAX_REFUSALS);
+  }
+
+  /** Why the turn may not merge this pull request, when the user did ask for it. */
+  refusal(runtimeId: string, startedAt: string | undefined, url: string): string | undefined {
+    const refused = (startedAt && this.turn(runtimeId, startedAt)?.refused) || [];
+    return (
+      refused.findLast((item) => sameMergeUrl(item.url, url)) ??
+      refused.findLast((item) => item.url === undefined)
+    )?.reason;
   }
 
   /** Marks a merge as sent to GitHub until the returned function is called. */
@@ -140,9 +208,10 @@ export async function mergeRequestRules(
 }
 
 /**
- * The requests that count now. One counts while the user turn that made it
- * runs, or for a day while Orkestrator postponed its merge, and only in the On
- * request period it was made in. Malformed entries are none.
+ * The requests that count now. One counts while the turn it was made in runs,
+ * or for a day while Orkestrator postponed its merge, and only in the On
+ * request period it was made in. That turn is the user's own, or whichever one
+ * they sent the message into. Malformed entries are none.
  */
 export function standingMergeRequests(
   conversation:
@@ -156,13 +225,29 @@ export function standingMergeRequests(
     if (request.epoch !== epoch) return false;
     if (!request.waiting)
       return (
-        conversation.lastTurnOrigin === "user" &&
-        conversation.lastTurnStartedAt === request.requestedAt &&
-        turnRuns(request.requestedAt)
+        (request.turnStartedAt !== undefined || conversation.lastTurnOrigin === "user") &&
+        conversation.lastTurnStartedAt === turnOf(request) &&
+        turnRuns(turnOf(request))
       );
     const age = now - Date.parse(request.requestedAt);
     return age >= -CLOCK_SKEW_MS && age < MERGE_REQUEST_MAX_AGE_MS;
   });
+}
+
+/**
+ * Whether the user sent a merge instruction into the turn that is the newest
+ * one. It may not have arrived, and permits no merge: that is
+ * `assertSteeredMerge` and `standingMergeRequests`.
+ */
+export function mergeSteeredIntoTurn(
+  conversation: Partial<Pick<CoordinatorConversation, "sentMerges" | "lastTurnStartedAt">>,
+): boolean {
+  const { sentMerges, lastTurnStartedAt } = conversation;
+  return (
+    typeof lastTurnStartedAt === "string" &&
+    Array.isArray(sentMerges) &&
+    sentMerges.some((entry) => entry?.turn?.startedAt === lastTurnStartedAt && !entry.turn.ended)
+  );
 }
 
 export function standingMergeRequest(

@@ -150,7 +150,7 @@ const MAIL = renderAgentMailCarrier({
   from: {
     kind: "node",
     nodeId: "node-1",
-    nodeName: "mini",
+    nodeName: "mill",
     role: "coordinator",
     projectId: "project-1",
     environmentId: "coordinator:c:v",

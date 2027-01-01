@@ -37,7 +37,7 @@ export function LinearBoardAssigneesFixture() {
               issue(
                 "DND-17",
                 "Book calls",
-                { assigneeName: "Arkaydeus", assigneeAvatarUrl: AVATAR },
+                { assigneeName: "Sampleuser", assigneeAvatarUrl: AVATAR },
                 { priorityLabel: "High", issueLabels: [{ name: "Research", color: "#4ea7fc" }] },
               ),
               issue("DND-13", "Conduct D&D expert interviews to validate product direction", {

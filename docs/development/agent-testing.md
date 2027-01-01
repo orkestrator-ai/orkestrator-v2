@@ -128,6 +128,15 @@ to within a second (flake
 [10712](../tests/flaky-tests/electron-and-desktop/10712-profile-launcher-lost-after-clock-correction.md)).
 
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
+If the checkout is deleted meanwhile, as when its environment is deleted, the
+supervisor stops and resets the profiles itself, because `mise run dev:stop`
+cannot start in a folder that is gone. It does so as soon as `mise.toml`, which
+defines the tasks, is missing, also when other files are still there. Its
+`docker` and `git` commands then share the same 45 s a `dev:reset` gets; a
+profile whose reset runs over is reported and keeps its state folder, so a later
+`dev:reset` still finds its containers. If the supervisor is killed too, each
+profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
+then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
 
@@ -255,7 +264,8 @@ browser's network path through outages is what it tests. In
 `browser-gateway.spec.ts` one case, "the gateway serves the renderer's modules
 to Chromium's own network stack", sets `modulesThroughChromium` and loads the
 app through Chromium, loading again when its modules were lost only to network
-changes, up to four loads in all. Its explicit timeout covers setup, all four
+changes, up to four loads in all. It signs in through the context's request
+client, so no load comes before those. Its explicit timeout covers setup, all four
 loads (including navigation retries), and final classification. Under very heavy
 churn all four loads can still lose, and its error then says so.
 `browser-test.test.ts` fails when a new spec in
@@ -339,12 +349,12 @@ The cause it exists for is flake
 
 | Date | Host | What ran | Result |
 | --- | --- | --- | --- |
-| 2026-11-06 | beelink (Linux 7.1.8-arch1-3, 16 cores), under Docker network churn | component suite on the host network, then in the namespace | host network: 850 of the first 1,024 cases lost to `ERR_NETWORK_CHANGED`; namespace: 1,475 and 1,479 passed with 15 and 11 load-sensitive failures, no network-change abort; public-site suite passed |
-| 2026-11-09 | containers on beelink's kernel (`--network none`) | Ubuntu 24.04 and Debian 13 userlands, Docker default and unconfined seccomp | the fallback notice named each missing prerequisite (refused, `ip` not installed); Debian 13 unconfined isolated with only `lo` and Chromium loaded a loopback page; exit statuses passed through |
+| 2026-11-06 | Linux host A (Linux 7.1.8-arch1-3, 16 cores), under Docker network churn | component suite on the host network, then in the namespace | host network: 850 of the first 1,024 cases lost to `ERR_NETWORK_CHANGED`; namespace: 1,475 and 1,479 passed with 15 and 11 load-sensitive failures, no network-change abort; public-site suite passed |
+| 2026-11-09 | containers on Linux host A's kernel (`--network none`) | Ubuntu 24.04 and Debian 13 userlands, Docker default and unconfined seccomp | the fallback notice named each missing prerequisite (refused, `ip` not installed); Debian 13 unconfined isolated with only `lo` and Chromium loaded a loopback page; exit statuses passed through |
 | 2026-11-13 | macOS 27.2 (18 cores) | both suites through the wrapper | no namespace, no notice line, no change to the interface list or default route; component suite 1,729 passed, 1 failed (flake [0351](../tests/flaky-tests/web-ui/0351-pane-breakpoint-parallel-startup.md), passed on rerun either way); public-site 14 passed |
-| 2026-11-15 | omarchy-hp (Omarchy, Linux 7.2.8-9-omarchy, 12 cores, Playwright 1.65.0) at `a8b89f154` | whole `mise run test:browser`, default 6 workers, private ports, started at load 3.9 | in the namespace: 1,600 passed, 150 failed, 154 skipped (91 min); no `ERR_NETWORK_CHANGED` or connection refusal; 131 of the failures were test timeouts, with 75 `page.goto` or `page.reload` timeout errors among them; the suite alone held load near 30 |
-| 2026-11-16 | omarchy-hp, straight after | the 41 failing files (880 cases) on the host network, then in the namespace, each stopped by `test:logged`'s 30-minute deadline | of 685 cases that ran in both: host network 40 failed, namespace 27; 21 failed in both, 19 only on the host network, 6 only in the namespace (four test timeouts that had also failed in the whole run, two timing assertions); 97 of the whole run's failures passed in both; public-site suite passed in the namespace (14.1 s) |
-| 2026-11-16 | beelink (Linux 7.1.8-arch1-3, 16 cores) at `a0920f1a7`, shared with other worktrees' builds | whole component suite in the namespace at 8, 8, 5 and 4 workers, 120 s test budget (to-do 8201, retired) | 1,748 to 1,758 passed, 0 to 4 load or flake failures per run, 22.8 to 35.8 min; no `ERR_NETWORK_CHANGED` or connection refusal; the per-run table is in [testing-guide.md, Component suite workers](testing-guide.md#component-suite-workers) |
+| 2026-11-15 | Linux host C (Omarchy, Linux 7.2.8-9-omarchy, 12 cores, Playwright 1.65.0) at `a8b89f154` | whole `mise run test:browser`, default 6 workers, private ports, started at load 3.9 | in the namespace: 1,600 passed, 150 failed, 154 skipped (91 min); no `ERR_NETWORK_CHANGED` or connection refusal; 131 of the failures were test timeouts, with 75 `page.goto` or `page.reload` timeout errors among them; the suite alone held load near 30 |
+| 2026-11-16 | Linux host C, straight after | the 41 failing files (880 cases) on the host network, then in the namespace, each stopped by `test:logged`'s 30-minute deadline | of 685 cases that ran in both: host network 40 failed, namespace 27; 21 failed in both, 19 only on the host network, 6 only in the namespace (four test timeouts that had also failed in the whole run, two timing assertions); 97 of the whole run's failures passed in both; public-site suite passed in the namespace (14.1 s) |
+| 2026-11-16 | Linux host A (Linux 7.1.8-arch1-3, 16 cores) at `a0920f1a7`, shared with other worktrees' builds | whole component suite in the namespace at 8, 8, 5 and 4 workers, 120 s test budget (to-do 8201, retired) | 1,748 to 1,758 passed, 0 to 4 load or flake failures per run, 22.8 to 35.8 min; no `ERR_NETWORK_CHANGED` or connection refusal; the per-run table is in [testing-guide.md, Component suite workers](testing-guide.md#component-suite-workers) |
 
 So far no failure has come from the wrapper: the namespace removed every
 network-change abort, and the failures that remain come and go with load on
@@ -358,7 +368,7 @@ the failing files with `ORKESTRATOR_E2E_HOST_NETWORK=1` and again without it,
 and compare case by case. A case that fails only inside the namespace, and
 again on a rerun, is a defect of the wrapper. A whole run whose fixture server
 stops answering partway (every later case `ERR_CONNECTION_REFUSED`, as one
-omarchy-hp run did on 2026-11-15) says nothing about the wrapper. Such a run
+Linux host C run did on 2026-11-15) says nothing about the wrapper. Such a run
 now stops itself about 30 s after the server dies and says so (to-do 8200
 (retired); see the
 [testing guide](testing-guide.md#watchdogs-and-stuck-processes)).
@@ -472,9 +482,9 @@ and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.
 with the tab in `…-<case>-tab.png`.
 On Linux on 2026-12-29 all twenty cases passed with their reasons, two profiles
 side by side in about seven minutes; `planned-restart` took 18 to 20 s.
-On beelink on 2026-11-14 (to-do 5160 (retired) task 4) all sixteen cases passed:
-the refused turn rang within 4 to 16 s on every platform, the bridge kill
-within 13 to 14 s for Claude, Codex and Pi and 80 s for OpenCode (its
+On Linux host A on 2026-11-14 (to-do 5160 (retired) task 4) all sixteen cases
+passed: the refused turn rang within 4 to 16 s on every platform, the bridge
+kill within 13 to 14 s for Claude, Codex and Pi and 80 s for OpenCode (its
 unsettled-run grace), and the restart within 18 to 25 s. Cursor and Grok have
 no loopback seam, so their refused logins are a manual-test item. The
 environment's own cleanup retries a delete the writer lease refuses (a
@@ -509,13 +519,14 @@ ORKESTRATOR_AGENT_TEST_PROFILE=ork-bell-ctr ORKESTRATOR_AGENT_TEST_LIVE_FAILED_T
 
 A host whose firewall drops container traffic to the profile needs the
 `docker:disposable --host-loopback` daemon, as the container Claude CLI row in
-[container-qualification.md](container-qualification.md) does. On arktech-mini
-(macOS, Docker Desktop) on 2026-11-16 (to-do 5160 (retired) task 6) it passed
-three times on `orkestrator-v2:dev-33e9ce000cda`: the in-container bridge kept
-its PID across the restart every time, the restarted backend read `working`
-and stayed silent until the hold was released, and the release rang
-`agent_failed` (whole case 36 to 45 s). In the same runs `refused` rang in 5 to 6 s
-("Claude ended the turn on an API error.") and `stop` rang `agent_finished`.
+[container-qualification.md](container-qualification.md) does. On Mac A
+(Apple M5 Pro, 18 cores; macOS, Docker Desktop) on 2026-11-16 (to-do 5160
+(retired) task 6) it passed three times on `orkestrator-v2:dev-33e9ce000cda`:
+the in-container bridge kept its PID across the restart every time, the
+restarted backend read `working` and stayed silent until the hold was released,
+and the release rang `agent_failed` (whole case 36 to 45 s). In the same runs
+`refused` rang in 5 to 6 s ("Claude ended the turn on an API error.") and `stop`
+rang `agent_finished`.
 
 **A refused login in a `claude-tmux` tab.**
 `e2e/agent-testing/failed-turn-bell-tmux-live.spec.ts`
@@ -549,7 +560,7 @@ ORKESTRATOR_AGENT_TEST_PROFILE=ork-bell-tmux ORKESTRATOR_AGENT_TEST_LIVE_FAILED_
   --config e2e/agent-testing/playwright.browser.config.ts failed-turn-bell-tmux-live.spec.ts
 ```
 
-On arktech-mini on 2026-11-16 (to-do 5160 (retired) task 7) the refused turn
+On Mac A on 2026-11-16 (to-do 5160 (retired) task 7) the refused turn
 rang `agent_failed` within 10 ms of the model's single 401 (the CLI does not
 retry a 401 marked `x-should-retry: false`) and the tab read idle. The first
 runs found the tab showing only "Waiting for Claude…": the backend looked for
@@ -595,7 +606,7 @@ mise run dev:reset --profile ork-sched
 ```
 
 It writes `output/agent-testing/<run>/schedules-two-backends.json` and
-`output/visual-previews/5160-schedules-*.png`. On beelink on 2026-11-14 it
+`output/visual-previews/5160-schedules-*.png`. On Linux host A on 2026-11-14 it
 passed in 72 s: the first backend's open view reread 4.6 s after the
 takeover, and the second backend won the stale lease 37 s after it.
 
@@ -789,7 +800,7 @@ For the Files spec alone, omit `container-fake-engines.spec.ts` and use a
 fresh profile. Follow the [profile cleanup instructions](#stop-and-reset)
 after each run.
 
-Results on beelink (2026-12-07). Each run used a fresh profile that was
+Results on Linux host A (2026-12-07). Each run used a fresh profile that was
 stopped and reset afterwards, with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
 
 | Commit | Run | Exit | Result |
@@ -833,7 +844,8 @@ container UI on the same profile:
 Where the coordinator view test spends its time (to-do 7569, retired, task 4):
 the test records the phases outside a `test.step` as `phase-ms` annotations,
 and the JSON report (`output/agent-testing/<run-id>/browser/results.json`)
-holds each step's duration. Measured on beelink (Linux, Docker fixture shard 2):
+holds each step's duration. Measured on Linux host A (Linux, Docker fixture
+shard 2):
 
 | Run (2026-11-11) | Total | Delegations close | Everything else |
 | --- | --- | --- | --- |
@@ -928,7 +940,7 @@ checklist item ([7568](../todo/manual-test/7568-manual-test-checklist.md),
 
 Results:
 
-- 2026-11-14, beelink (Linux x86_64), commit `d96a65078`, no switch set: a
+- 2026-11-14, Linux host A (Linux x86_64), commit `d96a65078`, no switch set: a
   disposable rootless daemon (`mise run docker:disposable -- start
   --host-loopback`, Engine 29.9.2) with the image built inside it
   (`orkestrator-v2:dev-4b41bc748c56`), and a profile started with `--fixture
@@ -1218,8 +1230,8 @@ rather than running whatever version the host has on PATH. OpenCode, Cursor,
 Grok and Antigravity resolve **only** through the managed toolchain everywhere,
 by design (`opencode` on PATH is often 1.x, and `cursor` on PATH is the desktop
 editor). A profile without them
-reports `Cursor Agent is enabled but not installed yet` when a session is
-created, which reads like a broken install rather than a missing selection.
+reports `Grok Build is not installed on the machine this runs on` when a session
+is created, which reads like a broken install rather than a missing selection.
 A terminal tab is a shell, not a backend launch: a command typed there still
 resolves through the shell's PATH, with the managed directories first.
 
@@ -1363,6 +1375,34 @@ it in the journal. To keep the dumps for a diagnosis, start the profile with
 `core.<pid>`; delete them when you are done. `headless-profile.spec.ts`
 checks the limit on each run. `mise run dev` and macOS keep their usual limit.
 
+##### A profile nobody is left to stop
+
+An agent-test profile stops itself in these cases
+(`apps/desktop/scripts/dev/profile-ownership.ts`):
+
+| What is gone | Who notices | How soon it starts stopping |
+| --- | --- | --- |
+| The isolated runner that started it | The launcher, which gets the runner's PID and start in `ORKESTRATOR_AGENT_TEST_OWNER` | Two checks, 2 s apart |
+| The checkout ([what counts as gone](#stop-and-reset)) | The launcher | The same |
+| The launcher, killed before it stopped anything | `profile-guardian.ts`, a process the launcher starts and holds a pipe to | At once |
+
+The guardian stops what `status.json` names, so Vite and Electron start behind a
+shell that waits until they are recorded there and then becomes them. A launcher
+killed before that leaves nothing: the shell exits. The guardian never signals
+the launcher itself. A runner that has exited counts as gone also while its
+parent has not reaped it.
+
+`status.json` then says `failed` with the reason. A profile you start by hand
+with `dev:test` has no runner to lose, so only the last two apply, and
+`mise run dev` has none of this. `dev:stop` and `dev:reset` work as usual
+afterwards.
+
+The launcher handles every SIGTERM it gets, not only the first: `mise run`
+forwards a signal that its whole process group already received, and a second
+one used to kill the launcher before it stopped its children. To stop
+`dev:test` from a script, signal the `mise` process alone and allow it a few
+seconds (`LAUNCHER_STOP_GRACE_MS`).
+
 Do not use a headless profile for native-window, menu or clipboard QA:
 `capturePage` hangs in this mode on Linux, and on macOS the menu bar and the
 window are never shown. On Linux the switch has to be on Electron's command
@@ -1406,7 +1446,7 @@ Record the commit, macOS/Electron versions, profile, exact commands, results
 and cleanup. A Linux pass or a mocked activation-policy call cannot close this
 qualification. Steps 1, 2 and 5 need a person watching the Mac's screen and
 are on the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md);
-steps 3 and 4 passed on `arktech-mini` on 2026-11-13, recorded in
+steps 3 and 4 passed on Mac A on 2026-11-13, recorded in
 [2181, task 4](../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md).
 
 None of this reaches the [Electron specs](#electron-specs-and-their-display),
@@ -1545,12 +1585,12 @@ sudo ufw allow proto tcp from 172.16.0.0/12 to any port 31500:31509 comment 'Ork
 ```
 
 Changing the host firewall is the host owner's decision; agents never run it.
-beelink has carried this rule since 2026-11-17; a profile there on a port in
-the range had both container signals `confirmed`
+Linux host A has carried this rule since 2026-11-17; a profile there on a port
+in the range had both container signals `confirmed`
 ([evidence](container-qualification.md#container-state-signals-on-a-firewalled-linux-engine-host-2026-11-17)),
 and again on 2026-11-28 on port 31500, with the on-demand reachability check
 `reachable`
-([evidence](container-qualification.md#beelink-as-the-firewall-host-for-the-signed-in-upgrade-runs-2026-11-28)).
+([evidence](container-qualification.md#linux-host-a-as-the-firewall-host-for-the-signed-in-upgrade-runs-2026-11-28)).
 A profile whose environment network was allocated from a `192.168.0.0/16` pool
 needs that network's subnet admitted as well (`docker network inspect` shows
 it), as the installed app's own rule on such a host does. The rule is removed
@@ -1867,7 +1907,7 @@ cases that way (`missed-final`, `approval`, `reconnect`, `hidden`,
 `no-renderer`, `steer` and `rebuild`; start the profile with
 `--fixture --fixture-environments local,container --no-agent-credentials
 --agent-platforms opencode --headless`). On a host whose
-firewall drops container traffic to the profile (beelink's ufw, for any
+firewall drops container traffic to the profile (Linux host A's ufw, for any
 agent tools port outside 31500–31509; start the profile with
 `--agent-tools-port` in that range instead, see
 [Containers behind a host firewall](#containers-behind-a-host-firewall---agent-tools-port)),
@@ -1913,14 +1953,15 @@ each is one sample, not a p95:
   (`oc2-bgfix-bg3`) passed. 1.19.5's `bash` could not background a command,
   so on that line, then the default, the case was `not-exercised` (rerun
   `oc2-bgfix-legacy1`).
-- Claude in a container (2026-11-11, beelink2, on a disposable rootless daemon
-  with host loopback, because the host's firewall drops the profile's port):
-  `missed-final`, `background` and `no-renderer` passed on a current image.
-  On an image built from `b9522a871`, before the bridges gained observation
-  mode (#1182), the backend read the idle group on every sweep (17 of 17, none
-  skipped) and the page kept reading every 1.5 s or so (largest gap 2.9 s), so
-  an older bridge keeps the baseline cadence on both sides.
-- OpenCode 2.2.6 in a container (2026-11-13, beelink, Linux x86_64, on a
+- Claude in a container (2026-11-11, Linux host B, x64, 16 cores, on a
+  disposable rootless daemon with host loopback, because the host's firewall
+  drops the profile's port): `missed-final`, `background` and `no-renderer`
+  passed on a current image. On an image built from `b9522a871`, before the
+  bridges gained observation mode (#1182), the backend read the idle group on
+  every sweep (17 of 17, none skipped) and the page kept reading every 1.5 s or
+  so (largest gap 2.9 s), so an older bridge keeps the baseline cadence on both
+  sides.
+- OpenCode 2.2.6 in a container (2026-11-13, Linux host A, Linux x86_64, on a
   disposable rootless daemon with host loopback, the runtime behind its
   egress gateway; `mise run verify:opencode2:container`, run `oc2c-run3`,
   to-do 0008 (retired) task 7): all seven cases passed. A warm-up shell turn
@@ -2161,7 +2202,7 @@ that `process.resourcesPath` sits beside the executable, that the window's URL
 is that `index.html` as a `file://` URL, and that `userData` is the profile's.
 The profile title shows only in the native window title: the packaged
 renderer is built without `VITE_ORKESTRATOR_PROFILE`, so its document title
-stays "Orkestrator AI". A pass takes about 15 seconds on beelink, because
+stays "Orkestrator AI". A pass takes about 15 seconds on Linux host A, because
 nothing waits for Vite. Native menu key equivalents are still not exercised:
 Playwright sends keys through Chromium, not the OS (0036 (retired) task 3; that pass
 is in the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)).
@@ -2182,7 +2223,7 @@ the app's own process tree with SIGKILL
 ([logging.md](../architecture/logging.md#health-summary-and-the-clean-exit-marker)).
 It does not drive the native save dialog. Outcomes and durations go to
 `output/agent-testing/electron-packaged/evidence-exit-marker-packaged.json`. A pass took
-10 s on arktech-mini (macOS, 2026-11-13) and 4.5 s on beelink (Linux x64, against
+10 s on Mac A (macOS, 2026-11-13) and 4.5 s on Linux host A (Linux x64, against
 `mise run package:linux:unpacked:test`, 2026-11-13). There `scripts/download-bun.sh`
 needs `shasum`, which Arch Linux ships in `/usr/bin/core_perl`, off a non-interactive
 shell's `PATH`; add that directory to `PATH` before building.
@@ -2227,12 +2268,12 @@ env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT \
   xvfb-run -a bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts
 ```
 
-beelink is the fleet's Linux display host for these specs. The user
+Linux host A is the fleet's Linux display host for these specs. The user
 installed Xvfb, xauth, xdotool and openbox there on 2026-11-28 and keeps
 them. Its whole-suite run under Xvfb with openbox, and the extra variables
 an agent shell on its Hyprland session clears, are recorded in to-do
 [2181](../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md)
-("Real-display run on beelink"). On beelink,
+("Real-display run on Linux host A"). On Linux host A,
 `terminal-input-resume-electron.spec.ts` timed out at its native resize on
 1280x800 Xvfb both with openbox and without a window manager. It passed at
 1920x1200 with openbox. Fixed in the spec on 2026-12-02: an agent shell there
@@ -2245,7 +2286,7 @@ small screen"). Electron sizes are in DIPs, so a display scale inherited
 from the desktop session shrinks the screen a spec sees. On macOS the spec
 launches with `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS` and checks once, after
 the initial title loads, that no window or Dock icon is visible. It passed
-10 of 10 runs that way on `arktech-mini` on 2026-12-06 (2181, "Terminal
+10 of 10 runs that way on Mac A on 2026-12-06 (2181, "Terminal
 resume on macOS").
 
 A direct run, or one without `xvfb-run`, that has neither `DISPLAY` nor
@@ -2327,8 +2368,9 @@ Two tests cover the recovery outside the unit tests
 mise run test:logged -- --name startup-live -- bun test ./e2e/agent-testing/electron-startup-recovery.integration.test.ts --parallel=1
 ```
 
-On a macOS display (mbp3, 2026-11-15) the whole suite printed no
-`[startup-recovery]` line apart from the covering spec's own, as expected.
+On a macOS display (Mac B, MacBook Pro, Apple M5 Max, 18 cores, 2026-11-15) the
+whole suite printed no `[startup-recovery]` line apart from the covering spec's
+own, as expected.
 
 `design-canvas-electron.spec.ts`, `electron-cleanup.spec.ts`,
 `web-annotations-electron.spec.ts`, `service-preview-seeded-electron.spec.ts`,
@@ -2396,7 +2438,7 @@ Its Vite-served renderer is exposed to
 while other work starts or stops containers; the `file://` renderer is not.
 
 Two things a spec has to do the way the app does (to-do 8301, retired
-2026-11-17, found both on mbp3's display):
+2026-11-17, found both on Mac B's display):
 
 - **Reload a window after switching its connection.** A Local window's
   `window.orkestrator` uses the direct gateway transport, and its
@@ -2734,7 +2776,7 @@ throttling. These are tasks 16 to 18 of
 
 #### Recorded run (2026-11-11)
 
-On beelink2 (Linux), `main` at `963ffa6ab`, on a disposable
+On Linux host B (Linux), `main` at `963ffa6ab`, on a disposable
 `--no-agent-credentials --agent-platforms codex --headless` profile at load
 averages from 4.6 to 43.7. The four restart cases had failed 4 of 4 in every run
 that day (to-do 7835, retired 2026-11-11). Two faults in the spec's harness
@@ -3984,8 +4026,8 @@ session and logs no line, so the spec requires the lines only for
 `--reviewers 2` and above. `build-pipeline/review-fanout-prompts.test.ts`
 guards the same line in the unit suite, and
 `apps/desktop/scripts/dev/auto-pipeline-arguments.test.ts` the runner's
-`--reviewers` parsing and log-level merge. The live count, taken on beelink2 on
-2026-11-14 with `mise run test:agent:auto-pipeline -- --reviewers 4`
+`--reviewers` parsing and log-level merge. The live count, taken on Linux host B
+on 2026-11-14 with `mise run test:agent:auto-pipeline -- --reviewers 4`
 (to-do 7566 (retired)): the one pass that dispatched the panel built 4
 prompts with 1 review-instruction read and 1 project-notes read. The unit
 count is the before side (the same four-reviewer pass read the notes 5 times
@@ -5304,7 +5346,10 @@ Artifacts are written below `output/agent-testing/<profile-or-run-id>/`, with
 traces and screenshots retained on failure and a JSON result summary. Browser
 artifacts are redacted after the run as a second defense for the short-lived
 session cookie. Oversized files and trees are removed rather than loaded without
-a bound or retained unredacted. Do not add gateway tokens, prompts, terminal
+a bound or retained unredacted. A trace keeps its steps, requests, page snapshots
+and screenshots, but not the modules the suite served itself: a kept
+`route.fulfill()` says `left out of the trace` and the size
+([limits](test-logs.md#other-bounded-test-artifacts)). Do not add gateway tokens, prompts, terminal
 output, or fixture contents to reports.
 
 ## Manual browser QA
@@ -5470,8 +5515,18 @@ docker run --rm --network none --mount "type=bind,source=$HOME/Library/Applicati
 ```
 
 Profiles whose checkout has since been deleted are removed automatically the
-next time any profile starts. `mise run dev:prune --dry-run` lists what would
-go; `--older-than <days>` also removes stopped profiles idle for that long, and
+next time any profile starts. A checkout counts as gone when its folder does not
+exist, or when the folder has `output/agent-testing` but neither `.git` nor
+`mise.toml`: a browser suite that outlives its environment creates the folder
+again for its output. Any other folder without the two does not count as gone,
+such as an empty one or one with only a stray file, because an unmounted disk
+can look like that. Neither does a path that cannot be read, also when the
+reason is a folder above it. The same rule
+(`checkoutIsGone` in `apps/desktop/scripts/dev/profile-ownership.ts`) decides
+when a running profile [ends by itself](#a-profile-nobody-is-left-to-stop). A
+running or starting profile is never removed, and a recreated folder is left
+where it is: only the profile's own data goes.
+`mise run dev:prune --dry-run` lists what would go; `--older-than <days>` also removes stopped profiles idle for that long, and
 the empty directories a reset or prune left that long ago. `mise run
 disk:report` shows everything Orkestrator work leaves on disk and who cleans it
 ([disk-usage.md](disk-usage.md)).
@@ -5480,10 +5535,11 @@ Always stop a profile when browser or manual QA is finished, even after a failed
 test, and reset it too unless keeping its state is intentional and stated in the
 handoff.
 
-Startup and empty-skeleton pruning coordinate through per-profile locks in
-the development root's `.profile-locks` directory. Pruning skips a locked
-name; startup reports a busy name so it can be retried. A process crash can
-leave a lock behind. Remove that name's lock directory only after confirming
+Startup and pruning coordinate through per-profile locks in the development
+root's `.profile-locks` directory. Pruning holds a profile's lock from the
+moment it looks at the profile until it has kept or removed it. Pruning skips a
+locked name; startup reports a busy name so it can be retried. A process crash
+can leave a lock behind. Remove that name's lock directory only after confirming
 no startup or prune operation for it is still running.
 
 ## Troubleshooting

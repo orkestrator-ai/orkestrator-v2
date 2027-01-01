@@ -151,7 +151,7 @@ const LAST_RUN: SelfImprovementRunSummary = {
           },
           {
             nodeId: "bk_old",
-            name: "old-mini",
+            name: "old-mill",
             diagnostics: "needs-update",
             conversations: "needs-update",
             conversationParts: 0,

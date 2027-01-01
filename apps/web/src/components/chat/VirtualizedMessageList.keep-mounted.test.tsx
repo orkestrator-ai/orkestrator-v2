@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import * as realVirtuoso from "react-virtuoso";
-import type { ListRange } from "react-virtuoso";
+import type { ListRange, VirtuosoProps } from "react-virtuoso";
 import { useRichRenderPriority } from "@/lib/chat/rich-render-priority";
 import { useArtifactLiveHostStore } from "@/stores/artifactLiveHostStore";
 import { pinRichViewKey } from "@/stores/richContentViewStore";
@@ -17,6 +17,7 @@ import type { TranscriptScrollController } from "@/lib/transcript-scroll/transcr
 let visible: ListRange = { startIndex: 0, endIndex: 2 };
 let scrollVirtuoso: ((range: ListRange) => void) | null = null;
 let lastFollowOutput: ((atBottom: boolean) => "auto" | false) | false | null = null;
+let lastItemSize: VirtuosoProps<unknown, unknown>["itemSize"];
 const realVirtuosoSnapshot = { ...realVirtuoso };
 
 function FakeVirtuoso({
@@ -27,6 +28,7 @@ function FakeVirtuoso({
   minOverscanItemCount,
   rangeChanged,
   followOutput,
+  itemSize,
 }: {
   data: unknown[];
   firstItemIndex?: number;
@@ -35,6 +37,7 @@ function FakeVirtuoso({
   minOverscanItemCount?: number | { top: number; bottom: number };
   rangeChanged?: (range: ListRange) => void;
   followOutput?: ((atBottom: boolean) => "auto" | false) | false;
+  itemSize?: VirtuosoProps<unknown, unknown>["itemSize"];
 }) {
   const [range, setRange] = useState(visible);
   useLayoutEffect(() => {
@@ -43,6 +46,7 @@ function FakeVirtuoso({
       setRange(next);
     };
     lastFollowOutput = followOutput ?? null;
+    lastItemSize = itemSize;
   });
   const overscan =
     typeof minOverscanItemCount === "number"
@@ -221,6 +225,16 @@ afterEach(() => {
 });
 
 describe("VirtualizedMessageList keep-mounted protection", () => {
+  // Virtuoso's own measure rounds, so the spacer for rows that leave the window
+  // was not as tall as they were, and moved the reader (flake 10971).
+  test("rows are measured with the fraction of their height", () => {
+    renderList();
+    const row = document.createElement("div");
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 320.5, 88.75);
+    expect(lastItemSize?.(row, "offsetHeight")).toBe(88.75);
+    expect(lastItemSize?.(row, "offsetWidth")).toBe(320.5);
+  });
+
   test("the row holding a text selection stays mounted while within the bound, then is released", () => {
     renderList();
     scrollTo(4);

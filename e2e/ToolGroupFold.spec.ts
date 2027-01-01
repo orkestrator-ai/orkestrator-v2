@@ -13,6 +13,10 @@ async function bottomGap(page: Page) {
     .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
 }
 
+async function listHeight(scroller: Locator) {
+  return scroller.evaluate((element) => element.scrollHeight);
+}
+
 /** Records every animation and every height the group's body takes, after layout. */
 async function observeGroupBody(page: Page) {
   await page.evaluate(definePaintedFrames);
@@ -283,16 +287,24 @@ async function readerSettled(scroller: Locator) {
  * animates a wheel, and Virtuoso's correction for a row that mounts above and
  * measures shorter than its estimate cancels the rest of the animation, so one
  * wheel moved 71 to 181 px of its 250. The reader keeps their place, but a fold
- * then takes 70 px off the end below them. Every wheel must move the list.
+ * then takes 70 px off the end below them.
+ *
+ * Every wheel must move the list or measure a row. One whose first step, a single
+ * pixel, mounts a row that shrinks the list past the reader's gap leaves them
+ * exactly where they were: the browser clamps the list to its end, and the
+ * correction returns the gap it had before the wheel (flake 10971).
  */
 async function releaseReader(page: Page, scroller: Locator) {
   const box = (await scroller.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
   let gap = await bottomGap(page);
   while (gap < 200) {
-    await page.mouse.wheel(0, gap - 250);
     const before = gap;
-    await expect.poll(() => bottomGap(page)).toBeGreaterThan(before);
+    const height = await listHeight(scroller);
+    await page.mouse.wheel(0, gap - 250);
+    await expect
+      .poll(async () => (await bottomGap(page)) > before || (await listHeight(scroller)) < height)
+      .toBe(true);
     await scrollQuiet(scroller);
     gap = await bottomGap(page);
   }

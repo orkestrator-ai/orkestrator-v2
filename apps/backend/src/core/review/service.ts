@@ -656,6 +656,7 @@ function resetReviewerForRestart(
   delete reviewer.report;
   delete reviewer.error;
   delete reviewer.startFailed;
+  delete reviewer.providerRetryAfterMs;
   delete reviewer.startedAt;
   delete reviewer.completedAt;
 }
@@ -1953,6 +1954,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           reviewer.status = "pending";
           delete reviewer.error;
           delete reviewer.startFailed;
+          delete reviewer.providerRetryAfterMs;
           delete reviewer.report;
           dropProvisionalFindings(reviewer);
           delete reviewer.providerSessionId;
@@ -2067,6 +2069,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             reviewer.status = "pending";
             delete reviewer.error;
             delete reviewer.startFailed;
+            delete reviewer.providerRetryAfterMs;
             dropProvisionalFindings(reviewer);
             delete reviewer.providerSessionId;
             delete reviewer.agentStarted;
@@ -6272,6 +6275,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         reviewer.status = "failed";
         reviewer.error = workflow.error;
         delete reviewer.startFailed;
+        delete reviewer.providerRetryAfterMs;
       }
     }
     if (workflow.addressFindingsSession?.status === "running") {

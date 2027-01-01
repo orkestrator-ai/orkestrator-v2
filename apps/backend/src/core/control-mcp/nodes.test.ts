@@ -294,7 +294,7 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
     for (const field of ["logs", "failures", "withheld"]) expect(answer).not.toHaveProperty(field);
     expect((answer as { missing: unknown }).missing).toEqual([
       { part: "logs", why: expect.stringContaining("does not recognise this command node's link") },
-      { part: "failures", why: expect.stringContaining("add it again") },
+      { part: "failures", why: expect.stringContaining("choose Repair link") },
     ]);
   });
 
@@ -506,7 +506,10 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       [new NodeUnavailableError("/home/someone", "credential-rejected"), /its current token/],
       [coded("outcome-unknown"), /connection to that machine was lost/],
       [coded("node-diagnostics-filters"), /refused the filters/],
-      [coded("node-diagnostics-link"), /does not recognise this command node's link/],
+      [
+        coded("node-diagnostics-link"),
+        /does not recognise this command node's link.*choose Repair link/,
+      ],
       // Leaves from before the codes answer with these exact words only.
       [new Error("Expected since to be an ISO timestamp with a time zone."), /refused the filters/],
       [new Error("Diagnostics require an attached command node."), /does not recognise/],

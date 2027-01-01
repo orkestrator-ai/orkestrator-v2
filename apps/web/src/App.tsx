@@ -83,13 +83,13 @@ import {
   loadBackendVersionReminder,
   loadAgentMailFullNotice,
   loadContainerHostReachabilityNotice,
+  loadCoordinatorAccountSwitchNotices,
   loadHostUpdateBanner,
+  loadNodeSshPromptDialog,
 } from "@/lib/window-view-loaders";
-import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
 import { LazyFileTransfersDialog } from "@/components/federation/LazyFileTransfersDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
-import { NodeSshPromptDialog } from "@/components/settings/machines/NodeSshPromptDialog";
 import { createLogger, formatLogError } from "@/lib/logger";
 import {
   CommandNodeScopeProvider,
@@ -113,8 +113,10 @@ const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
 const LazyArtifactLiveHost = lazy(loadArtifactLiveHost);
 const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
+const LazyCoordinatorAccountSwitchNotices = lazy(loadCoordinatorAccountSwitchNotices);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
 const LazyAgentMailFullNotice = lazy(loadAgentMailFullNotice);
+const LazyNodeSshPromptDialog = lazy(loadNodeSshPromptDialog);
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -1457,13 +1459,13 @@ function ConnectedApp() {
         </Suspense>
         <LazyLoadBoundary>
           <LazyAlertObserver />
+          <LazyCoordinatorAccountSwitchNotices />
+          {/* SSH prompts from this node's own tunnels to the nodes it commands. */}
+          <LazyNodeSshPromptDialog />
         </LazyLoadBoundary>
-        <CoordinatorAccountSwitchNotices />
         <LazyProjectCopyDialog />
         <LazyFileTransfersDialog />
         <LazyCommandHandoverDialog />
-        {/* SSH prompts from this node's own tunnels to the nodes it commands. */}
-        <NodeSshPromptDialog />
       </TooltipProvider>
     </FederationProvider>
   );

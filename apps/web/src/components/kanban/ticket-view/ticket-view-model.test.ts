@@ -32,12 +32,12 @@ describe("ticketNotesAvailability", () => {
           sync: {
             seq: 1,
             revs: {},
-            work: { nodeId: "bk_leaf", nodeName: "beelink", buildPipelineId: "p", updatedAt: "" },
+            work: { nodeId: "bk_leaf", nodeName: "birch", buildPipelineId: "p", updatedAt: "" },
           },
         },
         undefined,
       ),
-    ).toEqual({ available: false, reason: "Built on beelink: open its Notes there." });
+    ).toEqual({ available: false, reason: "Built on birch: open its Notes there." });
   });
 });
 

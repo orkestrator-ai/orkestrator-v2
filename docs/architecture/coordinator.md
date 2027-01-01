@@ -349,9 +349,12 @@ What keeps a status question from starting work:
   into a running one and never batched with other mail. The turn is marked on
   the conversation (`statusTurn`), and until another turn starts, Control MCP
   refuses every tool that does not declare itself read-only, except
-  `answer_status_question` and `ack_message`. Coordinators are read-only
-  outside Control MCP. A scheduled fire keeps the standing of the turn that
-  created it.
+  `answer_status_question` and `ack_message`, and a merge or its cancel once a
+  [merge instruction](#during-a-turn-and-from-the-queue) the user sent into that
+  turn has arrived, for the pull requests that instruction permits
+  (`assertSteeredMerge`). Another request that waits is not touched there.
+  Coordinators are read-only outside Control MCP. A scheduled fire keeps the
+  standing of the turn that created it.
 - **Instructed.** The question tells the coordinator not to act on it, and its
   later turns are ordinary ones, so nothing but that instruction stops it from
   acting then.
@@ -1015,9 +1018,10 @@ get this text.
 
 - **OS name.** `sw_vers` on a Mac (`macOS 27.0`). On Linux, `/etc/os-release`
   (`PRETTY_NAME`, else `NAME`), with `VERSION_ID` added when the name has no
-  number of its own and `ID_LIKE` naming what a derivative follows: beelink's
-  `PRETTY_NAME` is only `Omarchy`, which reads as `Omarchy 4.0.6 (like arch)`.
-  On Windows, `os.version()` (not yet seen on a real Windows backend).
+  number of its own and `ID_LIKE` naming what a derivative follows:
+  Linux host A's `PRETTY_NAME` is only `Omarchy`, which reads as
+  `Omarchy 4.0.6 (like arch)`. On Windows, `os.version()` (not yet seen on a
+  real Windows backend).
 - **Windows.** 5 minutes, 1 hour and 24 hours, named constants in
   `packages/protocol/src/machine-load.ts`. A worker runs for hours, so a
   one-minute figure is mostly noise. `os.loadavg()` is not the source: it is
@@ -1969,7 +1973,9 @@ the same `git diff --no-color --no-ext-diff --no-textconv --no-renames
 `diffArtifact: { path, bytes, sha256 }` in the package, and checks its bytes
 and digest with the package before each reviewer is dispatched. The
 reviewer instructions say to read that file when the session refuses Git
-(another agent's read-only session, or a Claude bridge older than this). A
+(another agent's read-only session, or a Claude bridge older than this); an
+OpenCode reviewer first tries the plain command once by itself
+([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)). A
 diff over 16 MiB, or one Git or the write could not produce, is left out
 and the package's limitations say so; the review itself never fails for
 it. The runner decodes the output as UTF-8. If it contains a replacement
@@ -1988,10 +1994,10 @@ on the image's real `claude` against a scripted Messages API, is
 [container qualification](../development/container-qualification.md)). Since
 2026-11-13 that spec also holds each reviewer's submission until it has read
 Reviewer 1's Agent Info during the running turn; on 2026-11-14 it passed on
-beelink (Arch Linux) on a disposable rootless daemon with RootlessKit's host
-loopback, Claude CLI 2.1.319 in the image: Agent Info showed "No sandbox,
-approvals denied" and "Claude's command sandbox cannot run commands in this
-container" while the reviewer turn was held, and the reviewers and
+Linux host A (x64, 16 cores; Arch Linux) on a disposable rootless daemon with
+RootlessKit's host loopback, Claude CLI 2.1.319 in the image: Agent Info showed
+"No sandbox, approvals denied" and "Claude's command sandbox cannot run commands
+in this container" while the reviewer turn was held, and the reviewers and
 consolidation then settled with the note on each. The display is also
 pinned by `AgentInfoButton.reviewers.test.tsx`. Stock Ubuntu with AppArmor's
 `bwrap-userns-restrict` passed in CI's restricted AppArmor phase
@@ -2180,7 +2186,7 @@ scripted reviewer on the container's loopback, is
 `container-multi-review-codex-read-only.spec.ts` (opt-in,
 `ORKESTRATOR_AGENT_TEST_FAKE_CODEX_REVIEW=1`; see
 [container qualification](../development/container-qualification.md)). It
-passed on 2026-11-14 on beelink's disposable rootless daemon with Codex
+passed on 2026-11-14 on Linux host A's disposable rootless daemon with Codex
 0.167.0 in the image: preparation submitted its plan; in each reviewer turn
 `cat` of the package and `ls` ran, the package's `git diff` was declined, the
 sealed diff file was read instead, `touch` and `apply_patch` were declined,
@@ -2473,8 +2479,8 @@ How it is verified, with no provider turn:
   loopback (`coordinator/mail-attachments-container-model-test-support.ts`,
   started with the image's `bun`). The model asks for `Read` on the path it
   found in the prompt, and the test checks the CLI returned the same bytes as
-  image content. Passed on beelink on 2026-11-17 with Claude Code 2.1.319, on
-  an image built from `main` at `0265e7882` inside a disposable rootless
+  image content. Passed on Linux host A on 2026-11-17 with Claude Code 2.1.319,
+  on an image built from `main` at `0265e7882` inside a disposable rootless
   daemon (`mise run docker:disposable`).
 - Not covered: Cursor and Grok recipients. Cursor's model is hosted and Grok
   needs a login, so their signed-in runs are on the
@@ -2897,6 +2903,11 @@ current. Other nodes' rows carry `prState` and these fields but never a URL,
 since summaries do not. They are states and counts only, never check names
 or logs. While that setting is off, the fields also say `prChecksRequired: false`
 and `prPipelineStatus` (`passed`, `running`, `failed`, `untested` or `none`).
+While a merge waits for tests that run again, `get_environment` adds
+`prMergeTests`: `state` (`running`, `waiting` or `on-hold`), `startedAt`, the
+counts `done`, `running`, `left`, `total` and `failed`, and `now`, the test that
+has run longest with its `since`. A check that is held gives its `reason` and
+`retryAt`. `now.name` is the one test name these fields carry.
 Operator reads are unchanged.
 
 `requiredFailed` is GitHub's `isRequired`, which the PR monitor asks only
@@ -3190,6 +3201,7 @@ The backend reads the user's message (`parseMergeInstruction`,
 - **The whole message is the instruction.** A condition, a negation, a quote,
   pasted text, an attachment or another task beside it permits nothing. Neither
   does a question, except “Can you merge …?” and one PR with a question mark.
+  This is the same for every way to send it.
 - **Named:** up to 20 PRs of this project by number or link, separated by commas,
   spaces, “and”, “&” or new lines.
 - **All:** “Merge all”, “Merge all three”, “Yes to all, merge please”. That is
@@ -3201,21 +3213,77 @@ The backend reads the user's message (`parseMergeInstruction`,
   no PR, because they had not been told. When the message names another count, or
   names one while GitHub gives no answer about one of them, nothing is
   permitted and the turn is told which ones are ready.
-- **Only a turn the user sent** can make a request (`turnMayRequestMerge`). Mail,
-  wakes, timers, recovery, a retry, a resend, a queued prompt and an API caller
-  cannot make one or extend it.
+- **Only a message the user typed and sent** in the main conversation can make a
+  request: one that starts a turn, one sent into a running turn (a steer), or one
+  that waited in the queue. Who started the running turn does not matter.
+  Mail, wakes, timers, recovery, a retry, a resend, the public CLI and API,
+  schedules, a steer marked `automated`, an answer to an agent's question, text
+  the backend wrote for the user, and another conversation cannot make one or
+  extend it (`turnMayRequestMerge`; `queuedOwnWords` in
+  `native-agent/queue-sender.ts`). The sender is decided where the message comes
+  in, never from its text: a tool result or a web page is not a message.
 
 Each PR is read on GitHub when the message is sent, and its request
 (`requestedMerges` on the conversation) covers that commit and base branch. One
 that is not open, or that GitHub gives no answer about, is not permitted. The
 turn's context block says what is permitted, in which order, or why nothing is.
+A merge that is refused although the user did send an instruction gives that
+reason (`MergeRequestActivity.refusal`) and does not ask for the wording again.
+The reason is given only for the PRs the message names, or for any after “Merge
+them all”.
 Every PR is then decided and merged by itself. The first try of each has to
 follow the order of the message (`assertMergeOrder`): a call for a later PR is
 refused until every earlier one was tried. A refusal or a wait counts as a try.
+That includes an earlier one that another message had asked for already (`after`
+on the request).
 
-**How long it lasts.** A request ends with its turn. Which turns still run is
-kept in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
-restart ends it too, and the user asks again. When Orkestrator itself
+##### During a turn and from the queue
+
+Such an instruction is recorded when the user sends it (`coordinator/sent-merges.ts`;
+`sentMerges` on the conversation). The record permits nothing until
+the message is delivered, and then makes one request however often it is delivered.
+Of two deliveries at once, the first makes the record. The newest 20 are kept, and
+older ones while their message waits in the queue, its delivery is not settled, or
+its turn runs and made no request from it yet. With 200 of those, a new
+instruction permits nothing and says so.
+
+- **A steer goes out at once; GitHub is read beside it.** Waiting for GitHub
+  first could make the steer miss its turn. The steer therefore carries a note
+  from what this machine knows: the PRs, their order, and that the merge call says
+  why one may not be merged. The note is a context block in front of the words,
+  which every provider passes on and transcripts leave out. A repeated send
+  carries the same note, because bridges compare the text.
+- **The merge call waits** for GitHub's answer, and for the steer to be known as
+  delivered, for up to 15 seconds. After that it says that nothing merged yet and
+  to call again; the user does not ask again. GitHub has 30 seconds to answer.
+- **It makes its request in the running turn** once the agent has the message. A
+  steer Claude accepted but has not read yet does not count. It adds to the
+  requests of the turn and ends none. One for a PR that is asked for already at
+  the same commit changes nothing.
+- **A steer that missed its turn** becomes a turn or a queued message, and the
+  request is made there, for the commits of when it was sent. One that was
+  refused or never arrived leaves nothing behind. An uncertain one counts once
+  its delivery is confirmed, if the turn still runs. A PR the user took back
+  meanwhile stays taken back wherever the message is delivered.
+- **A queued message** covers the commits and the ready notices of when the user
+  sent it, also when it is steered from the queue or delivered after a restart.
+  A PR whose commits changed while it waited is not merged, and the answer says
+  so. A saved edit is a new message, sent at that moment, also when only its
+  files changed or nothing did; an edit that is not saved changes nothing. A file
+  that is beside the message when it is delivered permits nothing. A message
+  queued by a version that kept no record permits nothing and says that.
+- **A message that found the agent busy** and went to the queue keeps what it
+  covered when it was first read. GitHub is not read a second time for it.
+
+Messages from an older client work the same: the backend does all of this.
+
+##### How long it lasts
+
+A request ends with its turn, and one made by a steer ends with the turn it was
+sent into (`turnStartedAt`), whoever started that. Which turns still run is kept
+in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
+restart ends it too, and the user asks again. A later steer into the same turn
+does not bring it back, also when it had made no request yet. When Orkestrator itself
 postpones the merge because affected tests have to run, or wait to run, it is
 marked `waiting` and stands without another message. The PR is followed, its
 notices come even with status wakes Off, and its `pr-ready` notice says that the
@@ -3233,11 +3301,13 @@ woken. A waiting request ends when:
   gives the project a new period (`mergeRequestEpochs` in `config.json`), and a
   request counts only in the period it was made in, even when it could not be
   removed or its message was still being sent;
-- 24 hours have passed since the user asked;
+- 24 hours have passed since the user asked, which for a message from the queue
+  is when they sent it. An older one still counts in its turn, but cannot wait;
 - the user takes it back: `github_write` with `kind: "cancel-merge"`
   (`cancel_coordinator_merge`) ends it, up to the moment the merge is sent to
-  GitHub. After that the answer is that it is too late. Nothing the coordinator
-  can call makes or extends one.
+  GitHub. After that the answer is that it is too late. It also takes the PR out
+  of a steer in this turn that has not made its request yet. Nothing the
+  coordinator can call makes or extends one.
 
 An answer about one request never changes a newer one for the same PR: each is
 told apart by its time, commit, base branch and period (`sameMergeRequest`).
@@ -4106,7 +4176,10 @@ carries a `deliveryNote` saying which. Peer mail never starts an environment.
 
 When a new main starts after the old one was closed, unhandled mail from the
 old main's inbox moves to it — a report still owed to a delegation stays held
-for that delegation, anything else is delivered.
+for that delegation, anything else is delivered. Mail bound to the conversation
+that asked never moves: an update on
+[work Orkestrator delegated](agent-messaging.md#delegated-work-in-orkestrator)
+is dropped with the home conversation it was for.
 
 Coordinator sessions participate in the same activity reconciler as environment
 sessions, so `idle` is an observed edge. That edge drains mail and the prompt
@@ -4724,6 +4797,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
 | Build pipeline | a stage `stalled` (`stallWarning`) | `settled` |
+| Build pipeline | `waiting` for a signed-in account: its step stopped because the account was signed out, and [it goes on by itself](agent-accounts.md#steps-that-go-on-by-themselves). Not terminal, so its end is still reported | always |
 | Build pipeline | a step of a pipeline it started has a plan waiting (`waiting`), keyed per plan request, with the step's address for `get_tab_state` | `settled` |
 | Build pipeline | `completed` (task, last verification, acceptance criteria, delivery), `failed` (error, acceptance criteria) | always |
 | Build pipeline | `cancelled` (task; the error only when stopping every agent could not be confirmed), keyed per cancel. Never reported as `failed`: it says the build was stopped on purpose, that a cancel the coordinator did not make itself is the user's decision, and not to restart, resume or rebuild it or start another build for the ticket unless the user asks. It offers only `get_build_pipeline` (to-do 7545 (retired) task 4, #2057) | always |

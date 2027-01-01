@@ -55,6 +55,7 @@ import {
   NodeEventWatchResultSchema,
   NodeEventWatchRenewalsSchema,
   NodesSystemUsageSchema,
+  NodeLinkRepairResultSchema,
   NodeListResultSchema,
   NodeOutcomeRecordSchema,
   NodeSshPromptViewSchema,
@@ -160,7 +161,12 @@ export const attachControllerCommand = defineCommand({
   critical: [],
 });
 
-/** Leaf side: a command node that forgets this node detaches itself. */
+/**
+ * Leaf side: a command node that forgets this node detaches itself. With
+ * `linkOnly`, for its user's Repair link, it stays attached and only the proof
+ * it is bound to goes, with the key trusted for its shells. Sent only to a leaf
+ * that advertises `node-link-release`: another one would detach.
+ */
 export const detachControllerCommand = defineCommand({
   domain: nodesDomain,
   name: "detach_controller",
@@ -169,8 +175,17 @@ export const detachControllerCommand = defineCommand({
   read: false,
   args: Schema.Struct({
     controllerId: optionalUnknown,
+    linkOnly: optionalUnknown,
+    /** With `linkOnly`: SHA-256 of the caller's proof. A binding to it works and stays. */
+    linkDigest: optionalUnknown,
+    /** With `linkOnly`: the user agreed to end the trusted key. Otherwise one is kept. */
+    endTrustedKey: optionalUnknown,
   }),
-  result: flagResult("detached"),
+  result: Schema.Struct({
+    detached: Schema.Boolean,
+    /** With `linkOnly`: nothing changed, because a key is trusted there. */
+    keyTrusted: Schema.optionalKey(Schema.Boolean),
+  }),
   critical: [],
 });
 
@@ -334,6 +349,26 @@ export const reconnectNodeCommand = defineCommand({
     nodeId: optionalUnknown,
   }),
   result: NodeViewSchema,
+  critical: [],
+});
+
+/**
+ * Repairs the link of a machine that does not recognise this command node's
+ * link proof: detaches there and attaches again. Only the user starts it.
+ * `accepted` holds the losses the user agreed to; a loss missing from it is
+ * answered with the outcome `confirm`, before anything changes.
+ */
+export const repairNodeLinkCommand = defineCommand({
+  domain: nodesDomain,
+  name: "repair_node_link",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    nodeId: optionalUnknown,
+    accepted: optionalUnknown,
+  }),
+  result: NodeLinkRepairResultSchema,
   critical: [],
 });
 
@@ -967,6 +1002,7 @@ export const NODES_COMMANDS = [
   forgetNodeCommand,
   discardNodeDetachCommand,
   reconnectNodeCommand,
+  repairNodeLinkCommand,
   listNodeSshPromptsCommand,
   answerNodeSshPromptCommand,
   probeNodeHostKeyCommand,

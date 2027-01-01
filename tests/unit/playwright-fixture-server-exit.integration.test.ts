@@ -63,7 +63,7 @@ async function startFixtureServer(onExit: () => void): Promise<string> {
       response.end("ok");
       return;
     }
-    // Gone the way the run on omarchy-hp saw it: no line, no warning.
+    // Gone the way the run on a 12-core Linux host saw it: no line, no warning.
     response.end("ok", () => {
       server.close();
       server.closeAllConnections();

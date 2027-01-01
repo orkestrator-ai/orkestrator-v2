@@ -80,6 +80,11 @@ export const REGISTERED_ERROR_CODES = {
    * `reason` is a fixed word; `field` names the offending setting.
    */
   "settings-save-rejected": { reason: "text", field: "text" },
+  /**
+   * An agent cannot start because this machine lacks its tool; `platform` is
+   * the one whose Settings section installs it (`agent-tools.ts`).
+   */
+  "agent-tool-missing": { platform: "text" },
   /** A pane layout save named a stale revision (`Pane layout revision conflict:`). */
   "pane-layout-revision-conflict": {},
   /** A design edit named a stale canvas or frame revision (`Design revision conflict:`). */

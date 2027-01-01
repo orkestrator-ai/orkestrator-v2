@@ -17,8 +17,8 @@ const legacy: StoredDesktopConnections = {
   connections: [
     {
       id: "c1",
-      name: "mini.tailnet.ts.net",
-      address: "https://mini.tailnet.ts.net",
+      name: "mill.tailnet.ts.net",
+      address: "https://mill.tailnet.ts.net",
       encryptedToken: "ZW5j",
       lastConnectedAt: "2026-10-01T00:00:00.000Z",
     },
@@ -74,14 +74,14 @@ describe("catalogue migration", () => {
     expect(catalogue.migratedFromVersion).toBe(1);
     expect(catalogue.activeConnectionId).toBe("c2");
     expect(catalogue.backends.map((backend) => backend.id)).toEqual(["c1", "c2"]);
-    const [mini] = catalogue.backends;
-    expect(mini!.fallbackName).toBe("mini.tailnet.ts.net");
-    expect(mini!.verifiedInstallationId).toBeUndefined();
-    expect(mini!.routes).toEqual([
+    const [mill] = catalogue.backends;
+    expect(mill!.fallbackName).toBe("mill.tailnet.ts.net");
+    expect(mill!.verifiedInstallationId).toBeUndefined();
+    expect(mill!.routes).toEqual([
       {
         id: migratedRouteId("c1"),
         kind: "https",
-        origin: "https://mini.tailnet.ts.net",
+        origin: "https://mill.tailnet.ts.net",
         encryptedToken: "ZW5j",
         enabled: true,
         lastConnectedAt: "2026-10-01T00:00:00.000Z",

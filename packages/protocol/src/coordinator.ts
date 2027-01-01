@@ -1,6 +1,12 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
+export type {
+  CoordinatorMergeRefusal,
+  CoordinatorMergeRequest,
+  CoordinatorSentMerge,
+} from "./coordinator-merges.js";
 import type { AgentMailMessageSummary } from "./agent-mail.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
+import type { CoordinatorMergeRequest, CoordinatorSentMerge } from "./coordinator-merges.js";
 import type { CoordinatorStandingInstruction } from "./coordinator-standing-instruction.js";
 import type { CoordinatorStandingWake } from "./coordinator-standing-wake.js";
 
@@ -124,28 +130,6 @@ export interface CoordinatorProviderQualification {
   delegation: boolean;
 }
 
-/**
- * One pull request the user asked to merge under Authorized merge "On request"
- * (docs/architecture/coordinator.md, "GitHub"). Only an admitted user turn
- * writes one; everything else can only end it.
- */
-export interface CoordinatorMergeRequest {
-  url: string;
-  /** The `lastTurnStartedAt` of the turn that asked. */
-  requestedAt: string;
-  /** The commit it covers: the one when asked, or Orkestrator's own update of it. */
-  headSha: string;
-  baseBranch: string;
-  /**
-   * The project's On request period it was made in. It counts in no other one,
-   * so turning the setting off and on again never brings it back. Absent until
-   * the setting has once been turned off.
-   */
-  epoch?: string;
-  /** Orkestrator postponed the merge for affected tests, so it outlives that turn. */
-  waiting?: true;
-}
-
 export interface CoordinatorConversation {
   id: string;
   tabId: string;
@@ -179,6 +163,8 @@ export interface CoordinatorConversation {
    * `standingMergeRequests`, which also says which still count.
    */
   requestedMerges?: CoordinatorMergeRequest[];
+  /** Merge instructions sent during a turn or from the queue. An older backend ignores them. */
+  sentMerges?: CoordinatorSentMerge[];
   /**
    * The user's "keep going" request, kept here so a compaction or a restart
    * cannot lose it (`coordinator-standing-instruction.ts`). Main conversations

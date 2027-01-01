@@ -67,7 +67,7 @@ describe("other project icon uses keep their sizing", () => {
   test("MachineHomeIcon shows the small image, unclipped, with its machine dot", () => {
     render(
       <TooltipProvider>
-        <MachineHomeIcon colorToken="green" machineName="mini" projectIcon={ICON} />
+        <MachineHomeIcon colorToken="green" machineName="mill" projectIcon={ICON} />
       </TooltipProvider>,
     );
     const wrapper = screen.getByTestId("machine-project-icon");

@@ -3071,10 +3071,10 @@ exit 1
       context.toolchainBinDir = toolchainBinDir;
       const commands = createCommandRegistry();
 
-      // Toolchains download at app startup, so a platform enabled mid-session
-      // has no binary yet. A separate PATH install must not masquerade as the
-      // managed executable selected for this backend generation; that used to
-      // start a bridge which only failed later during session creation.
+      // A platform enabled mid-session has no binary until it is installed. A
+      // separate PATH install must not masquerade as the managed executable;
+      // that used to start a bridge which only failed later during session
+      // creation.
       const pathFallbackDir = await createTempDir(`ork-electron-acp-path-${provider}-`);
       const pathFallback = path.join(pathFallbackDir, provider);
       await fs.writeFile(pathFallback, "#!/bin/sh\nexit 0\n");
@@ -3087,7 +3087,7 @@ exit 1
             { environmentId: environment.id },
             context,
           ),
-        ).rejects.toThrow(/enabled but not installed yet/);
+        ).rejects.toThrow(/is not installed .*Settings → .*select Install/);
       } finally {
         if (previousPath === undefined) delete process.env.PATH;
         else process.env.PATH = previousPath;
@@ -4157,6 +4157,31 @@ printf '%s' ${JSON.stringify(
       );
     }
   });
+
+  test.each(["claude", "codex"] as const)(
+    "refuses a local %s bridge when its CLI is nowhere on the machine",
+    async (provider) => {
+      const environment = createEnvironment({
+        id: `env-missing-${provider}`,
+        worktreePath: await createTempDir(`ork-electron-missing-${provider}-`),
+      });
+      const { context } = createContext(environment);
+      const commands = createCommandRegistry();
+      const previousPath = process.env.PATH;
+      process.env.PATH = await createTempDir("ork-electron-empty-path-");
+      try {
+        await expect(
+          commands.get(`start_local_${provider}_server_cmd`)?.(
+            { environmentId: environment.id },
+            context,
+          ),
+        ).rejects.toMatchObject({ code: "agent-tool-missing", platform: provider });
+      } finally {
+        process.env.PATH = previousPath;
+      }
+      expect(context.runtime.localServers.processCount()).toBe(0);
+    },
+  );
 
   test("does not persist bundled Claude fallback models in the host cache", async () => {
     const appRoot = await createTempDir("ork-electron-app-claude-fallback-models-");

@@ -52,6 +52,7 @@ The repository-wide guards that need no build run in one fast stage,
 guards below, the DOM absence scan, inheritance chains, test suite ownership,
 the raw-console directive scan, the [retired to-do citation](#retired-to-do-citations)
 scan, the [instruction file sizes](#instruction-file-sizes), the
+[private machine names](machine-names.md#the-check), the
 [theme colour names](#theme-colour-names), the
 [rules for tests that search source files](testing-guide.md#change-test-rules), the patched-dependency
 install check, and the flaky-test index, to-do index and

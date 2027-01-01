@@ -54,6 +54,8 @@ const repositoryRoot = path.resolve(import.meta.dir, "../..");
 // runs compare only when both read these exact bytes. That includes a link in it to a file
 // later retired (4501 (retired), for one): it is benchmark input, not documentation, so the
 // "Keep references current" rule does not reach it and no guard reads it as a reference.
+// One name in it was since replaced by a label of equal length, so results from before that
+// change were measured on content that differs in those bytes.
 export const RELAY_SAMPLE_PATH = path.join(import.meta.dir, "fixtures", "relay-sample.txt");
 
 export function readRelaySample(samplePath = RELAY_SAMPLE_PATH): {

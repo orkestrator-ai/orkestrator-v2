@@ -462,6 +462,72 @@ describe("Coordinator conversations are public sessions", () => {
     expect(record?.controls?.mode).toBeUndefined();
   });
 
+  test("a merge instruction sent with session.steer permits nothing, in the turn or as its own", async () => {
+    const {
+      harness,
+      service,
+      stub,
+      projectId,
+      sessionId,
+      environmentId,
+      tabId,
+      providerSessionId,
+    } = await coordinatorSetup();
+    await harness.storage.patchRepositorySettings(projectId, { authorizedMerge: "on-request" });
+    let running = true;
+    Object.assign(stub.provider, {
+      activeSteerRun: async () =>
+        running ? { state: "running", runId: "provider-turn" } : { state: "idle" },
+      steerSupported: async () => true,
+      steerStatus: async () => (running ? "dispatched" : "absent"),
+      performSessionAction: async () => ({ outcome: running ? "applied" : "idle" }),
+    });
+    const merges = async () => {
+      const workspace = await harness.storage.coordinators.getCoordinatorWorkspace(projectId);
+      const main = workspace!.conversations.find((item) => item.role === "main")!;
+      return { sent: main.sentMerges ?? [], requested: main.requestedMerges ?? [] };
+    };
+    setActivity(service, "claude", tabId, providerSessionId, "idle", environmentId);
+    const started = await harness.call(
+      "session.prompt",
+      { sessionId, prompt: "What is open?" },
+      { requestId: "merge-turn" },
+    );
+    expect(started.ok).toBe(true);
+    setActivity(service, "claude", tabId, providerSessionId, "working", environmentId);
+    const text = "Merge PR #7";
+    const steered = await harness.call(
+      "session.steer",
+      { sessionId, text },
+      { requestId: "merge-steer" },
+    );
+    expect(steered.ok).toBe(true);
+    expect(await merges()).toEqual({ sent: [], requested: [] });
+    // The same words from the user are recorded, so the sender made the difference.
+    await service.performProjectionAction({
+      environmentId,
+      agent: "claude",
+      logicalSessionKey: `env-${environmentId}:${tabId}`,
+      action: { kind: "steer", text },
+    });
+    const own = await merges();
+    expect(own.sent).toHaveLength(1);
+
+    running = false;
+    stub.setStatus(async () => "idle");
+    setActivity(service, "claude", tabId, providerSessionId, "idle", environmentId);
+    const missed = await harness.call<{ deliveredAs?: string }>(
+      "session.steer",
+      { sessionId, text },
+      { requestId: "merge-missed" },
+    );
+    if (!missed.ok) throw new Error(`${missed.error.code}: ${missed.error.message}`);
+    expect(missed.result.deliveredAs).toBe("new-turn");
+    expect(stub.sends.at(-1)?.prompt).toContain(text);
+    expect(stub.sends.at(-1)?.prompt).not.toContain("Merge permission:");
+    expect(await merges()).toEqual(own);
+  });
+
   test("commands, model controls, steering, interaction answers and stop preserve Coordinator policy", async () => {
     const { harness, service, stub, sessionId, environmentId, tabId, providerSessionId } =
       await coordinatorSetup();

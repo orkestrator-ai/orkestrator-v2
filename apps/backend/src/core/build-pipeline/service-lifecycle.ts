@@ -84,7 +84,12 @@ import {
   type WorkflowSupervisorStatus,
   type WorkflowWakeReason,
 } from "../workflows/index.js";
-import { discoverBuildPipelines, type BuildPipelineObligation } from "./scheduling.js";
+import {
+  ACCOUNT_WAIT_INTERVAL_MS,
+  discoverBuildPipelines,
+  type BuildPipelineObligation,
+} from "./scheduling.js";
+import { continuedByItselfRecently, dropPendingProviderRecovery } from "./provider-recovery.js";
 import { type BuildPipelineContext, BUILD_PIPELINE_PROGRESS_MS } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
@@ -151,6 +156,7 @@ function clearStageControlState(candidate: BuildPipeline): void {
   delete candidate.error;
   delete candidate.cancelledAt;
   delete candidate.failureContext;
+  delete candidate.providerRecovery;
   delete candidate.reconnectAttempt;
   delete candidate.pendingPromptAttempt;
   delete candidate.activePromptContext;
@@ -340,7 +346,9 @@ export class BuildPipelineLifecycle {
         }
       },
       admission: this.ctx.options.workflowAdmission ?? null,
-      withoutAdmission: (obligation) => obligation === "provision",
+      withoutAdmission: (obligation) => obligation === "provision" || obligation === "account-wait",
+      nextDelayMs: (_key, obligation) =>
+        obligation === "account-wait" ? ACCOUNT_WAIT_INTERVAL_MS : undefined,
       ...(this.ctx.options.schedulerClock
         ? {
             now: this.ctx.options.schedulerClock.now,
@@ -797,6 +805,8 @@ export class BuildPipelineLifecycle {
       pipeline.pausedFromPhase = previous;
       pipeline.phase = "paused";
       pipeline.pauseCause = "requested";
+      // Resume sends the step its own prompt.
+      dropPendingProviderRecovery(pipeline);
       // The warning says the stage "is still running"; a paused build has
       // stopped, and `advance` returns early for non-active phases so nothing
       // else would ever clear it.
@@ -1970,6 +1980,8 @@ export class BuildPipelineLifecycle {
         !candidate.failureContext ||
         candidate.failureContext.kind === "interactive-request"
       ) {
+        // The build went on by itself just before this Retry for the same sign-in.
+        if (continuedByItselfRecently(candidate)) return;
         rejection = new Error("This build has no failed stage to retry");
         return;
       }
@@ -1990,6 +2002,7 @@ export class BuildPipelineLifecycle {
       }
       delete candidate.error;
       delete candidate.failureContext;
+      delete candidate.providerRecovery;
       delete candidate.cancelledAt;
       delete candidate.reconnectAttempt;
       delete candidate.pendingPromptAttempt;
@@ -2074,6 +2087,7 @@ export class BuildPipelineLifecycle {
       }
       pipeline.phase = "failed";
       pipeline.cancelledAt = new Date().toISOString();
+      dropPendingProviderRecovery(pipeline);
       pipeline.error =
         abortErrors.length > 0
           ? `${BUILD_CANCELLED_ERROR}, but stopping every agent could not be confirmed: ${abortErrors.map(errorMessage).join("; ")}`

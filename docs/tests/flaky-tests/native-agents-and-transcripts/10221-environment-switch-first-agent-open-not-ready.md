@@ -11,7 +11,7 @@
 
 - **Base:** `c99e02ba0` (`git merge-base HEAD origin/main`), on branch
   `slow-link-performance-5e5b6479d97f-r1` (ui-performance 3004, PL-5).
-- **Host:** `beelink`, Intel Core Ultra 9 285H, 16 cores, 62 GiB, Linux
+- **Host:** Linux host A, Intel Core Ultra 9 285H, 16 cores, 62 GiB, Linux
   7.1.8; headless Chromium 159.0.8154.6. Other pipelines shared the host: the
   one-minute load average was between 1.4 and 19.9 at the start or end of
   the failing runs, so load alone does not explain it.
@@ -155,7 +155,7 @@
 ## Recurrence on 2026-12-16
 
 The isolated `interaction-timing.spec.ts >> environment switch timing` spec
-on beelink reproduced `SwitchFixtureNotReady (agent)` on run 1, before any
+on Linux host A reproduced `SwitchFixtureNotReady (agent)` on run 1, before any
 first-visit measurement, on both the clean base `5c9024ac5` (report
 `76c10d63`, 425 s) and the initial agent seed (`9c7c18cc`, 454 s).
 The final pane feedback fix (`2004e8b8`, 428 s) reproduced the same run 1 failure.

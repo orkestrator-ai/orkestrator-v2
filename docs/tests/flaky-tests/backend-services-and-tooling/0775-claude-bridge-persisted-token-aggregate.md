@@ -7,7 +7,7 @@
   - `Electron backend command registry > authenticates the persisted Claude token when a bridge arrives between health checks`
   - `Electron backend command registry > replaces a healthy Claude bridge when its persisted token does not authenticate`
 - **Owning file:** `apps/backend/tests/commands-registry-servers.test.ts`
-- **Original command:** `mise run test:logged -- --name full-suite-2 -- mise run test` on node mbp3, branch `todo-0041-control-mcp-voice-4a2c0ccc548b` rebased onto `main` at `a5d78cfc`.
+- **Original command:** `mise run test:logged -- --name full-suite-2 -- mise run test` on Mac B (MacBook Pro, Apple M5 Max, 18 cores), branch `todo-0041-control-mcp-voice-4a2c0ccc548b` rebased onto `main` at `a5d78cfc`.
 - **Worker configuration:** the default aggregate host-capacity plan (workspace, root, bridge and protocol groups concurrently).
 - **Failure:** `start_claude_server` rejected instead of resolving (`expect(received).resolves.toEqual(expected)`, line 1875, after 3,415.90 ms); the log beside it shows `[agent-accounts] Failed to sync the Claude login into the container: failed to connect to the docker API at unix:///tmp/orkestrator-no-docker-<pid>.sock`.
 - **Suite counts:** backend: 10,866 tests across 639 files, 10,734 passed, 115 skipped, 17 failed (these two, case 0244, and 14 OpenCode execution-policy conformance cases that fail on `main` because #1198 moved the pin to 1.19.4 while the test expects 1.19.0) in 626.64 s.

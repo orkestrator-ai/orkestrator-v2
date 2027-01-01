@@ -237,11 +237,9 @@ export function handleSessionMessage(message: JsonObject): boolean {
     }
     const releaseFile = process.env.FAKE_ACP_NEW_RELEASE_FILE;
     if (releaseFile && !existsSync(releaseFile)) {
-      const timer = setInterval(() => {
-        if (!existsSync(releaseFile)) return;
-        clearInterval(timer);
-        write({ jsonrpc: "2.0", id: message.id, result: sessionPayload() });
-      }, 10);
+      onlyWhenFileExists(releaseFile, () =>
+        write({ jsonrpc: "2.0", id: message.id, result: sessionPayload() }),
+      );
       return true;
     }
     write({ jsonrpc: "2.0", id: message.id, result: sessionPayload() });

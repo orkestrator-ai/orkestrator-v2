@@ -212,8 +212,9 @@ test("a helper that dies part-way reports exactly the writes it completed", asyn
 test("a helper timeout preserves completed writes and fails unanswered actions", async () => {
   // Block before the third mutation; the command runner must time out rather
   // than return a normal exit. Earlier synchronous result lines must survive.
+  // The helper ends by itself later, for when this test is killed meanwhile.
   installDockerShim(
-    'const fs_=require("node:fs"),unlink_=fs_.unlinkSync;let n_=0;fs_.unlinkSync=(...a)=>{if(++n_===3)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);return unlink_.apply(fs_,a);};',
+    'const fs_=require("node:fs"),unlink_=fs_.unlinkSync;let n_=0;fs_.unlinkSync=(...a)=>{if(++n_===3){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,180_000);process.exit(1);}return unlink_.apply(fs_,a);};',
   );
   const names = ["f0.txt", "f1.txt", "f2.txt", "f3.txt"];
   const directory = root(Object.fromEntries(names.map((name) => [name, name])));

@@ -308,6 +308,29 @@ describe("message fork boundaries", () => {
       annotations: [{ id: "fork-reference-1", text: "Quoted answer", comment: "Verify it" }],
     });
   });
+
+  test("restores a page's note as the page's and a design quote with its source", () => {
+    const rawContent = buildPromptWithTranscriptAnnotations("Check these", [
+      { id: "page", text: "Checkout button", comment: "Approve this", source: "browser" },
+      { id: "canvas", text: "Header frame", comment: "Too tight", source: "design" },
+      { id: "bare", text: "Cancel button", comment: "", source: "browser" },
+    ]);
+    const draft = getForkPromptDraft(
+      normalizeNativeMessage(message("annotated-user", "user", rawContent)),
+    );
+
+    // No `source: "browser"`: a draft would hand that quote to a web annotation
+    // thread and never send it.
+    expect(draft.annotations).toEqual([
+      { id: "fork-reference-1", text: "Checkout button", comment: "", pageNote: "Approve this" },
+      { id: "fork-reference-2", text: "Header frame", comment: "Too tight", source: "design" },
+      { id: "fork-reference-3", text: "Cancel button", comment: "", pageNote: "" },
+    ]);
+    expect(buildPromptWithTranscriptAnnotations(draft.text, draft.annotations)).toBe(rawContent);
+    expect(reconcileForkPromptDraft({ draftText: "", draftAnnotations: [] }, rawContent)).toEqual(
+      draft,
+    );
+  });
 });
 
 describe("fork attachment accounting", () => {

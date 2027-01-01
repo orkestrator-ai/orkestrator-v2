@@ -10,6 +10,7 @@ import type { DiffScanEvent } from "../src/core/diff-stats-service.js";
 import { runCommand } from "../src/core/shell.js";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership.js";
 import { lifecycleEnvironment } from "./container-lifecycle-fixtures.js";
+import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 // Build this checkout with `mise run docker:build:dev`; never use `latest`.
 // The Linux Engine workflow passes its per-run qualification image.
@@ -144,7 +145,7 @@ dockerTest(
         containerId,
         "sh",
         "-c",
-        "exec 3>>/workspace/bun.lock; printf 'held-open\\n' >&3; touch /tmp/worktree-writer-open; while [ ! -f /tmp/worktree-writer-close ]; do sleep 0.1; done; exec 3>&-; rm /tmp/worktree-writer-open",
+        `exec 3>>/workspace/bun.lock; printf 'held-open\\n' >&3; touch /tmp/worktree-writer-open; ${waitForFileCommand("/tmp/worktree-writer-close", "/tmp")}; exec 3>&-; rm /tmp/worktree-writer-open`,
       ]);
       await until(() => scans.length > beforeOpen, "a modify ring with the fd still open", 5_000);
       await docker(["exec", containerId, "test", "-f", "/tmp/worktree-writer-open"]);

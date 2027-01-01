@@ -307,11 +307,65 @@ ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
 - **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
   imports the changed scroll modules, and the earlier recurrence shows the same
   state without them.
-- **Not known at the time:** why the list stayed empty; the resolution below has
-  the cause. The trace again exceeded the 64 MiB sanitizer limit, which
+- **Not known at the time:** why the list stayed empty; the last section has the
+  cause. The trace again exceeded the 64 MiB sanitizer limit, which
   the run also reported as an error outside any test. The case was not rerun alone.
 
-## Third recurrence on 2026-12-31, the same empty `src`
+## Third recurrence on 2026-12-31
+
+Linux, base `a28917561`, branch `test-process-cleanup-da2de7ceb3c5-r1` at
+`19da061c7`, which changes only tests outside `e2e/`, their helpers, a Docker
+smoke script and documents. `mise run flaky:recurrence` said the base contains
+the fixes above and to reopen the case.
+
+- **Observed:** the Test step of a build ran `mise run test:agent:browser:isolated`
+  once (three shards, one worker each). `cap-source.ts` was not visible within
+  30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last assertion,
+  in the phone layout after the final reload. The error and Retry steps had
+  passed. That shard then ran out of its own 25 minutes with 57 of 60 cases
+  started.
+- **Evidence:** the page snapshot shows `src` expanded with an empty list, while
+  `.turbo` lists `fresh.o` and `inactive.o`. The screenshot shows
+  `Could not load folder.` with a Retry button on both `build` and `.turbo`, so
+  reads that the test no longer fails on purpose were failing by then. Pages of
+  the shard beside it showed host CPU at 96 to 99% earlier in the run.
+- **Not known:** why those reads failed. The case was not rerun alone.
+
+## Fourth recurrence on 2026-12-31
+
+Linux, the host and branch of the third, at `24846cacc`, which merges `main` at
+`6dfe89849` and still changes no file-tree, renderer, gateway or `e2e/` code.
+
+- **Observed:** the Test step ran `mise run test:agent:browser:isolated` once
+  (three shards, one worker each). `cap-source.ts` was again not visible within
+  30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last assertion.
+  This time the shard finished (50 passed, 9 skipped, this case failed). The
+  trace exceeded the sanitizer's 64 MiB limit.
+- **Evidence:** the page snapshot shows `src` expanded with an empty list, and
+  `fresh.o` and `inactive.o` listed, as in the earlier runs of this date. A page
+  of the shard beside it showed host CPU at 98%. Four runs on three branches
+  have now stopped at this one step, so it looks like one cause of its own rather
+  than load hitting a random step.
+- **Not known:** why the list of `src` stays empty after the reload. The case was
+  not rerun alone.
+
+## Fifth and sixth recurrence on 2026-12-31
+
+Linux, the same host and branch, at `5ab8a5cd8` and `5c7782f5a`. Of the files
+this case loads, the branch still changes none.
+
+- **Observed:** the Test step ran `mise run test:agent:browser:isolated` once at
+  each commit. Both times the case stopped at the same last assertion,
+  `browser-gateway.spec.ts:1042`, and the trace exceeded the sanitizer's limit.
+- **Evidence (`5c7782f5a`):** the page snapshot again shows `src` expanded with an
+  empty list. The screenshot shows `Loading folder…` on both `build` and
+  `.turbo`, above rows that were already listed, so folder reads had not
+  been answered by then. In the third recurrence the same two folders showed
+  `Could not load folder.`
+- **Not known:** why those reads are slow or fail after the last reload. The case was
+  not rerun alone.
+
+## Seventh recurrence on 2026-12-31, the same empty `src`
 
 Linux, base `a5d1ed3e8`, branch `recovery-copies-error-86b4fff9609b-r1` at
 `23c55d280`, which changes the recovery copies section of Environment settings,
@@ -322,16 +376,18 @@ The case failed after 57.4 s at the same line as above
 (`e2e/agent-testing/browser-gateway.spec.ts:1042`): `cap-source.ts` was not
 visible within 30 s in the phone layout after the final reload.
 
-- **Seen in the failure snapshot:** the same page as in the section above.
-  `src` was expanded with an empty list, and `build` and `.turbo` listed
+- **Seen in the failure snapshot:** the same page as in the first recurrence of
+  this date. `src` was expanded with an empty list, and `build` and `.turbo` listed
   `fresh.o` and `inactive.o`.
 - **Not known at the time:** the cause; the next section has it. The trace again
   exceeded the 64 MiB sanitizer limit, and the case was not rerun alone.
 
 ## Recurrence and resolution (2026-12-31), `src` open but out of view
 
-- **Answers all three recurrences above:** same assertion, same layout, and their
-  bases `9459fc71d`, `f6c3deff8` and `a5d1ed3e8` contain the change named below.
+- **Answers the recurrences of this date above:** same assertion, same layout, and
+  every base contains the change named below and not the fix. It does not explain
+  the failed or unanswered reads of `build` and `.turbo` seen in the third and
+  sixth; the wait for `cap-source.ts` fails without them.
 - **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
   alone: after the last reload, at phone width, `cap-source.ts` was not visible
   within 30 s. This was a steady failure, not a flake.

@@ -28,6 +28,7 @@ import {
 } from "../../scripts/download-agent";
 import { hashBundleIntegrity } from "../../scripts/verify-toolchain-artifacts";
 import { zipArchive } from "../../scripts/zip-archive";
+import { waitForFileScript } from "../helpers/fake-script-wait";
 
 const AGENT_NAMES = Object.keys(PINNED_TOOLCHAIN_VERSIONS);
 
@@ -532,7 +533,7 @@ describe("download-agent", () => {
   test("times out a hung version probe without replacing the installed executable", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ork-dl-test-"));
     try {
-      const contents = "#!/bin/sh\nwhile :; do :; done\n";
+      const contents = `#!/bin/sh\n${waitForFileScript('"$0.never-written"')}\n`;
       const bytes = Buffer.from(contents);
       const destination = path.join(root, "out");
       await Bun.write(path.join(destination, "grok"), "previous installation");

@@ -26,6 +26,7 @@ import {
   githubRangesSeedFile,
   readGithubRangesSeed,
 } from "../src/core/git/github-ranges-cache";
+import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const ENABLED = process.env.RUN_LIVE_DOCKER_TESTS === "1" && IMAGE.length > 0;
@@ -182,7 +183,7 @@ async function openHeldConnection(containerId: string, tag: string): Promise<voi
     "headers() { status=''; while IFS= read -r -t 5 line <&3; do [ -z \"$status\" ] && status=\"$line\"; [ \"$line\" = $'\\r' ] && break; done; printf '%s' \"${status%$'\\r'}\"; }",
     "request",
     `headers > /tmp/${tag}.first`,
-    `while [ ! -e /tmp/${tag}.go ]; do sleep 0.1; done`,
+    waitForFileCommand(`/tmp/${tag}.go`, "/tmp", 60_000),
     `if ! request 2>/dev/null; then echo write-failed > /tmp/${tag}.second; exit 0; fi`,
     `answer=$(headers); echo "\${answer:-no-answer}" > /tmp/${tag}.second`,
   ].join("\n");

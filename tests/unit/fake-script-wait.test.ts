@@ -1,9 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
-import { type ChildProcess, spawn } from "node:child_process";
+import { afterEach, describe, expect, test } from "bun:test";
+import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { waitForFileScript } from "../helpers/fake-script-wait";
+import type { Readable } from "node:stream";
+import {
+  shellWord,
+  waitForFileCommand,
+  waitForFileScript,
+  waitForFileSource,
+} from "../helpers/fake-script-wait";
 
 const roots: string[] = [];
 const children: ChildProcess[] = [];
@@ -28,10 +34,16 @@ async function startFake(body: (release: string) => string, beforeStart = ":") {
   const script = path.join(root, "fake");
   writeFileSync(
     script,
-    `#!/bin/sh\n${beforeStart}\n: > ${JSON.stringify(started)}\n${body(JSON.stringify(release))}\n`,
+    `#!/bin/sh\n${beforeStart}\n: > ${shellWord(started)}\n${body(shellWord(release))}\n`,
     { mode: 0o755 },
   );
-  const child = spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] });
+  return watch(root, spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] }));
+}
+
+/** Returns once the fake `child` has written `started` in `root`, or rejects as `startFake` does. */
+async function watch(root: string, child: ChildProcessByStdio<null, Readable, null>) {
+  const release = path.join(root, "release");
+  const started = path.join(root, "started");
   children.push(child);
   let output = "";
   child.stdout.on("data", (chunk) => (output += String(chunk)));
@@ -76,7 +88,8 @@ test("ends by itself when its folder is removed before the file is written", asy
 
 test("a wait left in the background by a trap ends with the folder too", async () => {
   const fake = await startFake(
-    (release) => `trap '(${waitForFileScript(release)}; echo released) & exit 0' TERM
+    // Double-quoted, as the trap itself is in single quotes.
+    () => `trap '(${waitForFileScript('"$0.release"')}; echo released) & exit 0' TERM
 kill -TERM $$`,
   );
   await new Promise<void>((resolve) => {
@@ -97,4 +110,77 @@ test("a fake that ends before it starts is reported at once", async () => {
   await expect(startFake(() => "echo started", "exit 3")).rejects.toThrow(
     "The fake ended with status 3 before it started",
   );
+});
+
+test("a path with characters the shell would expand still releases both shell forms", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "fake-script-wait-$HOME `echo x` $(echo y) it's-"));
+  roots.push(root);
+  const script = path.join(root, "fake");
+  const release = path.join(root, "release");
+  writeFileSync(
+    script,
+    `#!/bin/sh
+: > ${shellWord(path.join(root, "started"))}
+${waitForFileScript(shellWord(release))}
+${waitForFileCommand(shellWord(`${release}-2`), shellWord(root))}
+echo released
+`,
+    { mode: 0o755 },
+  );
+  const fake = await watch(root, spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] }));
+  writeFileSync(release, "release");
+  writeFileSync(`${release}-2`, "release");
+  expect(await fake.closed).toEqual({ code: 0, output: "released\n" });
+});
+
+// The other two forms, each with the folder as its working directory.
+const inline = {
+  "a command": (root: string, limit?: number) =>
+    spawn(
+      "sh",
+      ["-c", `: > started; ${waitForFileCommand("release", '"$PWD"', limit)}; echo released`],
+      {
+        cwd: root,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    ),
+  JavaScript: (root: string, limit?: number) =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `await Bun.write("started", "");
+        ${waitForFileSource(JSON.stringify(path.join(root, "release")), limit)}
+        console.log("released");`,
+      ],
+      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+    ),
+};
+
+describe.each(Object.entries(inline))("%s", (_, start) => {
+  async function startInline(limit?: number) {
+    const root = mkdtempSync(path.join(tmpdir(), "fake-script-wait-"));
+    roots.push(root);
+    return watch(root, start(root, limit));
+  }
+
+  test("goes on once the file is written", async () => {
+    const fake = await startInline();
+    expect(fake.child.exitCode).toBeNull();
+    writeFileSync(fake.release, "release");
+    expect(await fake.closed).toEqual({ code: 0, output: "released\n" });
+  });
+
+  test("ends by itself when its folder is removed before the file is written", async () => {
+    const fake = await startInline();
+    expect(fake.child.exitCode).toBeNull();
+    rmSync(fake.root, { recursive: true, force: true });
+    expect(await fake.closed).toEqual({ code: 1, output: "" });
+  });
+
+  test("gives up at its limit when nothing removes the folder", async () => {
+    const fake = await startInline(3);
+    expect(await fake.closed).toEqual({ code: 1, output: "" });
+    expect(existsSync(fake.root)).toBe(true);
+  });
 });

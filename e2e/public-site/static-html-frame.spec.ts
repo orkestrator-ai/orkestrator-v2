@@ -75,7 +75,8 @@ test("the built client ships the frame document and resolves frames to it", asyn
   // The hosted build defines the frame document's name for
   // `staticHtmlFrameSource`; without it the shipped client would fall back to
   // the `srcdoc` bootstrap the strict policy refuses.
-  const assets = path.join(publicSiteDistDirectory, "assets");
+  const dist = publicSiteDistDirectory();
+  const assets = path.join(dist, "assets");
   const scripts = (await readdir(assets)).filter((name) => name.endsWith(".js"));
   const referencing: string[] = [];
   for (const name of scripts) {
@@ -85,7 +86,7 @@ test("the built client ships the frame document and resolves frames to it", asyn
   }
   expect(referencing.length).toBeGreaterThan(0);
   expect(
-    (await readFile(path.join(publicSiteDistDirectory, STATIC_HTML_FRAME_DOCUMENT), "utf8")).length,
+    (await readFile(path.join(dist, STATIC_HTML_FRAME_DOCUMENT), "utf8")).length,
   ).toBeGreaterThan(0);
 
   // From a nested route the client resolves the frame at the origin root, where

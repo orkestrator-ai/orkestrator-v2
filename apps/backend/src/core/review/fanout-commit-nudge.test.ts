@@ -16,11 +16,12 @@ function harness(
     held?: { digest: string; ageMs: number };
     steer?: "supported" | "unsupported" | "absent" | "throws";
     activeState?: "running" | "idle";
+    agent?: ReviewerRecord["agent"];
   } = {},
 ) {
   const reviewer: ReviewerRecord = {
     id: "reviewer-1",
-    agent: "cursor",
+    agent: options.agent ?? "cursor",
     model: "default",
     status: "running",
     sessionKey: "review-session-key",
@@ -102,6 +103,20 @@ describe("committing a validated report that was never submitted", () => {
     expect(text).toContain(JSON.stringify(DIGEST));
     expect(text).toContain("leave `result` out");
     expect(reviewer.status).toBe("running");
+  });
+
+  test("gives an OpenCode reviewer, which has no key, the digest alone", async () => {
+    const { reviewer, runner, steers } = harness({
+      held: { digest: DIGEST, ageMs: REVIEW_RESULT_COMMIT_NUDGE_MS },
+      agent: "opencode",
+    });
+    await runner.advanceReviewers([reviewer]);
+    const text = String(steers[0]!.text);
+    expect(text).toContain(
+      `calling \`submit_review_report\` with \`validatedDigest\` ${JSON.stringify(DIGEST)}`,
+    );
+    expect(text).not.toContain("review-request");
+    expect(text).not.toContain("resultKey");
   });
 
   test("nudges a slot at most once across separately constructed supervisor passes", async () => {

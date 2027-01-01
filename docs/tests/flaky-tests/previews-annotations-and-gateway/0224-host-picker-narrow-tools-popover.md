@@ -872,7 +872,28 @@ may belong in the app and not only in the test.
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
 
-### The same failure once more, 2027-01-01
+## Recurrence on the new module route — 2027-01-01
+
+In `mise run test:agent:browser:isolated` (one worker per profile) on a Linux host,
+base `30259eb0c`, which has the new module route. The branch changes two other
+specs and no app code. `locator.click: Timeout 15000ms exceeded` on `Repository
+settings` at line 309. It was the only failure of the run. The owning file was not
+rerun alone.
+
+The trace rules out a slow page this time. In order:
+
+- the click on the project in the drawer ended after 0.4 s;
+- 55 ms later the drawer's toggle read `Open projects and environments`;
+- the click on that toggle succeeded after 0.6 s;
+- `Repository settings` was then not found for 15 s. The screenshot shows the
+  drawer closed and the project's Coordinator loaded.
+
+So the drawer was closed again, or never stayed open, after the test reopened it.
+That fits the cause read from the trace in the section above: the project's Home is
+selected late and closes the drawer a second time. What closed it in this run is not
+proved. No test was changed.
+
+## The same failure once more — 2027-01-01
 
 **Base.** `5857403eccbd6a9707a261ebef311a9557b351c3`, branch
 `provider-tool-download-d40b1d4f9412-r1` at `5545b40493`.
@@ -888,7 +909,7 @@ The kept trace shows the same order. The test clicked the project at 21,613 ms a
 the click on **Repository settings** began at 22,070 ms. It found the button, which was
 then "detached from the DOM", and the last screenshot shows the drawer closed. The
 request for the Home environment was not found in this trace, so that step is taken
-from the record above.
+from "Home selection closes the reopened drawer" above.
 
 **Not caused by the branch.** It installs a missing agent tool when a provider is
 enabled, which an `agent-test` profile such as this one never starts

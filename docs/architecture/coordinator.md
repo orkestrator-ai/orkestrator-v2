@@ -699,8 +699,10 @@ works across the nodes that node controls:
   ([which builds report one](../development/releasing.md#build-commit)). A
   `null` commit means unknown, not that a fix is missing;
   `list_environments` lists the project's environments on them as well.
-- The main coordinator can [read a machine’s logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
+- The main coordinator can [read a machine’s setup, logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
   with `get_node_diagnostics` and a connected leaf’s `nodeId`, even without a project copy.
+  Without a `nodeId` it reads its own machine, in every mode. Its context tells
+  it to do so before it asks the user to run a command on a machine.
 - Every environment and workflow tool takes an optional `nodeId` and works
   on that node's copy with the same contract as here: launches, jobs,
   prompts and messages open delegations that wake this conversation once,
@@ -739,8 +741,9 @@ works across the nodes that node controls:
   review did not show is not deleted; its row fails with that reason. A
   machine that was unavailable at review or is unreachable at execution fails
   independently. One message returns the results in input order, including
-  failure reasons. If a machine lost the reply to a deletion, check its state
-  before retrying. See
+  failure reasons. A deletion that outlasts its reply is followed until it has
+  ended, so the message comes after that. If the machine stays out of reach,
+  the outcome is unknown: check its state before retrying. See
   [node approvals](command-nodes.md#projects-on-leaf-nodes).
 - A batch call returns a `requestId`. Repeating the identical call with it
   returns the same request and, once decided, its outcome and every row,
@@ -1199,7 +1202,10 @@ A notice about a new event starts one too. A sweep of older state does not: it
 waits for the next main, so finished work from long-closed conversations cannot
 wake a fresh coordinator after a restart. See
 [Who hears a notice](#who-hears-a-notice). With no main open, the toolbar action
-reads **Start Coordinator**.
+reads **Start Coordinator**. Orkestrator's home is the exception: it takes no
+mail but updates addressed to the conversation that asked for the work, so after
+a close the user opens its next main with Start Coordinator. Its close button,
+close dialog and empty pane say that instead.
 
 Reading a coordinator (`CoordinatorService.get`, so `get_project_coordinator`,
 the panel's view and every coordinator `read_messages`) repairs nothing and
@@ -1521,7 +1527,8 @@ What each enforced platform actually does:
   shell: it allows a fixed
   list of reading commands (also as the commands of a `;`, `&&`, `||` list or
   plain pipe, quoted or not, each checked on its own and run as the words
-  checked) and refuses redirection, substitution, globs, `cd` or `git -C`
+  checked; file patterns are expanded by the hook, and output may go to
+  `/dev/null`) and refuses any other redirection, substitution, `cd` or `git -C`
   outside the checkout, Git reads from nested repositories, writing arguments
   (`uniq in out`, `sort -o`, `git diff --output`), path-qualified programs and the
   network-only `gh`, `curl` and `git ls-remote`. The SDK sandbox's default lets
@@ -1973,7 +1980,10 @@ and digest with the package before each reviewer is dispatched. The
 reviewer instructions say to read that file when the session refuses Git
 (another agent's read-only session, or a Claude bridge older than this); an
 OpenCode reviewer first tries the plain command once by itself
-([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)). A
+([agent-engines.md](agent-engines.md#an-opencode-reviewers-shell)), and a
+Codex reviewer in a container reads it first. Which commands a read-only shell
+runs, and why, is in
+[Reading commands in read-only shells](agent-engines.md#reading-commands-in-read-only-shells). A
 diff over 16 MiB, or one Git or the write could not produce, is left out
 and the package's limitations say so; the review itself never fails for
 it. The runner decodes the output as UTF-8. If it contains a replacement
@@ -2088,17 +2098,23 @@ Before the thread of such a turn starts, the bridge writes its own rules file,
 `CODEX_HOME/rules/orkestrator-read-only.rules`
 (`bridges/codex-bridge/src/codex-read-only-exec-rules.ts`), which Codex reads
 whenever a thread starts or resumes. It allows `basename`, `cat`, `cmp`,
-`comm`, `cut`, `diff`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
+`comm`, `cut`, `dirname`, `echo`, `grep`, `head`, `ls`, `nl`, `pwd`,
 `readlink`, `realpath`, `stat`, `tail` and `wc`, and `git status`,
 `git rev-parse`, `git ls-files` and `git merge-base`, also chained with pipes,
 `&&` or `;` inside `bash -lc`. A prefix rule lets any arguments follow, so
 only programs none of whose options writes a file or runs another program are
 listed: `rg` (`--pre`), `sed`, `find`, `awk`, `sort`, `xargs`, `env` and
-`git diff`/`show`/`log` (`--output=<file>`) are not. A command with a
-redirection or subshell is not split into plain commands, matches no rule and
-asks. The thread's developer instructions name the allowed commands, so the
-model reads diffs from its review package with `cat` rather than spending the
-turn on refused commands. The bridge rewrites the file only when its content
+`git diff`/`show`/`log` (`--output=<file>`) are not, nor is `diff`, whose `-l`
+starts the system's `pr`. A second rule forbids `--help` straight after one of
+the Git subcommands, because it starts the manual viewer; `-h` prints the usage.
+It holds for every Codex session on that `CODEX_HOME`. A command with a
+redirection, a subshell, a variable or an unquoted file pattern is not split into
+plain commands, matches no rule and asks, so one pattern loses the whole command.
+The thread's developer instructions name the allowed commands and these limits,
+and a container reviewer's prompt (`withCodexReviewerShell`) tells it to read the
+prepared diff first and not to run the package's `diffCommand`. Codex words the
+refusal its model reads, so a declined command cannot name the part there; the
+transcript does (`codexReadOnlyDeclineDetail`). The bridge rewrites the file only when its content
 differs; it is not an exec-policy amendment, which the bridge never offers.
 Other Codex sessions on that `CODEX_HOME` (the same container) also run these
 programs without asking afterwards. A failed write is logged
@@ -2901,6 +2917,11 @@ current. Other nodes' rows carry `prState` and these fields but never a URL,
 since summaries do not. They are states and counts only, never check names
 or logs. While that setting is off, the fields also say `prChecksRequired: false`
 and `prPipelineStatus` (`passed`, `running`, `failed`, `untested` or `none`).
+While a merge waits for tests that run again, `get_environment` adds
+`prMergeTests`: `state` (`running`, `waiting` or `on-hold`), `startedAt`, the
+counts `done`, `running`, `left`, `total` and `failed`, and `now`, the test that
+has run longest with its `since`. A check that is held gives its `reason` and
+`retryAt`. `now.name` is the one test name these fields carry.
 Operator reads are unchanged.
 
 `requiredFailed` is GitHub's `isRequired`, which the PR monitor asks only
@@ -4169,7 +4190,10 @@ carries a `deliveryNote` saying which. Peer mail never starts an environment.
 
 When a new main starts after the old one was closed, unhandled mail from the
 old main's inbox moves to it — a report still owed to a delegation stays held
-for that delegation, anything else is delivered.
+for that delegation, anything else is delivered. Mail bound to the conversation
+that asked never moves: an update on
+[work Orkestrator delegated](agent-messaging.md#delegated-work-in-orkestrator)
+is dropped with the home conversation it was for.
 
 Coordinator sessions participate in the same activity reconciler as environment
 sessions, so `idle` is an observed edge. That edge drains mail and the prompt
@@ -4316,10 +4340,8 @@ every round. There is no pane tab for any of them; the mailbox is the worker.
 - **Identity.** A worker sends, replies, acks and checks its inbox as its own
   mailbox, on every agent and every turn (`build-pipeline/pipeline-worker-identity.ts`):
   - A tool-mode stage turn's workflow-result capability carries the mail
-    tools of the worker the backend's record says owns that attempt. On
-    OpenCode the persistent workflow-result broker authenticates each mail
-    call with the current resultKey and signed capability, then resolves the
-    worker the same way.
+    tools of the worker the backend's record says owns that attempt, on
+    OpenCode as on every other agent.
   - A turn without one (build, address, fix, verify, PR, conflict resolution,
     reviewers and consolidation alike) gets its worker's identity from
     `BuildPipelineContext.workerMailTurn`. A bridge agent's turn connects
@@ -4787,6 +4809,7 @@ stable key; a key is sent once, recorded on the association
 | Multi Review | all reviewers finished and consolidation started (`reviews-finished`) | `stages` |
 | Build pipeline | `paused` by the supervisor on an error (a requested pause is not news) | `settled` |
 | Build pipeline | a stage `stalled` (`stallWarning`) | `settled` |
+| Build pipeline | `waiting` for a signed-in account: its step stopped because the account was signed out, and [it goes on by itself](agent-accounts.md#steps-that-go-on-by-themselves). Not terminal, so its end is still reported | always |
 | Build pipeline | a step of a pipeline it started has a plan waiting (`waiting`), keyed per plan request, with the step's address for `get_tab_state` | `settled` |
 | Build pipeline | `completed` (task, last verification, acceptance criteria, delivery), `failed` (error, acceptance criteria) | always |
 | Build pipeline | `cancelled` (task; the error only when stopping every agent could not be confirmed), keyed per cancel. Never reported as `failed`: it says the build was stopped on purpose, that a cancel the coordinator did not make itself is the user's decision, and not to restart, resume or rebuild it or start another build for the ticket unless the user asks. It offers only `get_build_pipeline` (to-do 7545 (retired) task 4, #2057) | always |
@@ -5066,7 +5089,7 @@ or close the watch is over: a later deletion is not reported.
 approved ends the watch without a notice, because the request's own answer already
 says what was deleted. `asRequestedDeletion` records the request on the watch
 (`deletionRequestedAt`) before deleting. One that fails is withdrawn, so a later
-deletion is news again; a lost answer from another node is not a failure. A merge or
+deletion is news again; an outcome that stays unknown is not a failure. A merge or
 close is still reported, and so is any deletion another coordinator or the user made.
 
 **Old news.** The first observation of a worker records its state. A worker
@@ -6183,7 +6206,7 @@ guarantee, not by one end-to-end scenario replayed per platform:
   `build-pipeline/pipeline-worker-mail.test.ts`; the coordinator tools for them, here and on a
   leaf: `control-mcp/pipeline-workers.test.ts`; worker derivation and carrier
   framing: `packages/protocol/src/pipeline-worker-mail.test.ts`; each worker's
-  own mail identity (result server, OpenCode broker, and the environment-wide
+  own mail identity (result server, OpenCode's included, and the environment-wide
   connection with `mailCapability`: send, reply, ack, forged, foreign and
   ended-worker refusals, restart): `agent-tools-pipeline-worker-mail.test.ts`;
   stage turns carrying it (`build-pipeline/worker-mail.test.ts`), each

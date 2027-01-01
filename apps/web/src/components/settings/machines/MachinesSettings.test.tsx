@@ -12,6 +12,7 @@ import { invoke } from "@/lib/native/backend";
 import { expectDomAbsent } from "../../../../../../tests/bounded-test-diagnostics";
 import {
   mockToastError,
+  mockToastSuccess,
   mockToastWarning,
   resetSonnerMocks,
 } from "../../../../../../tests/mocks/sonner";
@@ -1176,6 +1177,149 @@ describe("Machine settings", () => {
       command: "get_node_diagnostics",
       args: { filter: "disk" },
     });
+  });
+
+  /** A machine that refuses its logs until `repair_node_link` runs with every loss accepted. */
+  function installRefusing(
+    ends: string[] = [],
+    { node = {}, known = true }: { node?: Partial<NodeView>; known?: boolean } = {},
+  ) {
+    const view = (refused: boolean) =>
+      nodeView("build", "Build box", {
+        ...node,
+        connection: { ...BUILD.connection, ...(refused ? { linkRefused: true } : {}) },
+      });
+    let repaired = false;
+    const backend = install({
+      nodes: [view(known), ZED],
+      respond: (call) => {
+        if (call.command !== "get_node_diagnostics") return;
+        if (!repaired)
+          throw Object.assign(new Error("Diagnostics require an attached command node."), {
+            code: "node-diagnostics-link",
+          });
+        return {
+          capturedAt: "2026-12-17T12:00:00Z",
+          version: "2.42",
+          buildCommit: null,
+          uptimeSeconds: 12,
+          freeMemoryBytes: 1024,
+          freeDiskBytes: null,
+          logs: ["a log line"],
+          truncated: false,
+          failures: [],
+        };
+      },
+    });
+    const base = invokeMock.getMockImplementation()!;
+    const failure: { error: Error | null } = { error: null };
+    const accepted: unknown[] = [];
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "repair_node_link") return base(command, args);
+      accepted.push(args.accepted);
+      if (failure.error) throw failure.error;
+      if (ends.some((loss) => !(args.accepted as string[]).includes(loss)))
+        return { outcome: "confirm", ends };
+      repaired = true;
+      backend.list.nodes = [view(false), ZED];
+      return { outcome: "repaired", ends };
+    });
+    return { ...backend, accepted, failure };
+  }
+  const repairButton = (within_: ReturnType<typeof within>) =>
+    within_.findByRole("button", { name: "Repair link to Build box" });
+
+  test("a machine that refuses its logs is repaired from its row, without a question", async () => {
+    const { accepted } = installRefusing();
+    await renderPage();
+    const button = await repairButton(within(row("Build box")));
+    expectDomAbsent(within(row("Zed")).queryByTestId("link-refused"));
+    fireEvent.click(button);
+    await waitFor(() => expectDomAbsent(within(row("Build box")).queryByTestId("link-refused")));
+    expect(accepted).toEqual([[]]);
+    expectDomAbsent(screen.queryByRole("alertdialog"));
+    expect(mockToastSuccess).toHaveBeenCalledWith("The link to Build box is repaired");
+  });
+
+  // An older machine says so only once a read was refused.
+  for (const known of [true, false])
+    test(`the log view offers the repair and then shows the logs, when the list ${known ? "knows" : "does not know"} it refuses`, async () => {
+      installRefusing([], { known });
+      await renderPage();
+      const view = within(await openSettings("Build box"));
+      if (!known) fireEvent.click(view.getByRole("button", { name: "View logs" }));
+      const button = await repairButton(view);
+      expectDomAbsent(view.queryByText(/Could not read diagnostics/));
+      fireEvent.click(button);
+      expect(await view.findByText("a log line")).toBeTruthy();
+      expectDomAbsent(view.queryByTestId("link-refused"));
+    });
+
+  for (const portableWorker of [undefined, true] as const)
+    test(`a repair that ends something asks first, can be cancelled, and says what to set up again on ${portableWorker ? "a portable worker" : "a desktop"}`, async () => {
+      const { accepted } = installRefusing(["remote-access-key", "ticket-changes"], {
+        node: portableWorker ? { portableWorker } : {},
+      });
+      await renderPage();
+      fireEvent.click(await repairButton(within(row("Build box"))));
+      let dialog = within(await screen.findByRole("alertdialog"));
+      expect(dialog.getByText(/forgets the key it trusts/)).toBeTruthy();
+      expect(dialog.getByText(/could not collect are lost/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+      expect(accepted).toEqual([[]]);
+      expect(within(row("Build box")).getByTestId("link-refused")).toBeTruthy();
+
+      fireEvent.click(await repairButton(within(row("Build box"))));
+      dialog = within(await screen.findByRole("alertdialog"));
+      fireEvent.click(dialog.getByRole("button", { name: "Repair link" }));
+      expect(
+        await screen.findByText(portableWorker ? /fresh pairing code/ : /choose Trust key/),
+      ).toBeTruthy();
+      expect(accepted).toEqual([[], [], ["remote-access-key", "ticket-changes"]]);
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+      expectDomAbsent(within(row("Build box")).queryByTestId("link-refused"));
+    });
+
+  test("an older machine asks about work in transit, and what to check afterwards", async () => {
+    const { accepted } = installRefusing(["work-in-transit"]);
+    await renderPage();
+    fireEvent.click(await repairButton(within(row("Build box"))));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    expect(dialog.getByText(/Update Orkestrator on Build box first/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Repair link" }));
+    expect(await screen.findByText(/check that it arrived/)).toBeTruthy();
+    expect(accepted).toEqual([[], ["work-in-transit"]]);
+  });
+
+  test("a repair that failed says why and can be tried again", async () => {
+    const { failure } = installRefusing();
+    failure.error = new Error("Repairing the link of Build box stopped halfway.");
+    await renderPage();
+    fireEvent.click(await repairButton(within(row("Build box"))));
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith("Could not repair the link to Build box", {
+        description: "Repairing the link of Build box stopped halfway.",
+      }),
+    );
+    const button = (await repairButton(within(row("Build box")))) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  test("a repair that failed after the user agreed says what may have to be set up again", async () => {
+    const { failure } = installRefusing(["remote-access-key"]);
+    await renderPage();
+    fireEvent.click(await repairButton(within(row("Build box"))));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    failure.error = new Error("Stopped halfway.");
+    fireEvent.click(dialog.getByRole("button", { name: "Repair link" }));
+    expect(await screen.findByText("The repair of Build box did not finish")).toBeTruthy();
+    expect(screen.getByText(/choose Trust key/)).toBeTruthy();
+    expect(mockToastError).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+    expect(within(row("Build box")).getByTestId("link-refused")).toBeTruthy();
   });
 
   test("refuses an oversized snapshot from the machine instead of rendering it", async () => {

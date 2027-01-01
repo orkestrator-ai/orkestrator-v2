@@ -426,14 +426,26 @@ test("the progress counts what runs, and follows each command", async () => {
   });
   expect(total).toBeGreaterThan(0);
   const { intercept } = harness.repo;
+  const since = "2026-12-26T10:00:30.000Z";
+  let first: Record<string, unknown> = { status: "running", startedAt: since };
   harness.repo.intercept = (command, args) => {
     const answer = intercept(command, args) as { results: { status: string }[] };
     if (command !== "status_review_validation") return answer;
-    const [first, ...rest] = answer.results;
-    return { ...answer, results: [{ ...first, status: "passed", exitCode: 0 }, ...rest] };
+    const [one, ...rest] = answer.results;
+    return {
+      ...answer,
+      results: [{ ...one, ...first }, ...rest.map((result) => ({ ...result, status: "queued" }))],
+    };
   };
   await harness.service.pass("env-1");
-  expect(stored().tests).toEqual({ done: 1, total });
+  expect(stored().tests).toMatchObject({ done: 0, total, running: 1, failed: 0, now: { since } });
+  expect(stored().tests!.now!.name).not.toBe("");
+  first = { status: "failed", exitCode: 1 };
+  await harness.service.pass("env-1");
+  expect(stored().tests).toEqual({ done: 1, total, running: 0, failed: 1 });
+  first = { status: "passed", exitCode: 0 };
+  await harness.service.pass("env-1");
+  expect(stored().tests).toEqual({ done: 1, total, running: 0, failed: 0 });
   expect(await harness.decide(NEW)).toEqual({
     kind: "testing",
     reason: `The affected tests are running: 1 of ${total} are done.`,

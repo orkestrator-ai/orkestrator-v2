@@ -41,6 +41,44 @@ test("a failed read prints the tool's reason and nothing the leaf said", async (
   expect(output).not.toMatch(/EACCES|someone|hunter2/);
 });
 
+test("a leaf that only withholds its logs fails the check with the reason", async () => {
+  const signIn = { state: "unknown", checkedAt: null };
+  const tool = { state: "unknown", version: null, pinnedVersion: null };
+  const setup = {
+    run: { kind: null, unit: null, startedAt: null, restart: null },
+    providers: null,
+    github: { credential: null, tool, signIn },
+    tasks: null,
+    image: {
+      state: "unknown",
+      name: null,
+      builtForVersion: null,
+      olderThanBackend: null,
+      outdatedEnvironments: null,
+    },
+    restartInterrupts: null,
+    unknown: ["how it runs"],
+  };
+  const output = await printed(() => ({
+    outcome: "ok",
+    result: {
+      capturedAt: "2026-12-18T00:00:00.000Z",
+      version: "2.43",
+      buildCommit: null,
+      uptimeSeconds: 1,
+      freeDiskBytes: null,
+      freeMemoryBytes: 1,
+      logs: [],
+      truncated: false,
+      failures: [],
+      setup,
+      withheld: { reason: "link", parts: ["logs"] },
+    },
+  }));
+  expect(output).toContain("FAIL ND-01");
+  expect(output).toContain("Could not read diagnostics: that machine does not recognise");
+});
+
 test("an answer that is not a snapshot is not printed either", async () => {
   const output = await printed(() => ({ outcome: "ok", result: { logs: "/home/someone" } }));
   expect(output).toContain("FAIL ND-01");

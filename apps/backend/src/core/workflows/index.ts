@@ -7,7 +7,8 @@
 // supervision (`supervisor.ts`), elapsed-time poll deadlines (`poll-gate.ts`),
 // transcript-artifact authority for dispatched turns (`artifact-turns.ts`,
 // `transcript-artifacts.ts`), and structured workflow results: the result
-// service and its tools (`result-service.ts`, `result-tools.ts`), contracts,
+// service, its tools and the session they are tied to (`result-service.ts`,
+// `result-tools.ts`, `result-session.ts`), contracts,
 // registry and validators (`result-contracts.ts`, `result-registry.ts`,
 // `result-environment-validator.ts`, `result-graph-*.ts`,
 // `result-json-text.ts`, `result-final-text.ts`), missing-result prompts
@@ -42,6 +43,7 @@ export {
   LAST_ASSISTANT_TEXT_READ_LIMIT,
   lastAssistantText,
   missingWorkflowResultMessage,
+  workflowProviderStopContinuationPrompt,
   workflowRestartContinuationPrompt,
   workflowResultRefusals,
   workflowResultReminderPrompt,
@@ -58,11 +60,15 @@ export {
   type WorkflowResultReader,
   type WorkflowResultRefusals,
 } from "./result-service.js";
+export { registerWorkflowResultSlotTools, registerWorkflowResultTools } from "./result-tools.js";
+export { commitValidatedResultText } from "./result-nudge.js";
 export {
-  registerWorkflowResultBrokerTools,
-  registerWorkflowResultSlotTools,
-  registerWorkflowResultTools,
-} from "./result-tools.js";
+  createForeignSessionServer,
+  foreignSessionCall,
+  foreignSessionReason,
+  usesSessionBoundResults,
+  type ForeignSessionCall,
+} from "./result-session.js";
 export {
   DEFAULT_WORKFLOW_DISCOVERY_MS,
   KeyedWorkflowSupervisor,

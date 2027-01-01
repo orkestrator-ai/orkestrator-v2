@@ -12,7 +12,7 @@ import {
   noteClaudeAuthenticationFailure,
   noteClaudeAuthenticationWorked,
 } from "../claude-sign-in.js";
-import { claudeApiErrorCode } from "../claude-api-errors.js";
+import { claudeApiErrorCode, claudeApiErrorText } from "../claude-api-errors.js";
 import { claudeEvidenceTurnId, claudeToolUses, recordClaudeToolUse } from "../change-evidence.js";
 import { eventEmitter } from "../event-emitter.js";
 import { noteSessionLoginRefused, setSessionAuthNotice } from "../session-auth-notice.js";
@@ -123,6 +123,9 @@ export function handleAssistantMessage(turn: TurnState, message: SDKMessage): vo
   // its own tool's outcome. A later real answer means the request recovered.
   if ((message as SDKAssistantMessage).parent_tool_use_id == null) {
     turn.apiErrorCode = claudeApiErrorCode(assistantError);
+    turn.apiErrorText = turn.apiErrorCode
+      ? claudeApiErrorText((message as SDKAssistantMessage).message?.content)
+      : undefined;
   }
   if (assistantError === "authentication_failed") {
     noteClaudeAuthenticationFailure();

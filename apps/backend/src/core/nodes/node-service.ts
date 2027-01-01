@@ -10,7 +10,7 @@ import {
 } from "./remote-access-authority.js";
 import { createHmac } from "node:crypto";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import type { DiagnosticsLink } from "./diagnostics-link.js";
+import { releaseLink, type DiagnosticsLink, type LinkRelease } from "./diagnostics-link.js";
 import { changeWorkerGitHub } from "./worker-github.js";
 import {
   assertAdoptableEntry,
@@ -83,6 +83,7 @@ import {
 import {
   NodeLink,
   NodeOutcomeUnknownError,
+  NodeUnavailableError,
   NODE_HELLO_TIMEOUT_MS,
   type NodeLinkTimers,
 } from "./node-link.js";
@@ -219,6 +220,9 @@ export class NodeService {
   private readonly interactiveStarts = new Map<BackendId, Promise<void> | null>();
   private lastMode: NodeMode | null = null;
   private readonly changeListeners = new Set<() => void>();
+  private readonly linkReleaseListeners = new Set<(controllerId: BackendId) => void>();
+  /** Repairs still running on links that were removed: a detach goes after them. */
+  private readonly endingRepairs = new Map<BackendId, Promise<void>>();
   private readonly detachListeners = new Set<(controllerId: BackendId) => void>();
   private changeQueued = false;
   /** Leaf side: settings handed down by attached command nodes. */
@@ -299,6 +303,15 @@ export class NodeService {
   subscribe(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
+  }
+
+  /**
+   * A command node's link proof and trusted key were released for its user's
+   * Repair link. It is still attached, so what waits for it here stays.
+   */
+  onControllerLinkReleased(listener: (controllerId: BackendId) => void): () => void {
+    this.linkReleaseListeners.add(listener);
+    return () => this.linkReleaseListeners.delete(listener);
   }
 
   /** A command node detached from this node (by itself or by the user here). */
@@ -427,6 +440,13 @@ export class NodeService {
       if (!nodes.some((node) => node.nodeId === nodeId)) {
         link.stop();
         this.links.delete(nodeId);
+        const { rebinding } = link;
+        if (rebinding) {
+          this.endingRepairs.set(nodeId, rebinding);
+          void rebinding.then(() => {
+            if (this.endingRepairs.get(nodeId) === rebinding) this.endingRepairs.delete(nodeId);
+          });
+        }
       }
     }
     for (const node of nodes) {
@@ -462,8 +482,9 @@ export class NodeService {
    * and before that only by a proof signed with the controller's trusted key
    * (`attachController`): a second client holding the same gateway bearer can
    * claim the public controller ID, but not the link's proof. The digest is kept with
-   * the attachment, so a leaf restart does not reopen it, and detaching (the
-   * user, or the command node forgetting this node) clears it for re-pairing.
+   * the attachment, so a leaf restart does not reopen it. Detaching (the user, or
+   * the command node forgetting this node) and a link repair
+   * (`releaseControllerLink`) clear it for re-pairing.
    */
   admitsDiagnostics(link: DiagnosticsLink): boolean {
     const id = link.controllerId;
@@ -642,7 +663,14 @@ export class NodeService {
       for (const listener of this.shellPairedListeners) listener(parsed.controllerId);
     if (!wasLeaf) this.applyMode();
     this.emitStatus();
-    return { nodeId: selfId, mode: this.mode() };
+    return {
+      nodeId: selfId,
+      mode: this.mode(),
+      // Only whether the caller's own proof is the bound one, which a refused read says too.
+      ...(link && link.controllerId === parsed.controllerId
+        ? { linkAccepted: this.admitsDiagnostics(link) }
+        : {}),
+    };
   }
 
   /**
@@ -688,6 +716,24 @@ export class NodeService {
     await this.clearOrphanedWorkerGitHub();
     await this.inheritedSettings.forget(controllerId);
     return { detached: result.detached };
+  }
+
+  /** `detach_controller` with `linkOnly` ({@link releaseLink}). */
+  async releaseControllerLink(
+    release: LinkRelease,
+  ): Promise<{ detached: false; keyTrusted?: true }> {
+    const { controllerId } = release;
+    if (!isBackendId(controllerId)) throw new Error("Expected controllerId to be a node identity.");
+    const result = await this.storage.nodes.mutateNodeAttachments((current) => {
+      const { next, keyTrusted } = releaseLink(current, release);
+      return { next, result: { value: next ?? current, released: next !== null, keyTrusted } };
+    });
+    this.attachments = result.value;
+    if (result.released) {
+      this.shellAuthority.detach(controllerId);
+      for (const listener of this.linkReleaseListeners) listener(controllerId);
+    }
+    return { detached: false, ...(result.keyTrusted ? { keyTrusted: true as const } : {}) };
   }
 
   listControllers(): ControllerView[] {
@@ -1132,6 +1178,25 @@ export class NodeService {
       await link.start({ interactive: true });
     }
     return this.getNode(link?.nodeId ?? view.nodeId);
+  }
+
+  /** The live link of a registered machine, for the user's Repair link (`NodeLinkRepair`). */
+  async repairableLink(nodeId: unknown): Promise<NodeLink> {
+    if (this.isLeaf()) {
+      throw new NodeRefusalError(
+        NODE_REFUSAL_CODES.nodeIsSubordinate,
+        "This node is in leaf mode; its command activity is suspended.",
+      );
+    }
+    this.assertHandoverEditable(await this.currentRegistry());
+    const view = await this.getNode(nodeId);
+    const link = this.links.get(view.nodeId);
+    if (!link?.connected) {
+      throw new NodeUnavailableError(
+        `${view.displayName} is not connected. Its link can be repaired once it is.`,
+      );
+    }
+    return link;
   }
 
   /**
@@ -2160,6 +2225,8 @@ export class NodeService {
       await this.discardPendingDetach(nodeId);
       return false;
     }
+    // An attachment a repair has in flight must not land after this detach.
+    await this.endingRepairs.get(nodeId);
     const selfId = await this.self();
     const detachLink = this.oneShotLink({
       nodeId,

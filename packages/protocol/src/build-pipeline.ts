@@ -15,6 +15,10 @@ import {
   isPipelineSessionActivity,
   type PipelineSessionActivity,
 } from "./build-pipeline-session-activity.js";
+import {
+  isPipelineProviderRecovery,
+  type PipelineProviderRecovery,
+} from "./pipeline-provider-recovery.js";
 import { isStructuredReviewReport, type StructuredReviewReport } from "./structured-review.js";
 import { isPersistedReviewPackage, type PersistedReviewPackage } from "./review-workflow.js";
 import {
@@ -1733,6 +1737,8 @@ export interface BuildPipeline {
   pauseCause?: "requested" | "supervisor";
   error?: string;
   failureContext?: PipelineFailureContext;
+  /** What a step its provider stopped waits for, and how often it went on by itself. */
+  providerRecovery?: PipelineProviderRecovery;
   reconnectAttempt?: PipelineReconnectAttempt;
   pendingPromptAttempt?: PipelinePromptAttempt;
   activePromptContext?: PipelineFailureContext;
@@ -2706,6 +2712,10 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
       value.pauseCause !== "supervisor") ||
     !isOptionalString(value.error) ||
     (value.failureContext !== undefined && !isFailureContext(value.failureContext)) ||
+    (value.providerRecovery !== undefined &&
+      !isPipelineProviderRecovery(value.providerRecovery, (phase) =>
+        RESUMABLE_PHASES.has(phase as ResumableBuildPhase),
+      )) ||
     (value.reconnectAttempt !== undefined && !isReconnectAttempt(value.reconnectAttempt)) ||
     (value.pendingPromptAttempt !== undefined && !isPromptAttempt(value.pendingPromptAttempt)) ||
     (value.activePromptContext !== undefined && !isFailureContext(value.activePromptContext)) ||

@@ -551,8 +551,10 @@ window named by the refusal, or from a single exhausted window when that is the
 only reported candidate (`failure.resetsAt`). The
 text classifier is permanent: Cursor, Grok, OpenCode and Pi have no code, and
 neither do older bridges or rows recorded before the field. Claude's failure
-text is often only "Claude ended the turn on an API error.", so its code is
-what names the reason.
+text is "Claude ended the turn on an API error", followed by the CLI's own
+words when its synthetic reply carried an error code (scrubbed, at most 500
+characters; an older bridge never adds them). Its code is what names
+the reason.
 
 Each reason lists candidate remedies (sign in, retry, change model), and the
 host offers only those it can perform, on the transcript's last row only. A

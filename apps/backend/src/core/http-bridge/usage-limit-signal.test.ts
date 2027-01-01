@@ -49,6 +49,29 @@ describe("bridge usage-limit errorCode", () => {
 });
 
 describe("bridge failureReason", () => {
+  test("a workflow's status read gets the reason and how long the provider asked to wait", async () => {
+    const failed = (retryAfterMs: unknown) =>
+      httpProvider(
+        () =>
+          Response.json({
+            status: "error",
+            error: "Claude ended the turn on an API error.",
+            failureReason: "rate-limit",
+            failedTurn: { id: "t", occurredAt: "2027-01-01T00:00:00.000Z", retryAfterMs },
+          }),
+        claudeConnection,
+      ).provider;
+    expect(await readProviderStatus(failed(90_000), "session-1")).toEqual({
+      status: "error",
+      error: "Claude ended the turn on an API error.",
+      failureReason: "rate-limit",
+      retryAfterMs: 90_000,
+    });
+    expect(await readProviderStatus(failed("soon"), "session-1")).not.toHaveProperty(
+      "retryAfterMs",
+    );
+  });
+
   test("a known reason travels beside the error only", () => {
     expect(bridgeSessionErrorFields({ error: "API error", failureReason: "billing" })).toEqual({
       error: "API error",

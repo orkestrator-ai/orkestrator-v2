@@ -26,6 +26,9 @@ const ON_DEMAND_MODULES = [
   "components/HostUpdateBanner.tsx",
   "components/agent-mail/AgentMailFullNotice.tsx",
   "components/BackendVersionReminder.tsx",
+  "components/federation/CoordinatorAccountSwitchNotices.tsx",
+  // Reads the SSH prompts still open when it mounts.
+  "components/settings/machines/NodeSshPromptDialog.tsx",
   // The approval dialogs read what is pending when they mount.
   "components/federation/ApprovalDialogs.tsx",
   "components/federation/FileTransfersDialog.tsx",
@@ -64,12 +67,15 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
+  // Checks an answer that only a machine's settings dialog asks for.
+  "../../../packages/protocol/src/contract/domains/nodes/diagnostics-bounds.ts",
   // The action request watcher and its row parsers (the worker question and
   // project-home message checks) load just after first paint; the dialog
   // still parses every pending row before offering it.
   "lib/portal/action-requests.ts",
   "lib/portal/action-request-rows.ts",
   "lib/portal/deletion-requests.ts",
+  "lib/portal/deletion-slots.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -121,6 +127,12 @@ const ON_DEMAND_MODULES = [
   // The message on opening an environment with unread work loads with the first one.
   "components/environments/environmentUnreadToast.tsx",
   "lib/agent-tab-name.ts",
+  // Start, stop, restart and fork on another machine load with the first one.
+  "lib/federation/federated-lifecycle.ts",
+  // Following a deletion on another machine loads with the first one.
+  "components/federation/delete-federated-environment.ts",
+  "components/federation/deletion-toast.tsx",
+  "../../../packages/protocol/src/environment-deletion-follow.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -132,6 +144,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/coordinator/index.ts",
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/files/index.ts",
+  "../../../packages/protocol/src/contract/domains/mcp/index.ts",
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/pull-requests/index.ts",
@@ -326,13 +339,29 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * measures 881 modules and 7,616,526 bytes, under the unchanged budget.
  * Loading the toolbar and workspace on demand (network-bytes ticket 3005) left
  * 796 modules and 6,877,308 bytes, so both budgets went down.
+ * The machine setup branch merged with main at 5f1b83e42 (797 modules and
+ * 6,930,914 bytes) measures 798 modules and 6,931,006 bytes, under the
+ * unchanged budget: the nodes domain gained the setup part, and the bounds of
+ * an answer (`diagnostics-bounds.ts`) load with Settings instead.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
+ * The provider recovery branch on main at bb403120e measured 805 modules and
+ * 6,955,517 bytes, over the bytes. Its own additions stay: they check the build
+ * records the stores read at startup. Loading the coordinator account switch
+ * notices and the SSH prompt of this node's tunnels (about 8 KB) with the
+ * window's observers left 802 modules and 6,947,745 bytes, under the unchanged
+ * budget: the prompt reads what is open when it mounts, and a switch stays
+ * listed in Settings.
  * The stop reasons branch on main at eedb54fee measured 805 modules and
  * 6,954,396 bytes, over the bytes. Loading the message on opening an
  * environment with unread work, and the tab naming it reads (about 13 KB),
  * with the first such message left 801 modules and 6,941,842 bytes, under the
  * unchanged budget.
+ * The machine link repair branch measured 804 modules and 6,950,992 bytes,
+ * over the bytes: its command joins the nodes domain, which the portal reads
+ * from the start. Loading the MCP management contract domain (17 KB), which
+ * only Settings and the graph designer call, with its first call left 799
+ * modules and 6,934,333 bytes, under the unchanged budget.
  * Merged with main at 0e5b1300b, which measures 804 modules and 6,943,082
  * bytes, the stop reasons branch measured 802 modules and 6,952,373 bytes,
  * over the bytes. Its own additions stay: they word the sidebar's first rows
@@ -346,6 +375,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-tools.ts`, and the check of an updater's report, which only a backend
  * runs, into `host-updater-report.ts` left 804 modules and 6,946,563 bytes,
  * under the unchanged budget.
+ * The branch that follows a deletion on another machine measured 804 modules
+ * and 6,951,105 bytes, over the bytes. Loading start, stop, restart and fork on
+ * another machine (`federated-lifecycle.ts`) with the first one left 804
+ * modules and 6,949,268 bytes, under the unchanged budget.
  * The branch counting merge instructions sent during a turn measured 804
  * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
  * conversation stores about them, which is types only, out of `coordinator.ts`

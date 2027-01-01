@@ -547,8 +547,9 @@ node's own node credential, and a workspace grant cannot make a `nodeId` set
 
 ### Explicit-owner actions and unknown outcomes
 
-`federated-actions.ts` takes the concrete `EnvironmentRef`/`ProjectRef` it was
-started with and sends the node's ordinary command through
+`federated-actions.ts` and `federated-lifecycle.ts` (start, stop, restart and
+fork, loaded with the first one) take the concrete `EnvironmentRef`/`ProjectRef`
+they were started with and send the node's ordinary command through
 `portalStore.invokeOnNode`, which calls `invoke_on_node` on the command node
 (or the command itself when the ref is the command node's own). Later focus or
 filter changes cannot retarget it. A delete confirmation names the machine.
@@ -557,7 +558,10 @@ When a routed write's answer is lost, the command node records an
 outcome-unknown entry against the node and answers `outcome: "unknown"`;
 `invokeOnNode` throws `OutcomeUnknownError` and the write is **never resent**.
 `UnknownOutcomesNotice` lists that node's records (`list_node_outcomes`) under
-its section until the user dismisses them (`dismiss_node_outcome`).
+its section until the user dismisses them (`dismiss_node_outcome`). A delete is
+the exception: it is
+[followed to its end](environment-deletion.md#following-a-deletion-on-another-machine)
+by reading, and its message replaces the record.
 
 <a id="machine-panels-one-realm-per-machine"></a>
 <a id="workspace-realms-one-realm-per-other-node"></a>

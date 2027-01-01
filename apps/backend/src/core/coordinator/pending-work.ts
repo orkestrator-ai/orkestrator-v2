@@ -23,6 +23,7 @@ import type {
   CoordinatorPendingKind,
   CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
+import { pipelineAccountWait } from "@orkestrator/protocol/pipeline-provider-recovery";
 import { scheduleOwnerKey } from "@orkestrator/protocol/scheduled-jobs";
 import { graphRunCoordinatorStatus } from "../graph/run-coordinator-status.js";
 import type { StorageService } from "../storage/index.js";
@@ -97,6 +98,8 @@ function buildPlace(
   mode: CoordinatorStatusWakeMode,
 ): Place {
   if (!record(snapshot) || typeof snapshot.phase !== "string") return "unsure";
+  // Failed for now, and not over: it goes on once its machine has an account.
+  if (pipelineAccountWait(snapshot)) return "stopped";
   switch (runPhaseState("build-pipeline", snapshot.phase)) {
     case "ended":
       // Over, whether or not its last notice could be delivered.

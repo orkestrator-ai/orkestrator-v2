@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { BACKEND_CAPABILITIES, BACKEND_HELLO_PATH } from "@orkestrator/protocol/backend-profile";
 import type { NodeRecord } from "@orkestrator/protocol/command-nodes";
 import {
   UnsupportedVersionError,
@@ -315,7 +316,11 @@ const PROOF = "orklink_" + "P".repeat(43);
  * sent: each command with its proof headers. `onProofAttach` may hold or fail
  * an attachment that carries the proof.
  */
-async function proofLink(onProofAttach?: () => Promise<void>) {
+async function proofLink(
+  onProofAttach?: () => Promise<void>,
+  /** Runs before the leaf answers a hello. */
+  onHello?: () => Promise<void>,
+) {
   const { leaf, record, network } = await setup();
   const proof = { known: undefined as string | undefined };
   const sent: Array<[string, string | null, string | null]> = [];
@@ -333,6 +338,8 @@ async function proofLink(onProofAttach?: () => Promise<void>) {
         const { command } = JSON.parse(String(init?.body)) as { command: string };
         sent.push([command, headers.get(LINK_HEADER), headers.get(LINK_STABLE_HEADER)]);
         if (command === "attach_controller" && headers.has(LINK_HEADER)) await onProofAttach?.();
+      } else if (new URL(String(input)).pathname === BACKEND_HELLO_PATH) {
+        await onHello?.();
       }
       return network.fetch(input, init);
     }) as typeof fetch,
@@ -528,5 +535,214 @@ test("the relay target says whether the node takes coded invoke bodies", async (
   leaf.codedInvokeBodies = true;
   await link.start();
   expect(link.transport()?.codedInvokeBodies).toBe(true);
+  link.stop();
+});
+
+test("a repair detaches and attaches over the live route, and counts as a new connection", async () => {
+  const { leaf, link, network, proof, sent } = await proofLink();
+  // Without the proof the attachment would stay open to the next client that offers one.
+  await expect(link.rebind()).rejects.toThrow("still starting");
+  expect(sent).toEqual([]);
+  proof.known = PROOF;
+  const { epoch } = link.view;
+  const hellos = leaf.requests.length;
+  await link.rebind();
+  expect(sent).toEqual([
+    ["detach_controller", null, null],
+    ["attach_controller", PROOF, "1"],
+  ]);
+  expect(leaf.requests.slice(hellos).every((entry) => entry.command)).toBe(true);
+  expect(link.view).toMatchObject({ state: "connected", epoch: epoch + 1 });
+  // One heartbeat goes on.
+  expect(network.timers.pending.size).toBe(1);
+  link.stop();
+});
+
+test("a repair of another connection than the one that was checked sends nothing", async () => {
+  const { link, proof, sent } = await proofLink();
+  proof.known = PROOF;
+  const { epoch } = link.view;
+  link.stop("connecting");
+  await link.start();
+  sent.length = 0;
+  await expect(link.rebind({ epoch })).rejects.toThrow("Nothing was changed there");
+  expect(sent).toEqual([]);
+  expect(link.connected).toBe(true);
+  link.stop();
+});
+
+/** The older leaf, which says in between that this command node is not attached. */
+function detaches({ leaf, link }: Awaited<ReturnType<typeof proofLink>>) {
+  leaf.linkRelease = false;
+  delete link.hello!.capabilities[BACKEND_CAPABILITIES.nodeLinkRelease];
+}
+
+test("a heartbeat answered in the gap of a repair does not end the connection", async () => {
+  const attaching = Promise.withResolvers<void>();
+  const attach = Promise.withResolvers<void>();
+  const hello = Promise.withResolvers<void>();
+  let holding = false;
+  const world = await proofLink(
+    async () => {
+      attaching.resolve();
+      await attach.promise;
+    },
+    async () => {
+      if (holding) await hello.promise;
+    },
+  );
+  const { link, leaf, network, proof, sent } = world;
+  detaches(world);
+  holding = true;
+  // This one is asked before the repair and answered inside it.
+  network.timers.runAll();
+  await settle();
+  proof.known = PROOF;
+  const { epoch } = link.view;
+  const run = link.rebind();
+  await attaching.promise;
+  expect(leaf.service.listControllers()).toEqual([]);
+  expect(network.timers.pending.size).toBe(0);
+  hello.resolve();
+  await settle();
+  attach.resolve();
+  expect(await run).toBe("rebound");
+  await settle();
+  expect(link.view).toMatchObject({ state: "connected", epoch: epoch + 1 });
+  expect(link.view.lastError).toBeUndefined();
+  expect(sent.map(([command]) => command)).toEqual(["detach_controller", "attach_controller"]);
+  link.stop();
+});
+
+for (const change of ["stopped", "rerouted"])
+  test(`a repair attaches nothing on a link ${change} after the detach`, async () => {
+    const world = await proofLink();
+    const { link, leaf, network, proof, record, sent } = world;
+    detaches(world);
+    proof.known = PROOF;
+    const reached = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    leaf.commands.set("detach_controller", async (args) => {
+      const result = await leaf.service.detachController(args.controllerId);
+      reached.resolve();
+      await answer.promise;
+      return result;
+    });
+    const run = link.rebind().catch((error: Error) => error.message);
+    await reached.promise;
+    if (change === "stopped") link.stop();
+    else {
+      const origin = "https://alternate.test";
+      network.nodes.set("alternate", { ...leaf, origin });
+      link.update({ ...record, routes: [{ ...record.routes[0]!, origin } as never] });
+    }
+    await settle();
+    answer.resolve();
+    expect(await run).toContain(change === "stopped" ? "disconnected from it" : "stopped halfway");
+    await settle();
+    // Only the new connection's own attachment, never one for the old route.
+    expect(sent.map(([command]) => command)).toEqual(
+      change === "stopped" ? ["detach_controller"] : ["detach_controller", "attach_controller"],
+    );
+    expect(leaf.service.listControllers()).toHaveLength(change === "stopped" ? 0 : 1);
+    expect(link.connected).toBe(change === "rerouted");
+    link.stop();
+  });
+
+test("a repair that stops halfway reconnects, and connecting attaches again", async () => {
+  let fail = true;
+  const { link, leaf, proof, sent } = await proofLink(async () => {
+    if (!fail) return;
+    fail = false;
+    throw new TypeError("fetch failed");
+  });
+  proof.known = PROOF;
+  await expect(link.rebind()).rejects.toThrow("stopped halfway");
+  await settle();
+  expect(link.connected).toBe(true);
+  expect(sent.map(([command]) => command)).toEqual([
+    "detach_controller",
+    "attach_controller",
+    "attach_controller",
+  ]);
+  expect(leaf.service.listControllers().map((entry) => entry.controllerId)).toEqual([
+    "bk_cmd",
+  ] as never);
+  link.stop();
+});
+
+const DIAGNOSTICS = {
+  nodeId: "bk_leaf",
+  capturedAt: "2027-01-01T12:00:00Z",
+  version: "9.9.9",
+  buildCommit: null,
+  uptimeSeconds: 1,
+  freeMemoryBytes: 1,
+  freeDiskBytes: null,
+  logs: [],
+  truncated: false,
+  failures: [],
+};
+
+test("the view says that the leaf refuses the link, until a read or an attachment succeeds", async () => {
+  const { leaf, link, proof } = await proofLink();
+  proof.known = PROOF;
+  const answer = (error?: Error) =>
+    leaf.commands.set("get_node_diagnostics", () => {
+      if (error) throw error;
+      return DIAGNOSTICS;
+    });
+  const read = () => link.invoke("get_node_diagnostics", {}).catch(() => undefined);
+  const refusals = [
+    Object.assign(new Error("No."), { code: "node-diagnostics-link" }),
+    new Error("Diagnostics require an attached command node."),
+  ];
+  for (const refusal of refusals) {
+    answer(refusal);
+    await read();
+    expect(link.view.linkRefused).toBe(true);
+    // Another failure says nothing about the link.
+    answer(new Error("The node could not provide diagnostics."));
+    await read();
+    expect(link.view.linkRefused).toBe(true);
+    // Nor does an answer that the log view could not show.
+    leaf.commands.set("get_node_diagnostics", () => ({}));
+    await read();
+    expect(link.view.linkRefused).toBe(true);
+    answer();
+    await read();
+    expect(link.view.linkRefused).toBeUndefined();
+  }
+  // Asked how it is set up too, a leaf answers that and withholds the rest.
+  const withhold = async (reason: string) => {
+    leaf.commands.set("get_node_diagnostics", () => ({
+      ...DIAGNOSTICS,
+      withheld: { reason, parts: ["logs", "failures"] },
+    }));
+    await read();
+  };
+  await withhold("link");
+  expect(link.view.linkRefused).toBe(true);
+  await withhold("link");
+  expect(link.view.linkRefused).toBe(true);
+  // It took the proof and only could not read the logs.
+  await withhold("unreadable");
+  expect(link.view.linkRefused).toBeUndefined();
+  const attached = (linkAccepted?: boolean) =>
+    leaf.commands.set("attach_controller", () => ({
+      nodeId: "bk_leaf",
+      mode: "leaf",
+      linkAccepted,
+    }));
+  attached(false);
+  await link.reattach();
+  expect(link.view.linkRefused).toBe(true);
+  // A leaf from before the answer leaves what is known.
+  attached();
+  await link.reattach();
+  expect(link.view.linkRefused).toBe(true);
+  attached(true);
+  await link.reattach();
+  expect(link.view.linkRefused).toBeUndefined();
   link.stop();
 });

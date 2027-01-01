@@ -80,6 +80,8 @@ export interface AgentBranchRecord {
   progressDigest?: string;
   stalledSince?: string;
   error?: string;
+  /** How long the provider that stopped this branch asked to wait, from `completedAt`. */
+  providerRetryAfterMs?: number;
   /** Failed before its first agent turn was accepted: the agent could not be started. */
   startFailed?: boolean;
   /** Whether this session has accepted an agent turn (allocation alone is insufficient). */
@@ -290,7 +292,7 @@ export class AgentBranchPolicyUnavailableError extends Error {
   }
 }
 
-/** Broker or permission setup failed before the prompt request was written. */
+/** Connection or permission setup failed before the prompt request was written. */
 export class AgentBranchDispatchSetupError extends Error {
   constructor(cause: unknown) {
     super(

@@ -442,7 +442,8 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       : undefined;
     // A refused turn's words are only in `result` ("You've hit your limit ·
     // resets 3pm"), and the turn's error is how the backend learns of the limit.
-    // Other API errors keep the fixed text: `result` can hold the model's own.
+    // Other API errors take their words from the CLI's synthetic reply, never
+    // from `result`, which can hold the model's own.
     const usageLimit =
       resultMsg.subtype === "success" && classifyUsageLimitError(resultMsg.result)
         ? (resultMsg.result as string).trim().slice(0, MAX_USAGE_LIMIT_ERROR_CHARS)
@@ -499,7 +500,9 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       usageLimit ||
       (schemaFailed && "Claude could not enforce the requested output schema.") ||
       (resultMsg.subtype === "success"
-        ? "Claude ended the turn on an API error."
+        ? apiErrorCode && turn.apiErrorText
+          ? `Claude ended the turn on an API error: ${turn.apiErrorText}`
+          : "Claude ended the turn on an API error."
         : `Claude query failed: ${resultMsg.subtype}`);
     const failureNotice = startupFailure ?? accountSwitchNotice;
     if (failureNotice) {

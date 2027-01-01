@@ -56,6 +56,24 @@ export function scrubDiagnostic(text: string): string {
   ).replace(/[a-zA-Z0-9_-]{43,}/g, "[redacted]");
 }
 
+/**
+ * Text without what names a person: e-mail addresses, and the account name in
+ * a home folder's path. The rest of the path stays, since it says what failed.
+ * For a reader that hands diagnostics to an agent; the log itself keeps both.
+ */
+export function redactIdentity(text: string): string {
+  return text
+    .replace(
+      /(?:\/var)?(?:\/|%2F)(?:home|Users)(?:\/|%2F)(?:(?!%2F)[^\s/\\"'`<>:;,()[\]{}|])+/gi,
+      "[home]",
+    )
+    .replace(/\b[a-z]:(?:\\+|\/)Users(?:\\+|\/)[^\s/\\"'`<>:;,()[\]{}|]+/gi, "[home]")
+    .replace(
+      /[\p{L}\p{N}._%+-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}[\p{L}\p{N}-]{1,62}/gu,
+      "[address]",
+    );
+}
+
 const CANONICAL_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 /**
@@ -207,8 +225,18 @@ export function installNodeLog(
   };
 }
 
-/** Only complete lines, newest first. Never expose a suffix cut through a secret. */
-export async function readNodeLog(dataDir: string, scrub: (line: string) => string) {
+/**
+ * Only complete lines, newest first. Never expose a suffix cut through a secret.
+ *
+ * A line that `omit` takes is left out and does not count against the scan
+ * limit, so a log full of them still gives the events between them. The whole
+ * of the three files is then read, which their own size limit bounds.
+ */
+export async function readNodeLog(
+  dataDir: string,
+  scrub: (line: string) => string,
+  omit?: (line: string) => boolean,
+) {
   let remaining = SCAN_BYTES;
   const lines: string[] = [];
   for (let i = 0; i < FILES; i++) {
@@ -223,15 +251,19 @@ export async function readNodeLog(dataDir: string, scrub: (line: string) => stri
     try {
       const info = await handle.stat();
       if (!info.isFile()) continue;
-      const length = Math.min(remaining, info.size);
+      const length = Math.min(omit ? FILE_BYTES : remaining, info.size);
       const start = info.size - length;
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await handle.read(buffer, 0, length, start);
-      remaining -= length;
+      if (!omit) remaining -= length;
       const entries = buffer.toString("utf8", 0, bytesRead).split("\n");
       for (let j = entries.length - 2; j >= (start ? 1 : 0); j--) {
         const entry = entries[j]!;
-        if (!entry || entry.length > ENTRY_BYTES) continue;
+        if (!entry || entry.length > ENTRY_BYTES || omit?.(entry)) continue;
+        if (omit) {
+          remaining -= Buffer.byteLength(entry) + 1;
+          if (remaining < 0) return { lines, truncated: true };
+        }
         if (lines.length === 4096) return { lines, truncated: true };
         lines.push(scrub(entry));
       }

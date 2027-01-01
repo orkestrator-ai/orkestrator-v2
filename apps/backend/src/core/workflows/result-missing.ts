@@ -107,7 +107,7 @@ export function workflowResultReminderPrompt(input: {
   return [
     `Orkestrator has not received your ${resultLabel}. ${cause} Your ${workLabel} is already done: do not repeat it, only submit the result.`,
     `The result tools are working. ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} Only call tools that were offered to you: never call a tool named \`invalid\`, and never write a tool error yourself.`,
-    `The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`,
+    `The earlier resultKey is closed. Follow only the result instructions below.`,
   ].join("\n\n");
 }
 
@@ -135,7 +135,7 @@ export function workflowRestartContinuationPrompt(input: {
     `Orkestrator restarted while you were working, so your last turn stopped partway. Your earlier messages and tool results are still in this conversation.`,
     `Continue the ${workLabel} from where it stopped. Do not start over: repeat a step only if you no longer have its result.`,
     toolName
-      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`
+      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Follow only the result instructions below.`
       : `When you are done, return your ${resultLabel} as instructed.`,
   ].join("\n\n");
 }
@@ -167,9 +167,29 @@ export function workflowUsageLimitContinuationPrompt(input: {
     `Your last turn stopped because the account's five-hour or weekly usage limit ran out, and this session has moved to another account. Your earlier messages and tool results are still in this conversation.`,
     `Continue the ${workLabel} from where it stopped. Do not start over: repeat a step only if you no longer have its result.`,
     toolName
-      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`
+      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Follow only the result instructions below.`
       : `When you are done, return your ${resultLabel} as instructed.`,
   ].join("\n\n");
+}
+
+/**
+ * The turn that goes on after the provider stopped the last one for a reason
+ * that has passed: the machine has a usable account again, or the service
+ * answers again.
+ */
+export function workflowProviderStopContinuationPrompt(input: {
+  cause: "account" | "service";
+  workLabel: string;
+  resultLabel: string;
+  toolName?: string;
+}): string {
+  const { cause, ...rest } = input;
+  return workflowRestartContinuationPrompt(rest).replace(
+    "Orkestrator restarted while you were working, so",
+    cause === "account"
+      ? "The account this session used was signed out, and this machine has a usable account again. Because of that"
+      : "The model provider could not answer for a moment. Because of that",
+  );
 }
 
 /** Deliberately a shape check, not a parse: the text can be any size. */

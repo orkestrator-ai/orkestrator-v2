@@ -154,7 +154,6 @@ describe("HTTP bridge provider", () => {
       const agentMcp = {
         url: "http://127.0.0.1:4567/mcp",
         token: "attempt-token",
-        workflowResultCapability: "signed-attempt-capability",
       };
       const sent = httpProvider(() => Response.json({ status: "processing" }), connection);
       await sent.provider.send("session-1", "work", { requestId: "request-1", agentMcp });
@@ -705,8 +704,21 @@ describe("HTTP bridge provider", () => {
         .catch((rejection: unknown) => rejection);
       expect(error).toBeInstanceOf(PromptRejectedError);
       expect((error as Error).message).toBe(message);
+      // Nothing was sent: a build may send the same prompt after a sign-in.
+      expect((error as PromptRejectedError).signInRequired).toBe(true);
     },
   );
+
+  test("the bridge's own refused token is not a provider sign-in", async () => {
+    const { provider } = httpProvider(() =>
+      Response.json({ error: "Unauthorized" }, { status: 401 }),
+    );
+    const error = await provider
+      .send("session-1", "Build it", { requestId: "request-1" })
+      .catch((rejection: unknown) => rejection);
+    expect(error).toBeInstanceOf(PromptRejectedError);
+    expect((error as PromptRejectedError).signInRequired).toBe(false);
+  });
 
   test.each([404, 409, 503])(
     "keeps a retryable HTTP %s dispatch refusal's reason",

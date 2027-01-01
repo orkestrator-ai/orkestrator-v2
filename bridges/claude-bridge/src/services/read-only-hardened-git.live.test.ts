@@ -100,6 +100,13 @@ test(
     expect(list.toolResult!.excerpt).toContain("+two");
     expect(list.toolResult!.excerpt).toContain("-one");
     expect(list.helperRan).toBe(false);
+    const pattern = byName.get("hardened-pattern")!;
+    expect(pattern.hookCommand).toBe(
+      "git diff --no-ext-diff --no-textconv --submodule=short HEAD~1..HEAD -- a.txt 2>/dev/null | head -40",
+    );
+    expect(pattern.toolResult?.isError).toBe(false);
+    expect(pattern.toolResult!.excerpt).toContain("+two");
+    expect(pattern.helperRan).toBe(false);
     // The fixture's helper is live: the same command without the hook runs it.
     const control = byName.get("unhooked-control")!;
     expect(control.hookCommand).toBeNull();

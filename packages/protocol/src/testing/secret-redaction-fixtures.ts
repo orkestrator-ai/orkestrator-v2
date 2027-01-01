@@ -65,4 +65,10 @@ export const SECRET_REDACTION_FIXTURES: ReadonlyArray<readonly [string, string]>
     "passphrase",
     "authorization",
   ].map((key): readonly [string, string] => [`${key}="abcdef123456789"`, "abcdef123456789"]),
+  ["password='exampleSecret123'", "exampleSecret123"],
+  ["{'api_key': 'exampleSecret123'}", "exampleSecret123"],
+  ['{"client_secret": "exampleSecret123"}', "exampleSecret123"],
+  ['password="example secret phrase"', "secret phrase"],
+  ["passphrase: 'example secret phrase'", "secret phrase"],
+  ["password='example secret phrase cut he", "secret phrase"],
 ];

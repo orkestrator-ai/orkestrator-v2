@@ -71,6 +71,9 @@ import {
   workflowResultToolName,
   type WorkflowResultKind,
 } from "@orkestrator/protocol/workflow-results";
+import type { PipelineProviderStop } from "@orkestrator/protocol/pipeline-provider-recovery";
+import { describeProviderStop, type ProviderStop } from "../provider-stop.js";
+import { reviewerGoesOnByItself } from "./provider-recovery.js";
 import {
   type ArtifactTurnDispatch,
   beginWorkflowArtifactTurn,
@@ -302,7 +305,12 @@ export type ReviewFanoutStep =
   /** The consolidated report is on the pipeline; route it to Address or Verify. */
   | { kind: "consolidated" }
   /** The stage failed. The supervisor applies its usual failure handling. */
-  | { kind: "failed"; error: string };
+  | {
+      kind: "failed";
+      error: string;
+      /** What the provider of the consolidation session said, when that ended the stage. */
+      stop?: ProviderStop;
+    };
 
 export class BuildPipelineReviewFanout {
   /**
@@ -494,16 +502,24 @@ export class BuildPipelineReviewFanout {
    * from the reports, so its failed attempt is discarded and it opens again once
    * the panel settles. False means the caller must start the stage over: there
    * is no panel to keep, or its package no longer verifies.
+   *
+   * `automatic` is the stop the build goes on from by itself. It runs only what
+   * that stop ended: the consolidation alone, or the failed reviewers
+   * {@link reviewerGoesOnByItself} names. Everything else waits for Retry.
    */
-  async retryAfterFailure(pipeline: BuildPipeline): Promise<boolean> {
+  async retryAfterFailure(
+    pipeline: BuildPipeline,
+    automatic?: PipelineProviderStop,
+  ): Promise<boolean> {
     const state = pipeline.reviewFanout;
     if (!state || state.report) return false;
     const hasReport = usableReviewerReports(state.reviewers).length > 0;
-    const rerun = state.reviewers.filter(
-      (reviewer) =>
-        reviewer.status === "failed" ||
-        (reviewer.status === "cancelled" &&
-          (!hasReport || !reviewerStoppedByUser(pipeline, reviewer))),
+    const rerun = state.reviewers.filter((reviewer) =>
+      automatic
+        ? !state.consolidation && reviewerGoesOnByItself(reviewer, automatic)
+        : reviewer.status === "failed" ||
+          (reviewer.status === "cancelled" &&
+            (!hasReport || !reviewerStoppedByUser(pipeline, reviewer))),
     );
     if (rerun.length > 0) {
       const reviewPackage = pipeline.reviewPackage;
@@ -1376,7 +1392,7 @@ export class BuildPipelineReviewFanout {
             ? `${prompt}\n\n${workflowResultInstruction(
                 CONSOLIDATION_RESULT_KIND,
                 consolidation.requestId,
-                { capability: agentMcp?.workflowResultCapability },
+                { keyless: agentMcp?.sessionBound },
               )}`
             : prompt,
           {
@@ -1456,6 +1472,8 @@ export class BuildPipelineReviewFanout {
       status,
       error: statusDetail,
       failureKind,
+      failureReason,
+      retryAfterMs,
       turnSettled,
       backgroundWorkLive,
       retainedContinuationRequestIds,
@@ -1576,17 +1594,26 @@ export class BuildPipelineReviewFanout {
       if (verdict === "wait") return { kind: "working" };
       usageLimitResend = verdict === "resend";
     }
-    const sessionFailed = {
-      kind: "failed" as const,
-      error:
-        status === "missing"
-          ? "The consolidation session no longer exists"
-          : statusDetail
-            ? `The consolidation session failed: ${statusDetail}`
-            : "The consolidation session failed",
-    };
-    if ((status === "error" && !restartInterrupted && !usageLimitResend) || status === "missing") {
-      return sessionFailed;
+    const stopped = describeProviderStop({
+      subject: "consolidation session",
+      agent: consolidation.agent,
+      failureReason,
+      failureKind,
+      error: statusDetail,
+      retryAfterMs,
+    });
+    const sessionFailed: ReviewFanoutStep =
+      status === "missing"
+        ? { kind: "failed", error: "The consolidation session no longer exists" }
+        : { kind: "failed", error: stopped.message, stop: stopped.stop };
+    if (status === "missing" || (status === "error" && !restartInterrupted && !usageLimitResend)) {
+      // A report the result tool accepted before the error stands, also when
+      // the session itself is gone.
+      const kept =
+        consolidation.resultTransport === "tool-v1"
+          ? await this.readConsolidationResult(consolidation)
+          : null;
+      if (kept?.ok !== true) return sessionFailed;
     }
 
     if (
@@ -2036,6 +2063,7 @@ export function resetReviewerForRetry(reviewer: ReviewerRecord): void {
   delete reviewer.commandSandboxOff;
   delete reviewer.report;
   delete reviewer.error;
+  delete reviewer.providerRetryAfterMs;
   delete reviewer.startFailed;
   delete reviewer.startedAt;
   delete reviewer.completedAt;

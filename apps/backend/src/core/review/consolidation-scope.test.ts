@@ -292,45 +292,6 @@ describe("the consolidated review submission schema", () => {
   });
 });
 
-describe("the OpenCode broker's consolidated review tool", () => {
-  test("serves every slot: takes the report with or without the lists", async () => {
-    const schemas = new Map<string, unknown>();
-    const server = {
-      registerTool(name: string, meta: { inputSchema: unknown }) {
-        schemas.set(name, meta.inputSchema);
-      },
-    };
-    const { registerWorkflowResultBrokerTools } = await import("../workflows/result-tools.js");
-    registerWorkflowResultBrokerTools(server as never, {} as never, {
-      environmentId: "env-1",
-      projectId: "project-1",
-    });
-    const accepts = (result: unknown) => {
-      const outcome = (
-        schemas.get("submit_consolidated_review") as {
-          "~standard": { validate: (value: unknown) => { issues?: unknown } };
-        }
-      )["~standard"].validate({
-        resultKey: crypto.randomUUID(),
-        capability: "c".repeat(32),
-        result,
-      });
-      return !outcome.issues;
-    };
-    expect(accepts(CONSOLIDATED_REVIEW_SUBMISSION_EXAMPLE)).toBe(true);
-    expect(accepts(CONSOLIDATED_REVIEW_EXAMPLE)).toBe(true);
-    const schema = schemas.get("submit_consolidated_review") as {
-      "~standard": { jsonSchema: { input: () => unknown } };
-    };
-    expect(schema["~standard"].jsonSchema.input()).toHaveProperty(
-      "properties.result.properties.reviewScope.description",
-      `When your instructions say the backend fills in ${CONSOLIDATION_SCOPE_LIST_FIELDS.join(", ")}, leave them out. Otherwise, include all five lists and record unrun commands under commandsNotRun with a reason.`,
-    );
-    // Everything else is still the report's shape.
-    expect(accepts({ ...CONSOLIDATED_REVIEW_SUBMISSION_EXAMPLE, verdict: undefined })).toBe(false);
-  });
-});
-
 describe("consolidationResultContext", () => {
   test("merges the completed reviewers' lists and says the backend fills them in", () => {
     const reviewers = [

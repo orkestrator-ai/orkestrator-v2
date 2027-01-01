@@ -74,6 +74,58 @@ test("a single deletion has the same popup and tick box", async ({ page }, info)
 });
 
 for (const viewport of VIEWPORTS) {
+  test(`a deletion that outlasts its answer is followed in one message (${viewport.name})`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize(viewport);
+    const dialog = await open(page, "slow");
+    const slow = (detail: object) =>
+      page.evaluate(
+        (state) =>
+          window.dispatchEvent(
+            new CustomEvent("node-action-fixture-slow-state", { detail: state }),
+          ),
+        detail,
+      );
+    await dialog.getByRole("checkbox").focus();
+    await page.keyboard.press("Space");
+    const remove = dialog.getByRole("button", { name: "Delete 3 environments" });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+
+    const message = page.locator("[data-sonner-toast]");
+    await expect(message).toContainText("Still deleting on Build box…");
+    await expect(message).toContainText(
+      "“storefront” (Storefront · Build box): Still being deleted: removing the worktree.",
+    );
+    // The other machine's results are there already.
+    await expect(message).toContainText("2 of 3 finished.");
+    await expect(message).toContainText("“search” (Storefront · Desk): It started running");
+    // A screen reader hears the title, and not each step after it.
+    await expect(message.locator("[aria-live=off]")).toContainText("removing the worktree");
+    await expect.poll(() => message.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    await capture(page, `slow-deleting-${viewport.name}-${info.project.name}`);
+
+    await slow({ waiting: { deleting: true, step: "worktree", unreachable: true } });
+    await expect(message).toContainText("Build box does not answer. Asking again until it does.");
+    await expect(message).toHaveCount(1);
+    await capture(page, `slow-away-${viewport.name}-${info.project.name}`);
+
+    await slow({ status: "failed", reason: "Disk is read-only." });
+    await expect(message).toContainText("Deleted 1 of 3 environments");
+    await expect(message).toContainText(
+      "“storefront” (Storefront · Build box): Disk is read-only.",
+    );
+    await expect(message).toHaveCount(1);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    await capture(page, `slow-failed-${viewport.name}-${info.project.name}`);
+    expect(await decisions(page)).toEqual(["slow"]);
+  });
+}
+
+for (const viewport of VIEWPORTS) {
   test(`a blocked request points at the row that already lists its environment (${viewport.name})`, async ({
     page,
   }) => {

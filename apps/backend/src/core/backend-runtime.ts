@@ -20,7 +20,7 @@ import { CoordinatorRequestFlights } from "./coordinator/index.js";
 import { DiffStatsTracking } from "./diff-stats-tracking.js";
 import { EnvironmentOperations } from "./environments/index.js";
 import { FeatureBuildTasks } from "./features/index.js";
-import { GitHubCliSelection, type GitHubCliConfigSource } from "./git/index.js";
+import { GitHubCliSelection, GitHubSignInCheck, type GitHubCliConfigSource } from "./git/index.js";
 import { PrMonitorRuntime, type PrMonitorRuntimeOptions } from "./git/pr-monitor-runtime.js";
 import { IntegrationLocks } from "./integration-locks.js";
 import { GitHubCompletionComments } from "./github-completion-comments.js";
@@ -83,6 +83,8 @@ export class BackendRuntime {
   readonly tabLaunchShutdown = new AbortController();
   /** The `gh` this backend runs: its toolchain's pin, or the latest channel's release. */
   readonly gitHubCli = new GitHubCliSelection();
+  /** Whether github.com still takes the stored credential, with the last answer. */
+  readonly gitHubSignIn = new GitHubSignInCheck();
   readonly diffStats: DiffStatsTracking;
   readonly terminals: TerminalRuntime;
   readonly localServers: LocalServerRuntime;

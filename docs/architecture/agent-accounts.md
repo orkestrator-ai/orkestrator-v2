@@ -377,6 +377,80 @@ login expires, the card clears its link and code and offers a fresh sign-in.
 Moving to another step leaves the sign-in on its machine and ends the previous
 card's automatic follow-up.
 
+The card's own Retry starts the step in a new session. The backend also
+continues the step by itself, as described next, and whichever comes first
+wins: a Retry that arrives within five minutes after the build went on answers
+with the build as it is.
+
+### Steps that go on by themselves
+
+A build names why its provider stopped a step, in its error, its notice to a
+coordinator and `get_build_pipeline`: the account is signed out, its limit is
+reached, the provider is overloaded, the network failed, and so on, with the
+provider's name (`provider-stop.ts`). The cause is the bridge's structured reason,
+else the error text. When neither names one, the error keeps the provider's own
+message, scrubbed of credentials and cut to 400 characters.
+
+Two kinds of stop pass, and the build does not wait for a person then
+(`build-pipeline/provider-recovery.ts`):
+
+- **Signed out.** The build fails and says so, then looks every 15 seconds
+  whether its machine has another login for the step: one that is signed in and
+  is not the one the step was refused on. An automatic move brings one, and so
+  does signing in, also to the same account. A login is its account and when that
+  account was last signed in or renewed, stored as a digest; renewing another
+  account changes nothing. A login without a date, such as a Codex API key, is
+  told apart by a digest of itself. When the login could not be read as the step
+  stopped, the first signed-in one that can be read is tried. The build goes on
+  when no other work holds the environment's bridge on the old login and no graph
+  run holds the checkout. At most three times per step
+  (`MAX_ACCOUNT_CONTINUATIONS`), then it stays stopped and says how often it was
+  refused.
+- **Overloaded, rate limited or no network.** The step stays active and is tried
+  again after 30 seconds, 2, 5 and 10 minutes, or later when the provider asks
+  for it. A wait over 15 minutes, or a fifth failure, fails the build.
+
+Billing, a refused request, an unavailable model and an unknown error are never
+tried again. A used-up limit has its own path
+([Resending what the limit stopped](#resending-what-the-limit-stopped)).
+
+The step goes on in its own session with one continuation message. Before it is
+sent, the session is read again: a turn that runs is left alone, and a result
+that was already submitted is taken, also when the session itself is gone. A
+prompt whose arrival is unsettled is settled first. A prompt the provider refused
+because nobody was signed in was never sent, so it goes out itself instead of the
+continuation. Without a result, a session that is gone starts the step again.
+
+A review keeps its finished reports and runs again only what the stop ended:
+
+- A stopped consolidation runs again alone, on its own cause. A reviewer that
+  failed before it does not start again.
+- Without any report, the reviewers that met a passing error run again together,
+  after the longest wait one of their providers asked for. Without such an error,
+  the signed-out reviewers of the provider that has an account again do.
+- A reviewer with another failure (billing, a refused request, another provider's
+  sign-in) waits for Retry, as does a review the user stopped a reviewer of. When
+  the review package cannot be verified any more and such a reviewer exists, the
+  build stops and asks for Retry, because a new panel would start all of them.
+
+While a build waits for an account it has not ended: its ticket keeps its column
+and its issue gets no comment. Both hear once how it ended. A ticket that a later
+build took over keeps that build's column.
+
+All of it is in the build's record (`providerRecovery`), so a restart neither
+loses nor repeats it. Retry, restart and pause drop it, and a cancel ends it.
+The build stops waiting for an account after seven days, or once a later build
+took its ticket or environment. It does not go on while its environment is
+stopped.
+
+For a provider without managed accounts here, and for a container signed in on
+its own, the step's bridge is asked whether it is signed in. A bridge that said
+it was signed in while the provider refused it shows no change, so such a step
+may need Retry. Not covered: a Multi Review outside a build, graph runs and
+plain tabs name the cause where they share the code, and do not go on by
+themselves. No real provider was signed out or overloaded to test this; the tests
+use fakes.
+
 ### Shared container recovery
 
 Chat, pipeline steps and Agent Info consult the environment on the owning node.
@@ -1235,9 +1309,11 @@ apart from these two by reading usage, never by its words. Claude's refusal arri
 result with `is_error` and its words only in `result`; the bridge now carries
 those words as the turn's error when they name a usage limit, where it used to
 substitute a fixed sentence the classifier could not match
-(`session-manager-prompt-handlers/result.ts`). Other API errors keep the fixed
-sentence, because `result` can hold the model's own text. A container running an
-older bridge still sends the fixed sentence, and so stays stopped.
+(`session-manager-prompt-handlers/result.ts`). Other API errors never take their
+words from `result`, because it can hold the model's own text. They add what the
+CLI's synthetic reply said, when that reply carried an error code
+(`claudeApiErrorText`), scrubbed and cut. A container running an older bridge
+still sends the fixed sentence, and so stays stopped.
 
 ### When it moves
 
@@ -1562,6 +1638,10 @@ left until it shows up in use.
 
 A workflow's continuation keeps its turn's mode without any of this, because each
 owner resends with its stage's own options: a read-only reviewer stays `dontAsk`.
+
+A turn that stopped because its account was signed out is not resent, whatever
+the machine moves to. A build's step is the exception:
+[Steps that go on by themselves](#steps-that-go-on-by-themselves).
 
 A goal's turn is resent like any other, and the goal itself stays paused until the
 user resumes it. A public CLI run still settles `failed` on the stopped request,

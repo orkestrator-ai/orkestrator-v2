@@ -297,9 +297,9 @@ or when its send is refused. No grant is minted while artifact publication
 is rolled back. The grant reaches the agent the way its provider can carry
 it:
 
-- **OpenCode** keeps its environment-wide `orkestrator` registration beside
-  the workflow-result broker, so the grant is the prompt's trusted system
-  instruction (`artifactGrant`), as for a native OpenCode turn.
+- **OpenCode** gets it as a second, artifact-only server of the session
+  beside the attempt's workflow-result server
+  (`opencode2/turn-connections.ts`).
 - **HTTP bridges** (Claude, Codex, Cursor, Grok, Pi) replace `orkestrator`
   with the attempt's restricted workflow-result server in tool mode. The
   grant is added to that connection as `agentMcp.artifacts`, and the bridge

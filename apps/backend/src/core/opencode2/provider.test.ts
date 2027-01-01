@@ -306,7 +306,7 @@ describe("a policy's user MCP selection on 2.x", () => {
 
   test("denies every listed user server the selection leaves out, never Orkestrator's", async () => {
     const { server, provider } = setup();
-    for (const name of ["docs", "linear", "orkestrator_tab_abc", "orkestrator_workflow_result"]) {
+    for (const name of ["docs", "linear", "orkestrator_tab_abc", "orkestrator_wr_abc"]) {
       server.mcp.set(name, { config: {}, status: "connected" });
     }
     const id = await provider.createSession("build", "x", { policy: selecting(["docs"]) });

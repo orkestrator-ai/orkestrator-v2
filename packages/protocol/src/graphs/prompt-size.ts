@@ -73,8 +73,6 @@ const KIB = 1024;
 export const GRAPH_PROMPT_INPUT_CEILING_BYTES = 160 * KIB;
 /** A shared input this large or larger should precede per-branch variables (cache prefix). */
 export const GRAPH_PROMPT_LARGE_INPUT_BYTES = 1 * KIB;
-/** Characters of an activation capability a prompt may carry. */
-export const GRAPH_PROMPT_CAPABILITY_MAX_CHARS = 256;
 /** Digits of the largest safe integer (byte counts in file and artifact lines). */
 const COUNT_DIGITS = String(Number.MAX_SAFE_INTEGER).length;
 
@@ -326,7 +324,7 @@ export interface GraphNodePromptSizeInput extends GraphPromptNodeContext {
 export interface GraphPromptSizeEstimate extends GraphPromptSizeBound {
   bounded: boolean;
   user: GraphPromptUserSizeEstimate;
-  /** The system contract at its longest (result keys and capability at their limits). */
+  /** The system contract at its longest (result keys at their limit). */
   systemBytes: number;
   inputs: GraphPromptInputEstimate[];
   inputNominalBytes: number;
@@ -343,7 +341,6 @@ export function graphPromptSystemMaxBytes(input: GraphNodePromptSizeInput): numb
       actions,
       enforcement: { tier: "advisory" },
       slots: graphNodeResultSlots(input.node, library, actions, () => key),
-      capability: "x".repeat(GRAPH_PROMPT_CAPABILITY_MAX_CHARS),
     }),
   );
 }

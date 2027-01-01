@@ -349,7 +349,7 @@ as failed tests.
 
 OpenCode's workflow-result MCP connection is warmed up before dispatch, but
 temporary permissions are granted only immediately before the prompt. The
-broker verifies a `connected` MCP status (HTTP success alone is insufficient),
+provider verifies a `connected` MCP status (HTTP success alone is insufficient),
 persists the owning request in session metadata, and reads the permission grant
 back before dispatching. Each turn exposes only its selected submission tool
 and the validation/status helpers; ordinary turns deny the workflow tools.
@@ -481,6 +481,12 @@ package and every referenced part before dispatch. A lone reviewer reads every p
 spot-checking it with searches. Integrity verification checks every part as
 it checks the diff, and a part that cannot be written leaves the package with
 the whole diff and a limitation. An older backend ignores `diffChunks`.
+
+The package reference records the exact paths of the diff and its parts
+(`diffPaths`), checked against the package before each dispatch. The reviewer's
+prompt lists them with the package's own path, because a reviewer that looked
+for them with a file pattern could have its whole command refused. A reference
+written before the field existed points to the package's `diffArtifact.path`.
 
 Reviewer locations are pinned to the reviewed commit: the packaged reviewer
 prompt names `headRef`, and every `line` a reviewer reports is the line at that

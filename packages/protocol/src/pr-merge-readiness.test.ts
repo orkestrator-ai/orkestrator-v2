@@ -296,6 +296,24 @@ describe("the pipeline's result", () => {
       retryAt: "2026-12-26T10:05:00.000Z",
     };
     expect(parsePrPipelineResult(progress)).toEqual(progress as never);
+    const detailed = {
+      ...progress,
+      tests: {
+        done: 3,
+        total: 12,
+        running: 2,
+        failed: 1,
+        now: { name: "src/app.test.ts", since: "2026-12-26T10:01:00.000Z" },
+      },
+    };
+    expect(parsePrPipelineResult(detailed)).toEqual(detailed as never);
+    // What cannot be read is left out, and the counts stay.
+    expect(
+      parsePrPipelineResult({
+        ...progress,
+        tests: { done: 3, total: 12, running: 10, failed: -1, now: { name: " " } },
+      }),
+    ).toEqual(progress as never);
     for (const tests of [{ done: 3 }, { done: 13, total: 12 }, { done: -1, total: 2 }, "3 of 12"])
       expect(parsePrPipelineResult({ ...value, tests, since: "a while ago", retryAt: 5 })).toEqual(
         value as never,

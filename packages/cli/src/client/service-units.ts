@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { serviceUnitName } from "@orkestrator/protocol/node/standalone-service";
 
 /**
  * The service-manager units `orkestrator service install` writes: a launchd
@@ -15,12 +15,6 @@ export interface ServiceUnit {
   name: string;
   file: string;
   contents: string;
-}
-
-/** A second data directory gets its own unit, named by a digest of its path. */
-function suffix(dataDir: string, defaultDataDir: string): string {
-  if (path.resolve(dataDir) === path.resolve(defaultDataDir)) return "";
-  return `-${createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 8)}`;
 }
 
 function xml(text: string): string {
@@ -47,10 +41,9 @@ export function serviceUnit(options: {
   home?: string;
 }): ServiceUnit {
   const home = options.home ?? os.homedir();
-  const tag = suffix(options.dataDir, options.defaultDataDir);
+  const name = serviceUnitName(options.platform, options.dataDir, options.defaultDataDir);
   const pathValue = options.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
   if (options.platform === "darwin") {
-    const name = `ai.orkestrator.backend${tag}`;
     const args = [options.bun, options.launcher, options.dataDir]
       .map((arg) => `    <string>${xml(arg)}</string>`)
       .join("\n");
@@ -90,7 +83,6 @@ ${args}
 `,
     };
   }
-  const name = `orkestrator-backend${tag}.service`;
   const configHome = options.env.XDG_CONFIG_HOME ?? path.join(home, ".config");
   // systemd does not inherit the installing shell's environment. Keep the
   // backend's default-directory classification consistent with the installer.

@@ -11,10 +11,13 @@
  *
  * Port names follow the template key grammar (`GRAPH_KEY_PATTERN`, at most 48
  * characters), so `submit_<port>` is at most 55 characters and fits every
- * provider's tool-name limit (64, `[A-Za-z0-9_-]`). A port whose tool names
- * would collide with a built-in workflow result tool is reserved.
+ * provider's tool-name limit (64, `[A-Za-z0-9_-]`). OpenCode puts the server's
+ * name in front of a tool's, so there a long port's tools use a short form of
+ * the port ({@link graphOutputShortPort}). A port whose tool names would
+ * collide with a built-in workflow result tool is reserved.
  */
 import { isPlainRecord } from "../field-validation.js";
+import { sha256Hex } from "./sha256.js";
 import {
   WORKFLOW_RESULT_KINDS,
   WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
@@ -60,15 +63,43 @@ export function graphOutputPortProblem(port: unknown): GraphOutputPortProblem | 
   return null;
 }
 
-/** The submission and validation tools of one output port. */
-export function graphOutputToolNames(port: string): { submit: string; validate: string } {
+/**
+ * The longest port in a short tool name. OpenCode offers a result tool as
+ * `orkestrator_wr_<12 characters>_<tool>`: 64 less those 28 characters and
+ * `validate_`.
+ */
+export const GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS = 27;
+const SHORT_PORT_HASH_CHARS = 8;
+
+/**
+ * `port` as a short tool name carries it: itself when it fits, else its start
+ * and a hash of the whole name. It depends on the port alone, so the slot, the
+ * permission rules and the prompt agree. A port that is itself shaped like a
+ * short form is hashed too, so no port's own name is another's short form.
+ */
+export function graphOutputShortPort(port: string): string {
+  const fits = port.length <= GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS;
+  const shaped =
+    port.length === GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS &&
+    new RegExp(`_[0-9a-f]{${SHORT_PORT_HASH_CHARS}}$`).test(port);
+  if (fits && !shaped) return port;
+  const start = port.slice(0, GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS - SHORT_PORT_HASH_CHARS - 1);
+  return `${start}_${sha256Hex(port).slice(0, SHORT_PORT_HASH_CHARS)}`;
+}
+
+/** The submission and validation tools of one output port; `short` for OpenCode. */
+export function graphOutputToolNames(
+  port: string,
+  options: { short?: boolean } = {},
+): { submit: string; validate: string } {
+  const name = options.short ? graphOutputShortPort(port) : port;
   return {
-    submit: `${GRAPH_OUTPUT_SUBMIT_TOOL_PREFIX}${port}`,
-    validate: `${GRAPH_OUTPUT_VALIDATE_TOOL_PREFIX}${port}`,
+    submit: `${GRAPH_OUTPUT_SUBMIT_TOOL_PREFIX}${name}`,
+    validate: `${GRAPH_OUTPUT_VALIDATE_TOOL_PREFIX}${name}`,
   };
 }
 
-/** The port a `submit_<port>` tool belongs to, or null for any other name. */
+/** The port a `submit_<port>` tool names (its short form in a short name), or null for any other name. */
 export function graphOutputToolPort(toolName: unknown): string | null {
   if (typeof toolName !== "string" || !toolName.startsWith(GRAPH_OUTPUT_SUBMIT_TOOL_PREFIX))
     return null;

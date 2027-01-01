@@ -63,6 +63,7 @@ export {
 } from "./fsmonitor.js";
 export { gitHubCli, GitHubCliSelection } from "./github-cli-binary.js";
 export { GitHubCliLoginSlot } from "./github-cli-login.js";
+export { GitHubSignInCheck, type GitHubSignInVerdict } from "./github-sign-in-check.js";
 export {
   containerGitHubCredentialSource,
   getContainerGitHubCredentialStatus,

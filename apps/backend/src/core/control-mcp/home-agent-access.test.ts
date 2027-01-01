@@ -30,6 +30,8 @@ const MAX_HOME_TOOL_BYTES = 8_400;
 /** The longest answer about rules alone, every kind at once: read on demand, not each turn. */
 // 2026-12-27: 15,592 bytes with reading and saving project notes, two real new
 // abilities: every kind is told whether it has each one.
+// 2027-01-01: 15,570 bytes with repairing a machine's link among what only the
+// user can do, and a shorter label for reading every project.
 const MAX_RULES_BYTES = 15_600;
 
 describe("get_agent_access", () => {

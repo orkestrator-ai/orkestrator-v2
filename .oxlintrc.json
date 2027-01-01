@@ -325,7 +325,11 @@
                 "message": "Import the design domain through design/index.js."
               },
               {
-                "group": ["**/nodes/*", "!**/nodes/index.js"],
+                "group": [
+                  "**/nodes/*",
+                  "!**/nodes/index.js",
+                  "!@orkestrator/protocol/contract/domains/nodes/*"
+                ],
                 "message": "Import the nodes domain through nodes/index.js."
               },
               {

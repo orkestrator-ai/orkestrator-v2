@@ -19,8 +19,13 @@
  * environment's server sees every registered server. Each session's rules
  * therefore deny every Orkestrator server except its own tab's
  * (`orkestrator_tab_<id>`), design (`orkestrator_design_<id>`) and artifact
- * (`orkestrator_artifacts_<id>`) servers, and the workflow-result broker
- * except during a turn that owns a result tool.
+ * (`orkestrator_artifacts_<id>`) servers, and its own workflow-result server
+ * (`orkestrator_wr_<id>`) except during a turn that owns a result tool.
+ *
+ * These rules do not separate a session from its sub-agents: a child session
+ * inherits its parent's session rules, allows included (live on 2.2.6 to
+ * 2.6.6). The result server therefore checks which session calls it
+ * (`workflows/result-session.ts`).
  */
 import { isLinearFileWriteResultTool } from "../linear/index.js";
 import { LINEAR_FILE_TOOL_NAME } from "@orkestrator/protocol/linear-files";
@@ -37,6 +42,7 @@ import {
   openCodeReviewPermissionRules,
   openCodeWorkflowResultPermissionRules,
   openCodeUserMcpRules,
+  type OpenCodeWorkflowResultTurn,
 } from "./policy-rules.js";
 import type { OpenCode2PermissionRule } from "./types.js";
 
@@ -48,16 +54,25 @@ export const OPENCODE2_DESIGN_MCP_PREFIX = "orkestrator_design_";
 export const OPENCODE2_ARTIFACTS_MCP_PREFIX = "orkestrator_artifacts_";
 /** Prefix of the writable workflow's attempt-scoped Linear file connection. */
 export const OPENCODE2_LINEAR_FILES_MCP_PREFIX = "orkestrator_linear_files_";
+/**
+ * Prefix of every per-session workflow-result server (`/mcp`, one attempt's
+ * credential). Short because OpenCode prefixes each tool with the server's
+ * name and some model providers take at most 64 characters. A graph output's
+ * tools use a short form of a long port name to stay within it
+ * (`GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS`), which counts on this prefix's length.
+ */
+export const OPENCODE2_RESULT_MCP_PREFIX = "orkestrator_wr_";
 /** The per-session Orkestrator server kinds, each confined to its own session. */
 export const OPENCODE2_SESSION_MCP_PREFIXES = [
   OPENCODE2_TAB_MCP_PREFIX,
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_ARTIFACTS_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
+  OPENCODE2_RESULT_MCP_PREFIX,
 ] as const;
 export type OpenCode2SessionMcpPrefix = (typeof OPENCODE2_SESSION_MCP_PREFIXES)[number];
 /** Most rules a session is given; a ruleset past it is refused rather than truncated. */
-export const MAX_OPENCODE2_SESSION_RULES = 512;
+export const MAX_OPENCODE2_SESSION_RULES = 640;
 
 type LegacyRule = { permission: string; pattern: string; action: "allow" | "deny" | "ask" };
 
@@ -95,8 +110,7 @@ export function toOpenCode2Rules(rules: readonly LegacyRule[]): OpenCode2Permiss
 
 /**
  * The mutation boundary of a read-only turn: every tool that writes a file,
- * runs a command, starts a sub-agent (a child session takes none of its
- * parent's session rules), reaches the network, generates media, or acts on
+ * runs a command, starts a sub-agent, reaches the network, generates media, or acts on
  * OpenCode itself (the `opencode_*` worktree, artifact and session tools).
  * 2.4.0 renamed `experimental_image_generate` to `generate_image` and added
  * `generate_video` (on whenever a connected provider has a video model); it
@@ -140,8 +154,10 @@ export function isOrkestratorOpenCode2McpServer(name: string): boolean {
 }
 
 /**
- * Every session's per-session Orkestrator servers (tab, design, artifacts)
- * and the workflow-result tools denied: what a session is created with.
+ * Every session's per-session Orkestrator servers (tab, design, artifacts,
+ * results) denied: what a session is created with. The last rule covers the
+ * environment-wide result server that earlier releases registered, which an
+ * OpenCode server that outlived an upgrade may still hold.
  */
 function openCode2IsolationDenies(): OpenCode2PermissionRule[] {
   return [
@@ -211,28 +227,30 @@ export function openCode2ReviewRules(
 }
 
 /**
- * The grants of a turn that submits `selectedTool`: the broker's tools stay
- * denied except this turn's, and `ask_agents` is denied on the tab server
- * (1.x denies it on its environment-wide server). 1.x's rule for a subork's
- * result turn denies `orkestrator_*`, which on 2.x also covers the tab server.
+ * The grants of a turn that submits a result: its own tools on its session's
+ * own result server, and `ask_agents` denied on the tab server (1.x denies it
+ * on its environment-wide server). 1.x's rule for a subork's result turn
+ * denies `orkestrator_*`, which on 2.x also covers the tab server.
  */
 export function openCode2WorkflowTurnRules(
-  selectedTool: string,
-  extraTools?: readonly string[],
+  sessionId: string,
+  turn: OpenCodeWorkflowResultTurn,
 ): OpenCode2PermissionRule[] {
+  const server = openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId);
   return [
-    ...toOpenCode2Rules(openCodeWorkflowResultPermissionRules(selectedTool, extraTools)),
+    ...toOpenCode2Rules(openCodeWorkflowResultPermissionRules(server, turn)),
     { action: `${OPENCODE2_TAB_MCP_PREFIX}*_${SUBORK_TOOL_NAME}`, resource: "*", effect: "deny" },
   ];
 }
 
-export interface OpenCode2TurnRuleInput {
+export interface OpenCode2TurnRuleInput extends Omit<
+  OpenCodeWorkflowResultTurn,
+  "workflowResultKey"
+> {
   readOnly?: boolean;
   /** Set only when the session's durable reviewer marker allows it. */
   reviewPolicy?: NativeAgentExecutionPolicy;
   configuredMcpServers?: readonly string[];
-  workflowResultTool?: string;
-  workflowResultExtraTools?: readonly string[];
 }
 
 /**
@@ -280,9 +298,7 @@ export function openCode2TurnRules(
       : []),
     ...(turn.readOnly && review.length === 0 ? OPENCODE2_READ_ONLY_RULES : []),
     ...openCode2IsolationRules(sessionId),
-    ...(turn.workflowResultTool
-      ? openCode2WorkflowTurnRules(turn.workflowResultTool, turn.workflowResultExtraTools)
-      : []),
+    ...(turn.workflowResultTool ? openCode2WorkflowTurnRules(sessionId, turn) : []),
     ...(!turn.readOnly && isLinearFileWriteResultTool(turn.workflowResultTool)
       ? [
           {

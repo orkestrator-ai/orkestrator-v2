@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SUBORK_RESULT_KIND } from "@orkestrator/protocol/suborks";
 import {
   startOpenCode2Fixture,
   type OpenCode2Fixture,
@@ -12,8 +15,14 @@ import {
   TEST_SECRET,
 } from "../credentials/service-test-support.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { StorageService } from "../storage/service.js";
+import { WorkflowResultService } from "../workflows/result-service.js";
 import { OpenCode2Client } from "./client.js";
-import { openCode2TabMcpServer } from "./permissions.js";
+import {
+  OPENCODE2_RESULT_MCP_PREFIX,
+  openCode2SessionMcpServer,
+  openCode2TabMcpServer,
+} from "./permissions.js";
 import { OpenCode2Provider } from "./provider.js";
 
 /**
@@ -153,7 +162,7 @@ liveTest(
     expect(mcp!.calls.length).toBe(before);
     expect(lastToolResult()).toContain("No tool named");
 
-    // Nor through a sub-agent: a child session starts with its parent's rules.
+    // Nor through a sub-agent: a child session inherits its parent's rules.
     const inner = `RUN_TOOL:${toolA} {"value":"child"}`;
     const subagent = JSON.stringify({ agent: "general", description: "probe", prompt: inner });
     await p.send(b, `RUN_TOOL:subagent ${subagent}`, {
@@ -185,25 +194,26 @@ liveTest(
       policy: POLICY(),
       reviewerSession: true,
     });
-    const broker = { url: mcp!.url, token: "broker-token", workflowResultCapability: "cap-1" };
-    const tool = "orkestrator_workflow_result_submit_review_report";
-    await p.prepareDispatch(id, { agentMcp: broker, workflowResultTool: "submit_review_report" });
+    const attempt = { url: mcp!.url, token: "attempt-token", sessionBound: true as const };
+    const server = openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
+    const tool = `${server}_submit_review_report`;
+    await p.prepareDispatch(id, { agentMcp: attempt, workflowResultTool: "submit_review_report" });
     await p.send(id, `RUN_TOOL:${tool} {"value":"verdict"}`, {
       requestId: "wr-1",
       readOnly: true,
-      agentMcp: broker,
+      agentMcp: attempt,
       workflowResultTool: "submit_review_report",
     });
     await settled(id, "wr-1");
     expect(mcp!.calls.at(-1)).toEqual({
-      token: "Bearer broker-token",
+      token: "Bearer attempt-token",
       name: "submit_review_report",
       args: { value: "verdict" },
     });
     // Another kind's tool was never offered on that turn.
     const offered = fixture!.model.calls.findLast((call) => call.lastRole === "user")!.tools;
     expect(offered).toContain(tool);
-    expect(offered).not.toContain("orkestrator_workflow_result_submit_address_findings_result");
+    expect(offered).not.toContain(`${server}_submit_address_findings_result`);
 
     // After the turn the grant is restored: the same call is refused.
     const before = mcp!.calls.length;
@@ -211,6 +221,68 @@ liveTest(
     await settled(id, "wr-2");
     expect(mcp!.calls.length).toBe(before);
     expect(lastToolResult()).toContain("No tool named");
+  },
+  120_000,
+);
+
+liveTest(
+  "the real result server takes a session's result without a key and refuses its sub-agent and other sessions",
+  async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "opencode2-result-session-"));
+    const results = new WorkflowResultService(dataDir);
+    const tools = new AgentToolsServer(new StorageService(dataDir), "127.0.0.1", results);
+    try {
+      await tools.start();
+      const p = provider!;
+      const attempt = async () => {
+        const resultKey = crypto.randomUUID();
+        await results.prepare({
+          resultKey,
+          kind: SUBORK_RESULT_KIND,
+          environmentId: "e1",
+          projectId: "p1",
+          provider: "opencode",
+        });
+        const agentMcp = tools.workflowResultConnection("e1", "p1", "host", resultKey, "opencode");
+        return { resultKey, agentMcp, workflowResultTool: "submit_subork_answer" };
+      };
+      const submitTool = (session: string) =>
+        `${openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, session)}_submit_subork_answer`;
+      const submit = (session: string, answer: string) =>
+        `RUN_TOOL:${submitTool(session)} ${JSON.stringify({ result: { answer } })}`;
+      const a = await p.createSession("build", "owner", { model: "fixture/fixture" });
+      const b = await p.createSession("build", "other", { model: "fixture/fixture" });
+      const mine = await attempt();
+      const other = await attempt();
+
+      // Another session, on a result turn of its own, has no such tool.
+      await p.send(b, submit(a, "other"), { requestId: "b-1", ...other });
+      await settled(b, "b-1");
+      expect(lastToolResult()).toContain("No tool named");
+
+      // A sub-agent inherits the tool, and the server refuses it by its session.
+      const inner = submit(a, "child");
+      const subagent = JSON.stringify({ agent: "general", description: "probe", prompt: inner });
+      await p.send(a, `RUN_TOOL:subagent ${subagent}`, { requestId: "a-1", ...mine });
+      await settled(a, "a-1");
+      const child = fixture!.model.calls.findLast(
+        (call) => call.toolResult !== undefined && call.userTexts.at(-1)?.includes(inner),
+      );
+      expect(child?.toolResult).toContain("capability_denied");
+      expect(await results.structured(mine.resultKey)).toBeNull();
+      expect(await results.structured(other.resultKey)).toBeNull();
+
+      await p.send(a, submit(a, "mine"), { requestId: "a-2", ...mine });
+      await settled(a, "a-2");
+      expect(await results.structured(mine.resultKey)).toMatchObject({
+        ok: true,
+        value: { answer: "mine" },
+      });
+      expect(await results.structured(other.resultKey)).toBeNull();
+    } finally {
+      await tools.stop();
+      await rm(dataDir, { recursive: true, force: true });
+    }
   },
   120_000,
 );

@@ -149,6 +149,8 @@ describe("hardened reviewer Git against a hostile checkout", () => {
     [repos.helpers, "git show HEAD:a.txt"],
     [repos.helpers, "git log -p -1"],
     [repos.helpers, "git blame a.txt"],
+    [repos.helpers, "git check-attr -a a.txt"],
+    [repos.helpers, "git for-each-ref refs/heads"],
     [repos.parent, "git diff HEAD~1..HEAD"],
     [repos.parent, "git show HEAD"],
     [repos.parent, "git log -p -1"],

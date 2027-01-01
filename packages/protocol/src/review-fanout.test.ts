@@ -79,6 +79,16 @@ describe("reviewer model selection", () => {
 });
 
 describe("reviewer records", () => {
+  test("keeps the wait a reviewer's provider asked for", () => {
+    const failed = { status: "failed" as const, error: "The reviewer session failed" };
+    expect(isReviewerRecord(reviewer({ ...failed, providerRetryAfterMs: 90_000 }))).toBe(true);
+    for (const wait of [-1, 1.5, "soon"]) {
+      expect(isReviewerRecord(reviewer({ ...failed, providerRetryAfterMs: wait as never }))).toBe(
+        false,
+      );
+    }
+  });
+
   test("accepts a live reviewer and rejects an unknown dispatch state", () => {
     expect(isReviewerRecord(reviewer({ status: "running", dispatchState: "sent" }))).toBe(true);
     expect(

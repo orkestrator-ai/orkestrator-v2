@@ -1,9 +1,10 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { STORAGE_COLLECTION_MARKER } from "@orkestrator/protocol/node/storage-database";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StructuredOutputProvider } from "@orkestrator/protocol/structured-output";
 import {
   graphOutputContextProblem,
+  graphOutputToolNames,
   graphOutputToolPort,
   isDisputedCheckDigests,
 } from "@orkestrator/protocol/graphs/output-slots";
@@ -48,6 +49,13 @@ import {
   type WorkflowResultEnvironmentValidator,
   type WorkflowResultSlotView,
 } from "./result-registry.js";
+import {
+  joinCapability,
+  sameSignature,
+  sessionDomain,
+  splitCapability,
+} from "./result-capability.js";
+import { usesSessionBoundResults } from "./result-session.js";
 import { WorkflowResultMetrics, type WorkflowResultPreflightOutcome } from "./result-metrics.js";
 
 /** Database stores that replaced `workflow-results.json` and `workflow-result-tools.json`. */
@@ -84,9 +92,14 @@ interface DeliveryCounters {
   refusedCalls?: number;
   /** Why the newest refused call was refused, bounded and without an excerpt. */
   lastRefusal?: string;
+  /** Calls in a row that named a wrong result key, per tool group ({@link WrongKeyTool}). */
+  wrongKeys?: Partial<Record<WrongKeyTool, number>>;
   /** Diagnostics from earlier slots in the same session. Status remains slot-local. */
   priorDelivery?: WorkflowResultRefusals;
 }
+
+/** The result tools and `report_finding` count their wrong keys apart. */
+export type WrongKeyTool = "result" | "finding";
 
 /** Bound on the remembered reason of the newest refused call. */
 const MAX_REFUSAL_REASON_CHARS = 600;
@@ -556,6 +569,25 @@ export class WorkflowResultService {
     this.metrics.recordRefusedCall(entry.kind);
   }
 
+  /**
+   * Counts a call that named another result key than the one its connection
+   * serves. True while the agent may be asked to correct it; false once it has
+   * sent a wrong key {@link WORKFLOW_RESULT_MAX_REJECTIONS} times in a row
+   * before this call. The right key is still accepted afterwards.
+   */
+  mayCorrectResultKey(resultKey: string, tool: WrongKeyTool): boolean {
+    const counters = this.counters(resultKey);
+    const count = Math.min((counters.wrongKeys?.[tool] ?? 0) + 1, Number.MAX_SAFE_INTEGER);
+    counters.wrongKeys = { ...counters.wrongKeys, [tool]: count };
+    return count <= WORKFLOW_RESULT_MAX_REJECTIONS;
+  }
+
+  /** The agent named the right key: an earlier slip no longer counts against it. */
+  acceptResultKey(resultKey: string, tool: WrongKeyTool): void {
+    const wrongKeys = this.deliveryCounters.get(resultKey)?.wrongKeys;
+    if (wrongKeys) delete wrongKeys[tool];
+  }
+
   /** The refused calls of this slot and any it replaced in the same session. */
   refusals(resultKey: string): WorkflowResultRefusals | undefined {
     const summary = this.deliverySummary(resultKey);
@@ -718,49 +750,43 @@ export class WorkflowResultService {
     this.capabilityIdentity = identity;
   }
 
-  capabilityToken(scope: WorkflowResultCallerScope, resultKey: string): string {
-    const signature = this.signCapability(scope, resultKey);
-    const environmentId = Buffer.from(scope.environmentId, "utf8").toString("base64url");
-    const projectId = Buffer.from(scope.projectId, "utf8").toString("base64url");
-    return `${resultKey}.${environmentId}.${projectId}.${signature}`;
+  /**
+   * The bearer credential of one attempt. With `sessionId` it also carries,
+   * signed, the one agent session that owns the attempt (`result-session.ts`).
+   */
+  capabilityToken(scope: WorkflowResultCallerScope, resultKey: string, sessionId?: string): string {
+    return joinCapability(
+      resultKey,
+      scope,
+      sessionId,
+      this.signCapability(scope, resultKey, sessionId),
+    );
   }
 
   async authenticateCapability(token: string): Promise<
     | (WorkflowResultCallerScope & {
         workflowResultKey: string;
+        boundSession?: string;
       })
     | null
   > {
-    if (this.pendingAuthentications >= 16 || token.length > 2_048) return null;
-    const [resultKey, encodedEnvironmentId, encodedProjectId, signature, ...extra] =
-      token.split(".");
-    if (
-      extra.length > 0 ||
-      !resultKey ||
-      !encodedEnvironmentId ||
-      !encodedProjectId ||
-      !signature ||
-      !/^[0-9a-f-]{36}$/i.test(resultKey) ||
-      !/^[A-Za-z0-9_-]{1,684}$/.test(encodedEnvironmentId) ||
-      !/^[A-Za-z0-9_-]{1,684}$/.test(encodedProjectId) ||
-      !/^[A-Za-z0-9_-]{43}$/.test(signature)
-    )
-      return null;
-    const environmentId = decodeCapabilityScope(encodedEnvironmentId);
-    const projectId = decodeCapabilityScope(encodedProjectId);
-    if (!environmentId || !projectId) return null;
-    const scope = { environmentId, projectId };
-    const expected = this.signCapability(scope, resultKey);
-    const actualBytes = Buffer.from(signature);
-    const expectedBytes = Buffer.from(expected);
-    if (actualBytes.length !== expectedBytes.length || !timingSafeEqual(actualBytes, expectedBytes))
-      return null;
+    if (this.pendingAuthentications >= 16) return null;
+    const parts = splitCapability(token);
+    if (!parts || !/^[0-9a-f-]{36}$/i.test(parts.subject)) return null;
+    const { subject: resultKey, scope, sessionId, signature } = parts;
+    const { environmentId, projectId } = scope;
+    if (!sameSignature(signature, this.signCapability(scope, resultKey, sessionId))) return null;
     this.pendingAuthentications += 1;
     try {
       const entry = this.readEntry(resultKey);
       if (!entry || entry.environmentId !== environmentId || entry.projectId !== projectId)
         return null;
-      return { environmentId, projectId, workflowResultKey: resultKey };
+      return {
+        environmentId,
+        projectId,
+        workflowResultKey: resultKey,
+        ...(sessionId !== undefined ? { boundSession: sessionId } : {}),
+      };
     } finally {
       this.pendingAuthentications -= 1;
     }
@@ -771,18 +797,21 @@ export class WorkflowResultService {
    * the connection it opens lists `submit_<port>` and `validate_<port>` for
    * each slot, plus one status tool. Two to
    * {@link WORKFLOW_RESULT_MAX_ACTIVATION_SLOTS} graph output keys; a single
-   * slot uses {@link capabilityToken}.
+   * slot uses {@link capabilityToken}, which also describes `sessionId`.
    */
   activationCapabilityToken(
     scope: WorkflowResultCallerScope,
     resultKeys: readonly string[],
+    sessionId?: string,
   ): string {
     if (!validActivationKeys(resultKeys))
       throw new Error("An activation capability covers 2 to 16 distinct result keys");
-    const signature = this.signActivationCapability(scope, resultKeys);
-    const environmentId = Buffer.from(scope.environmentId, "utf8").toString("base64url");
-    const projectId = Buffer.from(scope.projectId, "utf8").toString("base64url");
-    return `${resultKeys.join(ACTIVATION_KEY_SEPARATOR)}.${environmentId}.${projectId}.${signature}`;
+    return joinCapability(
+      resultKeys.join(ACTIVATION_KEY_SEPARATOR),
+      scope,
+      sessionId,
+      this.signActivationCapability(scope, resultKeys, sessionId),
+    );
   }
 
   /**
@@ -793,32 +822,18 @@ export class WorkflowResultService {
   async authenticateActivationCapability(token: string): Promise<
     | (WorkflowResultCallerScope & {
         workflowResultKeys: string[];
+        boundSession?: string;
       })
     | null
   > {
-    if (this.pendingAuthentications >= 16 || token.length > 2_048) return null;
-    const [joined, encodedEnvironmentId, encodedProjectId, signature, ...extra] = token.split(".");
-    if (
-      extra.length > 0 ||
-      !joined ||
-      !encodedEnvironmentId ||
-      !encodedProjectId ||
-      !signature ||
-      !/^[A-Za-z0-9_-]{1,684}$/.test(encodedEnvironmentId) ||
-      !/^[A-Za-z0-9_-]{1,684}$/.test(encodedProjectId) ||
-      !/^[A-Za-z0-9_-]{43}$/.test(signature)
-    )
-      return null;
-    const resultKeys = joined.split(ACTIVATION_KEY_SEPARATOR);
+    if (this.pendingAuthentications >= 16) return null;
+    const parts = splitCapability(token);
+    if (!parts) return null;
+    const { scope, sessionId, signature } = parts;
+    const { environmentId, projectId } = scope;
+    const resultKeys = parts.subject.split(ACTIVATION_KEY_SEPARATOR);
     if (!validActivationKeys(resultKeys)) return null;
-    const environmentId = decodeCapabilityScope(encodedEnvironmentId);
-    const projectId = decodeCapabilityScope(encodedProjectId);
-    if (!environmentId || !projectId) return null;
-    const scope = { environmentId, projectId };
-    const expected = this.signActivationCapability(scope, resultKeys);
-    const actualBytes = Buffer.from(signature);
-    const expectedBytes = Buffer.from(expected);
-    if (actualBytes.length !== expectedBytes.length || !timingSafeEqual(actualBytes, expectedBytes))
+    if (!sameSignature(signature, this.signActivationCapability(scope, resultKeys, sessionId)))
       return null;
     this.pendingAuthentications += 1;
     try {
@@ -832,29 +847,15 @@ export class WorkflowResultService {
         )
           return null;
       }
-      return { environmentId, projectId, workflowResultKeys: resultKeys };
+      return {
+        environmentId,
+        projectId,
+        workflowResultKeys: resultKeys,
+        ...(sessionId !== undefined ? { boundSession: sessionId } : {}),
+      };
     } finally {
       this.pendingAuthentications -= 1;
     }
-  }
-
-  /** Verify a signed attempt capability presented through a persistent broker. */
-  async authorizeCapability(
-    scope: WorkflowResultCallerScope,
-    resultKey: string,
-    capability: string,
-    expectedProvider?: StructuredOutputProvider,
-  ): Promise<boolean> {
-    const authorized = await this.authenticateCapability(capability);
-    if (
-      authorized?.environmentId === scope.environmentId &&
-      authorized.projectId === scope.projectId &&
-      authorized.workflowResultKey === resultKey
-    ) {
-      if (!expectedProvider) return true;
-      return (await this.binding(scope, resultKey))?.provider === expectedProvider;
-    }
-    return false;
   }
 
   async prepare(input: WorkflowResultSlotInput): Promise<void> {
@@ -865,13 +866,14 @@ export class WorkflowResultService {
     const persisted = definition.prepareSlot?.(input) ?? {};
     this.mutateEntry<void>(input.resultKey, (existing) => {
       if (existing) {
+        const renamed = usesFormerGraphToolName(existing, input, persisted.toolName);
         if (
           existing.kind !== input.kind ||
           existing.environmentId !== input.environmentId ||
           existing.projectId !== input.projectId ||
           existing.provider !== input.provider ||
           existing.expectedStoryId !== input.expectedStoryId ||
-          existing.toolName !== persisted.toolName ||
+          (existing.toolName !== persisted.toolName && !renamed) ||
           serialize(existing.schema ?? null) !== serialize(persisted.schema ?? null) ||
           (input.kind === "consolidated-review" &&
             input.schema !== undefined &&
@@ -879,8 +881,12 @@ export class WorkflowResultService {
         ) {
           throw new Error("Workflow result key is already bound to another attempt");
         }
+        const open = existing.lifecycle === "open" && !existing.receipt;
+        if (renamed && open) existing.toolName = persisted.toolName;
         if (serialize(existing.context ?? null) === serialize(input.context ?? null))
-          return { result: undefined };
+          return renamed && open
+            ? { result: undefined, entry: { ...existing, updatedAt: new Date().toISOString() } }
+            : { result: undefined };
         if (
           !gainsConsolidationScope(existing.context, input.context) &&
           !gainsDisputedCheckFence(existing.context, input.context) &&
@@ -892,7 +898,7 @@ export class WorkflowResultService {
         )
           throw new Error("Workflow result key is already bound to another attempt");
         // Only an open slot may adopt context from a newer backend.
-        if (existing.lifecycle !== "open" || existing.receipt) return { result: undefined };
+        if (!open) return { result: undefined };
         existing.context = input.context;
         existing.updatedAt = new Date().toISOString();
         return { result: undefined, entry: existing };
@@ -1691,7 +1697,7 @@ export class WorkflowResultService {
     const refusedCalls = counters?.refusedCalls ?? 0;
     let hint: string | undefined;
     if (held) {
-      hint = `A validated result is held. Commit it by calling ${workflowResultKindDefinition(entry.kind).toolName(entry)} with this resultKey and validatedDigest; do not re-send the result.`;
+      hint = `A validated result is held. Commit it by calling ${workflowResultKindDefinition(entry.kind).toolName(entry)} with ${usesSessionBoundResults(entry.provider) ? "" : "this resultKey and "}validatedDigest; do not re-send the result.`;
     } else if (validationCalls === 0 && submissionCalls === 0 && refusedCalls > 0) {
       hint = `${refusedCalls} call${refusedCalls === 1 ? " was" : "s were"} refused before processing because the arguments did not pass the tool's input check. The newest refusal said: ${counters?.lastRefusal ?? "(no reason recorded)"} Correct exactly that; sending the same arguments again is refused the same way.`;
     } else if (validationCalls === 0 && submissionCalls === 0) {
@@ -2182,11 +2188,12 @@ export class WorkflowResultService {
   private signActivationCapability(
     scope: WorkflowResultCallerScope,
     resultKeys: readonly string[],
+    sessionId?: string,
   ): string {
     // Domain-separated from the single-key signature.
     return createHmac("sha256", this.requireCapabilityIdentity().secret)
       .update(
-        `activation\0${resultKeys.length}\0${resultKeys.join("\0")}\0${scope.environmentId}\0${scope.projectId}`,
+        `${sessionDomain(sessionId)}activation\0${resultKeys.length}\0${resultKeys.join("\0")}\0${scope.environmentId}\0${scope.projectId}`,
       )
       .digest("base64url");
   }
@@ -2203,11 +2210,33 @@ export class WorkflowResultService {
       .digest("base64url");
   }
 
-  private signCapability(scope: WorkflowResultCallerScope, resultKey: string): string {
+  private signCapability(
+    scope: WorkflowResultCallerScope,
+    resultKey: string,
+    sessionId?: string,
+  ): string {
     return createHmac("sha256", this.requireCapabilityIdentity().secret)
-      .update(`${resultKey}\0${scope.environmentId}\0${scope.projectId}`)
+      .update(`${sessionDomain(sessionId)}${resultKey}\0${scope.environmentId}\0${scope.projectId}`)
       .digest("base64url");
   }
+}
+
+/**
+ * Whether an open graph output slot still carries the full `submit_<port>` a
+ * backend before January 2027 gave it, where its provider now takes the short
+ * name: the same port, so the slot adopts the new name.
+ */
+function usesFormerGraphToolName(
+  existing: StoredWorkflowResult,
+  input: WorkflowResultSlotInput,
+  toolName: string | undefined,
+): boolean {
+  return (
+    existing.toolName !== toolName &&
+    usesSessionBoundResults(input.provider) &&
+    input.context?.type === "graph-output" &&
+    existing.toolName === graphOutputToolNames(input.context.port).submit
+  );
 }
 
 function validCapabilityIdentity(value: unknown): value is WorkflowResultCapabilityIdentity {
@@ -2242,14 +2271,4 @@ function validActivationKeys(resultKeys: readonly string[]): boolean {
     new Set(resultKeys).size === resultKeys.length &&
     resultKeys.every((resultKey) => /^[0-9a-f-]{36}$/i.test(resultKey))
   );
-}
-
-function decodeCapabilityScope(encoded: string): string | null {
-  try {
-    const decoded = Buffer.from(encoded, "base64url").toString("utf8");
-    if (!decoded || Buffer.from(decoded, "utf8").toString("base64url") !== encoded) return null;
-    return decoded;
-  } catch {
-    return null;
-  }
 }

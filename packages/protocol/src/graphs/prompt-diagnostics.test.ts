@@ -161,12 +161,6 @@ const CASES: Record<GraphPromptDiagnosticCode, () => readonly GraphPromptDiagnos
     ),
   "prompt-result-key-invalid": () =>
     renderNode(agent(USE), { inputs: { dossier: { title: "t" } }, resultKeys: { report: 'a"b' } }),
-  "prompt-capability-invalid": () =>
-    renderNode(agent(USE), {
-      inputs: { dossier: { title: "t" } },
-      resultKeys: { report: "k" },
-      capability: "with space",
-    }),
   "prompt-built-in-preview": () => renderNode(builtIn("consolidation"), { inputs: {} }, true),
   // ------------------------------------------------------------------- lint
   "prompt-unbound-variable": () => lint(agent(`${USE}{{lens.label}}`)),

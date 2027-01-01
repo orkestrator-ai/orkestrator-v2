@@ -13,6 +13,7 @@ test.each([
   "create_control_mcp_credential",
   "rotate_control_mcp_credential",
   "revoke_control_mcp_credential",
+  "repair_node_link",
 ])("%s never crosses a grant, relay or peer-node boundary", async (command) => {
   expect(isNodeRoutingExcludedCommand(command)).toBe(true);
   expect(grantAdmits(command)).toBe(false);

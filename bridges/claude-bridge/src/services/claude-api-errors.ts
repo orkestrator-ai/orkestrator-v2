@@ -1,5 +1,9 @@
 import type { SDKAssistantMessageError } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
+import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
+
+/** Longest API error text a failed turn reports. */
+const MAX_API_ERROR_TEXT_CHARS = 500;
 
 /**
  * What a turn that ended on an API error says about the bridge.
@@ -93,4 +97,20 @@ export function claudeFailureReason(
 ): ProviderFailureReason | undefined {
   if (rateLimitRejected) return "usage-limit";
   return (code && CLAUDE_API_ERROR_REASONS[code]) ?? undefined;
+}
+
+/**
+ * What the synthetic reply of a failed model request says ("API Error: 529
+ * Overloaded"), as one scrubbed line. Call it only for a reply that carries an
+ * error code: any other text is the model's own.
+ */
+export function claudeApiErrorText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const text = content
+    .flatMap((block: { type?: unknown; text?: unknown } | null) =>
+      block?.type === "text" && typeof block.text === "string" ? [block.text] : [],
+    )
+    .join(" ");
+  const line = redactSecrets(text).replace(/\s+/g, " ").trim();
+  return line ? line.slice(0, MAX_API_ERROR_TEXT_CHARS) : undefined;
 }

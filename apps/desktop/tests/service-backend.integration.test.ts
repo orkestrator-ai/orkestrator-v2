@@ -197,13 +197,18 @@ test("an unattended deletion survives lost acknowledgement, switching away, last
   const target = await create("target");
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  const removed = Promise.withResolvers<void>();
   const remove = owner.commands.get("delete_environment")!;
   let calls = 0;
   owner.commands.set("delete_environment", async (args, ctx) => {
     calls++;
     entered.resolve();
     await release.promise;
-    return remove(args, ctx);
+    try {
+      return await remove(args, ctx);
+    } finally {
+      removed.resolve();
+    }
   });
   const first = await f.connect();
   const second = await f.connect();
@@ -249,12 +254,11 @@ test("an unattended deletion survives lost acknowledgement, switching away, last
     await expect(read(first)).rejects.toThrow("awaiting a verified route");
     release.resolve();
     // No client request or poll drives completion.
-    const until = Date.now() + 10000;
-    while ((await owner.storage.getEnvironment(target)) && Date.now() < until) await Bun.sleep(10);
+    await removed.promise;
     expect(await owner.storage.getEnvironment(target)).toBeNull();
     const reloaded = await f.connect();
     let current = await read(reloaded);
-    while (current.operation?.state === "running" && Date.now() < until) {
+    while (current.operation?.state === "running") {
       await Bun.sleep(10);
       current = await read(reloaded);
     }
@@ -265,15 +269,16 @@ test("an unattended deletion survives lost acknowledgement, switching away, last
     });
     expect(await owner.storage.getEnvironment(other)).not.toBeNull();
     await f.restart();
-    const deadline = Date.now() + 5000;
-    while (!reloaded.client.origin.endsWith(":48002") && Date.now() < deadline) await Bun.sleep(10);
+    while (!reloaded.client.origin.endsWith(":48002")) await Bun.sleep(10);
     expect(reloaded.client.origin).toEndWith(":48002");
     expect((await read(reloaded)).operation).toEqual(current.operation);
     expect(calls).toBe(1);
   } finally {
     release.resolve();
   }
-}, 30000);
+  // Every wait above ends on the event itself, and this alone bounds them: the
+  // real Git and SQLite work takes seconds per commit on a busy shared disk.
+}, 120_000);
 
 async function until(condition: () => boolean, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;

@@ -13,7 +13,9 @@ export {
   type DiagnosticsLink,
 } from "./diagnostics-link.js";
 export { readNodeDiagnostics } from "./node-diagnostics.js";
-export { parseNodeActionApproval } from "./node-action-requests.js";
+export { DELETION_DETACH_MS, parseNodeActionApproval } from "./node-action-requests.js";
+export { redactIdentity } from "./node-log.js";
+export { composeNodeSetup, signIn, type NodeSetupFacts } from "./node-setup-facts.js";
 export {
   accountSwitchGrantState,
   runGrantedAccountSwitch,

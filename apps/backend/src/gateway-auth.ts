@@ -711,6 +711,7 @@ export class GatewayAuth {
       capabilities[BACKEND_CAPABILITIES.nodeFileSync] = 1;
       capabilities[BACKEND_CAPABILITIES.nodeTransfers] = 1;
       capabilities[BACKEND_CAPABILITIES.coordinatorWorkerPlans] = 1;
+      capabilities[BACKEND_CAPABILITIES.nodeLinkRelease] = 1;
     }
     const hello: BackendHello = {
       schemaVersion: BACKEND_HELLO_SCHEMA_VERSION,

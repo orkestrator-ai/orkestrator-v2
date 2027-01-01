@@ -141,7 +141,7 @@ describe("the OpenCode 2 coordinator guard", () => {
       "websearch",
       "opencode_worktree_create",
       "orkestrator_tab_0123456789ab_send_message",
-      "orkestrator_workflow_result_submit_review_report",
+      "orkestrator_wr_0123456789ab_submit_review_report",
       "orkestrator_not_a_control_tool",
       "project_server_tool",
     ]) {

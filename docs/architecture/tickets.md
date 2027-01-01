@@ -1303,8 +1303,8 @@ on later downloads. Download results keep the attachment name alongside its path
   a linked board. OpenCode registers a session-specific file connection
   for writable pipeline turns. The backend verifies its signed attempt
   credential on every call. Closing the attempt cancels its downloads and
-  waits for active writes to settle. Read-only, graph activation, subork and
-  shared broker credentials cannot publish files.
+  waits for active writes to settle. Read-only, graph activation and subork
+  credentials cannot publish files.
 
 The backend checks membership across the paginated live issue before applying
 the 50-file batch limit. It counts bytes from rejected streams toward the

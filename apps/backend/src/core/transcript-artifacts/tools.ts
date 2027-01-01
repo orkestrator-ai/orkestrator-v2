@@ -327,7 +327,6 @@ export function registerTranscriptArtifactTools(
     projectId: scope.projectId,
     ...(scope.tabId ? { tabId: scope.tabId } : {}),
     ...(scope.workflowResultKey ? { workflowResultKey: scope.workflowResultKey } : {}),
-    ...(scope.workflowResultBroker ? { workflowResultBroker: true } : {}),
   };
   const run = async (name: ArtifactToolName, args: Record<string, unknown>, ctx: unknown) =>
     artifactToolResult(

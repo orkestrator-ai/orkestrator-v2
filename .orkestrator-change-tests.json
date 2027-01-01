@@ -605,6 +605,7 @@
       "apps/desktop/**/*.live.test.ts",
       "apps/desktop/scripts/dev/isolated-browser.test.ts",
       "apps/desktop/tests/backend-process.test.ts",
+      "apps/desktop/tests/mac-install-notice.test.ts",
       "apps/desktop/tests/startup-deadline.test.ts",
       "apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx",
       "apps/web/src/hooks/useArtifactPublications.test.ts",

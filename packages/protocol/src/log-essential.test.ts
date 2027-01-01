@@ -211,6 +211,32 @@ describe("what is kept", () => {
     });
   });
 
+  test("a failed macOS install keeps its error, reason and versions, and nothing else", () => {
+    const fields = {
+      errorDomain: "SQRLInstallerErrorDomain",
+      errorCode: -9,
+      reason: "app-reopened",
+      fromVersion: "2.43.11-beta",
+      toVersion: "2.43.12-beta",
+    };
+    expect(isEssentialEntry("updater", "install.failed", "error")).toBe(true);
+    expect(
+      projectEssentialRecord(record("updater", "install.failed", "error", fields), TS)?.fields,
+    ).toEqual(fields);
+    expect(
+      projectEssentialRecord(
+        record("updater", "install.failed", "error", {
+          errorDomain: SECRET,
+          errorCode: 1,
+          reason: SECRET,
+          fromVersion: SECRET,
+          toVersion: SECRET,
+        }),
+        TS,
+      )?.fields,
+    ).toEqual({ errorCode: 1, droppedFields: 4 });
+  });
+
   test("a throttle summary at error still says which site", () => {
     expect(
       projectEssentialRecord(

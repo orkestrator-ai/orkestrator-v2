@@ -6,6 +6,7 @@ import {
 import { readHostCpuTimes } from "@orkestrator/protocol/node/host-cpu-times";
 import {
   app,
+  autoUpdater as nativeUpdater,
   BrowserWindow,
   clipboard,
   ClipboardItem,
@@ -147,6 +148,7 @@ import {
   isAutoUpdateSupported,
   type AutoUpdateController,
 } from "./auto-update.js";
+import { createDesktopMacInstall, macInstallAdvice } from "./mac-update-install.js";
 import {
   confirmRestartWithCountdown,
   createHostUpdateExecutor,
@@ -291,6 +293,10 @@ app.setPath(
   "userData",
   runtimeProfile?.dataDir ?? path.join(app.getPath("appData"), userDataDirectoryName(isDev)),
 );
+// Before anything else can start: while macOS's installer replaces this app, a
+// running copy would make it give up. Tell the user, and leave.
+const macUpdateInstall = autoUpdateSupported() ? createDesktopMacInstall(app, productName) : null;
+if (macUpdateInstall?.yieldToInstall()) app.exit(0);
 // The live artifact host's trusted viewer shell needs a tuple origin (so the
 // content server's frame-ancestors can name it). Must precede `ready`; the
 // scheme is only ever handled on each live host's private session.
@@ -500,7 +506,11 @@ startEventLoopStallMonitor({
 // powerMonitor cannot be used before ready; a sleep before then is left to the counters.
 void app
   .whenReady()
-  .then(() => followAnnouncedSleeps(powerMonitor, announcedSleeps))
+  .then(() => {
+    followAnnouncedSleeps(powerMonitor, announcedSleeps);
+    // Logging out or shutting down: a message would only be in the way.
+    if (macUpdateInstall) powerMonitor.on("shutdown", () => macUpdateInstall.stayQuiet());
+  })
   .catch((error: unknown) =>
     desktopLog.warn("power-events.unavailable", { error: formatLogError(error) }),
   );
@@ -935,6 +945,7 @@ async function startAutoUpdate(): Promise<void> {
       getWindow: () => focusedContext()?.window ?? null,
       showMessageBox: (window, options) => nativeDialogs.showMessageBox("updater", options, window),
       onCheckResult: (report) => hostUpdates?.reportCheck(report),
+      ...(macUpdateInstall ? { macInstall: macUpdateInstall } : {}),
       ...(appImageUpdater && currentImage
         ? {
             installAppImage: () =>
@@ -944,7 +955,11 @@ async function startAutoUpdate(): Promise<void> {
           }
         : {}),
     });
+    // electron-updater reports a download before Squirrel.Mac has accepted it.
+    if (macUpdateInstall)
+      nativeUpdater.on("update-downloaded", () => macUpdateInstall.recordStaged());
     autoUpdate.start();
+    void autoUpdate.reportFailedInstall();
     createMenu();
     if (!backendProcess.serviceManaged) startHostUpdates(autoUpdate);
   } catch (error) {
@@ -971,6 +986,7 @@ function startHostUpdates(engine: AutoUpdateController): void {
         restartAt,
         signal,
         productName,
+        ...(macUpdateInstall ? { installAdvice: macInstallAdvice(productName) } : {}),
         window: currentDialogWindow(),
         showMessageBox: (window, options) =>
           nativeDialogs.showMessageBox("remote-restart", options, window as BrowserWindow),
@@ -2033,6 +2049,8 @@ const essentialShutdown = registerDesktopShutdown({
 app.on("will-quit", () => {
   void previewExternalHandoff.close().catch(() => undefined);
 });
+// The app has gone from the screen, but its update may take minutes to install.
+app.on("will-quit", () => macUpdateInstall?.announceQuit());
 // Idle keep-alive connections to remote gateways.
 app.on("will-quit", () => {
   void closeRemoteGatewayDispatcher();

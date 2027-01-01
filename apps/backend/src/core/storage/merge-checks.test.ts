@@ -80,3 +80,14 @@ test("a check without a valid request is not read, so it writes nothing", async 
     }
   });
 });
+
+test("the pull request's own branch is kept with its check, and only as text", async () => {
+  await withTemporaryStorage(async ({ mergeChecks }) => {
+    const onAnother = check("one", { headBranch: "feature" });
+    mergeChecks.createMergeCheck(onAnother);
+    expect(mergeChecks.getMergeCheck("env-1")).toEqual(onAnother);
+    mergeChecks.deleteMergeCheck("env-1");
+    mergeChecks.createMergeCheck(check("two", { headBranch: 7 } as never));
+    expect(mergeChecks.getMergeCheck("env-1")).toBeNull();
+  });
+});

@@ -96,6 +96,42 @@ test("container permission timeouts remain unknown without hiding PR metadata", 
   ).toMatchObject({ state: "open", viewerCanMerge: null });
 });
 
+test("a container that cannot list its branch's pull requests is answered by the host", async () => {
+  const listing = JSON.stringify([
+    { url: PR, state: "OPEN", mergeable: "MERGEABLE", isCrossRepository: false },
+  ]);
+  let refusal = "To get started with GitHub CLI, please run:  gh auth login";
+  const host: string[][] = [];
+  spyOn(shell, "runCommand").mockImplementation(async (name, args) => {
+    if (name === "docker") {
+      if (args!.at(-1)!.includes("branch --show-current")) return result("feature\n");
+      throw new Error(refusal);
+    }
+    if (args![1] === "list") host.push(args!);
+    return result(listing);
+  });
+  const storage = {
+    getEnvironment: async () => ({ id: "e1", projectId: "p1" }),
+    getProject: async () => ({ gitUrl: "git@github.com:acme/repo.git" }),
+    loadConfig: async () => ({
+      global: { useHostGitHubCredentials: false, githubToken: "fixture-only" },
+    }),
+  } as unknown as CommandContext["storage"];
+  const unknown = { ...target, prUrl: null, prState: null, hasMergeConflicts: null };
+  expect(await detectEnvironmentPullRequest(unknown, { storage })).toMatchObject({
+    url: PR,
+    state: "open",
+  });
+  expect(host).toHaveLength(1);
+  expect(host[0]).toEqual(
+    expect.arrayContaining(["--head", "feature", "--repo", "github.com/acme/repo"]),
+  );
+  // A rate limit is waited out, not passed on to the host's own budget.
+  refusal = "API rate limit exceeded";
+  await expect(detectEnvironmentPullRequest(unknown, { storage })).rejects.toThrow("rate limit");
+  expect(host).toHaveLength(1);
+});
+
 for (const [message, invalidated] of [
   ["GraphQL: user does not have the correct permissions to execute MergePullRequest", true],
   ["Pull Request is not mergeable (HTTP 405)", false],

@@ -118,6 +118,7 @@ export {
   pullRequestChangesRequested,
   readMergedPullRequest,
   readMergeTarget,
+  readPullRequestHeadBranch,
   readPullRequestEnding,
   readReadyMerge,
   assertNoRequestedChanges,

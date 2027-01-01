@@ -569,6 +569,21 @@ The native datalist popup spec is skipped on alternate engines, as are
 CDP touch-input cases. Engine checks use `browserName`, independently of the
 viewport project name.
 
+`mise run test:browser:files` needs no library prefix for WebKit. On Linux x64,
+outside CI, with `ORKESTRATOR_E2E_BROWSER=webkit` and no `PLAYWRIGHT_BROWSERS_PATH`
+set, `scripts/playwright-browsers-env.ts` checks whether the installed WebKit
+resolves its libraries. If it does not (Arch and other distributions Playwright
+does not support, where every launch says "Host system is missing dependencies"),
+it prepares the private copy `scripts/playwright-webkit-host-libs.ts` makes (about
+25 MB the first time, nothing system-wide) and the run uses it for that run only.
+Chromium, Firefox, macOS, CI, other processors, a machine whose WebKit starts, a
+machine without WebKit, and a `PLAYWRIGHT_BROWSERS_PATH` you set all run exactly
+as before. When the copy cannot be made the task fails, naming the missing
+libraries and `mise run test:preview:webkit-libs`. `test:browser` and
+`test:browser:public-files` do not use it; for those, or a direct `bunx playwright`
+command, prefix `eval "$(mise run test:preview:webkit-libs)" &&`
+(`tests/unit/playwright-browsers-env.test.ts` covers the choice).
+
 Playwright's WebKit has no `moveBefore`, so it exercises the stable-host
 `appendChild` fallback natively. It runs on the host, so it does not stand in
 for iOS Safari on a device or simulator. Install it with

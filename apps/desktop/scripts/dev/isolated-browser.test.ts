@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -6,7 +7,13 @@ import { homedir, tmpdir } from "node:os";
 import { testSchedulingPolicy } from "@orkestrator/protocol/node/host-test-scheduler";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
-import { resolveElectronHeadless } from "./lifecycle.js";
+import {
+  defaultRuntimeProfileRoots,
+  resolveRuntimeProfile,
+  statusManifestPath,
+} from "../../electron/runtime-profile.js";
+import { recordedProcess, resolveElectronHeadless } from "./lifecycle.js";
+import { atomicWriteJson, initializeProfile } from "./profile-io.js";
 import { parseAgentTestArguments } from "./arguments.js";
 import { TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import {
@@ -14,6 +21,7 @@ import {
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
   browserSuiteSpecs,
+  cleanWithoutCheckout,
   dockerFixtureShards,
   dockerProfileArguments,
   isolatedLauncherTimeoutMs,
@@ -54,12 +62,16 @@ if (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && profile !== process.env.ORK_IS
 const readyFile = (name) => path.join(root, "ready-" + name);
 const browser = path.basename(process.argv[1]) === "bunx";
 const task = browser ? "playwright" : args[1];
-fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
+fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, owner: process.env.ORKESTRATOR_AGENT_TEST_OWNER ?? null, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
 if (task === "dev:test") {
   if (mode === "startup-fail") process.exit(3);
   fs.writeFileSync(path.join(root, "launcher"), String(process.pid));
   if (mode !== "startup-hang") fs.writeFileSync(readyFile(profile), profile);
-  process.on("SIGTERM", () => { fs.rmSync(readyFile(profile), { force: true }); process.exit(0); });
+  process.on("SIGTERM", () => {
+    fs.rmSync(readyFile(profile), { force: true });
+    // Longer than an ordinary command gets, as Electron's own quit can take.
+    setTimeout(() => { fs.appendFileSync(path.join(root, "launchers-stopped"), profile + "\\n"); process.exit(0); }, mode === "slow-stop" ? 1500 : 0);
+  });
   setInterval(() => {
     if (mode === "launcher-dies" && fs.existsSync(path.join(root, "tests-started"))) process.exit(8);
     if (mode === "suite-restarts" && fs.existsSync(path.join(root, "tests-started"))) process.exit(0);
@@ -89,6 +101,8 @@ if (task === "dev:test") {
   if (!fs.existsSync(readyFile(profile))) process.exit(42);
   for (const companion of (process.env.ORK_ISOLATED_TEST_COMPANIONS ?? "").split(",").filter(Boolean))
     if (!fs.existsSync(readyFile(companion))) process.exit(44);
+  // The tasks cannot run any more; the fixture's own files stay for the assertions.
+  if (mode === "checkout-deleted") fs.rmSync(path.join(root, "mise.toml"), { force: true });
   fs.writeFileSync(path.join(root, "tests-started"), String(process.pid));
   if (mode === "suite-restarts") setTimeout(() => process.exit(fs.existsSync(path.join(root, "launcher")) ? 0 : 45), 500);
   else if (mode === "test-hang" || mode === "launcher-dies" || (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && process.env.ORK_ISOLATED_TEST_MODE !== "test-fail")) setInterval(() => {}, 1000);
@@ -103,6 +117,7 @@ if (task === "dev:test") {
 `;
   for (const name of ["mise", "bunx"])
     await writeFile(path.join(root, name), source, { mode: 0o755 });
+  await writeFile(path.join(root, "mise.toml"), "");
   // The runner looks Docker up on PATH before anything else. Its commands are all faked here, so
   // the lookup must not depend on whether this host has Docker.
   await writeFile(path.join(root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -136,6 +151,7 @@ if (task === "dev:test") {
             revisionTokens?: string;
             tabRequests?: string;
             mcpUrl?: string | null;
+            owner?: string | null;
             nodeEnv?: string | null;
             claudeCli?: string | null;
             claudeHome?: string | null;
@@ -1093,6 +1109,155 @@ test("a suite that restarts its profiles may outlive their first launchers, and 
   // The first launcher exits while Playwright runs, as `dev:stop` makes it do.
   expect(await runIsolatedBrowser({ ...f, suiteRestartsProfiles: true })).toBe(0);
   expectEveryProfileReset(await f.events());
+});
+
+test("a launcher gets the time it needs to stop its profile", async () => {
+  const f = await fixture("slow-stop");
+  expect(await runIsolatedBrowser({ ...f, design: true, profile: "qa-slow-stop" })).toBe(0);
+  expect(await readFile(path.join(f.root, "launchers-stopped"), "utf8")).toBe("qa-slow-stop\n");
+});
+
+test("a checkout deleted during the tests still has every profile stopped and reset", async () => {
+  const f = await fixture("checkout-deleted");
+  const cleaned: string[] = [];
+  const cleanWithoutCheckout = async (profile: string) => cleaned.push(profile) > 0;
+  await runIsolatedBrowser({ ...f, cleanWithoutCheckout });
+  const events = await f.events();
+  const started = events.filter((event) => event.task === "dev:test").map((event) => event.profile);
+  expect(started.length).toBeGreaterThan(1);
+  expect(cleaned.sort()).toEqual(started.sort());
+  expect(events.filter((event) => ["dev:stop", "dev:reset"].includes(event.task))).toEqual([]);
+});
+
+test("cleanup without the checkout ends the apps, and a hung Docker fails only its own profile", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "isolated-deleted-checkout-"));
+  roots.push(root);
+  // The runner's own code in a checkout that can be deleted under it.
+  const checkout = path.join(root, "checkout");
+  const built = await Bun.build({
+    entrypoints: [path.join(import.meta.dir, "isolated-browser.ts")],
+    outdir: path.join(checkout, "apps/desktop/scripts/dev"),
+    target: "bun",
+  });
+  expect(built.success).toBe(true);
+  const env = {
+    ...process.env,
+    HOME: root,
+    XDG_CONFIG_HOME: path.join(root, "config"),
+    PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
+  };
+  const profileRoots = defaultRuntimeProfileRoots(process.platform, env, root);
+  const create = async (requestedId: string) => {
+    const profile = resolveRuntimeProfile({
+      repositoryRoot: checkout,
+      requestedId,
+      flavor: "agent-test",
+      roots: profileRoots,
+    });
+    await initializeProfile(profile);
+    const app = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+    const ended = new Promise<NodeJS.Signals | null>((resolve) =>
+      app.once("exit", (_code, signal) => resolve(signal)),
+    );
+    const now = new Date().toISOString();
+    await atomicWriteJson(statusManifestPath(profile), {
+      version: 1,
+      status: "ready",
+      profile: profile.id,
+      flavor: profile.flavor,
+      dataDir: profile.dataDir,
+      electronTitle: profile.electronTitle,
+      rendererUrl: "http://127.0.0.1:1",
+      logDir: profile.logDir,
+      statusPath: statusManifestPath(profile),
+      startedAt: now,
+      updatedAt: now,
+      ...recordedProcess({ pids: {}, processStartTimes: {} }, "electron", app.pid),
+    });
+    return { profile, app, ended, stored: path.join(profile.profileRoot, "profile.json") };
+  };
+  const hung = await create("qa-docker-hangs");
+  const companion = await create("qa-docker-answers");
+  try {
+    await mkdir(path.join(root, "bin"));
+    await writeFile(
+      path.join(root, "bin", "docker"),
+      `#!/bin/sh
+case "$*" in *${hung.profile.dockerOwner}*) exec sleep 60;; esac
+echo "$*" >> "${root}/docker-calls"
+case "$1" in ps) echo its-container;; esac
+`,
+      { mode: 0o755 },
+    );
+    // No login Keychain item: this must not reach the host's own on macOS.
+    await writeFile(path.join(root, "bin", "security"), "#!/bin/sh\nexit 44\n", { mode: 0o755 });
+    const program = path.join(root, "clean.ts");
+    await writeFile(
+      program,
+      `import { rmSync, writeFileSync } from "node:fs";
+const { cleanWithoutCheckout } = await import(${JSON.stringify(path.join(checkout, "apps/desktop/scripts/dev/isolated-browser.js"))});
+rmSync(${JSON.stringify(checkout)}, { recursive: true });
+const cleaned = await Promise.all(["qa-docker-hangs", "qa-docker-answers"].map((name) => cleanWithoutCheckout(name, 2_000)));
+writeFileSync(${JSON.stringify(path.join(root, "cleaned"))}, JSON.stringify(cleaned));
+`,
+    );
+    const cleaner = Bun.spawn([process.execPath, program], {
+      cwd: checkout,
+      env,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await cleaner.exited).toBe(0);
+    expect(existsSync(checkout)).toBe(false);
+    expect(JSON.parse(await readFile(path.join(root, "cleaned"), "utf8"))).toEqual([false, true]);
+    expect(await Promise.all([hung.ended, companion.ended])).toEqual(["SIGTERM", "SIGTERM"]);
+    // Kept, so a later reset still finds the containers it names.
+    expect(existsSync(hung.stored)).toBe(true);
+    expect(existsSync(companion.stored)).toBe(false);
+    expect(await readFile(path.join(root, "docker-calls"), "utf8")).toContain(
+      "rm -f its-container\n",
+    );
+  } finally {
+    for (const { app } of [hung, companion]) app.kill("SIGKILL");
+  }
+});
+
+test("cleanup without the checkout resets a profile whose stop failed, and still reports it", async () => {
+  const cwd = process.cwd();
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const stop of [
+      async () => 1,
+      async () => {
+        throw new Error("the stop failed");
+      },
+    ]) {
+      const reset: Array<string | undefined> = [];
+      const cleaned = await cleanWithoutCheckout("qa-stop-fails", 1_000, {
+        stop,
+        reset: async (args) => {
+          reset.push(args.profile);
+          return 0;
+        },
+      });
+      expect(reset).toEqual(["qa-stop-fails"]);
+      expect(cleaned).toBe(false);
+    }
+  } finally {
+    errors.mockRestore();
+    process.chdir(cwd);
+  }
+});
+
+test("launchers and Playwright are told which process they belong to", async () => {
+  const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_OWNER = "an outer run's";
+  expect(await runIsolatedBrowser({ ...f, design: true })).toBe(0);
+  const events = await f.events();
+  for (const task of ["dev:test", "playwright"])
+    expect(JSON.parse(events.find((event) => event.task === task)!.owner!)).toMatchObject({
+      pid: process.pid,
+    });
 });
 
 test("cleanup failure cannot report a passing run", async () => {

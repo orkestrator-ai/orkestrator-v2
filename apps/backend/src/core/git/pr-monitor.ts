@@ -55,7 +55,8 @@ import { nextPrSighting, type PrSighting } from "./pr-opener.js";
  *
  * What is monitored: every environment with a stored PR, plus any environment a
  * client has requested a pending mode for (create-pending after "Create PR",
- * merge-pending after "Merge"). Environments with neither are not polled — the
+ * merge-pending after "Merge"), and one whose build pipeline stopped before it
+ * had a PR (`awaitingPr`). Environments with none of these are not polled — the
  * agent-completion wake ({@link PrMonitorService.wakeForCompletion}) discovers agent-created PRs
  * without a standing timer per environment.
  *
@@ -129,6 +130,12 @@ export interface PrMonitorTarget {
   prMergeability?: GitHubPullRequestMergeability | null;
   /** The environment's auto-merge switch (`pr-auto-merge.ts`); its PR is never polled slowly. */
   autoMerge?: boolean;
+  /**
+   * Its build pipeline stopped before it had a pull request, which somebody else
+   * may open later (`awaiting-pr`). Set by reconciliation; a target without it
+   * keeps what the last one said.
+   */
+  awaitingPr?: boolean;
 }
 
 /**
@@ -508,7 +515,10 @@ export class PrMonitorService {
         // copy exists so a check can see what the previous reading was.
         const policyBefore = this.policyOf(entry);
         const quietBefore = this.isQuiet(entry);
-        const targetChanged = this.replaceTarget(entry, target);
+        const targetChanged = this.replaceTarget(entry, {
+          ...target,
+          awaitingPr: target.awaitingPr === true,
+        });
         if (targetChanged && entry.lastEmitted) this.emitState(entry);
         if (!target.ready && entry.active) this.pause(target.environmentId);
         else if (
@@ -543,6 +553,8 @@ export class PrMonitorService {
         // Known PR on an environment that cannot be checked right now: hold the
         // last persisted reading, poll nothing.
         this.track(target, "normal", { immediate: false, paused: true, restored: true });
+      } else if (target.awaitingPr && target.ready) {
+        this.track(target, "normal", { immediate: false, announce: false, restored: true });
       }
     }
     for (const [environmentId, entry] of Array.from(this.entries)) {
@@ -928,6 +940,7 @@ export class PrMonitorService {
         restored,
         quiet: this.isQuiet(entry),
         terminalAgeMs,
+        awaitingAgeMs: now - entry.lastActivityAt,
         random: this.sample(),
       },
       this.policy,
@@ -951,7 +964,12 @@ export class PrMonitorService {
         delay = alignedDelay(now, interval, groupPhase(group, interval));
       }
     }
-    if (policy === "open" || policy === "provisional" || policy === "terminal-discovery") {
+    if (
+      policy === "open" ||
+      policy === "provisional" ||
+      policy === "awaiting-pr" ||
+      policy === "terminal-discovery"
+    ) {
       // A background detection never runs inside a rate-limit cooldown or a
       // network hold, and the entries one held do not all resume in the same
       // instant.
@@ -1046,6 +1064,7 @@ export class PrMonitorService {
     if (!entry.active) return "paused";
     if (entry.mode === "merge-pending") return "merge-pending";
     if (entry.mode === "create-pending") return "create-pending";
+    if (isAwaitingPr(entry) && !entry.persistencePending) return "awaiting-pr";
     if (entry.provisional) return "provisional";
     const { prUrl, prState } = entry.target;
     if (!prUrl || !isTerminalState(prState) || entry.persistencePending) return "open";
@@ -1103,13 +1122,14 @@ export class PrMonitorService {
 
   /**
    * Reverts an expired pending mode. Returns false when the entry was retired
-   * (create-pending expired with no PR: there is nothing left to watch).
+   * (create-pending expired with no PR: there is nothing left to watch, unless
+   * its build pipeline still awaits one).
    */
   private expireModeIfDue(entry: PrMonitorEntry): boolean {
     const timeout = PR_MONITOR_MODE_TIMEOUTS_MS[entry.mode];
     if (!timeout) return true;
     if (this.options.monotonicNow() - entry.modeStartedAt <= timeout) return true;
-    if (entry.mode === "create-pending" && !entry.target.prUrl) {
+    if (entry.mode === "create-pending" && !entry.target.prUrl && !entry.target.awaitingPr) {
       this.remove(entry);
       return false;
     }
@@ -1331,6 +1351,7 @@ export class PrMonitorService {
         } else {
           const silentProbe =
             entry.provisional &&
+            !entry.target.awaitingPr &&
             !entry.lastEmitted &&
             !transition &&
             !entry.target.prUrl &&
@@ -1519,12 +1540,20 @@ export class PrMonitorService {
   /**
    * Retires an entry that no longer has a reason to exist: no stored PR and no
    * pending mode. Probes that found nothing vanish silently; a tracked PR that
-   * was deleted upstream is announced as removed.
+   * was deleted upstream is announced as removed. One whose build pipeline still
+   * awaits a pull request stays, and clients no longer hear of it.
    */
   private dropIfUnmonitorable(entry: PrMonitorEntry): boolean {
     if (entry.checkInProgress) return false;
     if (entry.persistencePending) return false;
     if (entry.target.prUrl || entry.mode !== "normal") return false;
+    if (entry.target.awaitingPr) {
+      if (entry.lastEmitted) {
+        entry.lastEmitted = undefined;
+        this.announce({ environmentId: entry.target.environmentId, removed: true });
+      }
+      return false;
+    }
     this.remove(entry);
     return true;
   }
@@ -2021,7 +2050,8 @@ export class PrMonitorService {
         entry.repairFailures = 0;
       }
     }
-    entry.target = target;
+    // Only reconciliation knows whether a build pipeline awaits a pull request.
+    entry.target = { ...target, awaitingPr: target.awaitingPr ?? entry.target.awaitingPr };
     return changed || summaryChanged;
   }
 
@@ -2034,6 +2064,8 @@ export class PrMonitorService {
   }
 
   private emitState(entry: PrMonitorEntry, transition?: PrMonitorTransition): void {
+    // Looking for a pull request nobody opened yet is no news for a client.
+    if (!transition && !entry.lastEmitted && isAwaitingPr(entry)) return;
     const state = this.describe(entry);
     // Deduped on the observable fields only: `lastCheckAt` moves on every
     // check, and announcing each uneventful poll would wake every client at
@@ -2105,6 +2137,11 @@ function gitHubHostOf(prUrl: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/** Whether an entry exists only to find the pull request its build pipeline never had. */
+function isAwaitingPr(entry: PrMonitorEntry): boolean {
+  return entry.target.awaitingPr === true && !entry.target.prUrl && entry.mode === "normal";
 }
 
 function isTerminalState(state: PrState | null): state is "merged" | "closed" {

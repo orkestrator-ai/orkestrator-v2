@@ -204,6 +204,28 @@ describe("merging the target branch in", () => {
   });
 });
 
+test("an environment that recorded another branch merges on the one it is given", async () => {
+  const { root, workspace, environment, elsewhere, head, remote, recorded } = setup();
+  // The record still names the branch the checkout was created on.
+  git(root, "branch", "recorded");
+  const target = elsewhere("main", { "b.txt": "new\n" });
+  const input = {
+    headSha: head,
+    targetSha: target,
+    targetBranch: "main",
+    beforePush: async (sha: string) => void recorded.push(sha),
+  };
+  const stored = { ...environment, branch: "recorded" };
+  await workspace.fetch(stored, "main");
+  await expect(workspace.mergeTarget(stored, input)).rejects.toThrow(
+    "not on the pull request's branch",
+  );
+  // What the merge decision hands over instead (`onBranch` in service.ts).
+  const merged = await workspace.mergeTarget({ ...stored, branch: "work" }, input);
+  expect(remote("work")).toBe(merged!);
+  expect(git(root, "rev-parse", "recorded")).toBe(head);
+});
+
 describe("who the merge commit is from", () => {
   const ORKESTRATOR = "Orkestrator <orkestrator@localhost>";
   /** Fails like a machine whose login and host name give Git no address either. */

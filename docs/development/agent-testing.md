@@ -128,6 +128,14 @@ to within a second (flake
 [10712](../tests/flaky-tests/electron-and-desktop/10712-profile-launcher-lost-after-clock-correction.md)).
 
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
+If the checkout is deleted meanwhile, as when its environment is deleted, the
+supervisor stops and resets the profiles itself, because `mise run dev:stop`
+cannot start in a folder that is gone. Its `docker` and `git` commands then
+share the same 45 s a `dev:reset` gets; a profile whose reset runs over is
+reported and keeps its state folder, so a later `dev:reset` still finds its
+containers. If the supervisor is killed too, each
+profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
+then stays until `dev:reset`, and Playwright runs on until its tests fail.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
 
@@ -1362,6 +1370,34 @@ it in the journal. To keep the dumps for a diagnosis, start the profile with
 `ORKESTRATOR_AGENT_TEST_CORE_DUMPS=1`; they then land in the checkout root as
 `core.<pid>`; delete them when you are done. `headless-profile.spec.ts`
 checks the limit on each run. `mise run dev` and macOS keep their usual limit.
+
+##### A profile nobody is left to stop
+
+An agent-test profile stops itself in these cases
+(`apps/desktop/scripts/dev/profile-ownership.ts`):
+
+| What is gone | Who notices | How soon it starts stopping |
+| --- | --- | --- |
+| The isolated runner that started it | The launcher, which gets the runner's PID and start in `ORKESTRATOR_AGENT_TEST_OWNER` | Two checks, 2 s apart |
+| The checkout (no `mise.toml` in it) | The launcher | The same |
+| The launcher, killed before it stopped anything | `profile-guardian.ts`, a process the launcher starts and holds a pipe to | At once |
+
+The guardian stops what `status.json` names, so Vite and Electron start behind a
+shell that waits until they are recorded there and then becomes them. A launcher
+killed before that leaves nothing: the shell exits. The guardian never signals
+the launcher itself. A runner that has exited counts as gone also while its
+parent has not reaped it.
+
+`status.json` then says `failed` with the reason. A profile you start by hand
+with `dev:test` has no runner to lose, so only the last two apply, and
+`mise run dev` has none of this. `dev:stop` and `dev:reset` work as usual
+afterwards.
+
+The launcher handles every SIGTERM it gets, not only the first: `mise run`
+forwards a signal that its whole process group already received, and a second
+one used to kill the launcher before it stopped its children. To stop
+`dev:test` from a script, signal the `mise` process alone and allow it a few
+seconds (`LAUNCHER_STOP_GRACE_MS`).
 
 Do not use a headless profile for native-window, menu or clipboard QA:
 `capturePage` hangs in this mode on Linux, and on macOS the menu bar and the
@@ -5304,7 +5340,10 @@ Artifacts are written below `output/agent-testing/<profile-or-run-id>/`, with
 traces and screenshots retained on failure and a JSON result summary. Browser
 artifacts are redacted after the run as a second defense for the short-lived
 session cookie. Oversized files and trees are removed rather than loaded without
-a bound or retained unredacted. Do not add gateway tokens, prompts, terminal
+a bound or retained unredacted. A trace keeps its steps, requests, page snapshots
+and screenshots, but not the modules the suite served itself: a kept
+`route.fulfill()` says `left out of the trace` and the size
+([limits](test-logs.md#other-bounded-test-artifacts)). Do not add gateway tokens, prompts, terminal
 output, or fixture contents to reports.
 
 ## Manual browser QA

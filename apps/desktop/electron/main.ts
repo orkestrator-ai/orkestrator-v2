@@ -234,6 +234,7 @@ import {
   emitToContents,
 } from "./desktop-window-contexts.js";
 import { installSocketTypeOfServiceGuard } from "./socket-tos-guard.js";
+import { installStandardStreamGuard } from "./standard-streams.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { configureLoggerFromEnvironment } from "@orkestrator/protocol/node/logger-environment";
 import { applyLogDetail } from "@orkestrator/protocol/node/log-policy";
@@ -243,6 +244,8 @@ import { desktopDevMode } from "./dev-mode.js";
 import { createLaunchTimeline, trackStartupWindow } from "./launch-timeline.js";
 import { startMacOsPermissionGate } from "./macos-permission-gate.js";
 
+// Before the first log line: these streams can outlive whoever reads them.
+installStandardStreamGuard();
 configureLoggerFromEnvironment(process.env);
 const desktopLog = createLogger("desktop");
 const previewLog = createLogger("preview");

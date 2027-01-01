@@ -1,6 +1,12 @@
 import type { Locator } from "@playwright/test";
 import { definePaintedFrames, type EachPaintedFrame } from "./painted-frames";
 
+/**
+ * What animates the layout around a row a transcript holds. A probe that names it
+ * also samples slow WebKit frames, whose samples are all late (flakes 10774, 10971).
+ */
+export const LAYOUT_ANIMATIONS = ".tool-group-fold-content, .tool-group-head-enter";
+
 export interface AnchorProbeResult {
   /** Samples taken (the trace below keeps at most `capacity`). */
   count: number;
@@ -84,6 +90,7 @@ export async function startAnchorProbe(
         }
       }, animationClocks);
       (window as unknown as { __anchorProbe: unknown }).__anchorProbe = {
+        taken: () => state.count,
         stop() {
           stopSampling();
           const kept = Math.min(state.count, capacity);
@@ -101,6 +108,23 @@ export async function startAnchorProbe(
       };
     },
     { anchor, animationSelector, capacity },
+  );
+}
+
+/**
+ * Resolves once the probe has sampled `count` frames since it started. A wait
+ * for the frames themselves counts every one, sampled or not, and slow WebKit
+ * frames that change the page are not sampled (flake 10971).
+ */
+export async function waitForAnchorSamples(scroller: Locator, count: number) {
+  await scroller.evaluate(
+    (_element, count) =>
+      new Promise<void>((resolve) => {
+        const probe = (window as unknown as { __anchorProbe: { taken(): number } }).__anchorProbe;
+        const frame = () => (probe.taken() >= count ? resolve() : requestAnimationFrame(frame));
+        frame();
+      }),
+    count,
   );
 }
 

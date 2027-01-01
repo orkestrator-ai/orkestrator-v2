@@ -1278,6 +1278,21 @@ export async function readMergeTarget(
   };
 }
 
+/** The pull request's own branch, or null for a fork's, which is no branch of this repository. */
+export async function readPullRequestHeadBranch(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: Omit<GitHubPullRequestRequestOptions, "cache"> = {},
+): Promise<string | null> {
+  assertPullRequestRef(ref);
+  const pull = await loadPullRequestRecord(
+    pullRequestClient(token, { ...options, cache: null }),
+    ref,
+  );
+  if (isCrossRepositoryPull(pull) || !isRecord(pull.head)) return null;
+  return stringValue(pull.head.ref) || null;
+}
+
 /**
  * Whether a pull request still goes on, and into which branch, or how it ended. `unconfirmed`:
  * GitHub says it merged but does not name the merge commit yet.
@@ -1403,6 +1418,8 @@ export async function readReadyMerge(
     method,
     expectedHeadSha,
     expectedBaseRef,
+    /** The pull request's own branch. Only one of this repository gets this far. */
+    headBranch: (isRecord(pull.head) && stringValue(pull.head.ref)) || null,
     viewerLogin: identity.viewer.login,
     /** Who opened the pull request, and when, as GitHub says. */
     author: prUser(pull.user)?.login ?? null,

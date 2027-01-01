@@ -12,7 +12,7 @@
 - **Rerun fixture:** a fresh credential-free Codex profile with local and full-network container fixtures, rather than the original profile's local-only fixture. The cause is unknown; the richer fixture means this rerun does not establish that load caused the failure.
 - **Evidence:** original `output/agent-testing/qa-browser-a6c7ec9c-d18/browser/`; private log `orkestrator-test-run.BHICIj/browser-smoke.log.gz` in the host temporary directory. Both disposable profiles were stopped and reset after testing.
 - **Assessment:** intermittent fixture-project hydration in the broader run; no assertion, timeout or skip in the owning CLI browser file changed.
-- **Root cause, beelink (Linux), 2026-11-03,** on the branch for to-do [2181](../../../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md). `login()` returned at `domcontentloaded` and the case navigated again at once, while the login page's module graph was still loading. The gateway then answered the new document's `/@vite/client` and `/src/main.tsx` with 502, and the page stayed blank with no retry, so `Expand project origin` never appeared. Two traces show exactly those two 502s: this case in `mise run test:agent:browser:isolated`, and `CLI changes reach an open renderer and survive a reload` (the same `login()`) in one of three repeats alone.
+- **Root cause, Linux host A (x64, 16 cores), 2026-11-03,** on the branch for to-do [2181](../../../todo/cross-cutting/2181-dev-test-electron-opens-on-the-linux-desktop.md). `login()` returned at `domcontentloaded` and the case navigated again at once, while the login page's module graph was still loading. The gateway then answered the new document's `/@vite/client` and `/src/main.tsx` with 502, and the page stayed blank with no retry, so `Expand project origin` never appeared. Two traces show exactly those two 502s: this case in `mise run test:agent:browser:isolated`, and `CLI changes reach an open renderer and survive a reload` (the same `login()`) in one of three repeats alone.
 - **Fix and verification:** `login()` in `e2e/agent-testing/cli-ui.spec.ts` waits for `load`, which module scripts delay, and no assertion changed. With it, both cases passed five of five with `--repeat-each=5 --workers=1` (10 passed, 0 failed, about 39 s). Why the gateway answers 502 in that race was not investigated; a spec that navigates twice this way could still hit it.
 
 ## Recurrence during headless qualification, 2026-11-03
@@ -40,27 +40,27 @@ The 502s came from `cancelProxyForDisconnect` in `apps/backend/src/gateway-proxy
 
 `a CLI-initialized project and its cascade removal reach an open renderer` failed in
 runs 1 and 2 of the to-do 4222 task 3 qualification (isolated suite, credential-free
-Codex profile on beelink), with no `net::ERR_NETWORK_CHANGED` and no 502 in either
-trace. Both times `openProject` saw the project's Collapse button, so it did not click,
-and 5 s later the project was collapsed (`Collapse project …` not found): the fixture
-project after the first load in run 1, the CLI-created project in run 2. An empty
-project renders expanded until its environments have loaded, then
-`collapseEmptyProjects` (`apps/web/src/stores/uiStore.ts`, called from
-`useSidebarHydration.ts`) collapses it unless the user has made a choice. The helper
-raced that. `ensureProjectExpanded` (`e2e/agent-testing/sidebar-project.ts`) now
-toggles until the expanded state is a recorded choice, which the auto-collapse leaves
-alone, and `cli-ui.spec.ts`'s `openProject` uses it. The case passed in runs 3 to 7.
+Codex profile on Linux host A), with no `net::ERR_NETWORK_CHANGED` and no 502 in
+either trace. Both times `openProject` saw the project's Collapse button, so it
+did not click, and 5 s later the project was collapsed (`Collapse project …` not
+found): the fixture project after the first load in run 1, the CLI-created
+project in run 2. An empty project renders expanded until its environments have
+loaded, then `collapseEmptyProjects` (`apps/web/src/stores/uiStore.ts`, called
+from `useSidebarHydration.ts`) collapses it unless the user has made a choice.
+The helper raced that. `ensureProjectExpanded`
+(`e2e/agent-testing/sidebar-project.ts`) now toggles until the expanded state is
+a recorded choice, which the auto-collapse leaves alone, and `cli-ui.spec.ts`'s `openProject` uses it. The case passed in runs 3 to 7.
 The 2026-11-05 failure of `cli-ui.spec.ts:250` recorded in to-do 4222 ("the project row
 did not expand") fits the same race.
 
 ### Confirmation on macOS for to-do 7431, 2026-11-11
 
-To-do 7431 (retired) recorded this case's two beelink failures of 2026-11-06 at
-`c1724ab7`, before the fix above landed (`ff6f1e50a`, #1914). It read them as
-"Expand is clicked and Collapse never appears"; the runs below show the helper
-never clicked. Profile `qa-7431-cascade` on arktech-mini (macOS arm64), started
-with `mise run dev:test --fixture --headless --no-agent-credentials
---agent-platforms codex` under a throwaway `HOME`, `CODEX_HOME` and
+To-do 7431 (retired) recorded this case's two Linux host A failures of
+2026-11-06 at `c1724ab7`, before the fix above landed (`ff6f1e50a`, #1914). It
+read them as "Expand is clicked and Collapse never appears"; the runs below show
+the helper never clicked. Profile `qa-7431-cascade` on Mac A (Apple M5 Pro, 18
+cores; macOS arm64), started with
+`mise run dev:test --fixture --headless --no-agent-credentials --agent-platforms codex` under a throwaway `HOME`, `CODEX_HOME` and
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, at `498b68766`; the command was
 `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts
 cli-ui.spec.ts --grep "cascade removal" --workers=1` through `test:logged`.

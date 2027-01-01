@@ -141,7 +141,7 @@ mise exec -- bun test tests/unit/efficiency/harness.test.ts
 measures event-loop stalls of the change-tracking ledger at the size of a
 long-lived install, which a function-level case cannot reach. It builds a
 synthetic `change-tracking.sqlite` in a temporary data directory (2.8M rows,
-1.28 GB at `--scale 1`: the size of arktech-mini's ledger on 2026-11-06, with
+1.28 GB at `--scale 1`: the size of Mac A's ledger on 2026-11-06, with
 row shapes copied from real rows), runs the real `ChangeTrackingService` on it,
 and reports per phase the worst lateness of a 2 ms timer chain, plus the
 slowest statements and transactions. `bun:sqlite` is synchronous, so each of

@@ -3,7 +3,7 @@
 - **ID:** 0745
 - **Status:** resolved
 - **Date observed:** 2026-10-24
-- **Original command:** `mise run test` (non-iOS aggregate) on the `todo-0011-runtime-state-ownership` branch, node mbp3 (macOS, Apple Silicon), while `mise run test:agent:browser:isolated` was running on the same host.
+- **Original command:** `mise run test` (non-iOS aggregate) on the `todo-0011-runtime-state-ownership` branch, Mac B (MacBook Pro, Apple M5 Max, 18 cores; macOS), while `mise run test:agent:browser:isolated` was running on the same host.
 - **Worker configuration:** default aggregate groups (workspace, root and agent-support, bridges, codex protocol lockfile) in parallel; backend `test:workspace` package script.
 - **Failure:** `expect(done.status).toBe("completed")` at `review-validation-worker.test.ts:340` received `"cancelled"`, reported as an unhandled error between tests (duration: 8,370.16 ms).
 - **Suite counts:** backend 10,444 tests across 608 files: 10,310 passed, 115 skipped, 19 failed. The other 18 failures were real (contexts without a `runtime`, fixed in the same branch) or the known OpenCode 1.19.4-vs-1.19.0 conformance mismatch.

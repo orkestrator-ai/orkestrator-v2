@@ -47,7 +47,7 @@ const EXCLUSION_READ_TIMEOUT_MS = 15_000;
 /**
  * Directories an ignored tree other than `node_modules` may hold before Linux
  * leaves it unwatched. Bun placed watches at about 1 ms a directory on a loaded
- * host (30,000 in about 35 s on beelink2), so this bounds one attach's walk of
+ * host (30,000 in about 35 s on a 16-core Linux host), so this bounds one attach's walk of
  * such a tree to a couple of seconds there, and to milliseconds on an idle one.
  */
 export const WATCH_PLAN_MAX_IGNORED_TREE_DIRECTORIES = 2_000;

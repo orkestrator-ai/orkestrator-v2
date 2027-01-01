@@ -332,7 +332,7 @@ ${name === "mkdir" ? 'exec /bin/mkdir "$@"' : "exit 0"}
       "172.16.0.0/12",
       "192.168.64.0/20",
     ]);
-    expect(coveringCidrs(["100.90.0.0/16"])).toEqual(["100.90.0.0/16"]);
+    expect(coveringCidrs(["100.64.0.0/16"])).toEqual(["100.64.0.0/16"]);
     expect(coveringCidrs(["fd00::/64", "garbage"])).toEqual(["172.16.0.0/12"]);
     expect(coveringCidrs([])).toEqual(["172.16.0.0/12"]);
   });

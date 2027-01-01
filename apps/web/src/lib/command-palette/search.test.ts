@@ -115,15 +115,15 @@ describe("searchCommands", () => {
   });
 
   test("the machine filter narrows commands by their target's machine", () => {
-    const mbp3 = paletteMachine(machineView("bk_mbp3", "mbp3", [], []));
+    const lab3 = paletteMachine(machineView("bk_lab3", "lab3", [], []));
     const studio = paletteMachine(machineView("bk_self", "studio", [], [], { bound: true }));
     const window: CommandTarget = { machine: null, project: null, environment: null };
-    const remote: CommandTarget = { ...window, machine: mbp3 };
+    const remote: CommandTarget = { ...window, machine: lab3 };
     const own: CommandTarget = { ...window, machine: studio };
     expect(commandInMachineScope(window, ALL_MACHINES)).toBe(true);
     expect(commandInMachineScope(window, THIS_MACHINE)).toBe(true);
-    expect(commandInMachineScope(window, "bk_mbp3")).toBe(false);
-    expect(commandInMachineScope(remote, "bk_mbp3")).toBe(true);
+    expect(commandInMachineScope(window, "bk_lab3")).toBe(false);
+    expect(commandInMachineScope(remote, "bk_lab3")).toBe(true);
     expect(commandInMachineScope(remote, THIS_MACHINE)).toBe(false);
     expect(commandInMachineScope(own, THIS_MACHINE)).toBe(true);
   });

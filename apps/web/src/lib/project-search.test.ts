@@ -404,9 +404,9 @@ describe("searchProjectsAndEnvironments across machines", () => {
   }
 
   const bound = machineView("bk_self", "studio", [], [], { bound: true });
-  const mbp3 = machineView(
-    "bk_mbp3",
-    "mbp3",
+  const lab3 = machineView(
+    "bk_lab3",
+    "lab3",
     [
       { id: "tg", name: "telegram-scraper", gitUrl: "git@github.com:acme/telegram-scraper.git" },
       { id: "ork-3", name: "orkestrator-v2", gitUrl: "https://github.com/acme/orkestrator-v2.git" },
@@ -424,9 +424,9 @@ describe("searchProjectsAndEnvironments across machines", () => {
       { id: "home", projectId: "ork-3", name: "orkestrator-v2", projectHome: true },
     ],
   );
-  const mini = machineView(
-    "bk_mini",
-    "mini",
+  const mill = machineView(
+    "bk_mill",
+    "mill",
     [{ id: "ork-m", name: "orkestrator-v2", gitUrl: "https://github.com/acme/orkestrator-v2.git" }],
     [],
   );
@@ -451,7 +451,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
     return searchProjectsAndEnvironments({
       query,
       filter: "all",
-      sources: sources(mbp3, mini),
+      sources: sources(lab3, mill),
       recentKeys: [],
       ...options,
     });
@@ -464,22 +464,22 @@ describe("searchProjectsAndEnvironments across machines", () => {
   test("finds a project that exists only on another machine, even with no environments", () => {
     const results = search("tel");
     expect(results.projects.map((hit) => [hit.project.name, hit.machine?.name])).toEqual([
-      ["telegram-scraper", "mbp3"],
+      ["telegram-scraper", "lab3"],
     ]);
     expect(results.projects[0]!.environmentCount).toBe(0);
-    expect(results.projects[0]!.id).toBe("bk_mbp3:tg");
+    expect(results.projects[0]!.id).toBe("bk_lab3:tg");
     expect(results.incomplete).toBe(false);
   });
 
   test("a project on several machines is one row per machine; project homes stay rowless", () => {
     const results = search("orkestrator");
-    expect(results.projects.map((hit) => hit.machine?.name)).toEqual(["studio", "mbp3", "mini"]);
+    expect(results.projects.map((hit) => hit.machine?.name)).toEqual(["studio", "lab3", "mill"]);
     expect(new Set(results.projects.map((hit) => hit.id)).size).toBe(3);
     expect(results.projects.map((hit) => hit.environmentCount)).toEqual([2, 1, 0]);
     expect(results.projects.map((hit) => hit.activeCount)).toEqual([1, 1, 0]);
     expect(
       results.environments.map((hit) => `${hit.machine?.name}/${hit.environment.name}`),
-    ).toEqual(["studio/main", "mbp3/run-desktop-app", "studio/build-modal-steps"]);
+    ).toEqual(["studio/main", "lab3/run-desktop-app", "studio/build-modal-steps"]);
   });
 
   test("type and machine filters cover every machine", () => {
@@ -490,33 +490,33 @@ describe("searchProjectsAndEnvironments across machines", () => {
         (hit) => hit.machine?.name,
       ),
     ).toEqual(["studio"]);
-    const onMbp3 = search("orkestrator", { machineFilter: "bk_mbp3" });
-    expect(onMbp3.projects.map((hit) => hit.machine?.name)).toEqual(["mbp3"]);
-    expect(onMbp3.environments.map((hit) => hit.environment.name)).toEqual(["run-desktop-app"]);
-    expect(search("tel", { machineFilter: "bk_mini" }).projects).toEqual([]);
+    const onLab3 = search("orkestrator", { machineFilter: "bk_lab3" });
+    expect(onLab3.projects.map((hit) => hit.machine?.name)).toEqual(["lab3"]);
+    expect(onLab3.environments.map((hit) => hit.environment.name)).toEqual(["run-desktop-app"]);
+    expect(search("tel", { machineFilter: "bk_mill" }).projects).toEqual([]);
     expect(search("orkestrator", { machineFilter: ALL_MACHINES }).projects).toHaveLength(3);
   });
 
   test("ranks most recently used first across machines, then by match quality", () => {
-    // "orkestrator" is an exact match on every machine; mini's copy was used last.
+    // "orkestrator" is an exact match on every machine; mill's copy was used last.
     const results = search("orkestrator-v2", {
-      recentKeys: [remote(mini, "ork-m"), local("p-ork")],
+      recentKeys: [remote(mill, "ork-m"), local("p-ork")],
     });
-    expect(results.projects.map((hit) => hit.machine?.name)).toEqual(["mini", "studio", "mbp3"]);
+    expect(results.projects.map((hit) => hit.machine?.name)).toEqual(["mill", "studio", "lab3"]);
     // A recent prefix match outranks an exact match that was not used.
-    const prefix = search("orkestrator", { recentKeys: [remote(mbp3, "ork-3")] });
-    expect(prefix.projects[0]!.machine?.name).toBe("mbp3");
-    // Recency is per machine: using mbp3's copy does not lift mini's.
-    expect(prefix.projects.map((hit) => hit.machine?.name)).toEqual(["mbp3", "studio", "mini"]);
+    const prefix = search("orkestrator", { recentKeys: [remote(lab3, "ork-3")] });
+    expect(prefix.projects[0]!.machine?.name).toBe("lab3");
+    // Recency is per machine: using lab3's copy does not lift mill's.
+    expect(prefix.projects.map((hit) => hit.machine?.name)).toEqual(["lab3", "studio", "mill"]);
     // Recent environments go first too, by their node-qualified key.
     const environments = search("", {
-      recentKeys: [environmentKey(environmentRef(mbp3.backendId, "run"))],
+      recentKeys: [environmentKey(environmentRef(lab3.backendId, "run"))],
     }).environments;
     expect(environments[0]!.environment.name).toBe("run-desktop-app");
   });
 
   test("the empty-query recent list includes other machines' recently used projects", () => {
-    const results = search("", { recentKeys: [remote(mbp3, "tg"), local("p-docs")] });
+    const results = search("", { recentKeys: [remote(lab3, "tg"), local("p-docs")] });
     expect(results.projects.slice(0, 2).map((hit) => hit.project.name)).toEqual([
       "telegram-scraper",
       "docs",
@@ -525,8 +525,8 @@ describe("searchProjectsAndEnvironments across machines", () => {
   });
 
   test("keeps offline, stale and loading machines' last-known rows, flagged incomplete", () => {
-    const offline = { ...mbp3, transport: "unreachable" as const, freshness: "stale" as const };
-    const stale = { ...mini, freshness: "stale" as const };
+    const offline = { ...lab3, transport: "unreachable" as const, freshness: "stale" as const };
+    const stale = { ...mill, freshness: "stale" as const };
     const results = searchProjectsAndEnvironments({
       query: "orkestrator",
       filter: "all",
@@ -535,8 +535,8 @@ describe("searchProjectsAndEnvironments across machines", () => {
     });
     expect(results.projects.map((hit) => [hit.machine?.name, hit.availability])).toEqual([
       ["studio", "live"],
-      ["mbp3", "offline"],
-      ["mini", "stale"],
+      ["lab3", "offline"],
+      ["mill", "stale"],
     ]);
     expect(results.incomplete).toBe(true);
     const loading = machineView("bk_new", "new", [], [], {
@@ -552,7 +552,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
         recentKeys: [],
       }).incomplete,
     ).toBe(true);
-    const truncated = { ...mini, truncated: true };
+    const truncated = { ...mill, truncated: true };
     expect(search("x", { sources: sources(truncated) }).incomplete).toBe(true);
     // A machine outside the machine filter does not make the results incomplete.
     expect(
@@ -568,12 +568,12 @@ describe("searchProjectsAndEnvironments across machines", () => {
 
   for (const transport of ["unreachable", "authentication-required"] as const) {
     test(`${transport} machines with current summaries retain offline rows and mark results incomplete`, () => {
-      const unavailable = { ...mbp3, transport };
+      const unavailable = { ...lab3, transport };
       const results = search("orkestrator", { sources: sources(unavailable) });
       expect(unavailable.freshness).toBe("current");
       expect(results.projects.map((hit) => [hit.machine?.name, hit.availability])).toEqual([
         ["studio", "live"],
-        ["mbp3", "offline"],
+        ["lab3", "offline"],
       ]);
       expect(results.environments.find((hit) => hit.machine === unavailable)?.availability).toBe(
         "offline",
@@ -589,8 +589,8 @@ describe("searchProjectsAndEnvironments across machines", () => {
   }
 
   test("degraded summaries are stale and connected catching-up summaries are loading", () => {
-    const degraded = { ...mbp3, freshness: "degraded" as const };
-    const catchingUp = { ...mini, freshness: "catching-up" as const };
+    const degraded = { ...lab3, freshness: "degraded" as const };
+    const catchingUp = { ...mill, freshness: "catching-up" as const };
     expect(machineAvailability(degraded)).toBe("stale");
     expect(machineAvailability(catchingUp)).toBe("loading");
     const results = search("orkestrator", { sources: sources(degraded, catchingUp) });

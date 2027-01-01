@@ -764,9 +764,9 @@ describe("entries with no email", () => {
   });
 });
 
-describe("the rkmbp readings of 2026-11-04", () => {
+describe("the rowan readings of 2026-11-04", () => {
   // Host login and an added entry for one login, plus a different login. The
-  // moves on rkmbp happened at these times, all for `soonest-reset`.
+  // moves on one Mac happened at these times, all for `soonest-reset`.
   const CYCLES = [
     "2026-11-04T01:29:49Z",
     "2026-11-04T02:07:23Z",
@@ -1307,7 +1307,7 @@ describe("the 5-hour limit", () => {
     const notice = (reason: "five-hour" | "limit") =>
       autoSwitchNoticeText({
         platformLabel: "Codex",
-        machineName: "mini",
+        machineName: "mill",
         from: "a",
         to: "b",
         reason,

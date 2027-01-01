@@ -1072,7 +1072,7 @@ export class AgentAccountAutoSwitcher {
    * ends, or a limit reset is spent). So fresh readings of one login naming
    * resets more than the tolerance apart, each still ahead, cannot all be
    * right: one is another login's reading filed under this one. On 2026-11-17
-   * mbp3 shared a reading of one login that was another login's to the digit,
+   * a Mac shared a reading of one login that was another login's to the digit,
    * and machines moved off that login and back each time the newest reading
    * changed sides (`soonest-reset` both ways). A disputed login is judged on
    * every reset it was given, which leaves the machine where it is.

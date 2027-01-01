@@ -106,7 +106,7 @@ The recurrence check against `922113751a` and `origin/main` reported this case o
 
 ## Flaky sweep — 2026-12-08 (stays open)
 
-Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Not reproduced, and the transient-alert explanation is
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Not reproduced, and the transient-alert explanation is
 weaker than the triage note assumed:
 
 - The owning file, `--workers=1`: 4 of 4 passed (14.1 s).

@@ -3,7 +3,7 @@ import { ArrowRight, UserRoundCog } from "lucide-react";
 import type { PeerMailPresentation } from "@/lib/chat/native-message-types";
 
 /**
- * An automatic account switch as one quiet line: `Claude Code · mini ·
+ * An automatic account switch as one quiet line: `Claude Code · mill ·
  * old@example.com → new@example.com`. The coordinator reads the full notice
  * with its next delivery; the person only needs to see what moved to what.
  */

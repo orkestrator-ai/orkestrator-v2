@@ -44,7 +44,7 @@ export function formatReadingTime(fetchedAt: string): string {
 }
 
 /**
- * "Updated 9 Nov 2026, 14:03 (3m ago) on beelink", with a "Stale" label once
+ * "Updated 9 Nov 2026, 14:03 (3m ago) on birch", with a "Stale" label once
  * the reading is past the display bound. `snapshot` null means no reading has
  * ever been taken, which it says.
  */

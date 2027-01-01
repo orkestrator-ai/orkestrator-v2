@@ -90,7 +90,7 @@ function monitorFor(environment: Environment): PrMonitorEnvironmentState {
 const machine: MachineView = {
   connectionId: NODE,
   backendId: NODE,
-  name: "RKMBP",
+  name: "ROWAN",
   colorToken: "teal",
   bound: false,
   freshness: "current",

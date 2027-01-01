@@ -174,10 +174,10 @@ are noisy, bytes are not.
 
 A new browser signs in on the project screen, waits for quiet, opens an
 environment with one finished Claude tab and waits for quiet again. Both
-columns are commit `c3840a06e`, without and with ork-1175, on beelink, with a
-production renderer, a loopback model and three environments in the profile
-(`environment-open-requests-live.spec.ts`, three visits each; bytes include
-HTTP headers).
+columns are commit `c3840a06e`, without and with ork-1175, on Linux host A (x64,
+16 cores), with a production renderer, a loopback model and three environments
+in the profile (`environment-open-requests-live.spec.ts`, three visits each;
+bytes include HTTP headers).
 
 | Phase | | Before | After |
 | --- | --- | --- | --- |
@@ -218,9 +218,9 @@ Whether the three changes of ork-1173 to ork-1175 (#3045, #3048, #3050) did what
 the [report of 2026-12-23](../reports/2026-12-23-low-bandwidth-links.md) expected.
 **Before** is `6b0d58cc3`, the report's commit; **after** is `4db8bb8c3`, `main`
 with all three; what came after it on the measuring branch changed only tests,
-scripts and documents. Same host (beelink), headless Chromium, real Claude CLI with a
-loopback model, both measured side by side over links of the same shape
-(`e2e/agent-testing/slow-link-live.spec.ts`,
+scripts and documents. Same host (Linux host A), headless Chromium, real Claude
+CLI with a loopback model, both measured side by side over links of the same
+shape (`e2e/agent-testing/slow-link-live.spec.ts`,
 [how to run it](agent-testing.md#a-session-over-a-slow-link-loopback-model)).
 
 A step ends once its commands are answered and, except when idling, nothing was
@@ -420,10 +420,10 @@ what an iPhone offers is on the [manual-test checklist](../todo/manual-test/7568
 
 ### Live single-host matrix, 2026-11-11
 
-`remote-bandwidth-live.spec.ts` at `498b68766` on `beelink2` (Linux x64, 16
-cores, load average 8 to 39 during the runs), profile `rbw52`, Claude CLI
-against the loopback model, three headless Chromium clients on one Claude
-session and one environment's two terminal tabs (one visible, one in the
+`remote-bandwidth-live.spec.ts` at `498b68766` on Linux host B (x64, 16 cores;
+Linux x64, 16 cores, load average 8 to 39 during the runs), profile `rbw52`,
+Claude CLI against the loopback model, three headless Chromium clients on one
+Claude session and one environment's two terminal tabs (one visible, one in the
 background). "Slow link" is each client's own 512 kbit/s link with 40 ms each
 way, shaped in the client's loopback relay. Bytes are what crossed each
 client's link (HTTP headers and WebSocket framing included), averaged over the
@@ -469,7 +469,7 @@ reproduces the byte and terminal findings, so the decisions stand on it.
 
 ### Rerun after the harness corrections, 2026-11-11
 
-The same spec, `on` mode only, three clients and three rounds, on `beelink2`
+The same spec, `on` mode only, three clients and three rounds, on Linux host B
 with profile `rbwfix52`, from the working tree that became `bbf46aee2`. The
 relay now parses requests incrementally, delivers a connection's end of
 stream after its queued bytes, honours socket backpressure and shapes at
@@ -564,7 +564,7 @@ reached both clients in 12 to 40 ms.
 
 `remote-bandwidth-baseline.ts --sessions 1,4 --duration-ms 6000 --idle-ms 2000`,
 then the same with `--idle-ms 3000 --rate-kbps 512 --latency-ms 40`, at
-`498b68766` on `beelink2` (load average 34 to 39). KiB a minute per healthy
+`498b68766` on Linux host B (load average 34 to 39). KiB a minute per healthy
 client, latency p95 in ms; one slow client that never reads:
 
 | Workload | Terminals | body | on | WebSocket | Slow link p95 body / on / WebSocket |
@@ -583,11 +583,12 @@ case ended, and `on` had delivered every frame.
 
 ### Live probe through Tailscale Serve, 2026-11-01
 
-`sse-route-probe.ts` at `0bd214ee4`. Server node `omarchy-hp` (Linux, Tailscale
-1.104.1), client a Mac on the same LAN over a direct tailnet path (Tailscale
-1.102.4). Each run sent 30 ticks at 1 s, a 60 s idle gap and one last tick, using
-a browser's `Accept-Encoding` unless stated. The node's existing Serve handler on
-443 was left alone; the probe used 8443 and removed it afterwards.
+`sse-route-probe.ts` at `0bd214ee4`. Server Linux host C (x64, 12 cores,
+Tailscale 1.104.1), client a Mac on the same LAN over a direct tailnet path
+(Tailscale 1.102.4). Each run sent 30 ticks at 1 s, a 60 s idle gap and one last
+tick, using a browser's `Accept-Encoding` unless stated. The node's existing
+Serve handler on 443 was left alone; the probe used 8443 and removed it
+afterwards.
 
 | Run | Encoding | Missing / duplicates | Held ticks | Delay p50 / p95 / max ms | Keepalives | Client vs gateway bytes |
 | --- | --- | --- | --- | --- | --- | --- |

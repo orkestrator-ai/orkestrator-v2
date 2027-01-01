@@ -763,7 +763,7 @@ ids and a label), a lower-case `state` (`completed`, `failed`, `waiting`,
 `ready`…) and a `tone` (`success`, `failure`, `attention`, `info`). An
 `account-switch` notice also carries `accountSwitch` (`provider`, `from`, `to`,
 each at most 120 characters), which the transcript draws as one line,
-`Claude Code · mini · old → new`, instead of a tile. The store
+`Claude Code · mill · old → new`, instead of a tile. The store
 persists it on the message (`AgentMailMessage.notice`, only for system senders,
 checked by `normalizeAgentMailNotice`), so `read_messages` and `get_message`
 return it too.

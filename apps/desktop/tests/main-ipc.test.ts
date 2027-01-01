@@ -112,7 +112,7 @@ function createHarness(
   const webClientStatus = {
     enabled: true,
     running: true,
-    url: "http://100.88.12.3:34121/",
+    url: "http://100.64.0.12:34121/",
     error: null,
   };
   const getWebClientStatus = mock(() => webClientStatus);

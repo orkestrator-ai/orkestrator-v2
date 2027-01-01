@@ -63,9 +63,9 @@ backend ticks. At the busy level the backend's load is not felt.
 On 2026-11-26 the heavy level (six build and three tool terminals with
 unmounted session keys in the typing environment and four fake-model agents
 in other environments) was repeated against idle with the corrected harness
-on `beelink2` against `main` at `8950e12e2`: two runs of three rounds each, in
-opposite starting orders, with 200 measured keys per cell and no timeouts.
-For each producer, the output revision advanced in the same generation
+on Linux host B (x64, 16 cores) against `main` at `8950e12e2`: two runs of three
+rounds each, in opposite starting orders, with 200 measured keys per cell and no
+timeouts. For each producer, the output revision advanced in the same generation
 between snapshots bracketing typing. The agent stream checks confirmed
 coverage through the final echo. The rule for "felt" was written down before
 the first heavy cell ran:

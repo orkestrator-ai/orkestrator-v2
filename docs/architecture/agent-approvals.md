@@ -120,9 +120,9 @@ The container's root has no `CAP_SYS_PTRACE`, so it cannot read another uid's
 process holds a socket, only which socket listens. Stopping a listener is done
 as `node`, which can read its own dumpable processes' descriptors; a
 non-dumpable imposter is out of reach, and the start then fails with an error
-asking for a restart rather than sending anything. Qualified on beelink (Linux
-Engine 29.9.2) on 2026-11-09 by `apps/backend/tests/bridge-credential-docker.test.ts`,
-and on a rootless daemon on 2026-11-14, where the same suite also showed the
+asking for a restart rather than sending anything. Qualified on Linux host A
+(x64, 16 cores; Linux Engine 29.9.2) on 2026-11-09 by
+`apps/backend/tests/bridge-credential-docker.test.ts`, and on a rootless daemon on 2026-11-14, where the same suite also showed the
 agent's ptrace of every bridge refused and nothing inside the container
 differing from rootful; the one difference, outside it, is that the daemon's
 host user owns the container's root and its user namespace, so it can list the
@@ -160,7 +160,7 @@ servers load. On an `opencode2-launch=1` image:
   did not load, the server read a read-only configuration directory, its
   `/proc/<pid>/environ` stopped being readable after the warm request, and its
   shells got the start environment but not the password. Qualified on a real
-  container on beelink (Linux Engine 29.9.2) on 2026-11-10 by
+  container on Linux host A (Linux Engine 29.9.2) on 2026-11-10 by
   `apps/backend/tests/bridge-credential-docker.test.ts`, with the root caches
   and project copies below.
 - **Root's package cache.** OpenCode installs the npm package of a provider it
@@ -384,9 +384,9 @@ the Pi bridge's port was refused on a bridge started from the same verifier
 and key while the backend's signed calls worked, a replayed signature was
 refused, and a `BUN_OPTIONS` preload and a `bun` function planted in
 `~/.bash_profile` ran in the agent's own login shell but not in the next bridge.
-On Linux Engine (beelink, x86_64) on 2026-11-09, with an image built from the
-listener check's branch, every bridge's socket was recorded at start under the
-launcher's session check, and the backend refused the token both to a plain
+On Linux Engine (Linux host A, x86_64) on 2026-11-09, with an image built from
+the listener check's branch, every bridge's socket was recorded at start under
+the launcher's session check, and the backend refused the token both to a plain
 `bun` server the agent's uid started on the Pi bridge's port and to a real Pi
 bridge it started through the launcher with the same verifier and key
 (`bridge.listener-refused reason=different-socket`). The next `start_pi_server`

@@ -29,9 +29,9 @@ directory, which the test created after the move had already cleaned its
 copied-from source.
 
 The runner's automatic rerun of the owning file alone passed (5.9 s, "PASSED
-ALONE … likely a load flake"). Locally on 2026-11-26 (beelink2, Linux)
-`bun test src/core/environments/move.recovery.test.ts` from `apps/backend`
-passed: 23 pass, 0 fail.
+ALONE … likely a load flake"). Locally on 2026-11-26 (Linux host B, x64, 16
+cores, Linux) `bun test src/core/environments/move.recovery.test.ts` from
+`apps/backend` passed: 23 pass, 0 fail.
 
 ## Assessment
 
@@ -104,5 +104,5 @@ move starts), and this becomes a product fix rather than a test flake.
   not reproduced on this host, which has no ext4 file system.
 - **Stress:** `mise run test:logged -- --name move-after -- bun
   --cwd=apps/backend test src/core/environments/move.recovery.test.ts
-  --rerun-each=3` passed (beelink, btrfs and tmpfs); `move.test.ts` alone
+  --rerun-each=3` passed (Linux host A, btrfs and tmpfs); `move.test.ts` alone
   passed.

@@ -265,8 +265,8 @@ describe("toPipelineTranscript with agent mail", () => {
             mail({
               from: {
                 kind: "node",
-                nodeId: "bk_mini",
-                nodeName: "mini",
+                nodeId: "bk_mill",
+                nodeName: "mill",
                 role: "coordinator",
                 projectId: "project-1",
                 environmentId: "coordinator:c:v",
@@ -283,7 +283,7 @@ describe("toPipelineTranscript with agent mail", () => {
 
     expect(row!.peerMail).toMatchObject({
       kind: "coordinator",
-      sender: "Project Coordinator on mini",
+      sender: "Project Coordinator on mill",
     });
     expectNoEnvelope([row!]);
   });
@@ -297,8 +297,8 @@ describe("toPipelineTranscript with agent mail", () => {
             mail({
               from: {
                 kind: "node",
-                nodeId: "bk_mini",
-                nodeName: "mini",
+                nodeId: "bk_mill",
+                nodeName: "mill",
                 role: "agent",
                 projectId: "project-1",
                 environmentId: "env-remote",
@@ -316,8 +316,8 @@ describe("toPipelineTranscript with agent mail", () => {
 
     expect(row!.peerMail).toMatchObject({
       kind: "message",
-      sender: "fix-login-bug · Claude 2 on mini",
-      address: { node: "mini", environmentName: "fix-login-bug", tabName: "Claude 2" },
+      sender: "fix-login-bug · Claude 2 on mill",
+      address: { node: "mill", environmentName: "fix-login-bug", tabName: "Claude 2" },
     });
   });
 

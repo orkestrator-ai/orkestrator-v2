@@ -55,8 +55,8 @@ function openDialog(overrides: Partial<Environment> = {}) {
   return { onCancel, onConfirm };
 }
 
-const COMMAND_NODE = "bk_mini" as BackendId;
-const LEAF_NODE = "bk_mbp3" as BackendId;
+const COMMAND_NODE = "bk_mill" as BackendId;
+const LEAF_NODE = "bk_lab3" as BackendId;
 
 function leafSummary(nodeId: BackendId, displayName: string): NodeSummary {
   return {
@@ -85,20 +85,20 @@ function leafSummary(nodeId: BackendId, displayName: string): NodeSummary {
   } as NodeSummary;
 }
 
-/** A window connected to "mini" (the command node) that also shows "mbp3". */
+/** A window connected to "mill" (the command node) that also shows "lab3". */
 function federatedWindow(nodes: NodeSummary[]) {
   spyOn(federation, "usePortalNode").mockImplementation(
     (nodeId) => nodes.find((node) => node.nodeId === nodeId) ?? null,
   );
   spyOn(federation, "useFederationScope").mockReturnValue({
     portal: portalStore,
-    bound: { backendId: COMMAND_NODE, name: "mini" } as ReturnType<
+    bound: { backendId: COMMAND_NODE, name: "mill" } as ReturnType<
       typeof federation.useFederationScope
     >["bound"],
     supported: true,
     enabled: true,
     kind: "browser",
-    boundMachine: { name: "mini", colorToken: "teal" },
+    boundMachine: { name: "mill", colorToken: "teal" },
   });
 }
 
@@ -118,13 +118,13 @@ function openLeafDialog() {
 
 describe("LocalEnvironmentDeleteDialog on another node", () => {
   test("names the leaf node that owns the environment, not the window's command node", () => {
-    federatedWindow([leafSummary(LEAF_NODE, "mbp3")]);
+    federatedWindow([leafSummary(LEAF_NODE, "lab3")]);
     const { onConfirm } = openLeafDialog();
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).toContain("Are you sure you want to delete feature-env on mbp3?");
-    expect(dialog.textContent).toContain("This will delete the git worktree from mbp3.");
-    expect(dialog.textContent).not.toContain("mini");
-    fireEvent.click(screen.getByRole("button", { name: "Delete on mbp3" }));
+    expect(dialog.textContent).toContain("Are you sure you want to delete feature-env on lab3?");
+    expect(dialog.textContent).toContain("This will delete the git worktree from lab3.");
+    expect(dialog.textContent).not.toContain("mill");
+    fireEvent.click(screen.getByRole("button", { name: "Delete on lab3" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
@@ -132,7 +132,7 @@ describe("LocalEnvironmentDeleteDialog on another node", () => {
     federatedWindow([]);
     openLeafDialog();
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).not.toContain("mini");
+    expect(dialog.textContent).not.toContain("mill");
     expect(dialog.textContent).not.toContain("your machine");
     expect(dialog.textContent).toContain("This will delete the git worktree from another machine.");
     expect(screen.getByRole("button", { name: "Delete on another machine" })).toBeTruthy();

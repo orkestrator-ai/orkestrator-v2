@@ -50,8 +50,8 @@ const CARRIER = renderAgentMailCarrier({
   createdAt: "2026-11-04T03:00:00.000Z",
   from: {
     kind: "node",
-    nodeId: "bk_mini",
-    nodeName: "mini",
+    nodeId: "bk_mill",
+    nodeName: "mill",
     role: "coordinator",
     projectId: "project-1",
     environmentId: "coordinator:c:v",
@@ -127,7 +127,7 @@ describe("PipelineSessionTranscript agent mail", () => {
 
       const tile = container.querySelector<HTMLElement>("[data-mail-tile]");
       expect(tile?.dataset.mailKind).toBe("coordinator");
-      expect(tile?.textContent).toContain("Project Coordinator on mini");
+      expect(tile?.textContent).toContain("Project Coordinator on mill");
       expect(tile?.textContent).toContain("Scope change");
       expect(tile?.textContent).toContain("Please also cover the parser.");
       expect(container.textContent).not.toContain("orkestrator-peer");

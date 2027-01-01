@@ -57,7 +57,7 @@
 - **Failure:** line 170 after 1,317.22 ms: the cold-restart projection's `turn.phase` was `recovering`, expected `idle` (the 2026-10-24 symptom).
 - **Suite counts:** backend 11,709 passed, 142 skipped, 4 failed across 11,855 tests in 703 files (731.65 s); the others were 0785, 1006 and the CLI package's 1007.
 - **Owning-file rerun:** `bun test --preload ../../tests/setup-node.ts --parallel=2 tests/codex-subagent-cards.test.ts` from `apps/backend`: 1 passed.
-- **Evidence:** `/tmp/orkestrator-test-run.s0jA9M/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz` on omarchy-hp.
+- **Evidence:** `/tmp/orkestrator-test-run.s0jA9M/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log.gz` on Linux host C (x64, 12 cores).
 
 ## Hidden-resume review recurrence — 2026-10-26
 
@@ -71,7 +71,7 @@
 - **Original command:** `mise run test:logged -- --name full-test -- mise run test` on branch `todo-0325-keyboard-shortcuts-desktop-7ea8707afcbb` (base `6a6009a09`), Bun 1.4.4 on Arch Linux x64. Host load average was about 46, with other worktrees holding the exclusive test lease. The diff touches the desktop menu, the shortcut catalog and tests only; no backend, bridge or projection code.
 - **Failure:** line 170 after 2,833.81 ms. The cold-restart projection's `turn.phase` was `recovering`, expected `idle`.
 - **Owning-file rerun:** `mise run test:logged -- --name rerun-backend -- bun test --cwd apps/backend ./src/core/storage/writer-guards.test.ts ./tests/codex-subagent-cards.test.ts --parallel=2` passed this owner. The storage-writer guard in the same command failed, as it does on `origin/main`; see [1295](../aggregate-validation-runs/1295-keyboard-shortcuts-windows-linux-validation.md).
-- **Evidence:** `/tmp/orkestrator-test-run.HKpv4c/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log` on omarchy-hp. The aggregate was terminated at its deadline before finalization, so the log is uncompressed.
+- **Evidence:** `/tmp/orkestrator-test-run.HKpv4c/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log` on Linux host C. The aggregate was terminated at its deadline before finalization, so the log is uncompressed.
 - **Assessment:** intermittent recurrence. No owning source, assertion, deadline or skip changed.
 
 ## Storage test splits (0930) recurrence — 2026-10-30

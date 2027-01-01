@@ -128,7 +128,7 @@ describe("orkestrator self-improvement run --wait", () => {
           },
           {
             nodeId: "bk_old",
-            name: "old-mini",
+            name: "old-mill",
             diagnostics: "needs-update",
             conversations: "off",
             conversationParts: 0,
@@ -141,7 +141,7 @@ describe("orkestrator self-improvement run --wait", () => {
     expect(run.out).toContain(
       "machine build-vps (app 2.41.0): diagnostics read, conversations read (9 parts)",
     );
-    expect(run.out).toContain("machine old-mini: diagnostics needs-update");
+    expect(run.out).toContain("machine old-mill: diagnostics needs-update");
   });
 
   test("prints leaf conversations as candidates in a preview", async () => {

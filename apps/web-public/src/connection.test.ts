@@ -38,10 +38,8 @@ describe("public backend address", () => {
   });
 
   test("expands a bare machine name with a saved tailnet suffix", () => {
-    saveConnection({ address: "https://laptop.bagrid-gobline.ts.net", token });
-    expect(normalizeBackendAddress("workstation")).toBe(
-      "https://workstation.bagrid-gobline.ts.net",
-    );
+    saveConnection({ address: "https://laptop.example.ts.net", token });
+    expect(normalizeBackendAddress("workstation")).toBe("https://workstation.example.ts.net");
   });
 
   test("requires one full tailnet address before accepting a bare machine name", () => {

@@ -783,8 +783,8 @@ describe("session launch on a leaf", () => {
   test("the command node sends the bytes with its answer and the leaf stages the plugin itself", async () => {
     const network = new TestNodeNetwork();
     const desktop = await addCapabilityNode(network, "desktop", { forceRegistration: true });
-    const gram = await addCapabilityNode(network, "gram", { launchAnswerTimeoutMs: 5_000 });
-    await desktop.node.service.addNode({ routes: [route(gram)], token: gram.node.token });
+    const glen = await addCapabilityNode(network, "glen", { launchAnswerTimeoutMs: 5_000 });
+    await desktop.node.service.addNode({ routes: [route(glen)], token: glen.node.token });
     await settle(40);
     const toolkit = await desktop.cap.setSetup({ setup: { name: "Leaf session tools" } });
     const { inspection } = await addNetworkSkill(desktop, "leaf-private", "Leaf only.", {
@@ -794,24 +794,24 @@ describe("session launch on a leaf", () => {
     await desktop.cap.assignSetup({ scope: "session", scopeId: "s1", setupIds: [toolkit.id] });
     await desktop.cap.reconciler.idle();
 
-    const effective = await gram.cap.preflightSession({
+    const effective = await glen.cap.preflightSession({
       environmentId: "env-1",
       provider: "claude",
       sessionKey: "s1",
     });
     expect(effective?.launchBlockers).toEqual([]);
     expect(effective?.resolvedPackages.map((entry) => entry.id)).toEqual([inspection.packageId]);
-    const [directory] = await gram.cap.sessionPlugins("s1", "env-1", "claude");
+    const [directory] = await glen.cap.sessionPlugins("s1", "env-1", "claude");
     expect(
       await fs.readFile(path.join(directory!, "skills", "leaf-private", "SKILL.md"), "utf8"),
     ).toContain("Leaf only.");
     await fs.rm(directory!, { recursive: true });
-    expect(await gram.cap.sessionPlugins("s1", "env-1", "claude")).toEqual([directory!]);
+    expect(await glen.cap.sessionPlugins("s1", "env-1", "claude")).toEqual([directory!]);
     expect(
       await fs.readFile(path.join(directory!, "skills", "leaf-private", "SKILL.md"), "utf8"),
     ).toContain("Leaf only.");
 
-    gram.sessionEvidence = {
+    glen.sessionEvidence = {
       state: "evidence",
       generation: 1,
       loadedAt: "2026-11-19T10:01:00.000Z",
@@ -821,7 +821,7 @@ describe("session launch on a leaf", () => {
     };
     const componentId = effective!.resolvedPackages[0]!.components[0]!;
     const verified = await desktop.cap.verify({
-      target: { nodeId: gram.id, provider: "claude", environmentId: "env-1", sessionId: "s1" },
+      target: { nodeId: glen.id, provider: "claude", environmentId: "env-1", sessionId: "s1" },
       componentIds: [componentId],
       consent: true,
     });
@@ -831,22 +831,22 @@ describe("session launch on a leaf", () => {
 
     // Recorded on the leaf, and never written to its shared provider homes.
     expect(
-      Object.values((await gram.storage.capabilities.loadCapabilityState()).launches).find(
+      Object.values((await glen.storage.capabilities.loadCapabilityState()).launches).find(
         (row) => row.sessionKey === "s1",
       )?.privatePlugin?.items,
     ).toHaveLength(1);
     expect(
       await Bun.file(
-        path.join(gram.home, ".claude", "skills", "leaf-private", "SKILL.md"),
+        path.join(glen.home, ".claude", "skills", "leaf-private", "SKILL.md"),
       ).exists(),
     ).toBe(false);
     const old = new Date(0);
     await fs.utimes(directory!, old, old);
-    await gram.cap.forgetEnvironmentLaunches("unrelated");
+    await glen.cap.forgetEnvironmentLaunches("unrelated");
     expect(await Bun.file(path.join(directory!, "skills/leaf-private/SKILL.md")).exists()).toBe(
       true,
     );
-    await gram.cap.forgetEnvironmentLaunches("env-1");
+    await glen.cap.forgetEnvironmentLaunches("env-1");
     expect(await Bun.file(path.join(directory!, "skills/leaf-private/SKILL.md")).exists()).toBe(
       false,
     );

@@ -93,8 +93,8 @@ test("a command node's last run lists what it read from each connected machine",
   await expect(page.getByText("travel-laptop").locator("..")).toHaveText(
     "travel-laptop (app 2.40.2): diagnostics, conversations could not be read",
   );
-  await expect(page.getByText("old-mini").locator("..")).toHaveText(
-    "old-mini: needs an update to take part",
+  await expect(page.getByText("old-mill").locator("..")).toHaveText(
+    "old-mill: needs an update to take part",
   );
 
   await page.goto("/self-improvement-settings?finished");

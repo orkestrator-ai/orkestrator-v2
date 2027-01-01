@@ -722,11 +722,11 @@ Its leak check compares the cycle halves' maximum for every signal except
 counts listener objects no event target holds any more until Blink finalizes
 them, and a forced collection does not wait for that, so on Linux a sample
 reads one of two fixed values at random (+25, +55 and +85 listeners at 1, 16
-and 64 frames, measured 2026-11-11 on beelink2). Two readings taken a second
-apart with no page action between them flip between the two values; every
-`addEventListener` registration in the page and every listener on its nodes
-(DOMDebugger, iframes included) stayed constant in every sample; and a heap
-snapshot taken at a high reading held the low number of registered
+and 64 frames, measured 2026-11-11 on Linux host B, x64, 16 cores). Two readings
+taken a second apart with no page action between them flip between the two
+values; every `addEventListener` registration in the page and every listener on
+its nodes (DOMDebugger, iframes included) stayed constant in every sample; and a
+heap snapshot taken at a high reading held the low number of registered
 listeners. A leak raises the floor and still fails the check. A second half
 that read only the high value looks the same, so before failing on the floor
 the check takes up to eight more readings a second apart with no page action
@@ -735,11 +735,11 @@ keeps every one raised. A false failure then needs all six late samples and all
 eight readings to be high (about one run in 16,000 at even odds, against about
 one in 65 for the floor rule alone; `tests/unit/design-canvas-leak-verdict.test.ts`
 simulates both). With the
-2026-10-22 parameters (3 runs × 1, 16 and 64 frames, 12 cycles) on beelink2 on
-2026-11-11, the floor rule passed all nine runs, including runs that read both
-values; one 16-frame run failed instead on `cdpFrames` reading 10 rather than 9
-on two late samples, on a heavily loaded host. That extra frame was a product
-retention, found and fixed on 2026-11-14 (to-do 7820, retired; see
+2026-10-22 parameters (3 runs × 1, 16 and 64 frames, 12 cycles) on Linux host B
+on 2026-11-11, the floor rule passed all nine runs, including runs that read
+both values; one 16-frame run failed instead on `cdpFrames` reading 10 rather
+than 9 on two late samples, on a heavily loaded host. That extra frame was a
+product retention, found and fixed on 2026-11-14 (to-do 7820, retired; see
 [Evidence of 2026-11-14](#evidence-of-2026-11-14)): a culled design iframe's
 closed `DesignFrameBridge` stayed reachable from the previous render of
 `DesignFrameView` (React keeps it until the component renders again, and its
@@ -847,14 +847,14 @@ notarised.
 
 ### Evidence of 2026-11-14
 
-On arktech-mini (Apple Silicon, macOS 27.2, load averages 8 to 21 from other
-workers), at `dc90609bf` plus this change, with Playwright 1.65.0. Every app
-ran as on 2026-11-13, never on ports 34121, 34122 or 45507 and with no agent
-credentials and no real data directory.
+On Mac A (Apple M5 Pro, 18 cores; macOS 27.2, load averages 8 to
+21 from other workers), at `dc90609bf` plus this change, with Playwright 1.65.0.
+Every app ran as on 2026-11-13, never on ports 34121, 34122 or 45507 and with no
+agent credentials and no real data directory.
 
 **The extra `cdpFrames` frame.** To-do 7820 (retired 2026-11-14; its record
 is `git show dc90609bf:docs/todo/design-canvas/7820-design-perf-cdp-frames-transient.md`)
-asked what the frame was that the 2026-11-11 beelink2 run counted on some
+asked what the frame was that the 2026-11-11 Linux host B run counted on some
 samples and not others, and whether the leak check should tolerate it.
 `e2e/perf/design-canvas-perf.ts --listener-census` now records, beside each
 sample, the renderer's frame tree, the iframe elements that own a frame, the
@@ -887,7 +887,7 @@ after.
   strict (halves' peaks, no slack).
 - Decision: fix the retention rather than tolerate it in the check. Comparing
   the halves' minimums, as for `jsEventListeners`, would have passed the
-  beelink2 pattern but failed a frame that goes over mid-run and stays (seen
+  Linux host B pattern but failed a frame that goes over mid-run and stays (seen
   here from cycle 1), and a slack of one frame would have hidden a one-frame
   leak in a 12-cycle run. Neither was needed once the frame was released.
   This is a check on the measurement, not a product decision.

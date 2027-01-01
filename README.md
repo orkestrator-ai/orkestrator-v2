@@ -231,4 +231,5 @@ Run `bunx orkestrator --fix claude` (or `codex`, `opencode`, `grok`). It opens t
 | [`docs/architecture/agent-engines.md`](docs/architecture/agent-engines.md) | How the six engines are wired |
 | [`docs/architecture/container-lifecycle.md`](docs/architecture/container-lifecycle.md) | Container ownership, volumes, rebuilds |
 | [`docs/architecture/agent-messaging.md`](docs/architecture/agent-messaging.md) | Agent mail |
+| [`docs/development/machine-names.md`](docs/development/machine-names.md) | Names and addresses that must not be committed, and the check for them |
 | [`AGENTS.md`](AGENTS.md) | Contributor invariants |

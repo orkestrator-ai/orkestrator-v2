@@ -3,11 +3,11 @@
  *
  * - A name in hyphenated (or underscored, dotted, spaced) parts takes the
  *   first letter of the first part and the first two of the second
- *   (omarchy-hp → OHP); three or more parts take one letter of each of the
+ *   (orchard-hq → OHQ); three or more parts take one letter of each of the
  *   first three (dev-box-eu → DBE).
  * - A name ending in a digit keeps its trailing digits and leads with letters
- *   up to three characters (beelink2 → BE2, mbp3 → MB3, node12 → N12).
- * - Otherwise its first three letters (mini → MIN).
+ *   up to three characters (birch2 → BI2, lab3 → LA3, node12 → N12).
+ * - Otherwise its first three letters (mill → MIL).
  *
  * Always upper case; a name with no letters or digits shows "?".
  */

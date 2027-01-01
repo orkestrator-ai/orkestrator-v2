@@ -70,7 +70,7 @@ test("the remote coordinator ring follows the machine the heading opens", async 
   await page.goto("/repository-environment-list?coordinators");
   const project = heading(page, "acme/orkestrator-v2");
   const icon = project.getByTestId("coordinator-activity-icon");
-  await expect(project).toHaveAccessibleName(/on mini, Coordinator working$/);
+  await expect(project).toHaveAccessibleName(/on mill, Coordinator working$/);
   await expect(icon).toHaveAttribute("data-state", "working");
   await expect
     .poll(() =>
@@ -82,9 +82,9 @@ test("the remote coordinator ring follows the machine the heading opens", async 
     )
     .toBe(true);
   await expect(heading(page, "acme/website")).toHaveAccessibleName(/Coordinator waiting for you$/);
-  await tile(page, "mbp3").click();
+  await tile(page, "lab3").click();
   await expect(icon).toHaveAttribute("data-state", "idle");
-  await tile(page, "mbp3").click();
+  await tile(page, "lab3").click();
   await expect(icon).toHaveAttribute("data-state", "working");
   await page.reload();
   await expect(icon).toHaveAttribute("data-state", "working");
@@ -104,11 +104,11 @@ test("each repository is one heading over its environments, flat across machines
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual([
-      "sidebar-redesign@mini",
-      "fix-merge-queue@mini",
-      "release-notes@beelink",
-      "desktop-smoke@mbp3",
-      "perf-trace@mbp3",
+      "sidebar-redesign@mill",
+      "fix-merge-queue@mill",
+      "release-notes@birch",
+      "desktop-smoke@lab3",
+      "perf-trace@lab3",
     ]);
   // No per-machine project headings under a repository.
   await expect(page.getByTestId("federated-project")).toHaveCount(0);
@@ -122,10 +122,10 @@ test("each repository is one heading over its environments, flat across machines
     folder(page, "github.com/acme/infra").getByTestId("federated-environment-row"),
   ).toHaveCount(0);
   // A project with no repository is a heading of its own, named by the project.
-  await expect(heading(page, "scratch")).toHaveAccessibleName("Open scratch on rkmbp");
+  await expect(heading(page, "scratch")).toHaveAccessibleName("Open scratch on rowan");
   // Each row's status marker is its machine's colour; the row names its machine.
   await expect(
-    row(page, "desktop-smoke").getByRole("button", { name: /^desktop-smoke, on mbp3/ }),
+    row(page, "desktop-smoke").getByRole("button", { name: /^desktop-smoke, on lab3/ }),
   ).toBeVisible();
 });
 
@@ -197,16 +197,16 @@ test("the heading's + opens New Environment on the machine the heading opens", a
     name: "New environment in acme/orkestrator-v2",
     exact: true,
   });
-  await expect(add).toHaveAttribute("title", "New environment on mini");
+  await expect(add).toHaveAttribute("title", "New environment on mill");
   await add.click();
-  // The window's own dialog, aimed at mini: no machine's workspace opens for it.
+  // The window's own dialog, aimed at mill: no machine's workspace opens for it.
   await expect(page.getByTestId("dialog-request")).toHaveText(
-    '{"kind":"create-environment","nodeId":"bk_mini","projectId":"ork"}',
+    '{"kind":"create-environment","nodeId":"bk_mill","projectId":"ork"}',
   );
   await expect(page.getByTestId("opened")).toHaveText("");
   // Neither the + nor the heading changes the list.
   await heading(page, "acme/telegram-scraper").click();
-  await expect(page.getByTestId("opened")).toHaveText("bk_beelink2");
+  await expect(page.getByTestId("opened")).toHaveText("bk_birch2");
   await expect(page.getByTestId("intent")).toHaveText(
     '{"projectId":"tg","landingTab":"coordinator"}',
   );
@@ -224,7 +224,7 @@ test("a leaf-only repository lands on Coordinator from search and its heading", 
   await page.reload();
   await page.getByTestId("project-search-trigger").click();
   await page.getByRole("combobox", { name: "Search projects and environments" }).fill("telegram");
-  await page.getByRole("option", { name: "telegram-scraper, project on beelink2" }).click();
+  await page.getByRole("option", { name: "telegram-scraper, project on birch2" }).click();
   await expect(intent).toHaveText('{"projectId":"tg","landingTab":"coordinator"}');
 });
 
@@ -243,8 +243,8 @@ test("dragging a heading reorders the repositories on the command node", async (
   expect(Object.keys(update!)).toEqual(["repositoryOrder"]);
   // Its members on every machine move together, ahead of the rest.
   expect((update!.repositoryOrder as string[]).slice(0, 2).map((id) => JSON.parse(id)[0])).toEqual([
-    "bk_beelink2",
-    "bk_omarchy-hp",
+    "bk_birch2",
+    "bk_orchard-hq",
   ]);
   await expect(page.getByTestId("opened")).toBeEmpty();
   await expect(page.getByTestId("reorders")).toHaveText("[]");
@@ -257,7 +257,7 @@ test("by machine, a row moves only within its machine's run", async ({ page }) =
   await expect(page.getByTestId("reorders")).toHaveText(
     JSON.stringify([
       {
-        nodeId: "bk_mini",
+        nodeId: "bk_mill",
         projectId: "ork",
         activeId: "sidebar-redesign",
         overId: "fix-merge-queue",
@@ -268,11 +268,11 @@ test("by machine, a row moves only within its machine's run", async ({ page }) =
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual([
-      "fix-merge-queue@mini",
-      "sidebar-redesign@mini",
-      "release-notes@beelink",
-      "desktop-smoke@mbp3",
-      "perf-trace@mbp3",
+      "fix-merge-queue@mill",
+      "sidebar-redesign@mill",
+      "release-notes@birch",
+      "desktop-smoke@lab3",
+      "perf-trace@lab3",
     ]);
 
   // Onto another machine's row: refused, nothing written anywhere.
@@ -280,11 +280,11 @@ test("by machine, a row moves only within its machine's run", async ({ page }) =
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual([
-      "fix-merge-queue@mini",
-      "sidebar-redesign@mini",
-      "release-notes@beelink",
-      "desktop-smoke@mbp3",
-      "perf-trace@mbp3",
+      "fix-merge-queue@mill",
+      "sidebar-redesign@mill",
+      "release-notes@birch",
+      "desktop-smoke@lab3",
+      "perf-trace@lab3",
     ]);
   expect(JSON.parse((await page.getByTestId("reorders").textContent())!)).toHaveLength(1);
   await expect(page.getByTestId("updates")).toHaveText("[]");
@@ -297,7 +297,7 @@ test("a row never leaves its repository", async ({ page }) => {
   await expect(page.getByTestId("reorders")).toHaveText("[]");
   await expect
     .poll(() => rowsOf(page, "github.com/acme/website"))
-    .toEqual(["blog-migration@mini", "pricing-page@omarchy-gram"]);
+    .toEqual(["blog-migration@mill", "pricing-page@orchard-glen"]);
 });
 
 test("manually, a row moves across machines and the order is kept on the command node", async ({
@@ -312,22 +312,22 @@ test("manually, a row moves across machines and the order is kept on the command
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual([
-      "desktop-smoke@mbp3",
-      "sidebar-redesign@mini",
-      "fix-merge-queue@mini",
-      "release-notes@beelink",
-      "perf-trace@mbp3",
+      "desktop-smoke@lab3",
+      "sidebar-redesign@mill",
+      "fix-merge-queue@mill",
+      "release-notes@birch",
+      "perf-trace@lab3",
     ]);
   const written = await updates(page);
   expect(written).toHaveLength(1);
   expect(written[0]).toEqual({
     repositoryKey: ORK,
     order: [
-      key("mbp3", "desktop-smoke"),
-      key("mini", "sidebar-redesign"),
-      key("mini", "fix-merge-queue"),
-      key("beelink", "release-notes"),
-      key("mbp3", "perf-trace"),
+      key("lab3", "desktop-smoke"),
+      key("mill", "sidebar-redesign"),
+      key("mill", "fix-merge-queue"),
+      key("birch", "release-notes"),
+      key("lab3", "perf-trace"),
     ],
   });
   // Nothing is written to the machines themselves.
@@ -338,59 +338,59 @@ test("a tile shows only its machine; the others fade until it is clicked again",
   page,
 }) => {
   await page.goto("/repository-environment-list");
-  const mbp3 = tile(page, "mbp3");
+  const lab3 = tile(page, "lab3");
   await expect(page.getByTestId("machine-tile")).toHaveCount(7);
-  await expect(mbp3.getByTestId("machine-tile-cpu")).toHaveText("15%");
-  await expect(mbp3).toHaveAccessibleName("mbp3, CPU 15%, shown");
-  await expect(mbp3).toHaveAttribute("data-state", "all");
+  await expect(lab3.getByTestId("machine-tile-cpu")).toHaveText("15%");
+  await expect(lab3).toHaveAccessibleName("lab3, CPU 15%, shown");
+  await expect(lab3).toHaveAttribute("data-state", "all");
 
-  await mbp3.click();
-  await expect(page.getByTestId("filter")).toHaveText('["bk_mbp3"]');
-  await expect(mbp3).toHaveAttribute("data-state", "selected");
-  await expect(mbp3).toHaveAttribute("aria-pressed", "true");
-  await expect(tile(page, "mini")).toHaveAttribute("data-state", "faded");
-  await expect(tile(page, "mini")).toHaveAttribute("aria-pressed", "false");
+  await lab3.click();
+  await expect(page.getByTestId("filter")).toHaveText('["bk_lab3"]');
+  await expect(lab3).toHaveAttribute("data-state", "selected");
+  await expect(lab3).toHaveAttribute("aria-pressed", "true");
+  await expect(tile(page, "mill")).toHaveAttribute("data-state", "faded");
+  await expect(tile(page, "mill")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("machine-tiles")).toHaveAttribute("data-filtered", "true");
   await expect(page.locator("[data-project-folder]")).toHaveCount(1);
-  await expect.poll(() => rowsOf(page, ORK)).toEqual(["desktop-smoke@mbp3", "perf-trace@mbp3"]);
+  await expect.poll(() => rowsOf(page, ORK)).toEqual(["desktop-smoke@lab3", "perf-trace@lab3"]);
   await expect(heading(page, "acme/orkestrator-v2")).toContainText("1 machine · 1/2 environments");
 
   // Another tile adds its machine; removing the last one shows them all.
-  await tile(page, "beelink").click();
-  await expect(page.getByTestId("filter")).toHaveText('["bk_beelink","bk_mbp3"]');
-  await tile(page, "beelink").click();
-  await mbp3.click();
+  await tile(page, "birch").click();
+  await expect(page.getByTestId("filter")).toHaveText('["bk_birch","bk_lab3"]');
+  await tile(page, "birch").click();
+  await lab3.click();
   await expect(page.getByTestId("filter")).toHaveText("[]");
-  await expect(mbp3).toHaveAttribute("data-state", "all");
+  await expect(lab3).toHaveAttribute("data-state", "all");
   await expect(page.locator("[data-project-folder]")).toHaveCount(5);
   await expect(page.getByTestId("updates")).toHaveText("[]");
 });
 
 test("dragging a tile reorders the machines without filtering", async ({ page }) => {
   await page.goto("/repository-environment-list");
-  await drag(page, tile(page, "mbp3"), tile(page, "mini"));
-  await expect(page.getByTestId("machine-tile").first()).toHaveAttribute("data-machine", "bk_mbp3");
+  await drag(page, tile(page, "lab3"), tile(page, "mill"));
+  await expect(page.getByTestId("machine-tile").first()).toHaveAttribute("data-machine", "bk_lab3");
   const written = await updates(page);
   expect(written).toHaveLength(1);
   expect((written[0]!.machineOrder as string[]).filter((id) => id !== "bk_self")).toEqual([
-    "bk_mbp3",
-    "bk_mini",
-    "bk_beelink",
-    "bk_beelink2",
-    "bk_omarchy-hp",
-    "bk_rkmbp",
-    "bk_omarchy-gram",
+    "bk_lab3",
+    "bk_mill",
+    "bk_birch",
+    "bk_birch2",
+    "bk_orchard-hq",
+    "bk_rowan",
+    "bk_orchard-glen",
   ]);
   await expect(page.getByTestId("filter")).toHaveText("[]");
   // By machine, the list follows the machine order.
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual([
-      "desktop-smoke@mbp3",
-      "perf-trace@mbp3",
-      "sidebar-redesign@mini",
-      "fix-merge-queue@mini",
-      "release-notes@beelink",
+      "desktop-smoke@lab3",
+      "perf-trace@lab3",
+      "sidebar-redesign@mill",
+      "fix-merge-queue@mill",
+      "release-notes@birch",
     ]);
 });
 
@@ -405,8 +405,8 @@ test("a heading's menu lists the other machines in tile order", async ({ page })
     await expect(page.getByRole("menu")).toHaveCount(0);
     return items.map((item) => item.slice("New environment on ".length));
   };
-  // The repository is on mini (which the heading opens), beelink, rkmbp and mbp3.
-  expect(await newEnvironmentOn()).toEqual(["beelink", "rkmbp", "mbp3"]);
+  // The repository is on mill (which the heading opens), birch, rowan and lab3.
+  expect(await newEnvironmentOn()).toEqual(["birch", "rowan", "lab3"]);
   // A heading drag stores the repository order, which from then on names every
   // project in the machine order of that moment.
   await drag(page, heading(page, "acme/telegram-scraper"), heading(page, "acme/orkestrator-v2"));
@@ -414,20 +414,20 @@ test("a heading's menu lists the other machines in tile order", async ({ page })
     "data-project-folder",
     TELEGRAM,
   );
-  await drag(page, tile(page, "mbp3"), tile(page, "beelink"));
-  await expect(page.getByTestId("machine-tile").nth(1)).toHaveAttribute("data-machine", "bk_mbp3");
-  expect(await newEnvironmentOn()).toEqual(["mbp3", "beelink", "rkmbp"]);
+  await drag(page, tile(page, "lab3"), tile(page, "birch"));
+  await expect(page.getByTestId("machine-tile").nth(1)).toHaveAttribute("data-machine", "bk_lab3");
+  expect(await newEnvironmentOn()).toEqual(["lab3", "birch", "rowan"]);
 });
 
 test("an unavailable machine's tile dims and its environments leave the list", async ({ page }) => {
-  await page.goto("/repository-environment-list?offline=mbp3");
-  const mbp3 = tile(page, "mbp3");
-  await expect(mbp3.getByTestId("machine-tile-cpu")).toHaveText("—");
-  await expect(mbp3).toHaveAttribute("data-dimmed", "true");
-  await expect(mbp3).toHaveAccessibleName(/^mbp3, CPU unavailable, Unavailable/);
+  await page.goto("/repository-environment-list?offline=lab3");
+  const lab3 = tile(page, "lab3");
+  await expect(lab3.getByTestId("machine-tile-cpu")).toHaveText("—");
+  await expect(lab3).toHaveAttribute("data-dimmed", "true");
+  await expect(lab3).toHaveAccessibleName(/^lab3, CPU unavailable, Unavailable/);
   await expect
     .poll(() => rowsOf(page, ORK))
-    .toEqual(["sidebar-redesign@mini", "fix-merge-queue@mini", "release-notes@beelink"]);
+    .toEqual(["sidebar-redesign@mill", "fix-merge-queue@mill", "release-notes@birch"]);
 });
 
 test("machine tiles scroll in one row by default and remember Wrap list", async ({ page }) => {
@@ -658,27 +658,27 @@ test("the 390 px sidebar fits seven tiles and keyboard and menu filters stay in 
       true,
     );
   }
-  const mini = tile(page, "mini");
-  await mini.focus();
-  await expect(mini).toBeFocused();
+  const mill = tile(page, "mill");
+  await mill.focus();
+  await expect(mill).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("filter")).toHaveText('["bk_mini"]');
+  await expect(page.getByTestId("filter")).toHaveText('["bk_mill"]');
   await page.keyboard.press("Space");
   await expect(page.getByTestId("filter")).toHaveText("[]");
   // A tap on a tile is the same filter.
-  await tile(page, "mbp3").click();
-  await expect(tile(page, "mbp3")).toHaveAttribute("data-state", "selected");
-  await expect(mini).toHaveAttribute("data-state", "faded");
-  await tile(page, "mbp3").click();
-  await expect(mini).toHaveAttribute("data-state", "all");
+  await tile(page, "lab3").click();
+  await expect(tile(page, "lab3")).toHaveAttribute("data-state", "selected");
+  await expect(mill).toHaveAttribute("data-state", "faded");
+  await tile(page, "lab3").click();
+  await expect(mill).toHaveAttribute("data-state", "all");
 });
 
 for (const scenario of ["empty", "offline"]) {
   test(`an ${scenario} selected machine explains the filter and offers to clear it`, async ({
     page,
   }) => {
-    await page.goto(`/repository-environment-list?${scenario}=mbp3`);
-    await tile(page, "mbp3").click();
+    await page.goto(`/repository-environment-list?${scenario}=lab3`);
+    await tile(page, "lab3").click();
     const message =
       scenario === "empty"
         ? "No projects on the selected machines"
@@ -750,15 +750,15 @@ test("two browsers save independent Manual orders across a command-node restart"
       await expect
         .poll(() => rowsOf(client, ORK))
         .toEqual([
-          "desktop-smoke@mbp3",
-          "sidebar-redesign@mini",
-          "fix-merge-queue@mini",
-          "release-notes@beelink",
-          "perf-trace@mbp3",
+          "desktop-smoke@lab3",
+          "sidebar-redesign@mill",
+          "fix-merge-queue@mill",
+          "release-notes@birch",
+          "perf-trace@lab3",
         ]);
       await expect
         .poll(() => rowsOf(client, "github.com/acme/website"))
-        .toEqual(["pricing-page@omarchy-gram", "blog-migration@mini"]);
+        .toEqual(["pricing-page@orchard-glen", "blog-migration@mill"]);
       await expect(client.getByTestId("reorders")).toHaveText("[]");
     }
   } finally {
@@ -914,7 +914,7 @@ test("the chevron right of the + collapses and expands a repository", async ({
   await expect(rows.first()).toBeVisible();
 
   await (hasTouch ? add.tap() : add.click());
-  await expect(page.getByTestId("dialog-request")).toContainText('"nodeId":"bk_mini"');
+  await expect(page.getByTestId("dialog-request")).toContainText('"nodeId":"bk_mill"');
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
   await expect(rows.first()).toBeVisible();
 });

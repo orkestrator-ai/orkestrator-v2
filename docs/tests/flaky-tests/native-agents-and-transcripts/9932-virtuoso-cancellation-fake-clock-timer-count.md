@@ -381,7 +381,7 @@ agent-testing Electron specs, the headless Electron spec list and its unit
 test; it does not touch this file or anything under `apps/web/`.
 
 - **Command:** `env -u NODE_ENV mise run test:logged -- --name review-default-tests-rerun2 -- mise run test`
-  on beelink2 (Linux x86_64, 16 cores), with the browser suite running
+  on Linux host B (Linux x86_64, 16 cores), with the browser suite running
   alongside it and a host load average of 35 to 67.
 - **Failure:** ten cases with `expect(jest.getTimerCount()).toBe(0)`,
   Expected 0, Received 1, at line 110 (`elapsePastEveryDeadline`), including
@@ -464,8 +464,8 @@ Observed 2026-11-11 on `provisional-captures-510c8fc4900c-r1` (head `e188947f2`)
 the failure as a recurrence"). The branch changes only backend change-tracking code, the worktree watcher, a benchmark script and documentation; it touches nothing under `apps/web/` and no container code.
 
 - **Command:** `ORKESTRATOR_TEST_SKIP_GUARDS=1 mise run test:logged -- --name review-default-tests-rerun -- mise run test`
-  on beelink (Linux x86_64, 16 cores); the guard stage was skipped because of
-  an unrelated `main` finding in `ToPipelineButton.test.tsx`. Host load
+  on Linux host A (Linux x86_64, 16 cores); the guard stage was skipped because
+  of an unrelated `main` finding in `ToPipelineButton.test.tsx`. Host load
   average about 35 to 42 at the end of the run.
 - **Failure:** one case, `restored snapshot transitions from hidden to visible
   (cancel=%s)`, Expected 0, Received 1.

@@ -978,8 +978,8 @@ profile repeatedly with host seeding and agent credentials disabled, reads the
 profile (keeping its toolchains) before each launch. On an installed app the
 same lines are in the desktop's log for the day.
 
-Recorded baselines, all on mini (macOS) with throwaway `dev:test` profiles and
-fake models, medians in ms from process start:
+Recorded baselines, all on Mac A (Apple M5 Pro, 18 cores; macOS) with throwaway
+`dev:test` profiles and fake models, medians in ms from process start:
 
 - **Efficiency item 3001** (launch path, 2026-12-06; commit `78b15689f`
   before, `8ddb2cfdb` after): on a quiet host `first-window-shown` fell from
@@ -1085,9 +1085,10 @@ profile: the desktop's essential log file appears under `logs/essential/` with m
 arrives whole and holds it, a normal quit is followed by `previous-run` `clean`
 (`info`), and a SIGKILL of the app's process tree by `previous-run` `crashed` (`warn`).
 It passed on an unsigned local macOS build (macOS 27.2, arm64) on 2026-11-13, and the
-same day on a `package:linux:unpacked:test` build on beelink (Arch Linux, kernel 7.1.8,
-x64): mode `0600`, a 9,246-byte bundle in one piece, `clean` then `crashed`. The native
-save dialog a release candidate shows for the bundle is a manual check.
+same day on a `package:linux:unpacked:test` build on Linux host A (x64, 16
+cores; Arch Linux, kernel 7.1.8, x64): mode `0600`, a 9,246-byte bundle in one
+piece, `clean` then `crashed`. The native save dialog a release candidate shows
+for the bundle is a manual check.
 
 ## The diagnostics bundle
 

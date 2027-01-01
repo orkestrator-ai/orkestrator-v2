@@ -36,13 +36,13 @@ import { NodeUsageSync, type UsageSyncLink } from "./node-usage-sync.js";
  * process. Nothing reads a real account or a provider.
  */
 
-const COMMAND_ID = "bk_mini";
+const COMMAND_ID = "bk_mill";
 const NOW = Date.parse("2026-11-09T12:00:00.000Z");
 const MINUTE = 60_000;
 
-const TRADING = normalizeUsageIdentity("claude", "618BTrading@gmail.com", "org-1")!;
-const TRADING_OTHER_ORG = normalizeUsageIdentity("claude", "618BTrading@gmail.com", "org-2")!;
-const DEV = normalizeUsageIdentity("claude", "arktechdev@example.com", "org-9")!;
+const TRADING = normalizeUsageIdentity("claude", "101ATrading@gmail.com", "org-1")!;
+const TRADING_OTHER_ORG = normalizeUsageIdentity("claude", "101ATrading@gmail.com", "org-2")!;
+const DEV = normalizeUsageIdentity("claude", "sampledev@example.com", "org-9")!;
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -104,7 +104,7 @@ async function fakeNode(nodeId: string, name: string, identities: UsageIdentity[
     nodes: {
       selfIdentity: async () => nodeId,
       selfProfile: async () => ({ displayName: name }),
-      listControllers: () => [{ controllerId: COMMAND_ID, displayName: "mini" }],
+      listControllers: () => [{ controllerId: COMMAND_ID, displayName: "mill" }],
     },
   } as unknown as CommandContext;
   const node: FakeNode = {
@@ -150,7 +150,7 @@ async function fakeNode(nodeId: string, name: string, identities: UsageIdentity[
 }
 
 async function fleet(leaves: Array<[string, string, UsageIdentity[]]>, own: UsageIdentity[] = []) {
-  const command = await fakeNode(COMMAND_ID, "mini", own);
+  const command = await fakeNode(COMMAND_ID, "mill", own);
   const nodes = await Promise.all(leaves.map(([id, name, ids]) => fakeNode(id, name, ids)));
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const sync = new NodeUsageSync({
@@ -173,44 +173,44 @@ async function fleet(leaves: Array<[string, string, UsageIdentity[]]>, own: Usag
 describe("shared usage readings", () => {
   test("the newest reading of a login reaches every machine with it, whatever its local id", async () => {
     const { sync, node, command } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING, DEV]],
-      ["bk_rkmbp", "rkmbp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING, DEV]],
+      ["bk_rowan", "rowan", [TRADING]],
     ]);
-    // omarchy-hp's own reading is two and a half days old.
-    await node("bk_omarchy").read(TRADING, 31, 2.5 * 24 * 60);
-    await node("bk_rkmbp").read(TRADING, 70, 10);
-    await node("bk_beelink").read(TRADING, 100, 1);
+    // orchard-hq's own reading is two and a half days old.
+    await node("bk_orchard").read(TRADING, 31, 2.5 * 24 * 60);
+    await node("bk_rowan").read(TRADING, 70, 10);
+    await node("bk_birch").read(TRADING, 100, 1);
 
     const pass = await sync.syncAll();
     expect(pass.nodes.map((entry) => entry.state)).toEqual(["synced", "synced", "synced"]);
 
     const lastKnown = { ...snapshot(31, 2.5 * 24 * 60), stale: true };
-    const shown = await node("bk_omarchy").show(TRADING, lastKnown);
+    const shown = await node("bk_orchard").show(TRADING, lastKnown);
     expect(shown.windows[0]?.usedPercent).toBe(100);
     expect(shown.fetchedAt).toBe(new Date(NOW - MINUTE).toISOString());
-    expect(shown.readOn).toEqual({ nodeId: "bk_beelink", nodeName: "beelink" });
-    expect((await node("bk_rkmbp").show(TRADING)).windows[0]?.usedPercent).toBe(100);
+    expect(shown.readOn).toEqual({ nodeId: "bk_birch", nodeName: "birch" });
+    expect((await node("bk_rowan").show(TRADING)).windows[0]?.usedPercent).toBe(100);
     // The machine that took it shows it as its own.
-    expect((await node("bk_beelink").show(TRADING)).readOn).toBeUndefined();
+    expect((await node("bk_birch").show(TRADING)).readOn).toBeUndefined();
     // The command node keeps it centrally even without the login.
     expect((await centralUsageReadings(command.context)).map((r) => r.source.nodeName)).toEqual([
-      "beelink",
+      "birch",
     ]);
     // Nothing older replaces it, and a second pass sends nothing.
-    await node("bk_rkmbp").read(TRADING, 10, 5);
+    await node("bk_rowan").read(TRADING, 10, 5);
     const again = await sync.syncAll();
     expect(again.nodes.every((entry) => entry.sent === 0)).toBe(true);
-    expect((await node("bk_omarchy").show(TRADING)).windows[0]?.usedPercent).toBe(100);
+    expect((await node("bk_orchard").show(TRADING)).windows[0]?.usedPercent).toBe(100);
   });
 
   test("a different email or organisation is a different login", async () => {
     const { sync, node } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_other_org", "beelink2", [TRADING_OTHER_ORG]],
-      ["bk_dev", "rkmbp", [DEV]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_other_org", "birch2", [TRADING_OTHER_ORG]],
+      ["bk_dev", "rowan", [DEV]],
     ]);
-    await node("bk_beelink").read(TRADING, 100, 1);
+    await node("bk_birch").read(TRADING, 100, 1);
     await sync.syncAll();
     expect(node("bk_other_org").applied).toEqual([]);
     expect(node("bk_dev").applied).toEqual([]);
@@ -220,12 +220,12 @@ describe("shared usage readings", () => {
 
   test("a node speaks only for its own logins", async () => {
     const { sync, node, command } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [DEV]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [DEV]],
     ]);
-    // omarchy-hp's store holds a reading of a login it does not report.
-    await node("bk_omarchy").read(TRADING, 5, 0);
-    await node("bk_beelink").read(TRADING, 90, 3);
+    // orchard-hq's store holds a reading of a login it does not report.
+    await node("bk_orchard").read(TRADING, 5, 0);
+    await node("bk_birch").read(TRADING, 90, 3);
     await sync.syncAll();
     const central = await centralUsageReadings(command.context);
     expect(central.map((reading) => reading.windows[0]?.usedPercent)).toEqual([90]);
@@ -233,33 +233,33 @@ describe("shared usage readings", () => {
 
   test("a reading dated far in the future is refused; one a little ahead is dated now", async () => {
     const { sync, node, command } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
-    // beelink's clock runs a day ahead: its store says the reading is from tomorrow.
+    // birch's clock runs a day ahead: its store says the reading is from tomorrow.
     const ahead = { ...snapshot(100, -24 * 60) };
-    const beelink = node("bk_beelink");
-    await beelink.context.runtime.accounts.sharedUsage.record(
-      beelink.context.storage.agentAccounts.agentAccountsDirectory(),
+    const birch = node("bk_birch");
+    await birch.context.runtime.accounts.sharedUsage.record(
+      birch.context.storage.agentAccounts.agentAccountsDirectory(),
       [
         {
           identity: TRADING,
           windows: ahead.windows,
           fetchedAt: ahead.fetchedAt,
-          source: { nodeId: "bk_beelink", nodeName: "beelink" },
+          source: { nodeId: "bk_birch", nodeName: "birch" },
         },
       ],
       NOW + 24 * 60 * MINUTE,
     );
-    await node("bk_omarchy").read(TRADING, 40, 20);
+    await node("bk_orchard").read(TRADING, 40, 20);
     await sync.syncAll();
     expect(
       (await centralUsageReadings(command.context)).map((r) => r.windows[0]?.usedPercent),
     ).toEqual([40]);
-    expect((await node("bk_omarchy").show(TRADING)).windows[0]?.usedPercent).toBe(40);
+    expect((await node("bk_orchard").show(TRADING)).windows[0]?.usedPercent).toBe(40);
 
     // A minute ahead is within the allowance, and dated now.
-    await node("bk_omarchy").read(TRADING, 55, -1);
+    await node("bk_orchard").read(TRADING, 55, -1);
     await sync.syncAll();
     const central = await centralUsageReadings(command.context);
     expect(central[0]?.fetchedAt).toBe(new Date(NOW).toISOString());
@@ -268,15 +268,15 @@ describe("shared usage readings", () => {
 
   test("a node that reconnects catches up from the central copy", async () => {
     const { sync, node, command } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
-    const omarchy = node("bk_omarchy");
+    const omarchy = node("bk_orchard");
     omarchy.link.connected = false;
-    await node("bk_beelink").read(TRADING, 100, 1);
+    await node("bk_birch").read(TRADING, 100, 1);
     await sync.syncAll();
-    // beelink goes away before omarchy-hp is back.
-    node("bk_beelink").link.connected = false;
+    // birch goes away before orchard-hq is back.
+    node("bk_birch").link.connected = false;
     Object.assign(command.context.runtime.accounts, { sharedUsage: new AgentAccountSharedUsage() });
     Object.assign(omarchy.context.runtime.accounts, { sharedUsage: new AgentAccountSharedUsage() });
     omarchy.link.connected = true;
@@ -310,7 +310,7 @@ describe("shared usage readings", () => {
     }
     const shown = await omarchy.show(TRADING);
     expect(shown.windows[0]?.usedPercent).toBe(100);
-    expect(shown.readOn?.nodeName).toBe("beelink");
+    expect(shown.readOn?.nodeName).toBe("birch");
     // Told Settings to read again, without asking the command node to sync once more.
     expect(omarchy.events).toContainEqual({
       event: AGENT_USAGE_READINGS_CHANGED_EVENT,
@@ -320,8 +320,8 @@ describe("shared usage readings", () => {
 
   test("a node's own reading schedules a pass; a reading it was sent does not", async () => {
     const { sync, node } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
     const clock = installControlledTimeout(1);
     cleanups.push(async () => {
@@ -332,10 +332,10 @@ describe("shared usage readings", () => {
       platform: "claude",
       origin: "shared",
     });
-    await node("bk_beelink").read(TRADING, 77, 0);
+    await node("bk_birch").read(TRADING, 77, 0);
     expect(clock.pendingCount()).toBe(0);
-    expect(node("bk_omarchy").applied).toEqual([]);
-    expect(node("bk_beelink").events).toContainEqual({
+    expect(node("bk_orchard").applied).toEqual([]);
+    expect(node("bk_birch").events).toContainEqual({
       event: AGENT_USAGE_READINGS_CHANGED_EVENT,
       payload: { platform: "claude", origin: "local", emails: [TRADING.email] },
     });
@@ -346,14 +346,14 @@ describe("shared usage readings", () => {
     expect(clock.pendingCount()).toBe(1);
     expect(clock.advance()).toBe(1);
     await sync.syncAll();
-    expect((await node("bk_omarchy").show(TRADING)).windows[0]?.usedPercent).toBe(77);
+    expect((await node("bk_orchard").show(TRADING)).windows[0]?.usedPercent).toBe(77);
     clock.assertDrained();
   });
 
   test("production read-model stream filters deliver a leaf reading before the sweep", async () => {
     const { sync, node } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
     const clock = installControlledTimeout(1);
     const network = new TestNodeNetwork();
@@ -391,13 +391,13 @@ describe("shared usage readings", () => {
       await model.start();
       if (clock.pendingCount()) clock.advance();
       await sync.syncAll();
-      await node("bk_beelink").read(TRADING, 93, 0);
+      await node("bk_birch").read(TRADING, 93, 0);
       leaf.emit(AGENT_USAGE_READINGS_CHANGED_EVENT, { platform: "claude", origin: "local" });
       await delivered;
       expect(clock.pendingCount()).toBe(1);
       clock.advance();
       await sync.syncAll();
-      expect((await node("bk_omarchy").show(TRADING)).windows[0]?.usedPercent).toBe(93);
+      expect((await node("bk_orchard").show(TRADING)).windows[0]?.usedPercent).toBe(93);
       // A real gap frame passes through the stream parser and read model.
       const recovered = new Promise<void>((resolve) => {
         onResync = resolve;
@@ -417,25 +417,25 @@ describe("shared usage readings", () => {
 
   test("a node that answers unknown-command fails like any other, and the rest still sync", async () => {
     const { sync, node } = await fleet([
-      ["bk_old", "omarchy-gram", [TRADING]],
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_old", "orchard-glen", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
     node("bk_old").older = true;
-    await node("bk_beelink").read(TRADING, 64, 2);
+    await node("bk_birch").read(TRADING, 64, 2);
     const pass = await sync.syncAll();
     expect(pass.nodes.find((entry) => entry.nodeId === "bk_old")?.state).toBe("failed");
-    expect((await node("bk_omarchy").show(TRADING)).windows[0]?.usedPercent).toBe(64);
+    expect((await node("bk_orchard").show(TRADING)).windows[0]?.usedPercent).toBe(64);
   });
 
   test("only usage, reset times, plan, fetch time and the machine travel", async () => {
     const { sync, node } = await fleet([
-      ["bk_beelink", "beelink", [TRADING]],
-      ["bk_omarchy", "omarchy-hp", [TRADING]],
+      ["bk_birch", "birch", [TRADING]],
+      ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
     // A reading carrying things that must never leave the machine.
     await shareAndMergeUsage(
-      node("bk_beelink").context,
+      node("bk_birch").context,
       TRADING,
       {
         ...snapshot(88, 1, {
@@ -448,7 +448,7 @@ describe("shared usage readings", () => {
       NOW,
     );
     await sync.syncAll();
-    const sent = node("bk_omarchy").applied[0] as { readings: Array<Record<string, unknown>> };
+    const sent = node("bk_orchard").applied[0] as { readings: Array<Record<string, unknown>> };
     expect(sent.readings).toHaveLength(1);
     const [reading] = sent.readings;
     expect(Object.keys(reading!).sort()).toEqual(
@@ -472,7 +472,7 @@ describe("shared usage readings", () => {
       ),
       {} as never,
     );
-    const leaf = await fakeNode("bk_leaf", "beelink", []);
+    const leaf = await fakeNode("bk_leaf", "birch", []);
     await expect(
       Promise.resolve(
         handlers.get("collect_shared_usage_readings")!(

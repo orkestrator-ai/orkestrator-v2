@@ -57,7 +57,7 @@ beforeEach(async () => {
       worktreePath: dataDir,
     } as never);
   }
-  await rename("Mini");
+  await rename("Mill");
   server = new AgentToolsServer(storage, "127.0.0.1");
   server.setMachineToolHost({
     nodeId: async () => "bk_self",
@@ -130,7 +130,7 @@ describe("get_machine", () => {
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toEqual({
       nodeId: "bk_self",
-      name: "Mini",
+      name: "Mill",
       version: APP_VERSION,
       environmentType: "local",
       machine: { status: "ok", ...LOAD },
@@ -139,7 +139,7 @@ describe("get_machine", () => {
 
   test("tells a container's agent about the machine around it", async () => {
     expect((await callMachine("env-container")).structuredContent).toMatchObject({
-      name: "Mini",
+      name: "Mill",
       environmentType: "containerized",
       machine: { os: "macOS 27.0" },
     });
@@ -181,7 +181,7 @@ describe("the server instructions", () => {
   test("name the machine on a tab's own connection and on the shared one", async () => {
     for (const tabId of ["tab-1", null]) {
       expect((await initialize(tabId)).instructions).toContain(
-        'This environment runs on the machine named "Mini" in Orkestrator',
+        'This environment runs on the machine named "Mill" in Orkestrator',
       );
     }
   });
@@ -209,7 +209,7 @@ describe("a workflow-result connection", () => {
       const restricted = new AgentToolsServer(storage, "127.0.0.1", results);
       restricted.setMachineToolHost({
         nodeId: async () => "bk_self",
-        name: async () => "Mini",
+        name: async () => "Mill",
         load: () => LOAD,
       });
       try {
@@ -231,7 +231,7 @@ describe("a workflow-result connection", () => {
         );
         const { instructions } = await rpcOn(connection, "initialize", INITIALIZE_PARAMS);
         expect(instructions).toBeTruthy();
-        expect(instructions).not.toContain("Mini");
+        expect(instructions).not.toContain("Mill");
         expect(instructions).not.toContain("get_machine");
         const names = (await rpcOn(connection, "tools/list")).tools?.map((tool) => tool.name);
         expect(names).toContain("get_workflow_result_status");
@@ -240,7 +240,7 @@ describe("a workflow-result connection", () => {
         // The same backend's general connection does carry both.
         const general = restricted.connection("env-local", "project-1", "host", "tab-1");
         expect((await rpcOn(general, "initialize", INITIALIZE_PARAMS)).instructions).toContain(
-          "Mini",
+          "Mill",
         );
       } finally {
         await restricted.stop();

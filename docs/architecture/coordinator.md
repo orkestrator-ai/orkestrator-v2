@@ -1013,9 +1013,10 @@ get this text.
 
 - **OS name.** `sw_vers` on a Mac (`macOS 27.0`). On Linux, `/etc/os-release`
   (`PRETTY_NAME`, else `NAME`), with `VERSION_ID` added when the name has no
-  number of its own and `ID_LIKE` naming what a derivative follows: beelink's
-  `PRETTY_NAME` is only `Omarchy`, which reads as `Omarchy 4.0.6 (like arch)`.
-  On Windows, `os.version()` (not yet seen on a real Windows backend).
+  number of its own and `ID_LIKE` naming what a derivative follows:
+  Linux host A's `PRETTY_NAME` is only `Omarchy`, which reads as
+  `Omarchy 4.0.6 (like arch)`. On Windows, `os.version()` (not yet seen on a
+  real Windows backend).
 - **Windows.** 5 minutes, 1 hour and 24 hours, named constants in
   `packages/protocol/src/machine-load.ts`. A worker runs for hours, so a
   one-minute figure is mostly noise. `os.loadavg()` is not the source: it is
@@ -1986,10 +1987,10 @@ on the image's real `claude` against a scripted Messages API, is
 [container qualification](../development/container-qualification.md)). Since
 2026-11-13 that spec also holds each reviewer's submission until it has read
 Reviewer 1's Agent Info during the running turn; on 2026-11-14 it passed on
-beelink (Arch Linux) on a disposable rootless daemon with RootlessKit's host
-loopback, Claude CLI 2.1.319 in the image: Agent Info showed "No sandbox,
-approvals denied" and "Claude's command sandbox cannot run commands in this
-container" while the reviewer turn was held, and the reviewers and
+Linux host A (x64, 16 cores; Arch Linux) on a disposable rootless daemon with
+RootlessKit's host loopback, Claude CLI 2.1.319 in the image: Agent Info showed
+"No sandbox, approvals denied" and "Claude's command sandbox cannot run commands
+in this container" while the reviewer turn was held, and the reviewers and
 consolidation then settled with the note on each. The display is also
 pinned by `AgentInfoButton.reviewers.test.tsx`. Stock Ubuntu with AppArmor's
 `bwrap-userns-restrict` passed in CI's restricted AppArmor phase
@@ -2178,7 +2179,7 @@ scripted reviewer on the container's loopback, is
 `container-multi-review-codex-read-only.spec.ts` (opt-in,
 `ORKESTRATOR_AGENT_TEST_FAKE_CODEX_REVIEW=1`; see
 [container qualification](../development/container-qualification.md)). It
-passed on 2026-11-14 on beelink's disposable rootless daemon with Codex
+passed on 2026-11-14 on Linux host A's disposable rootless daemon with Codex
 0.167.0 in the image: preparation submitted its plan; in each reviewer turn
 `cat` of the package and `ls` ran, the package's `git diff` was declined, the
 sealed diff file was read instead, `touch` and `apply_patch` were declined,
@@ -2471,8 +2472,8 @@ How it is verified, with no provider turn:
   loopback (`coordinator/mail-attachments-container-model-test-support.ts`,
   started with the image's `bun`). The model asks for `Read` on the path it
   found in the prompt, and the test checks the CLI returned the same bytes as
-  image content. Passed on beelink on 2026-11-17 with Claude Code 2.1.319, on
-  an image built from `main` at `0265e7882` inside a disposable rootless
+  image content. Passed on Linux host A on 2026-11-17 with Claude Code 2.1.319,
+  on an image built from `main` at `0265e7882` inside a disposable rootless
   daemon (`mise run docker:disposable`).
 - Not covered: Cursor and Grok recipients. Cursor's model is hosted and Grok
   needs a login, so their signed-in runs are on the

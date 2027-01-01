@@ -2,9 +2,9 @@
 
 - **ID:** 9804
 - **Status:** resolved
-- **Observed:** 2026-11-14 on beelink (kernel 7.1.8-arch1-3, x86_64), a
-  `mise run docker:disposable` rootless daemon (Engine 29.9.2, RootlessKit
-  3.3.0, slirp4netns 1.3.3, builtin port driver), base `dc90609bf`.
+- **Observed:** 2026-11-14 on Linux host A (x64, 16 cores; kernel 7.1.8-arch1-3,
+  x86_64), a `mise run docker:disposable` rootless daemon (Engine 29.9.2,
+  RootlessKit 3.3.0, slirp4netns 1.3.3, builtin port driver), base `dc90609bf`.
 - **Test:** every case of the file; the failure is in its `beforeAll`
   (`startFixture`), reported by Bun as `(unnamed)`.
 - **File:** `apps/backend/tests/bridge-credential-docker.test.ts`

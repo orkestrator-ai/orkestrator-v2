@@ -102,7 +102,7 @@ describe("ProjectMachineSwitcher", () => {
 
   test("lists only the machines with this repository, this one selected", async () => {
     seed([
-      node("node-beelink", "beelink", [{ id: "bk-web", hint: REPOSITORY }]),
+      node("node-birch", "birch", [{ id: "bk-web", hint: REPOSITORY }]),
       node("node-other", "other", [{ id: "api", hint: "github.com/acme/api" }]),
       node("node-laptop", "laptop", [{ id: "lp-web", hint: REPOSITORY }], false),
     ]);
@@ -113,7 +113,7 @@ describe("ProjectMachineSwitcher", () => {
     const options = await screen.findAllByRole("option");
     expect(options.map((option) => option.textContent)).toEqual([
       "This machine",
-      "beelink",
+      "birch",
       "laptopNot connected",
     ]);
     expect(options[2]!.getAttribute("aria-disabled")).toBe("true");
@@ -121,7 +121,7 @@ describe("ProjectMachineSwitcher", () => {
 
   test("lists the machines in the stored machine order, as the tiles do", async () => {
     seed([
-      node("node-beelink", "beelink", [{ id: "bk-web", hint: REPOSITORY }]),
+      node("node-birch", "birch", [{ id: "bk-web", hint: REPOSITORY }]),
       node("node-other", "other", [{ id: "api", hint: "github.com/acme/api" }]),
       node("node-laptop", "laptop", [{ id: "lp-web", hint: REPOSITORY }]),
     ]);
@@ -131,7 +131,7 @@ describe("ProjectMachineSwitcher", () => {
       layout: {
         ...emptyPortalLayout(),
         revision: 99,
-        machineOrder: ["node-laptop", getWindowScope().commandScope().nodeId, "node-beelink"],
+        machineOrder: ["node-laptop", getWindowScope().commandScope().nodeId, "node-birch"],
       },
       loaded: true,
       error: null,
@@ -141,17 +141,17 @@ describe("ProjectMachineSwitcher", () => {
     expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
       "laptop",
       "This machine",
-      "beelink",
+      "birch",
     ]);
   });
 
   test("opens the same tab of the picked machine's copy of the project", async () => {
-    seed([node("node-beelink", "beelink", [{ id: "bk-web", hint: REPOSITORY }])]);
+    seed([node("node-birch", "birch", [{ id: "bk-web", hint: REPOSITORY }])]);
     renderSwitcher("kanban");
     fireEvent.click(screen.getByRole("combobox", { name: "Machine" }));
-    fireEvent.click(await screen.findByRole("option", { name: /beelink/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /birch/ }));
     const remote = useRemoteWorkspaceStore.getState();
-    expect(remote.requests["node-beelink"]?.request).toEqual({
+    expect(remote.requests["node-birch"]?.request).toEqual({
       projectId: "bk-web",
       boardTab: "kanban",
     });

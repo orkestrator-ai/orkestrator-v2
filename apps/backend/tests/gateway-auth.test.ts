@@ -305,7 +305,7 @@ describe("remote gateway", () => {
       backend: { invoke: mock(async () => null) },
       dataDir,
       rendererRoot,
-      bindAddress: "100.88.12.3",
+      bindAddress: "100.64.0.12",
       env: { ORKESTRATOR_GATEWAY_TOKEN: "test-token-123456", ORKESTRATOR_GATEWAY_PORT: "nope" },
     });
     await expect(invalidPort.start()).rejects.toThrow("Invalid gateway port");

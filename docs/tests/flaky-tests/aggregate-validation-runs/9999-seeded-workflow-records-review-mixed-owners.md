@@ -47,7 +47,7 @@ agent-testing helpers; the bench imports none of them.
 
 ## Recurrence — 2026-11-15 (messages history recovery review repairs)
 
-`ORKESTRATOR_TEST_SKIP_GUARDS=1 mise run test` on `messages-history-recovery-8fd703ff5288-r1` at `97a468e06`, base `a8b89f1541e7abb6af36d45121593ae14640a3ca` (Linux x86_64, beelink2, host load average about 40 on 16 cores from other worktrees' suites; 385.9 s of test groups), failed the store-size bench's
+`ORKESTRATOR_TEST_SKIP_GUARDS=1 mise run test` on `messages-history-recovery-8fd703ff5288-r1` at `97a468e06`, base `a8b89f1541e7abb6af36d45121593ae14640a3ca` (Linux x86_64, Linux host B, host load average about 40 on 16 cores from other worktrees' suites; 385.9 s of test groups), failed the store-size bench's
 `rejects malformed, empty, missing and nonpositive sizes` and
 `rejects exhaustion including the warm-up sample before measuring`, each on
 its 5 s deadline, with an empty child stderr reported between tests (backend:

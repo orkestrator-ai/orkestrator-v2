@@ -89,7 +89,7 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
       "fd7a:115c:a1e1::1",
       "fe80::1",
       "gateway.lan",
-      "beelink.local",
+      "birch.local",
       "nas.home.arpa",
     ]) {
       expect([host, isLocalNetworkHost(host)]).toEqual([host, true]);
@@ -113,8 +113,8 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
       "100.101.102.103",
       "100.127.255.254",
       "fd7a:115c:a1e0::1",
-      "[fd7a:115c:a1e0:ab12::1]",
-      "machine.tailnet-name.ts.net",
+      "[fd7a:115c:a1e0:abcd::1]",
+      "machine.tailnet.ts.net",
       "8.8.8.8",
       "172.32.0.1",
       "100.128.0.1",

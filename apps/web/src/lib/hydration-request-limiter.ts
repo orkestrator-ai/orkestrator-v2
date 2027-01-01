@@ -3,8 +3,8 @@
  *
  * A cold boot of a node's workspace used to send every environment's prompt queues and Multi
  * Review workflows and every project's environments and build pipelines at
- * once: 184 requests over 73 connections for one omarchy-hp boot, 419–532
- * requests/s for an mbp3 one (2026-11-06). Six matches the per-host connection
+ * once: 184 requests over 73 connections for one boot of a 12-core Linux host, 419–532
+ * requests/s for a Mac's (2026-11-06). Six matches the per-host connection
  * limit Chromium already applies over HTTP/1.1, so on that path the bound
  * costs nothing, while over HTTP/2 and the relay it stops one boot from
  * opening a burst of streams the node then answers in arbitrary order.

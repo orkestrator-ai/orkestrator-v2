@@ -1305,9 +1305,9 @@ sleep 5
         port: 1234,
         url: "http://127.0.0.1:1234/",
         authFile: "/tmp/auth.json",
-        browserUrl: "http://100.80.1.2:34121/",
+        browserUrl: "http://100.64.0.12:34121/",
       }),
-    ).toMatchObject({ running: true, url: "http://100.80.1.2:34121/", error: null });
+    ).toMatchObject({ running: true, url: "http://100.64.0.12:34121/", error: null });
   });
 
   test("HTTP client covers commands, settings, errors, and event delivery", async () => {

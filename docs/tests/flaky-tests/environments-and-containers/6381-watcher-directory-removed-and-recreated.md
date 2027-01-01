@@ -10,8 +10,9 @@ The read-only investigation at `4f7ca8231` behind to-do 2922 reported this case 
 intermittent. It kept no failure message, command or duration, so none is
 recorded here.
 
-Not reproduced so far. On beelink on 2026-11-05 at `41f9eb638` it passed 8 of 8
-runs alone, each in 1 to 2 s, at a load average of 40 to 42:
+Not reproduced so far. On Linux host A (x64, 16 cores) on 2026-11-05 at
+`41f9eb638` it passed 8 of 8 runs alone, each in 1 to 2 s, at a load average of
+40 to 42:
 
 ```sh
 mise run test:logged -- --name watcher -- bun --cwd=apps/backend test tests/worktree-watcher-real.test.ts -t "a directory removed and created again is still noticed" --parallel=1 --only-failures
@@ -51,7 +52,7 @@ first wait, before the removal, passed.
   filename, then nothing). Nothing in the recreated directory was ever
   reported. It passed whenever another allocation took the freed number first,
   or a plan pass read the identity while `src` was absent, which is why it was
-  intermittent on CI and passed on beelink.
+  intermittent on CI and passed on Linux host A.
 - **Fix:** a `rename` from a direct watch that names a watched directory now
   closes that watch and every watch below it (`retireWatchesWithin`), and the
   next plan pass watches whatever is there. Identity is still read for names

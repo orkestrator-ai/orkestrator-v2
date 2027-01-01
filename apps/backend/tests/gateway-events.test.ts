@@ -3936,7 +3936,7 @@ describe("remote gateway", () => {
             scopeid: 0,
           },
           {
-            address: "100.88.12.3",
+            address: "100.64.0.12",
             family: "IPv4",
             internal: false,
             netmask: "255.192.0.0",
@@ -3945,7 +3945,7 @@ describe("remote gateway", () => {
           },
         ],
       }),
-    ).toBe("100.88.12.3");
+    ).toBe("100.64.0.12");
   });
 
   test("delivers backend events to authenticated event streams", async () => {

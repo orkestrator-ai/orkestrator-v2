@@ -15,10 +15,11 @@ outcome); tasks 1, 4 and 7 are unchanged.
 Rechecked 2026-11-14: the user settled task 7 (see Assumptions and
 decisions); task 1 is unchanged.
 
-Rechecked 2026-11-11 against `main` at `14df96544` on beelink2 (Linux): task 4
-is done (see its outcome). Task 1 is unchanged and still waits on the
-credentialed runs in 7568; task 7 had already moved to the checklist on
-2026-11-10 (7568: 0014 task 7; answered 2026-11-14). Nothing an agent can do alone is left here.
+Rechecked 2026-11-11 against `main` at `14df96544` on Linux host B (x64, 16
+cores; Linux): task 4 is done (see its outcome). Task 1 is unchanged and still
+waits on the credentialed runs in 7568; task 7 had already moved to the
+checklist on 2026-11-10 (7568: 0014 task 7; answered 2026-11-14). Nothing an
+agent can do alone is left here.
 
 Code items 1 to 4 and qualification items 2 to 4 are done and on `main`
 (`c23f6be9` #1274, with the harness toolchain install from `a51045a4` #1287).
@@ -182,13 +183,13 @@ real provider's cost stays on the checklist (7568: 0014 task 4).
     - Pros: no manual run.
     - Cons: no workflow under `.github/workflows/` runs `test:cli:scenarios` or `smoke:cli`, so CI gives no Linux CLI evidence.
 
-**Outcome (2026-11-06).** Done with the recommended option on beelink (Linux
-x86_64) at `c1724ab74`, without the batched Cursor run: that run needs
-credentials, which this run excluded, so it stays with task 1. Local matrix
-10/10, container matrix 8/8 and `mise run smoke:cli` passed; no defect was
-found. The container matrix first failed 5 of 8 scenarios at environment start because
-Docker's default address pools were full (29 unattached reach-probe networks,
-to-do [7041](../../development/container-qualification.md#exhausted-docker-pools-and-historical-probe-network-trace-2026-11-06)
+**Outcome (2026-11-06).** Done with the recommended option on Linux host A (x64,
+16 cores; Linux x86_64) at `c1724ab74`, without the batched Cursor run: that run
+needs credentials, which this run excluded, so it stays with task 1. Local
+matrix 10/10, container matrix 8/8 and `mise run smoke:cli` passed; no defect
+was found. The container matrix first failed 5 of 8 scenarios at environment
+start because Docker's default address pools were full (29 unattached
+reach-probe networks, to-do [7041](../../development/container-qualification.md#exhausted-docker-pools-and-historical-probe-network-trace-2026-11-06)
 task 2), and passed 8/8 with the test-only Docker shim on `PATH`. See
 "Evidence log" and "Assumptions and decisions".
 
@@ -465,7 +466,7 @@ command, result and limitations. Run artifacts are
 codes, backend start-up time and, for live turns, the pinned and reported
 model).
 
-- **2026-11-11, Linux (Arch, kernel 7.2.15, x86_64, host beelink2), task 4.**
+- **2026-11-11, Linux (Arch, kernel 7.2.15, x86_64, Linux host B), task 4.**
   Branch `20261111-141353-024da345b17c` on `14df96544` plus this change; Bun
   1.4.4, CLI 2.37.6-beta, packaged with `mise run build:cli:test`, Pi bridge
   from `mise run build:pi-bridge`. No real login and no billed turn:
@@ -490,7 +491,7 @@ model).
   - Not run: a paid live run (7568: 0014 task 4) and Pi, Cursor or Grok
     qualification (task 1).
 
-- **2026-11-06, Linux (Arch, kernel 7.1.8, x86_64, host beelink), task 5.**
+- **2026-11-06, Linux (Arch, kernel 7.1.8, x86_64, Linux host A), task 5.**
   Branch `linux-cli-evidence-517ed3f70513-r1` on `c1724ab74` (no code
   change); Bun 1.4.4, Docker Engine 29.9.2, CLI 2.36.5-beta, image
   `orkestrator-v2:dev-0417a01b03be` (`mise run docker:build:dev`, all layers

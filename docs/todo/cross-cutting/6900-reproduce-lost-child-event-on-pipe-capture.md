@@ -4,13 +4,13 @@
 
 Analysed 2026-11-06 against `main` at `e6c3da899`.
 Updated 2026-11-11 against `main` at `14df96544`: the Linux half of task 1
-reproduced on beelink2; macOS and the reduction remain.
+reproduced on Linux host B (x64, 16 cores); macOS and the reduction remain.
 Updated 2026-11-13 against `main` at `17d28238c`: the macOS half of task 1
-reproduced on arktech-mini, and task 2 ruled out a watch helper and aborts as
-the trigger. Corrected the same day: the schedule replays did not rebuild the
-test's repository, so they rule nothing out (see "Task 2: the first replays
-were not the recorded workload" below); `reduction.ts` now does, and the abort
-step was re-run on it.
+reproduced on Mac A (Apple M5 Pro, 18 cores), and task 2 ruled out a watch
+helper and aborts as the trigger. Corrected the same day: the schedule replays
+did not rebuild the test's repository, so they rule nothing out (see "Task 2:
+the first replays were not the recorded workload" below); `reduction.ts` now
+does, and the abort step was re-run on it.
 Reworked 2026-11-13 against `main` at `17d28238c`: task 2 done. The faithful
 replay of test 1's commands loses nothing, standalone or in process, so the
 trigger is in what the services do between those commands. The smallest case
@@ -21,7 +21,7 @@ Updated 2026-11-13 after review: `reduction.ts replay` refuses a schedule with
 a write it cannot make, and the probe attributes to a child only the pipes
 and sockets opened across its spawn (see the two review subsections under
 "Assumptions and decisions"). Task statuses are unchanged.
-Updated 2026-11-14 against `main` at `dc90609bf`: task 3 done on beelink2.
+Updated 2026-11-14 against `main` at `dc90609bf`: task 3 done on Linux host B.
 The trigger is a nested event-loop tick: an awaited `expect(promise).resolves`
 or `.rejects` in `bun test` drops the completion of another child finishing
 at the same moment. `scripts/lost-child-event/nested-tick.ts` reproduces it
@@ -31,7 +31,7 @@ Updated 2026-11-14 after review: task 4 stays agent work here (see "Task 4:
 the macOS run is agent work, not a checklist item" under "Assumptions and
 decisions"); `scratch.ts --jobs` waits for every started run before removing
 its worktree. Task statuses are unchanged.
-Updated 2026-11-15 against `main` at `a8b89f154`: task 4 done on arktech-mini.
+Updated 2026-11-15 against `main` at `a8b89f154`: task 4 done on Mac A.
 macOS loses events with `nested-tick.ts` too, mostly as a lost `exit` (an
 unreaped zombie), as Bun's source predicts; `plain` and the no-second-child
 control lose nothing. Bun canary 1.4.5-canary.1+ed4363334 loses nothing in any
@@ -43,7 +43,7 @@ report is marked do not file. Task 5 added: re-run on the 1.4.5 release.
 1. **Reproduce on the old pipe capture**: run the real test on a scratch copy of the pipe-based `runCommand` with the strict probe, on macOS and on Linux. Status: done (Linux 2026-11-11: 47 lost `close` events in 100 runs; macOS 2026-11-13: 4 lost `exit` and 3 lost `close` events in 100 runs).
 2. **Reduce it from there**: delete from that test until the loss stops, then rebuild it as a standalone script. Status: done (2026-11-13). Faithful replays of test 1's 98 commands lost nothing: 0 in 98,000 children standalone and 0 in 9,800 inside `bun test` next to the harness. The smallest losing case is test 1 cut after its clone, with the watch host stubbed: `scripts/lost-child-event/in-process.ts`, which `scratch.ts` runs on the old pipe capture: 4 children lost in 3 of 350 runs, every one the 67th or 68th. No standalone form reproduced then; task 3 found one.
 3. **Find the in-process trigger**: find what test 1's service calls do around its 66th to 68th child that a replay of the same commands lacks, then rebuild that ingredient standalone. Status: done (2026-11-14, Linux). The ingredient is the test's `await expect(...).rejects` right after its clone: Bun settles it with a nested event-loop tick, which skips the rest of the outer tick's ready polls. With that one `expect` replaced, the reduction lost 0 children in 100 runs, against 42 in 37 of 100; `nested-tick.ts` loses 91 of 3,000 children standalone, and 0 without `expect`.
-4. **Run the standalone reproduction on macOS**: run `nested-tick.ts` on a macOS fleet node, in its four modes and with no other child, and record whether the dropped event is an `exit` there, as Bun's source predicts. Status: done (2026-11-15, arktech-mini: `rejects` 8 lost `exit` and 1 lost `close` of 3,000 children, `resolves` 11 and 0, `sleep` 16 and 4 of 2,000, `plain` and no second child 0; every lost `exit` an unreaped zombie).
+4. **Run the standalone reproduction on macOS**: run `nested-tick.ts` on a macOS fleet node, in its four modes and with no other child, and record whether the dropped event is an `exit` there, as Bun's source predicts. Status: done (2026-11-15, Mac A: `rejects` 8 lost `exit` and 1 lost `close` of 3,000 children, `resolves` 11 and 0, `sleep` 16 and 4 of 2,000, `plain` and no second child 0; every lost `exit` an unreaped zombie).
 5. **Re-run on the Bun 1.4.5 release**: run `nested-tick.ts` in `rejects`, `sleep` and `plain` modes on the first Bun 1.4.5 release, on macOS and on Linux, and act on the [upstream report](../../upstream-issues/bun-nested-tick-loses-child-process-events.md): delete it if nothing is lost, or set its **Status** to `ready to file, as a comment on #33261` if events are still lost, so the user posts it there through the manual-test checklist (agents never post it). Status: open (blocked: waits on the Bun 1.4.5 release).
 
 ### 1. Reproduce on the old pipe capture
@@ -52,7 +52,7 @@ report is marked do not file. Task 5 added: re-run on the 1.4.5 release.
 
 **Context.** The strict probe reads the child's zombie state through `waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT)` with `bun:ffi`: it starts no process and reaps nothing, so it can neither wake Bun nor change the outcome. A child counts as lost only after 5 s as an unreaped zombie with no `exit`, or 5 s after `exit` with no `close`. The single `ps` look the watchdog makes counts exits Bun reports milliseconds later as losses. In 150 runs of `apps/backend/src/core/diff-base-override.integration.test.ts` on file capture (macOS, host load 35 to 60), it saw 0 losses and 3 exits delivered 22 to 30 ms after the zombie appeared, while the watchdog's own count was 10. The probe and the standalone script are in to-do 4260's task 2, "Outcome (2026-11-06)", in `git show 53340356c:docs/todo/cross-cutting/4260-bun-loses-child-process-events.md`. The pipe capture is `executeCommandBytes` in `git show 96ee1eb3e:apps/backend/src/core/shell.ts` (lines 243 to 405), the parent of `8d4dde565`, which moved `runCommand` to file capture.
 
-**Investigation.** Linux done 2026-11-11 on beelink2 (x86_64, 16 cores, Bun 1.4.4, git 2.56.0), natively rather than in a container. Host load average was 41 to 61 throughout, all of it other worktrees' suites; no CPU hogs were added.
+**Investigation.** Linux done 2026-11-11 on Linux host B (x86_64, 16 cores, Bun 1.4.4, git 2.56.0), natively rather than in a container. Host load average was 41 to 61 throughout, all of it other worktrees' suites; no CPU hogs were added.
 
 The scratch copy was a throwaway `git worktree` under the temporary directory, never committed or pushed, and removed afterwards. In `packages/protocol/src/node/command-capture.ts` (where `runCommand` lives now) `runCommandBytes` called a copy of the old pipe `executeCommandBytes` instead of the file capture: `node:child_process` with `stdio: "pipe"`, settling on `close`, with the output limits adapted to today's options. Removed from the copy so that nothing settles a command before the probe sees it: the git output-close grace (which fails a git command 5 s after `exit`), the lost-exit watchdog and the reaper. Each child was registered with a probe module, and a `bun test` preload held the process after the last test until every tracked child had closed, up to 30 s, so a late `close` was still seen.
 
@@ -94,7 +94,7 @@ So every lost `close` was a real loss: the child had exited, nothing else held i
     - Pros: case 1537's macOS rows used 36 CPU hogs.
     - Cons: open-ended, and hogs on the user's command node are disruptive.
 
-**macOS, 2026-11-13**, on arktech-mini (macOS 27.2, arm64, 18 cores, Bun 1.4.4), natively. Host load average was 20 to 121 throughout, from the other builds sharing the host; no CPU hogs were added. The scratch copy was again a throwaway `git worktree` (under this worktree's git-ignored `output/`, never committed, removed afterwards) whose `runCommandBytes` called the old pipe capture with the git output-close grace, the lost-exit watchdog and the reaper removed. The probe is now committed as `scripts/lost-child-event/probe.ts` with its `bun test` preload (`preload.ts`): it picks `waitid` from `libSystem` (flags `0x25`, `si_pid` the fourth int) or `libc` (flags `0x01000005`, the fifth), lists this process's descriptors from `/dev/fd` or `/proc/self/fd`, and records the group's state and a zero-timeout `poll()` of our ends at a lost `close`; the cross-process descriptor scan is Linux-only and was dropped. On macOS too, `node:child_process` makes `stdio: "pipe"` three Unix sockets.
+**macOS, 2026-11-13**, on Mac A (macOS 27.2, arm64, 18 cores, Bun 1.4.4), natively. Host load average was 20 to 121 throughout, from the other builds sharing the host; no CPU hogs were added. The scratch copy was again a throwaway `git worktree` (under this worktree's git-ignored `output/`, never committed, removed afterwards) whose `runCommandBytes` called the old pipe capture with the git output-close grace, the lost-exit watchdog and the reaper removed. The probe is now committed as `scripts/lost-child-event/probe.ts` with its `bun test` preload (`preload.ts`): it picks `waitid` from `libSystem` (flags `0x25`, `si_pid` the fourth int) or `libc` (flags `0x01000005`, the fifth), lists this process's descriptors from `/dev/fd` or `/proc/self/fd`, and records the group's state and a zero-timeout `poll()` of our ends at a lost `close`; the cross-process descriptor scan is Linux-only and was dropped. On macOS too, `node:child_process` makes `stdio: "pipe"` three Unix sockets.
 
 Controls, all passing on macOS: a child held between `spawn` and a busy-wait reads as a zombie twice and its `exit` still arrives; the ends of a child whose EOF the blocked loop has not read poll `IN|HUP`; and `sh -c 'sleep 7 & exit 0'` is flagged `LOST_CLOSE` with its group alive and its output ends polling `none`, then closes at 7.0 s.
 
@@ -109,7 +109,7 @@ The real test on the pipe capture, 100 runs, one at a time:
 | Slow but delivered | 1 `exit` (`git init`) 110 ms after the zombie appeared |
 | Where | All 7 in test 1, "saved/reset overrides retarget real scans …", as on Linux |
 
-So macOS shows both symptoms on the pipe capture, and the lost `exit` is the macOS-specific one that case 1537's traces showed (`Z <defunct>` with no `exit`): the kernel holds the zombie and Bun never reaps it. The lost `close` matches Linux exactly: an EOF the kernel reports and Bun does not deliver. The rate (7 in 10,297 children) is well below beelink2's (47 in 10,175).
+So macOS shows both symptoms on the pipe capture, and the lost `exit` is the macOS-specific one that case 1537's traces showed (`Z <defunct>` with no `exit`): the kernel holds the zombie and Bun never reaps it. The lost `close` matches Linux exactly: an EOF the kernel reports and Bun does not deliver. The rate (7 in 10,297 children) is well below Linux host B's (47 in 10,175).
 
 ### 2. Reduce it from there
 
@@ -147,7 +147,7 @@ So on macOS the trigger is neither a watch helper nor an abort racing the exit. 
 
 The scripts are committed as `scripts/lost-child-event/` (`probe.ts`, `preload.ts`, `reduction.ts`) so the next step can start from them. `reduction.ts` is also what to attach to the upstream report as the non-reproducing reduction.
 
-**macOS, 2026-11-13, rework: the faithful replay and the reduction.** On arktech-mini again (Bun 1.4.4), host load average 4 to 46 from the other builds; no CPU hogs. The scratch pipe capture was rebuilt as in task 1, in a throwaway worktree under this build's git-ignored `output/agent-testing/`, removed afterwards. Three recordings of test 1 alone gave the same schedule each time: 98 commands, 7 file writes and 25 printed revisions, over 565 ms. A 20-iteration `reduction.ts replay` of it had 0 mismatches. Rows counted in runs ran one `bun test` process per run, one at a time; rows counted in iterations ran in one process. All used the strict probe:
+**macOS, 2026-11-13, rework: the faithful replay and the reduction.** On Mac A again (Bun 1.4.4), host load average 4 to 46 from the other builds; no CPU hogs. The scratch pipe capture was rebuilt as in task 1, in a throwaway worktree under this build's git-ignored `output/agent-testing/`, removed afterwards. Three recordings of test 1 alone gave the same schedule each time: 98 commands, 7 file writes and 25 printed revisions, over 565 ms. A 20-iteration `reduction.ts replay` of it had 0 mismatches. Rows counted in runs ran one `bun test` process per run, one at a time; rows counted in iterations ran in one process. All used the strict probe:
 
 | Step | Children | Lost | Runs with a loss |
 | --- | --- | --- | --- |
@@ -181,16 +181,17 @@ The committed reduction is two files. `in-process.ts` is test 1 copied verbatim 
 
 - **How to reduce?**
   - **Delete one service at a time from the reproducing test, with the strict probe (recommended).**
-    - Pros: each step is a direct comparison against a known rate. At about one loss in two runs on beelink2, 20 runs per step tell a rate of zero from the baseline (10 of 20 runs had a loss).
+    - Pros: each step is a direct comparison against a known rate. At about one loss in two runs on Linux host B, 20 runs per step tell a rate of zero from the baseline (10 of 20 runs had a loss).
     - Cons: each step needs the test to still drive the code that spawns, so some deletions need a stand-in.
   - **Add the remaining real-test ingredients to the standalone script.**
     - Pros: the result is directly reportable.
     - Cons: about 1.2 million children across macOS and Linux without a loss, and no signal yet about which ingredient to add.
 - **Where to run the next step?** (2026-11-13; moot after the rework: the faithful replay ran on macOS, and Linux is task 3's)
-  - **Linux on beelink2, deleting the test's service calls one at a time (recommended).**
+  - **Linux on Linux host B, deleting the test's service calls one at a time
+    (recommended).**
     - Pros: about one loss in two runs there, so 20 runs a step suffice.
     - Cons: the faithful replay still has to run first (record test 1 there with the preload, then `reduction.ts replay` and the in-test replay, with and without the harness), and the macOS symptom (a lost `exit`) is checked only at the end.
-  - **macOS on arktech-mini.**
+  - **macOS on Mac A.**
     - Pros: tests the platform-specific lost `exit` directly.
     - Cons: 8 runs in 100 with a loss, so each step needs about 100 runs (about 10 minutes) to tell zero from the baseline.
 - **Which call to delete first?** (2026-11-13; superseded: the rework cut test 1 from its end and stopped at the clone, below which the loss stopped)
@@ -217,7 +218,7 @@ The committed reduction is two files. `in-process.ts` is test 1 copied verbatim 
 
 **Context.** Task 2's table: the same commands replayed faithfully lose nothing; test 1 cut after its clone loses a child in about 1 run in 100 on macOS, nearly always the 67th or 68th; and a rewrite of that cut lost nothing in 400 runs when `runCommand` was swapped through `mock.module` rather than spliced. On Linux the real test lost about one child in two runs (task 1).
 
-**Investigation.** Done 2026-11-14 on beelink2 (x86_64, 16 cores, Linux 7.2.15, Bun 1.4.4, git 2.56.0), natively, with no Docker. Host load average was about 5 at the start and 41 to 48 from the other worktrees' suites later; no CPU hogs were added. Every row used the scratch pipe capture and the strict probe. Rows counted in runs ran one `bun test` process per run, through `scratch.ts` or a scratch driver of the same shape; "4 at a time" ran four such processes at once with the probe's hold after the last test cut from 30 s to 7 s (a loss is recorded 5 s after it, so none is missed, but a late event is no longer seen). Rows counted in iterations ran in one process.
+**Investigation.** Done 2026-11-14 on Linux host B (x86_64, 16 cores, Linux 7.2.15, Bun 1.4.4, git 2.56.0), natively, with no Docker. Host load average was about 5 at the start and 41 to 48 from the other worktrees' suites later; no CPU hogs were added. Every row used the scratch pipe capture and the strict probe. Rows counted in runs ran one `bun test` process per run, through `scratch.ts` or a scratch driver of the same shape; "4 at a time" ran four such processes at once with the probe's hold after the last test cut from 30 s to 7 s (a loss is recorded 5 s after it, so none is missed, but a late event is no longer seen). Rows counted in iterations ran in one process.
 
 The probe now also records, at a lost `close` on Linux, how the process's epoll instances hold the child's ends (`epollState`, read from `/proc/self/fdinfo`) and the JS state of its output streams (`streamState`). Every lost `close` below read the same: the child's group gone; its unread output ends polling `IN|HUP`; their registrations present and disarmed (`events: 40000000`, `EPOLLONESHOT` with no interest left); no other descriptor registered with the same poll object; and the JS stream flowing, empty, not ended, not destroyed, with its `data` listener. So Bun took the one-shot readiness from the kernel and never acted on it or re-armed it.
 
@@ -225,7 +226,7 @@ The probe now also records, at a lost `close` on Linux, how the process's epoll 
 | --- | --- | --- | --- |
 | `in-process.ts` through `scratch.ts`, one run at a time (the baseline) | 1,527 | **3** `close`, the 69th to 71st | 3 of 20 |
 | The same, 4 at a time | 3,072 + 4,602 | **3 + 6** `close`, the 65th to 71st | 9 of 100 |
-| Test 1's schedule recorded on beelink2, replayed standalone (`reduction.ts replay`, 500 iterations) | 38,500 | 0; 0 mismatches | — |
+| Test 1's schedule recorded on Linux host B, replayed standalone (`reduction.ts replay`, 500 iterations) | 38,500 | 0; 0 mismatches | — |
 | The replay inside `bun test` through the scratch `runCommand`, one iteration per process, 4 at a time | 7,700 | 0 | 0 of 100 |
 | The same, with the public API harness created first | 7,700 | 0 | 0 of 100 |
 | The replay standalone with an `fs.promises` `stat`, `lstat` or `access` every 0 to 2 ms (`replay --fs=2`, 300 iterations) | 23,100 | 0; 0 mismatches | — |
@@ -257,10 +258,10 @@ What this rules out, beside task 2's list: the commands, their order, overlap an
 **Decisions.**
 
 - **Where to run it?** (2026-11-13; done)
-  - **Linux on beelink2 (recommended, done).**
+  - **Linux on Linux host B (recommended, done).**
     - Pros: a higher rate than macOS (task 1), so fewer runs a step.
     - Cons: `in-process.ts` had not been run there, and the macOS lost `exit` is checked only at the end (task 4).
-  - **macOS on arktech-mini.**
+  - **macOS on Mac A.**
     - Pros: the reduction is measured there.
     - Cons: about 1 run in 100 loses an event, so telling zero from the baseline needs about 500 runs (about 25 minutes) a step.
 - **How to find the ingredient?** (2026-11-14)
@@ -291,7 +292,7 @@ What this rules out, beside task 2's list: the commands, their order, overlap an
 
 **Context.** `scripts/lost-child-event/nested-tick.ts` needs only Bun and the probe, which already has a macOS path (`waitid` from `libSystem`, `/dev/fd`). On Linux it lost 91 of 3,000 children with `rejects` and none with `plain` (task 3).
 
-**Investigation.** Planned as: run, from an isolated worktree on a macOS fleet node (arktech-mini, where tasks 1 and 2 ran; [Human-only work](../../README.md#human-only-work) counts a macOS node as somewhere an agent works on its own): `LOST_CHILD_PROBE_OUT=<abs path> LOST_CHILD_NESTED_MODE=<mode> LOST_CHILD_NESTED_ITERATIONS=1000 bun test ./scripts/lost-child-event/nested-tick.ts` for `rejects`, `resolves`, `sleep` and `plain`, and `rejects` with `LOST_CHILD_NESTED_OTHERS=0`. Record each mode's `SUMMARY` (children, `lostExit`, `lostClose`) and whether the lost children were zombies (`LOST_EXIT`). No real data directory, credentials or Docker are needed.
+**Investigation.** Planned as: run, from an isolated worktree on a macOS fleet node (Mac A, where tasks 1 and 2 ran; [Human-only work](../../README.md#human-only-work) counts a macOS node as somewhere an agent works on its own): `LOST_CHILD_PROBE_OUT=<abs path> LOST_CHILD_NESTED_MODE=<mode> LOST_CHILD_NESTED_ITERATIONS=1000 bun test ./scripts/lost-child-event/nested-tick.ts` for `rejects`, `resolves`, `sleep` and `plain`, and `rejects` with `LOST_CHILD_NESTED_OTHERS=0`. Record each mode's `SUMMARY` (children, `lostExit`, `lostClose`) and whether the lost children were zombies (`LOST_EXIT`). No real data directory, credentials or Docker are needed.
 
 **Decisions.**
 
@@ -303,7 +304,7 @@ What this rules out, beside task 2's list: the commands, their order, overlap an
     - Pros: macOS rates were lower throughout.
     - Cons: open-ended, and CPU hogs on the user's command node need asking first.
 
-**Result, 2026-11-15**, on arktech-mini (macOS 27.2, arm64, 18 cores, Bun 1.4.4), natively from this build's worktree, one `bun test` process per mode, one at a time, 1,000 iterations each, with `LOST_CHILD_PROBE_HOLD_MS=30000` so a late event would still be seen. Host load average was 18 to 26, all of it other builds; no CPU hogs. The probe records went to this build's git-ignored `output/` and were removed afterwards.
+**Result, 2026-11-15**, on Mac A (macOS 27.2, arm64, 18 cores, Bun 1.4.4), natively from this build's worktree, one `bun test` process per mode, one at a time, 1,000 iterations each, with `LOST_CHILD_PROBE_HOLD_MS=30000` so a late event would still be seen. Host load average was 18 to 26, all of it other builds; no CPU hogs. The probe records went to this build's git-ignored `output/` and were removed afterwards.
 
 | Mode | Children | Lost `exit` | Lost `close` | Run took |
 | --- | --- | --- | --- | --- |
@@ -315,7 +316,7 @@ What this rules out, beside task 2's list: the commands, their order, overlap an
 
 So macOS reproduces with nothing from this repository, and the controls rule out the spawning and the `expect` alone: a loss needs both the nested tick and a second child finishing beside it. Every lost child was the second child of its iteration (the first and the awaited one always settled, or the test would have hung). Each of the 35 lost `exit` events was a child that became a zombie 0 to 20 ms after spawn with its process group gone, and it was still an unreaped zombie when the 30 s hold ended (`neverClosed` held it with `zombie: true`): Bun never delivered its `exit`, which is the `EV_ONESHOT` process watch skipped by the nested tick, and the symptom task 1 saw on the pipe capture. The 5 lost `close` events read as on Linux: group gone, both output ends polling `IN|HUP`, streams flowing and empty with at least one not ended (`fdsAttributed` true for all five). The run times show the cost: a run with a loss waits out the full 30 s hold.
 
-Two more `sleep` runs of 3,000 iterations (7 s hold) lost 23 `exit` and 8 `close`, and 19 and 8, of 6,000 children each, so the rate is about 0.5% of children on this host, against 3% (91 of 3,000 in `rejects`) on beelink2.
+Two more `sleep` runs of 3,000 iterations (7 s hold) lost 23 `exit` and 8 `close`, and 19 and 8, of 6,000 children each, so the rate is about 0.5% of children on this host, against 3% (91 of 3,000 in `rejects`) on Linux host B.
 
 **Canary, the same day.** Bun 1.4.5-canary.1+ed4363334, downloaded as the `canary` release's `bun-darwin-aarch64.zip` (checksum matched against the release's `SHASUMS256.txt`) into this build's git-ignored `output/`, never the toolchain, run directly and removed afterwards. All five modes above, 1,000 iterations each: 0 lost of 13,000 children. Interleaved with 1.4.4 in `sleep` mode, 3,000 iterations each, run back to back at load 16 to 20: 1.4.4 lost 31 and 27 of 6,000, the canary 0 and 0. No commit between `bun-v1.4.4` and `ed4363334` (171 commits) names the fix; the event-loop and spawn ownership refactors of 2026-11-13 to 2026-11-15 (#48866, #48885, #48893 and others) are the likely change, but that was not verified. The upstream duplicate search found [oven-sh/bun#33261](https://github.com/oven-sh/bun/issues/33261), open since 2026-07-02, which describes this mechanism and lists `expect().resolves`/`.rejects` as a trigger, so the [upstream report](../../upstream-issues/bun-nested-tick-loses-child-process-events.md) is now marked do not file until the 1.4.5 release is checked (task 5).
 
@@ -325,7 +326,7 @@ Two more `sleep` runs of 3,000 iterations (7 s hold) lost 23 `exit` and 8 `close
 
 **Context.** Task 4's canary run; [backend runtime](../../architecture/backend-runtime.md#one-shot-commands) has the reaper that removes a macOS zombie Bun never reports, and `runCommand` no longer waits on a pipe's `close`, so this repository's behaviour does not depend on the answer. The [upstream report](../../upstream-issues/bun-nested-tick-loses-child-process-events.md) waits on it.
 
-**Investigation.** Not started: Bun 1.4.4 is the newest release on 2026-11-15. When 1.4.5 is out, run `nested-tick.ts` in `rejects`, `sleep` and `plain` modes (1,000 iterations, 30 s hold) on a throwaway install on arktech-mini and on beelink2, or on the toolchain's Bun once the pin has moved.
+**Investigation.** Not started: Bun 1.4.4 is the newest release on 2026-11-15. When 1.4.5 is out, run `nested-tick.ts` in `rejects`, `sleep` and `plain` modes (1,000 iterations, 30 s hold) on a throwaway install on Mac A and on Linux host B, or on the toolchain's Bun once the pin has moved.
 
 **Decisions.**
 
@@ -349,7 +350,7 @@ Task 1 reproduced the loss on Linux (2026-11-11) and on macOS (2026-11-13), abov
 
 ## Assumptions and decisions
 
-### Task 1: the Linux run was native on beelink2, not in a 4-CPU container (2026-11-11)
+### Task 1: the Linux run was native on Linux host B, not in a 4-CPU container (2026-11-11)
 
 Case 1537's Linux rows ran in an `oven/bun:1.4.4` container with `--cpus=4`. This run used the host directly: the session has no access to the host's Docker daemon, and the native run reproduced at once, so a container was not needed to show the loss. Its rate (47 in 100 runs) is therefore not directly comparable with 1537's (20 in 100).
 
@@ -425,7 +426,7 @@ At one run at a time with the 30 s hold, a run with a loss takes over 30 s, so 1
 
 ### Task 3: the probe reads epoll state and stream state at a lost `close` (2026-11-14)
 
-The poll result says the kernel reports EOF, but not whether Bun's registration is armed or whether the JS side is waiting. `epollState` reads `/proc/self/fdinfo/<epoll fd>`, which starts no process and changes nothing, and `streamState` reads the streams' public fields without touching them. Both run only when a loss is recorded, never per child, so they cannot change the rate being measured. The fdinfo parsing is a pure function, `parseEpollRegistrations`, pinned in `tests/unit/lost-child-event-scripts.test.ts` with a listing taken on beelink2.
+The poll result says the kernel reports EOF, but not whether Bun's registration is armed or whether the JS side is waiting. `epollState` reads `/proc/self/fdinfo/<epoll fd>`, which starts no process and changes nothing, and `streamState` reads the streams' public fields without touching them. Both run only when a loss is recorded, never per child, so they cannot change the rate being measured. The fdinfo parsing is a pure function, `parseEpollRegistrations`, pinned in `tests/unit/lost-child-event-scripts.test.ts` with a listing taken on Linux host B.
 
 ### Task 3: the trace was a scratch preload, not committed (2026-11-14)
 
@@ -449,7 +450,7 @@ and asked for a checklist item or the to-do's retirement. Options:
   - Pros: matches [Human-only work](../../README.md#human-only-work), which
     defines human-only work as what an agent cannot finish in an isolated
     worktree "on a headless Linux node … or a macOS node"; tasks 1 and 2 ran
-    their macOS halves on arktech-mini as agent work; the run needs no
+    their macOS halves on Mac A as agent work; the run needs no
     person, login, real data or outside hardware.
   - Cons: an agent has to be placed on a macOS node to pick it up.
 - **Move it to the checklist and retire 6900.**

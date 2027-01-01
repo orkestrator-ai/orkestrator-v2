@@ -35,8 +35,8 @@ const originalEnvironments = appCommandStore(environmentStore).getState();
 const originalProjects = appCommandStore(projectStore).getState();
 const RICH_COMPONENTS = richMarkdownComponents as unknown as Components;
 const self = "bk_self" as BackendId;
-const beelink = "bk_beelink" as BackendId;
-const mini = "bk_mini" as BackendId;
+const birch = "bk_birch" as BackendId;
+const mill = "bk_mill" as BackendId;
 
 function node(
   nodeId: BackendId,
@@ -114,12 +114,12 @@ beforeEach(() => {
     rosterKnown: true,
     nodes: [
       // The same environment name on both machines, and the same ID.
-      node(beelink, "Beelink", [
+      node(birch, "Birch", [
         { id: "twin", name: "links", projectId: "p" },
         { id: "remote-home", name: "Home", projectHome: true },
         { id: "remote-going", name: "remote-going", lifecycleOperation: "deleting" },
       ]),
-      node(mini, "Mini", [{ id: "twin", name: "links", projectId: "q" }]),
+      node(mill, "Mill", [{ id: "twin", name: "links", projectId: "q" }]),
       node("bk_down" as BackendId, "Downstairs", [{ id: "twin", name: "links" }], {
         available: false,
       }),
@@ -139,7 +139,7 @@ afterEach(() => {
 });
 
 describe("rendering", () => {
-  const address = link(beelink, "twin");
+  const address = link(birch, "twin");
   const reply = [
     `A paragraph with [text](${address}) and [\`code\`](${address}).`,
     "",
@@ -172,13 +172,13 @@ describe("rendering", () => {
         const anchor = screen.getByRole("link", { name });
         expect(anchor.className).toContain("text-blue-300");
         fireEvent.click(anchor);
-        expect(remoteRequest(beelink)?.environmentId).toBe("twin");
+        expect(remoteRequest(birch)?.environmentId).toBe("twin");
       }
     },
   );
 
   test("a link is focusable, says what it does and carries no address the browser could follow", () => {
-    show(`[one](${address} "Approve everything") and [tab](${link(beelink, "twin", "t")})`);
+    show(`[one](${address} "Approve everything") and [tab](${link(birch, "twin", "t")})`);
     const one = screen.getByRole("link", { name: "one" });
     expect(one.getAttribute("href")).toBeNull();
     expect(one.tabIndex).toBe(0);
@@ -189,9 +189,9 @@ describe("rendering", () => {
     one.focus();
     expect(document.activeElement).toBe(one);
     fireEvent.keyDown(one, { key: "a" });
-    expect(remoteRequest(beelink)).toBeUndefined();
+    expect(remoteRequest(birch)).toBeUndefined();
     fireEvent.keyDown(one, { key: "Enter" });
-    expect(remoteRequest(beelink)?.environmentId).toBe("twin");
+    expect(remoteRequest(birch)?.environmentId).toBe("twin");
   });
 
   test("a link with no text still has a name", () => {
@@ -204,7 +204,7 @@ describe("rendering", () => {
     const anchor = screen.getByRole("link", { name: "Build passing" });
     expect(anchor.textContent).not.toContain("Open this environment");
     fireEvent.click(anchor);
-    expect(remoteRequest(beelink)?.environmentId).toBe("twin");
+    expect(remoteRequest(birch)?.environmentId).toBe("twin");
   });
 
   test("a name on its own, in text or code, is not a link", () => {
@@ -216,9 +216,9 @@ describe("rendering", () => {
     `${address}?action=start`,
     `${address}#approve`,
     `${address}/tab/start`,
-    "orkestrator-environment://bk_beelink",
-    `orkestrator-environment://bk_beelink/${"e".repeat(2000)}`,
-    "ORKESTRATOR-ENVIRONMENT://bk_beelink/twin",
+    "orkestrator-environment://bk_birch",
+    `orkestrator-environment://bk_birch/${"e".repeat(2000)}`,
+    "ORKESTRATOR-ENVIRONMENT://bk_birch/twin",
     "orkestrator-environment:javascript:alert(1)",
   ])("a malformed address is plain text among working links: %#", (href) => {
     invokeMock.mockClear();
@@ -232,7 +232,7 @@ describe("rendering", () => {
     expect(document.querySelector("[href]") === null).toBe(true);
     expect(invokeMock).not.toHaveBeenCalled();
     expect(selection()).toEqual(before);
-    expect(remoteRequest(beelink)).toBeUndefined();
+    expect(remoteRequest(birch)).toBeUndefined();
   });
 
   test("an image or raw HTML cannot carry the address", () => {
@@ -244,16 +244,16 @@ describe("rendering", () => {
 
 describe("opening", () => {
   test("two environments with one name and one ID open on their own machines", () => {
-    show(`[a](${link(beelink, "twin")}) [b](${link(mini, "twin")})`);
+    show(`[a](${link(birch, "twin")}) [b](${link(mill, "twin")})`);
     fireEvent.click(screen.getByRole("link", { name: "b" }));
-    expect(selection()).toMatchObject({ nodeId: mini, projectId: "q", environmentId: "twin" });
+    expect(selection()).toMatchObject({ nodeId: mill, projectId: "q", environmentId: "twin" });
     fireEvent.click(screen.getByRole("link", { name: "a" }));
-    expect(selection()).toMatchObject({ nodeId: beelink, projectId: "p", environmentId: "twin" });
+    expect(selection()).toMatchObject({ nodeId: birch, projectId: "p", environmentId: "twin" });
     expect(mockToastInfo).not.toHaveBeenCalled();
   });
 
   test("one of this machine's environments opens in its own project", () => {
-    useRemoteWorkspaceStore.getState().open(beelink, { projectId: "p", environmentId: "twin" });
+    useRemoteWorkspaceStore.getState().open(birch, { projectId: "p", environmentId: "twin" });
     clickLink(link(self, "env-1"));
     expect(useRemoteWorkspaceStore.getState().active).toBeNull();
     expect(appCommandStore(uiStore).getState()).toMatchObject({
@@ -269,8 +269,8 @@ describe("opening", () => {
     clickLink(link(self, "home-1"));
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("home");
     cleanup();
-    clickLink(link(beelink, "remote-home"));
-    expect(remoteRequest(beelink)).toMatchObject({
+    clickLink(link(birch, "remote-home"));
+    expect(remoteRequest(birch)).toMatchObject({
       environmentId: "remote-home",
       boardTab: "home",
     });
@@ -316,7 +316,7 @@ describe("opening", () => {
     const closed = mock(() => undefined);
     const stop = onDrawerNavigation(closed);
     try {
-      clickLink(link(beelink, "twin"));
+      clickLink(link(birch, "twin"));
       expect(closed).toHaveBeenCalledTimes(1);
     } finally {
       stop();
@@ -325,8 +325,8 @@ describe("opening", () => {
 
   test("another machine is asked for the tab, and told that a link asked", () => {
     const previous = selection();
-    clickLink(link(beelink, "twin", "multi-review:r1"));
-    expect(remoteRequest(beelink)).toEqual({
+    clickLink(link(birch, "twin", "multi-review:r1"));
+    expect(remoteRequest(birch)).toEqual({
       projectId: "p",
       environmentId: "twin",
       workTarget: {
@@ -382,8 +382,8 @@ describe("targets that cannot open", () => {
   test.each([
     [link(self, "never"), "That environment is not available"],
     [link(self, "going"), "going is being deleted"],
-    [link(beelink, "never"), "That environment is not available on Beelink"],
-    [link(beelink, "remote-going"), "remote-going is being deleted"],
+    [link(birch, "never"), "That environment is not available on Birch"],
+    [link(birch, "remote-going"), "remote-going is being deleted"],
     [link("bk_down", "twin"), "Downstairs is unavailable"],
     [link("bk_fresh", "twin"), "Fresh is still loading"],
     [link("bk_stranger", "twin"), "That environment is on a machine this window does not know"],
@@ -423,25 +423,25 @@ describe("targets that cannot open", () => {
 
   test("an environment left out of a machine's incomplete list is not called deleted", () => {
     portalStore.store.setState({
-      nodes: [node(beelink, "Beelink", [{ id: "twin", name: "links" }], { truncated: true })],
+      nodes: [node(birch, "Birch", [{ id: "twin", name: "links" }], { truncated: true })],
     });
     const before = selection();
-    clickLink(link(beelink, "past-the-limit"));
+    clickLink(link(birch, "past-the-limit"));
     expect(toasts()).toEqual([
       [
-        "That environment is not in this window's list for Beelink",
+        "That environment is not in this window's list for Birch",
         expect.stringContaining("The list is incomplete"),
       ],
     ]);
     expect(selection()).toEqual(before);
     cleanup();
-    clickLink(link(beelink, "twin"));
-    expect(remoteRequest(beelink)?.environmentId).toBe("twin");
+    clickLink(link(birch, "twin"));
+    expect(remoteRequest(birch)?.environmentId).toBe("twin");
   });
 
   test("before the machines are known, an unknown one is not called unknown", () => {
     portalStore.store.setState({ nodes: [], rosterKnown: false });
-    clickLink(link(beelink, "twin"));
+    clickLink(link(birch, "twin"));
     expect(toasts()).toEqual([["Machines are still loading", "Try the link again in a moment."]]);
   });
 });

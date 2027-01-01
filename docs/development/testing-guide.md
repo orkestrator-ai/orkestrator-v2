@@ -382,7 +382,7 @@ seconds) into the runner's private `TMPDIR` and serves the build with
 server, unbundled. Every test opens a fresh browser context, so every page load
 fetched about 1,940 modules and took about 1.9 s, even for a test that checks
 one label. A built page loads about 370 chunks in about 0.5 s. Measured on
-beelink (16 cores) with 5 workers at `6e072c3cf`, the component suite took
+Linux host A (16 cores) with 5 workers at `6e072c3cf`, the component suite took
 28.7 min and 8,422 test-seconds through the dev server. Through the build, with
 the specs converted, it took 13.3 min, at a host load of 15 to 25 from other
 worktrees.
@@ -504,7 +504,7 @@ near load 30 (to-do 8201, retired; the run is recorded in
 run used the old 30 s test budget, and most of its 150 failures were
 timeouts. The suite now has a 120 s test budget
 ([Controlled time](#controlled-time)). The measurements that set the default
-were taken on beelink (16 cores, 62 GB) at `a0920f1a7`. Each was one whole
+were taken on Linux host A (16 cores, 62 GB) at `a0920f1a7`. Each was one whole
 run of the component suite in the loopback namespace, sharing the host with
 other worktrees' builds. Host load includes the suite's own load. Suite CPU is
 the whole run's user and system time.
@@ -964,7 +964,7 @@ a patch change before running other test files directly with Bun.
 The guards' fixture tests
 stay in the unit suite (`tests/unit/source-guards.test.ts`,
 `dom-absence-scan.test.ts`, `inheritance-chains.test.ts`, `raw-console.test.ts`,
-`retired-todo-citations.test.ts`, `instruction-file-size.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group
+`retired-todo-citations.test.ts`, `private-names.test.ts`, `instruction-file-size.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group
 leaves the three register test files out once the stage has passed in the same
 run. The stage runs whenever the root group is selected, outside the slow tier,
 without host admission: it is one short process, like lint, and queueing it
@@ -1862,11 +1862,11 @@ credential, login or provider: every turn goes to the fake model.
   Each burst also records every environment's backend diff stats before it
   and when its wait ended (`burstRescans` in the artifact), and the summary
   names, for the rounds whose `burst-backend` wait ran out, the environments
-  whose numbers did not move. On beelink2 on 2026-11-11 (8 rounds without
-  clients, 10 environments, 2,500 burst and turn files) the driver without
-  the `turn-clear-backend` wait timed out 4 of 8 bursts, each one short of
-  +10, every time with `busy-1` reading 2,500 files and 2,000 lines on both
-  sides; with it, none, each removal rescanned in 417 to 469 ms.
+  whose numbers did not move. On Linux host B (x64, 16 cores) on 2026-11-11 (8
+  rounds without clients, 10 environments, 2,500 burst and turn files) the
+  driver without the `turn-clear-backend` wait timed out 4 of 8 bursts, each one
+  short of +10, every time with `busy-1` reading 2,500 files and 2,000 lines on
+  both sides; with it, none, each removal rescanned in 417 to 469 ms.
 - A busy phase fails the run (exit 1) on a failed step, a wait that ran out,
   a duplicated dispatch or a guard line.
 
@@ -2116,7 +2116,7 @@ mise run dev:stop --profile orphan && mise run dev:reset --profile orphan
 mise run docker:disposable -- stop --name orphan
 ```
 
-On beelink2 on 2026-11-11 (commit `53fe65bb6`, 120 s windows, rootless
+On Linux host B on 2026-11-11 (commit `53fe65bb6`, 120 s windows, rootless
 disposable daemon): the tab alone made 33.5 container execs a minute; an
 unleased orphan added 57.5 `tmux-interactive-capture` attempts and as many
 `docker exec`s a minute (91.5 in all) for as long as it was left; a renewed
@@ -2342,10 +2342,10 @@ failed against it would still count. `ORKESTRATOR_E2E_FIXTURE_PROBE_MS`
 shortens the interval for tests of the watch only.
 `tests/unit/playwright-fixture-server-exit.integration.test.ts` (slow tier)
 runs the real config and setup through a real Playwright runner whose server
-exits after the first case. A manual check on 2026-11-16 (beelink2, headless,
-`--project=desktop-chromium --workers=2`) killed the real Vite server 30 s into
-the run; the run ended 30 s later with 28 passed, 2 interrupted, 924 did not
-run and no case failed against the dead port.
+exits after the first case. A manual check on 2026-11-16 (Linux host B,
+headless, `--project=desktop-chromium --workers=2`) killed the real Vite server
+30 s into the run; the run ended 30 s later with 28 passed, 2 interrupted, 924
+did not run and no case failed against the dead port.
 
 Because each group runs in its own process group, the terminal's Ctrl+C reaches
 the runner and nothing else. The runner relays it: on `SIGINT`, `SIGTERM`, or
@@ -2410,9 +2410,10 @@ the one running the tests. On 2026-10-26 the production backend received
 time within a minute of the suite starting. It was not an out-of-memory kill:
 Electron, in the same scope and process group, survived. Linux does not record
 who sends a signal, so the culprit was not identified from the logs alone. It
-happened again on omarchy-hp on 2026-11-15, during a pipeline's validation plan
-(`test:full` with the Electron and packaged-security suites);
-[to-do 8316](../todo/cross-cutting/8316-production-backend-killed-during-validation.md)
+happened again on Linux host C (x64, 12 cores) on 2026-11-15, during a
+pipeline's validation plan (`test:full` with the Electron and packaged-security
+suites); [to-do
+8316](../todo/cross-cutting/8316-production-backend-killed-during-validation.md)
 tracks naming the sender.
 
 The rules, for test code, fixtures, scripts and commands run by hand alike, are
@@ -3044,10 +3045,10 @@ temporary directory of its own keeps that directory's names short. For a leak
 hunt, set `ORKESTRATOR_TEST_KEEP_PRIVATE_TMPDIR=1` so each private directory
 is kept for inspection.
 
-This was checked on Linux (beelink, 2026-11-11) and on macOS 27.2
-(arktech-mini, 2026-11-13; to-do 0248, retired). Each run got a new empty
-`TMPDIR`: `mise run test:agent:design:isolated --no-agent-credentials` and
-`mise run test:preview:browser` (Chromium and WebKit; the hosts had no
+This was checked on Linux host A (2026-11-11) and on macOS 27.2
+(Mac A, Apple M5 Pro, 18 cores, 2026-11-13; to-do 0248, retired). Each run got a
+new empty `TMPDIR`: `mise run test:agent:design:isolated --no-agent-credentials`
+and `mise run test:preview:browser` (Chromium and WebKit; the hosts had no
 Firefox build). Afterwards the `TMPDIR` held no
 `playwright_chromiumdev_profile-*`, `playwright-artifacts-*` or
 `ork-test-tmp-*`, only Node's and Playwright's caches (plus, on Linux,

@@ -61,8 +61,8 @@ not from a live call.
 startup sweep (retrying incomplete scans) queue the label; the drain retries a failure from one
 minute, doubling to an hour, until it lands.
 
-**Investigation.** Read from the production log and store of arktech-mini on
-2026-11-25: real merges of Linear-sourced builds logged
+**Investigation.** Read from the production log and store of Mac A (Apple M5
+Pro, 18 cores) on 2026-11-25: real merges of Linear-sourced builds logged
 `merged-label.applied` with `created` (DND-104, 2026-11-16), `added`
 (DND-98, 100 to 103 and 107) and `already-present`, so Linear accepts the
 queries. Not observed: that the issues' other labels were kept, and that a
@@ -118,9 +118,10 @@ relayed writes. Pending labels and comments restored from retained snapshots
 can then land. Pre-upgrade comments whose snapshots went with the environment
 have no inputs to restore.
 
-**Investigation.** On 2026-11-25 beelink held one pending label (DND-97, pull
-request 102) after 55 attempts, each failing with "Linear is not connected on
-this machine". beelink2 and the other build machines could not be read.
+**Investigation.** On 2026-11-25 Linux host A (x64, 16 cores) held one pending
+label (DND-97, pull request 102) after 55 attempts, each failing with "Linear is
+not connected on this machine". Linux host B (x64, 16 cores) and the other build
+machines could not be read.
 
 **Decisions.**
 

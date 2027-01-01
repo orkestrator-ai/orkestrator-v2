@@ -28,13 +28,13 @@ The report checks the unzip process exit status before parsing stdout. The aggre
   a stand-in `unzip` on `PATH` writes 2,000 trace lines and exits 0 when it is
   stopped. A probe of the same stand-in showed `status 0, error ENOBUFS,
   1,035 bytes`, and the new test failed on the unchanged code with
-  `oversized: 15`. A probe of the real unzip on macOS and on beelink (alone
-  and under `--burners 6`) returned `status 80, error ENOBUFS` in 600 of 600
-  reads, so the exit-0 outcome was not caught live.
+  `oversized: 15`. A probe of the real unzip on macOS and on Linux host A (x64,
+  16 cores; alone and under `--burners 6`) returned `status 80, error ENOBUFS`
+  in 600 of 600 reads, so the exit-0 outcome was not caught live.
 - **Fix:** the report also discards a read whose `error` is set, which is
   what marks an overflow whatever the exit status.
 - **Verified:** `mise run test:logged -- --name f-a-churn -- bun test ./e2e/agent-testing/network-churn-report.test.ts --rerun-each=20`
-  passed (exit 0); the same file on beelink (Linux) with `--rerun-each=10`
+  passed (exit 0); the same file on Linux host A (Linux) with `--rerun-each=10`
   passed 60 of 60.
 
 The regression now checks that the stand-in exits 0, reports

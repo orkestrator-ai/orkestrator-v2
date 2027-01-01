@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { KEEP_PRIVATE_TMPDIR_ENV, PRIVATE_TMPDIR_ENV, privateTmpdirRoot } from "../private-tmpdir";
 import { PARENT_TMPDIR_ENV } from "../temp-sweep";
+import { waitForFileSource } from "../helpers/fake-script-wait";
 
 const repository = path.resolve(import.meta.dir, "../..");
 const roots: string[] = [];
@@ -52,7 +53,6 @@ test("a detached child creates temporary files after its private-TMPDIR owner ex
       "--eval",
       `
       import { spawn } from "node:child_process";
-      import { existsSync } from "node:fs";
       import { tmpdir } from "node:os";
       import { enterPrivateTestTmpdir, outlivingProcessEnv } from ${JSON.stringify(path.join(repository, "tests/private-tmpdir.ts"))};
       process.once("exit", enterPrivateTestTmpdir());
@@ -63,7 +63,7 @@ test("a detached child creates temporary files after its private-TMPDIR owner ex
       console.log(JSON.stringify({ directory: tmpdir(), pid: child.pid }));
       // Readiness is the child's ready file; the spawnSync timeout below is the
       // hang watchdog, not a bound on how long a loaded host may take.
-      while (!existsSync(${JSON.stringify(ready)})) await Bun.sleep(10);
+      ${waitForFileSource(JSON.stringify(ready))}
       `,
     ],
     { env, encoding: "utf8", timeout: 110_000 },
@@ -203,10 +203,13 @@ describe.skipIf(!CHROMIUM)("Playwright private TMPDIR wiring", () => {
               child.unref();
               writeFileSync(${JSON.stringify(workerFile)}, JSON.stringify({ tmp: tmpdir(), pid }));
               // Chrome writes DevToolsActivePort once it is listening; wait for
-              // that file itself rather than for a number of seconds.
+              // that file itself rather than for a number of seconds. The limit
+              // only ends a nested run whose own test was killed.
               const active = path.join(profile, "DevToolsActivePort");
+              const giveUpAt = performance.now() + 300_000;
               for (;;) {
                 try { if (readFileSync(active, "utf8").length > 0) break; } catch {}
+                if (performance.now() >= giveUpAt) throw new Error("Chrome never listened");
                 await new Promise((resolve) => setTimeout(resolve, 25));
               }
             } else {

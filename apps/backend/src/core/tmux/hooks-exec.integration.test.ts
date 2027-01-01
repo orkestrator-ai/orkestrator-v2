@@ -5,6 +5,7 @@ import path from "node:path";
 import { runCommand } from "../command-capture.js";
 import { TmuxBackend } from "./backend.js";
 import { ensureClaudeSettingsGitIgnored } from "./hooks.js";
+import { waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 test("exclude setup finishes while a login-profile redirected helper survives", async () => {
   const directory = await fs.mkdtemp(path.join(tmpdir(), "ork-exclude-login-"));
@@ -15,7 +16,7 @@ test("exclude setup finishes while a login-profile redirected helper survives", 
   await fs.writeFile(
     path.join(directory, "profile"),
     `sh -c 'echo $$ > helper.pid; echo ready > helper.ready; i=0; while [ ! -f helper.stop ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done; echo done > helper.done' >/dev/null 2>&1 &
-while [ ! -f helper.ready ]; do sleep 0.01; done
+${waitForFileCommand("helper.ready", '"$PWD"')}
 `,
   );
   const statuses: number[] = [];

@@ -49,6 +49,7 @@ import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
 import { prepareGateway, restartRuntime } from "./container-live-start";
+import { waitForFileCommand } from "../../../tests/helpers/fake-script-wait";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const ENABLED = process.env.RUN_LIVE_DOCKER_TESTS === "1" && IMAGE.length > 0;
@@ -191,7 +192,7 @@ function heldBootImage(): Promise<string> {
         `if [ -e ${HOLD_MARKER} ]; then`,
         `  rm -f ${HOLD_MARKER}`,
         `  touch ${HELD_MARKER}`,
-        `  while [ ! -e ${RELEASE_MARKER} ]; do sleep 0.1; done`,
+        `  ${waitForFileCommand(RELEASE_MARKER, "/tmp", 60_000)}`,
         "fi",
         'exec /usr/local/bin/init-firewall-real.sh "$@"',
         "",

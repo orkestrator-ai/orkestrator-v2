@@ -12,6 +12,7 @@ import {
 } from "@orkestrator/protocol/review-workflow";
 import type { PackageInstallInput } from "./package-install.js";
 import {
+  MAX_LAUNCH_BYTES,
   validationControlRequest,
   REVIEW_VALIDATION_WORKER,
   type ReviewValidationControlAction,
@@ -74,6 +75,20 @@ export async function fixture(commands: ReviewValidationPlan["commands"] = []) {
   const entry = { root, run };
   fixtures.push(entry);
   return { ...entry, git };
+}
+/**
+ * `worker` with a trailing comment that brings its start request to 1 KiB below
+ * the limit. The comment is sized from the real request, so the embedded worker
+ * can grow without pushing a test over the limit. The 1 KiB is for the few
+ * optional fields a caller may add to `input`.
+ */
+export function nearLimitWorker(
+  input: Parameters<typeof validationControlRequest>[0],
+  worker = REVIEW_VALIDATION_WORKER,
+) {
+  const padded = (bytes: number) => `${worker}\n/*${"x".repeat(bytes)}*/`;
+  const unpadded = Buffer.byteLength(validationControlRequest(input, padded(0)).stdin);
+  return padded(MAX_LAUNCH_BYTES - 1024 - unpadded);
 }
 /** One control process's answer, unchecked: only a test of a malformed plan wants this. */
 export async function uncheckedControl(

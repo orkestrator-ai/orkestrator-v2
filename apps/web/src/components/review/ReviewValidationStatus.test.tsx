@@ -525,6 +525,38 @@ describe("ReviewValidationStatus", () => {
     expect(build.textContent?.includes("queued")).toBe(false);
   });
 
+  test("shows long times in minutes and seconds or in hours and minutes", () => {
+    const run = runningValidation();
+    Object.assign(run, {
+      status: "completed",
+      startedAt: "2026-09-08T20:00:00.000Z",
+      completedAt: "2026-09-08T21:06:11.100Z",
+      discoveryDurationMs: 61_000,
+      sealingDurationMs: 59_970,
+    });
+    Object.assign(run.results[0]!, {
+      status: "passed",
+      exitCode: 0,
+      durationMs: 3_969_300,
+      queuedMs: 781_500,
+    });
+    Object.assign(run.results[1]!, {
+      status: "passed",
+      exitCode: 0,
+      durationMs: 781_500,
+      limitation: null,
+    });
+    const { container } = render(<ReviewValidationStatus environmentId="env-1" run={run} />);
+
+    expect(container.textContent).toContain(
+      "Discovery and snapshot: 1m 1s. Validation: 1h 6m. Packaging: 1m 0s.",
+    );
+    const times = (slot: string) =>
+      [...container.querySelectorAll(`[data-slot='${slot}']`)].map((cell) => cell.textContent);
+    expect(times("validation-elapsed")).toEqual(["1h 6m", "13m 2s"]);
+    expect(times("validation-queued")).toEqual(["13m 2s", ""]);
+  });
+
   test("keeps per-command limitations attributed and plan limitations in Notes", () => {
     const run = runningValidation();
     run.results[0]!.limitation = "A prerequisite did not pass.";

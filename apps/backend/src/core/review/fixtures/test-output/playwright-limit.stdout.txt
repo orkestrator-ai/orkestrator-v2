@@ -1,0 +1,16 @@
+
+Running 12 tests using 1 worker
+
+  ✓   1 a.spec.ts:1:65 › a 1 (51ms)
+  ✓   2 a.spec.ts:1:65 › a 2 (50ms)
+  ✓   3 a.spec.ts:1:65 › a 3 (50ms)
+  ✓   4 b.spec.ts:1:65 › b 1 (503ms)
+  ✓   5 b.spec.ts:1:65 › b 2 (502ms)
+  ✓   6 b.spec.ts:1:65 › b 3 (503ms)
+Timed out waiting 2.2s for the test suite to run
+Timed out waiting 2.2s for the teardown for test suite to run
+
+  6 did not run
+  6 passed (2.2s)
+  2 errors were not a part of any test, see above for details
+  ✘   7 b.spec.ts:1:65 › b 4 (301ms)

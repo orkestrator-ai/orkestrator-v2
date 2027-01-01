@@ -2372,9 +2372,51 @@ Applying them here:
   process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
-  its own process group, so nothing stops it: one polled for 15 hours. Write the
-  wait with `waitForFileScript()` from `tests/helpers/fake-script-wait.ts`,
-  which ends once the test's folder is gone or after a fixed number of looks.
+  its own process group, so nothing stops it: one polled for 15 hours. Take the
+  wait from `tests/helpers/fake-script-wait.ts`. Each one ends with status 1 once
+  the test's folder is gone, or after three minutes:
+
+  | The fake is | Wait |
+  | --- | --- |
+  | a shell script file, started by its absolute path | `waitForFileScript('"$FAKE_LOG.release"')` |
+  | a command for `sh -c`, also in a container | `waitForFileCommand('"$1/release"', '"$1"')` |
+  | JavaScript that Bun runs | `waitForFileSource(JSON.stringify(release))` |
+
+  ```ts
+  await writeFile(
+    path.join(bin, "docker"),
+    `#!/bin/sh
+  : > ${shellWord(started)}
+  ${waitForFileScript(shellWord(release))}
+  echo container-1
+  `,
+    { mode: 0o755 },
+  );
+  ```
+
+  Give a path to a shell as `shellWord(path)`, never as `JSON.stringify(path)`:
+  between double quotes the shell expands a `$` or a backtick in it.
+
+  A test in `packages/protocol` writes the wait out itself, with the same two
+  ends, as `essential-log-concurrency.test.ts` does. That package's build type
+  checks its tests, also in checkouts that hold no root `tests/` folder, such as
+  the one `bridge-turbo-cache.integration.test.ts` makes.
+
+  A fake that is to run until it is killed waits the same way, for a file that
+  nothing writes, or counts its rounds. Never write `while :; do sleep 1; done`:
+  the kill that the test is about does not come when the test itself is killed.
+  The same goes for a fake that listens or idles: start it with
+  `setTimeout(() => process.exit(1), 180_000)`. Older fakes that only idle on
+  `setInterval(() => {}, 1000)` remain in many tests. They poll nothing, so they
+  were left; do not copy them, and bound one when you change its test. A stopped
+  process (`SIGSTOP`) counts neither time nor rounds, so its end has to come from
+  a process that is not stopped with it, such as `guardFrozen` in
+  `validation-worker.silent.test.ts`.
+
+  A wait may do without a limit of its own only when a process that outlives the
+  test ends it, as the validation worker does with `timeoutMs`. A fake that reads
+  what the released file holds needs the file written under another name and then
+  renamed, or it can read it empty.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.

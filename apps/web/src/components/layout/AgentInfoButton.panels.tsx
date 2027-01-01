@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { AgentRateLimitWindow, ContextUsageSnapshot } from "@/lib/context-usage";
 import { formatTokenCount } from "@/lib/context-usage";
+import { formatElapsed } from "@/lib/format-elapsed";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { ContinuationExplanation } from "./AgentInfoContinuation";
 import type {
@@ -38,8 +39,7 @@ export { SYSTEM_USAGE_STALE_AFTER_MS };
 function formatDuration(value: number): string {
   if (value < 1_000) return `${Math.round(value)}ms`;
   const seconds = value / 1_000;
-  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
-  return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
+  return seconds < 10 ? `${seconds.toFixed(1)}s` : formatElapsed(seconds);
 }
 
 export function formatCount(value: number, singular: string): string {

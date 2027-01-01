@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { pickInheritedGlobalSettings } from "@orkestrator/protocol/controller-settings";
-import type { BackendId } from "@orkestrator/protocol/federation";
+import { pickHandedDownSettings } from "@orkestrator/protocol/controller-settings";
+import type { RouteId } from "@orkestrator/protocol/federation";
 import {
   planToolchainInstall,
   type InstallToolchainOptions,
@@ -16,7 +16,7 @@ import { resolveAgentBinary, resolveManagedBinary } from "./commands/agent-suppo
 import type { CommandContext } from "./commands/context.js";
 import { HostMaintenanceService } from "./host-maintenance.js";
 import { startToolchainRepair, type ToolchainRepairOptions } from "./host-maintenance-tasks.js";
-import { LeafControllerSettings } from "./nodes/node-controller-settings.js";
+import { stopTestNodeNetworks, TestNodeNetwork } from "./nodes/node-network-test-support.js";
 import { StorageService } from "./storage/service.js";
 
 const SETTLE_MS = 3_000;
@@ -37,6 +37,7 @@ let download: (options: InstallToolchainOptions) => Promise<void>;
 let now: number;
 /** The installer's own reads of the settings; replaced to make them fail. */
 let readConfig: () => ReturnType<StorageService["loadConfig"]>;
+const cleanups: (() => Promise<void>)[] = [];
 
 const unused = async () => {
   throw new Error("only a desktop-hosted backend takes this path");
@@ -109,6 +110,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   installer.stop();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   service.close();
   await storage.close();
   await rm(dataDir, { recursive: true, force: true });
@@ -187,51 +189,113 @@ test("a tool that is missing at start is installed without a change", async () =
   expect(installs[0]?.tools).toEqual(["claude", "gh", "pi"]);
 });
 
-test.each(["while it is connected", "when it connects again"])(
-  "a provider enabled on the machine that controls this one %s installs nothing; enabling it here does",
+/**
+ * A command node with its own settings, and this machine as its leaf: the real
+ * sender, link and receiver, joined to the stores as `core/index.ts` does.
+ */
+async function controlledBy(...platforms: AgentPlatform[]) {
+  const commandDir = await mkdtemp(path.join(tmpdir(), "ork-auto-tools-command-"));
+  const commandStorage = new StorageService(commandDir);
+  cleanups.push(async () => {
+    await stopTestNodeNetworks();
+    await commandStorage.close();
+    await rm(commandDir, { recursive: true, force: true });
+  });
+  await commandStorage.init();
+  await commandStorage.patchGlobalConfig({ enabledAgentPlatforms: platforms });
+  const network = new TestNodeNetwork();
+  const command = await network.add("command", {
+    forceRegistration: true,
+    extra: {
+      inheritableSettings: async () =>
+        pickHandedDownSettings((await commandStorage.loadConfig()).global),
+    },
+  });
+  const leaf = await network.add("leaf", {
+    extra: {
+      onInheritedSettingsChanged: () => storage.announceInheritedSettingsChanged(),
+      enableAgentPlatforms: (added) => storage.enableAgentPlatforms(added),
+    },
+  });
+  leaf.commands.set("get_projects", () => []);
+  storage.inheritedGlobalSettings = () => leaf.service.inheritedSettings.current();
+  commandStorage.addResourceChangeListener((change) => {
+    if (change.resource === "config") command.service.syncSettingsToLeaves();
+  });
+  return {
+    leaf,
+    attach: () =>
+      command.service.addNode({
+        routes: [{ id: "primary" as RouteId, kind: "https", enabled: true, origin: leaf.origin }],
+        token: leaf.token,
+      }),
+    reconnect: () => command.service.reconnectNode("bk_leaf"),
+    /** Saves settings on the command node. */
+    save: (patch: Parameters<StorageService["patchGlobalConfig"]>[0]) =>
+      commandStorage.patchGlobalConfig(patch),
+    /** Waits until the leaf follows a command node that has this scrollback. */
+    received: (scrollback: number) =>
+      until(
+        "the settings arrived",
+        () => leaf.service.inheritedSettings.current()?.terminalScrollback === scrollback,
+      ),
+  };
+}
+
+test("a machine that is added takes over the providers of its command node and installs them", async () => {
+  const controller = await controlledBy("claude", "codex");
+  installer.start();
+  await quiet();
+  expect(timers).toEqual([]);
+  await controller.attach();
+  await fire(SETTLE_MS);
+  await installed(1);
+  expect(installs[0]?.tools).toEqual(["claude", "codex", "gh"]);
+  expect(resolveManagedBinary(context, "codex")).toBeDefined();
+});
+
+test.each(["while it is connected", "while it is offline"])(
+  "a provider enabled on the command node of this machine %s is installed here",
   async (when) => {
-    // The real sender's selection and the real receiver, as `core/index.ts` joins them.
-    const controllerId = "11111111-1111-4111-8111-111111111111" as BackendId;
-    let attached = true;
-    const leaf = new LeafControllerSettings({
-      storage,
-      attachedName: () => (attached ? "controller" : null),
-      onChange: () => storage.announceInheritedSettingsChanged(),
-      now: () => now,
-    });
-    await leaf.start();
-    storage.inheritedGlobalSettings = () => leaf.current();
-    const own = (await storage.loadOwnConfig()).global;
-    const handDown = (enabledAgentPlatforms: AgentPlatform[], terminalScrollback: number) =>
-      leaf.receive({
-        controllerId,
-        settings: pickInheritedGlobalSettings({
-          ...own,
-          enabledAgentPlatforms,
-          terminalScrollback,
-        }),
-      });
-    await handDown(["claude"], 6_000);
+    const controller = await controlledBy("claude");
+    await controller.attach();
+    await controller.save({ terminalScrollback: 6_000 });
+    await controller.received(6_000);
     installer.start();
-    if (when === "when it connects again") {
-      attached = false;
-      await quiet();
-      attached = true;
-    }
-    await handDown(["claude", "codex"], 7_000);
     await quiet();
-    // The settings arrived; which providers are enabled is not among them.
-    const { global } = await storage.loadConfig();
-    expect(global.terminalScrollback).toBe(7_000);
-    expect(global.enabledAgentPlatforms).toEqual(["claude"]);
     expect(timers).toEqual([]);
 
-    // What Settings does for a connected machine: it saves the list there.
-    await enable("claude", "codex");
+    const offline = when === "while it is offline";
+    if (offline) {
+      controller.leaf.online = false;
+      controller.leaf.dropStreams();
+      await controller.reconnect();
+    }
+    await controller.save({ enabledAgentPlatforms: ["claude", "codex"] });
+    if (offline) {
+      await quiet();
+      expect((await storage.loadConfig()).global.enabledAgentPlatforms).toEqual(["claude"]);
+      expect(timers).toEqual([]);
+      controller.leaf.online = true;
+      await controller.reconnect();
+    }
     await fire(SETTLE_MS);
     await installed(1);
     expect(installs[0]?.tools).toEqual(["claude", "codex", "gh"]);
     expect(resolveManagedBinary(context, "codex")).toBeDefined();
+    // It is this machine's own choice now, which the next start reads too.
+    expect((await storage.loadOwnConfig()).global.enabledAgentPlatforms).toEqual([
+      "claude",
+      "codex",
+    ]);
+
+    // Disabled here, it stays so whatever else the command node changes.
+    await enable("claude");
+    await controller.save({ terminalScrollback: 7_000 });
+    await controller.received(7_000);
+    await quiet();
+    expect((await storage.loadConfig()).global.enabledAgentPlatforms).toEqual(["claude"]);
+    expect(timers).toEqual([]);
   },
 );
 

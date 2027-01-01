@@ -9,6 +9,7 @@ import {
   type ShellProof,
 } from "./remote-access-authority.js";
 import { createHmac } from "node:crypto";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { DiagnosticsLink } from "./diagnostics-link.js";
 import { changeWorkerGitHub } from "./worker-github.js";
 import {
@@ -71,7 +72,7 @@ import {
 import type { SshAskpassHandler } from "@orkestrator/protocol/node/ssh/askpass";
 import {
   SYNC_CONTROLLER_SETTINGS_COMMAND,
-  type InheritedGlobalSettings,
+  type HandedDownSettings,
 } from "@orkestrator/protocol/controller-settings";
 
 import type { NodeStoreMutation, NodesStorage, PreviewServicesStorage } from "../storage/index.js";
@@ -142,10 +143,12 @@ export interface NodeServiceOptions {
   now?: () => number;
   /** How long a controller's last contact may stay unpersisted. */
   contactPersistMs?: number;
-  /** Command side: this node's settings that its leaves inherit. */
-  inheritableSettings?: () => Promise<InheritedGlobalSettings>;
+  /** Command side: what this node hands down to its leaves. */
+  inheritableSettings?: () => Promise<HandedDownSettings>;
   /** Leaf side: the command node settings this node follows changed. */
   onInheritedSettingsChanged?: () => void;
+  /** Leaf side: enables platforms newly enabled on a command node in this node's own config. */
+  enableAgentPlatforms?: (platforms: readonly AgentPlatform[]) => Promise<void>;
   /**
    * How another node can reach and control this one: its gateway token and
    * the origins it is served on. Handed to the new command node on a handover.
@@ -242,6 +245,7 @@ export class NodeService {
         this.options.onInheritedSettingsChanged?.();
         this.emitStatus();
       },
+      enableAgentPlatforms: async (platforms) => this.options.enableAgentPlatforms?.(platforms),
     });
   }
 

@@ -2,12 +2,16 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { BackendId } from "@orkestrator/protocol/federation";
 import { AutomaticToolInstaller } from "./automatic-tool-install.js";
+import type { CommandContext } from "./commands/context.js";
 import { OrkestratorBackend } from "./index.js";
+import type { NodeServiceOptions } from "./nodes/index.js";
 
 /**
- * Where a backend must not download tools by itself. `main.ts` adds the
- * agent-test flavour to these (`main-startup.test.ts`).
+ * Where a backend must not download tools by itself (`main.ts` adds the
+ * agent-test flavour, `main-startup.test.ts`), and how the providers it does
+ * that for reach it from a command node.
  */
 
 let dataDir: string;
@@ -51,4 +55,19 @@ test("it is started once, and reads this process's environment by default", () =
   backend.startAutomaticToolInstalls({});
   backend.startAutomaticToolInstalls({});
   expect(start).toHaveBeenCalledTimes(1);
+});
+
+test("a command node sends its enabled providers, and a leaf enables them in its own settings", async () => {
+  const { storage } = (backend as unknown as { context: CommandContext }).context;
+  await storage.patchGlobalConfig({ enabledAgentPlatforms: ["claude"] });
+  const { options } = backend.nodes as unknown as { options: NodeServiceOptions };
+  expect((await options.inheritableSettings!()).enabledAgentPlatforms).toEqual(["claude"]);
+
+  const controllerId = "bk_command" as BackendId;
+  await backend.nodes.attachController({ controllerId, displayName: "command", portalOrigins: [] });
+  await backend.nodes.inheritedSettings.receive({
+    controllerId,
+    settings: { enabledAgentPlatforms: ["claude", "codex"] },
+  });
+  expect((await storage.loadOwnConfig()).global.enabledAgentPlatforms).toEqual(["claude", "codex"]);
 });

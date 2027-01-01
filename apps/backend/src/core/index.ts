@@ -172,7 +172,7 @@ import {
   createWorkflowSummaryReader,
   pushInlineChangesEnabled,
 } from "./push/index.js";
-import { pickInheritedGlobalSettings } from "@orkestrator/protocol/controller-settings";
+import { pickHandedDownSettings } from "@orkestrator/protocol/controller-settings";
 import type { NodeMode } from "@orkestrator/protocol/command-nodes";
 import { stoppedWorkerMailHook } from "./agent-mail-stopped-worker.js";
 import {
@@ -1203,8 +1203,8 @@ export class OrkestratorBackend {
       ...((options.nodeLinks?.createSsh ?? createNodeSshFactory(options.dataDir))
         ? { createSsh: options.nodeLinks?.createSsh ?? createNodeSshFactory(options.dataDir)! }
         : {}),
-      inheritableSettings: async () =>
-        pickInheritedGlobalSettings((await storage.loadConfig()).global),
+      inheritableSettings: async () => pickHandedDownSettings((await storage.loadConfig()).global),
+      enableAgentPlatforms: (platforms) => storage.enableAgentPlatforms(platforms),
       onInheritedSettingsChanged: () => {
         storage.announceInheritedSettingsChanged();
         for (const platform of AGENT_ACCOUNT_PLATFORMS) {

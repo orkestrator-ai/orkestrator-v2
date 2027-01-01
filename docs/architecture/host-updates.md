@@ -608,13 +608,16 @@ keeps to the tools it was started with, and with
 `ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off` in the backend's environment. Install
 works in both.
 
-Which providers are enabled belongs to each machine and is not among the
-preferences a command node hands down
-([command-nodes.md](command-nodes.md#settings)). To enable one on a connected
-machine, choose that machine in Settings; the save reaches its backend, which
-downloads the tool. Enabling it on the command node alone downloads nothing on
-the machines it controls, neither while they are connected nor when they connect
-again.
+**A connected machine takes over providers newly enabled on its command node**,
+and downloads their tools itself. It does so at once while it is connected, when
+it connects again after it was offline, and for the command node's whole list
+when it is added. The provider is then enabled in the machine's own settings, so
+the next start has the tool too. Each machine still has its own list: choose a
+machine in Settings to enable or disable a provider only there. One disabled
+there is not enabled again by other changes on the command node. The exact rules
+and limits, also for machines connected before this behaviour, are in
+[command-nodes.md](command-nodes.md#settings). An isolated test profile takes the
+provider over as well but downloads nothing.
 
 ### When a new set of tools takes effect
 

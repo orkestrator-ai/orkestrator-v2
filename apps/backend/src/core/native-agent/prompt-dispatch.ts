@@ -393,7 +393,11 @@ export class NativeAgentPromptDispatch {
   constructor(private readonly host: NativeAgentPromptDispatchHost) {
     this.sentMerges = new SentMergeInstructions({
       storage: host.storage,
-      readTarget: host.options.readMergeTarget,
+      // Read on use: a service assembled from the prototype alone has no options
+      // yet, and must still reach the real dispatch admission.
+      get readTarget() {
+        return host.options.readMergeTarget;
+      },
       now: () => host.now(),
     });
   }

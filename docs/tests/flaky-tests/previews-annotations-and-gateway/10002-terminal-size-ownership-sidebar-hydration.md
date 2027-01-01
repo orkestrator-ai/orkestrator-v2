@@ -93,3 +93,36 @@ ahead. Waiting in the test for an applied `local_terminal_resize` would only hid
 
 **Not caused by the branch.** It changes how a refused Fix report is handled and
 shown. It changes no terminal code and not this browser test. No test was changed.
+
+## Same cause in the phone pane test, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `6dc0681505`.
+`mise run flaky:recurrence -- 10002` called the case open.
+
+- **Test:** `a shell in a hidden phone pane keeps working and its size while away, and shows the result on return`
+- **File:** `e2e/agent-testing/terminal-mobile-panes.spec.ts`
+
+The next Test step ran the same command (772 s). The shared terminal test passed, and
+this one failed at line 258, `expect(whileAway).toEqual(onScreen)`: the first size read
+was 80 by 24 and the later one 43 by 33. Its profile finished with 56 passed, 147
+skipped and this one failed. It was not rerun alone. It had passed in the three earlier
+runs on the branch that day, the last at `c121c5aac9`; only two files of this registry
+differ between that commit and the failing one.
+
+The later size is the right one. The first command ran before the shell had its size:
+
+| Time | Event |
+| --- | --- |
+| 489,662 | The page creates the terminal session with 80 columns and 24 rows. |
+| 489,852 | It sends the real size, 43 by 33. The answer is `delivered: false`. |
+| 490,281 | It starts the shell. That request takes 295 ms. |
+| 490,526 to 490,553 | The test types `echo PID=$$; stty size` and presses Enter. |
+| 490,576 | The typed line is sent and delivered. |
+| 490,618 | The size is sent again and applied, 42 ms after the line. |
+
+No resize was sent while the pane was hidden: the check for that, two lines earlier,
+passed. The cause and what is needed are those of the section above.
+
+**Not caused by the branch**, which changes no terminal code and not this browser test.
+No test was changed.

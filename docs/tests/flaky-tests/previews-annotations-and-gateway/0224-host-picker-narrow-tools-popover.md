@@ -900,3 +900,27 @@ trace's clock.
 **Not caused by the branch.** It changes how a refused Fix report is handled and shown.
 It touches neither `useProjectHomeActivation`, `MobileAppShellLayout` nor this browser
 test, and no Fix report was open on this page. No test was changed.
+
+## Third close that day, with the command named, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `6dc0681505`.
+`mise run flaky:recurrence -- 0224` called the case open.
+
+The next Test step but one ran the same command (772 s). This case failed at line 309
+with the same timeout. Its profile finished with 22 passed, 9 skipped and this one
+failed. It was not rerun alone. The run in between passed it at `c121c5aac9`; only two
+files of this registry differ between that commit and the failing one.
+
+This trace holds the request bodies, so the command is read here and not inferred.
+Times are milliseconds on the trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 45,427 to 45,574 | The test clicks the project in the drawer. The drawer closes. |
+| 45,522 | The app sends `ensure_project_home_environment`, which takes 477 ms. |
+| 45,693 to 45,758 | The test clicks **Open projects and environments**. At 45,813 the page shows the drawer open. |
+| 45,999 | The answer arrives. The app reads the project's Home environment from 46,067 on. |
+| 60,833 | The click on **Repository settings** times out. The page then shows the **Open** button, so the drawer is closed. |
+
+**Not caused by the branch**, for the reasons of the section above. No test was changed.

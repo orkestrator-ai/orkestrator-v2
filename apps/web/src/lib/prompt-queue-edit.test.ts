@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { designAgentInstructions } from "@orkestrator/protocol/design-operations";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
+import { insertUserCommandContext } from "@orkestrator/protocol/user-commands";
+import { buildNativeComposerPrompt } from "@/lib/chat/design-opening-context";
+import {
+  buildPromptWithTranscriptAnnotations,
+  parsePromptTranscriptReferences,
+  type TranscriptAnnotation,
+} from "@/lib/chat/transcript-annotations";
 import {
   queuedPromptEditCommit,
   queuedPromptEditEmpty,
@@ -25,6 +34,8 @@ describe("queued prompt edit text", () => {
       text: "Look at these",
       attachments: [file, image],
       referencesStripped: true,
+      quotes: [],
+      guidance: { before: "", after: "" },
     });
 
     const commit = queuedPromptEditCommit(source, "Look at this one", [image]);
@@ -64,6 +75,116 @@ describe("queued prompt edit text", () => {
     expect(queuedPromptEditEmpty("  ", [])).toBe(true);
     expect(queuedPromptEditEmpty("", [file])).toBe(false);
     expect(queuedPromptEditEmpty("x", [])).toBe(false);
+  });
+});
+
+describe("queued prompt edit with quotes and guidance", () => {
+  const quotes: TranscriptAnnotation[] = [
+    { id: "a", text: "First <passage>", comment: "Too slow" },
+    { id: "b", text: "Second", comment: "" },
+    { id: "c", text: "Page text", comment: "Page note", source: "browser" },
+  ];
+  const withQuotes = (prompt: string) => buildPromptWithTranscriptAnnotations(prompt, quotes);
+  const files = [{ name: "a.txt", path: file.path }];
+  const guidance = designAgentInstructions("cv_1");
+  const commands = "<orkestrator-user-commands>\n{}\n</orkestrator-user-commands>\n\n";
+
+  test.each([
+    ["quotes only", withQuotes(""), "", []],
+    ["text and quotes", withQuotes("Fix both\n\n\nplease"), "Fix both\n\n\nplease", []],
+    [
+      "text, a file and quotes",
+      withQuotes(buildInitialPromptWithAttachmentReferences("Fix both", files)),
+      "Fix both",
+      [file],
+    ],
+    ["leading guidance", `${guidance}\n\n${withQuotes("Mock it up")}`, "Mock it up", []],
+    ["guidance and quotes alone", `${guidance}\n\n${withQuotes("")}`, "", []],
+    [
+      "guidance on both sides",
+      `${guidance}\n\nGo\n\n\nnow\n\n${wrapSystemInstructions("Edit files")}`,
+      "Go\n\n\nnow",
+      [],
+    ],
+    ["command context", insertUserCommandContext("Why?", commands), "Why?", []],
+  ])("%s: the editor shows only the words, and an unedited commit is exact", (...row) => {
+    const [, text, words, attachments] = row;
+    const source = queuedPromptEditSource({ id: "m", text, attachments });
+    expect(source.text).toBe(words);
+    expect(
+      queuedPromptEditCommit(source, source.text, source.attachments, source.quotes).text,
+    ).toBe(text);
+  });
+
+  test("an edit changes the words and keeps every quote with its comment", () => {
+    const source = queuedPromptEditSource({ id: "m", text: withQuotes("Old") });
+    const sent = queuedPromptEditCommit(source, "New", [], source.quotes).text;
+    expect(sent).toBe(withQuotes("New"));
+    expect(parsePromptTranscriptReferences(sent).references).toHaveLength(3);
+  });
+
+  test("a word that also occurs in the guidance is still told apart from it", () => {
+    const source = queuedPromptEditSource({ id: "m", text: `${guidance}\n\ncanvas` });
+    expect(source.text).toBe("canvas");
+    expect(queuedPromptEditCommit(source, "frame", []).text).toBe(`${guidance}\n\nframe`);
+  });
+
+  test("removing a quote leaves only the others", () => {
+    const source = queuedPromptEditSource({ id: "m", text: withQuotes("Fix") });
+    const kept = source.quotes.slice(1);
+    expect(queuedPromptEditCommit(source, "Fix", [], kept).text).toBe(
+      buildPromptWithTranscriptAnnotations("Fix", quotes.slice(1)),
+    );
+    expect(queuedPromptEditCommit(source, "Fix", [], []).text).toBe("Fix");
+  });
+
+  describe("a design reference and the canvas instructions it brought", () => {
+    const starter: TranscriptAnnotation = {
+      id: "tab-design-context",
+      source: "design",
+      text: 'Design workspace\nCanvas: "Checkout"\nCanvas ID: cv_1',
+      comment: "",
+    };
+    const other: TranscriptAnnotation = { id: "o", text: "Passage", comment: "Keep this" };
+    const prompt = buildNativeComposerPrompt("Mock it up", "tab", [starter, other]);
+
+    test("removing the reference removes its instructions and nothing else", () => {
+      const text = insertUserCommandContext(prompt, commands);
+      const source = queuedPromptEditSource({ id: "m", text });
+      expect(source.text).toBe("Mock it up");
+      const sent = queuedPromptEditCommit(source, "Fix the tests", [], source.quotes.slice(1)).text;
+      expect(sent).not.toContain("cv_1");
+      expect(sent).toBe(
+        insertUserCommandContext(
+          buildPromptWithTranscriptAnnotations("Fix the tests", [other]),
+          commands,
+        ),
+      );
+    });
+
+    test("removing another quote keeps them", () => {
+      const source = queuedPromptEditSource({ id: "m", text: prompt });
+      expect(queuedPromptEditCommit(source, "New", [], source.quotes.slice(0, 1)).text).toBe(
+        buildNativeComposerPrompt("New", "tab", [starter]),
+      );
+    });
+
+    test("instructions worded by an earlier version still go with their reference", () => {
+      const text = prompt.replace("Use capture_frame to review", "Use capture to review");
+      expect(text).not.toBe(prompt);
+      const source = queuedPromptEditSource({ id: "m", text });
+      expect(queuedPromptEditCommit(source, "New", [], []).text).toBe("New");
+    });
+  });
+
+  test("a hand-written tag stays in the editor", () => {
+    const typed = "<orkestrator_transcript_annotations>mine</orkestrator_transcript_annotations>";
+    const source = queuedPromptEditSource({ id: "m", text: typed });
+    expect(source).toMatchObject({ text: typed, quotes: [] });
+  });
+
+  test("a quote alone is something to send", () => {
+    expect(queuedPromptEditEmpty("", [], quotes)).toBe(false);
   });
 });
 

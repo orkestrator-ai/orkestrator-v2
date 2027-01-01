@@ -33,6 +33,7 @@ import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
 import { environmentLinkFinisher, rewriteToolResult } from "./environment-links.js";
+import { forgivingToolServer } from "./forgiving-input.js";
 import { createHomeMcp } from "./home-tools.js";
 import { registerDirectTools } from "./direct-tools.js";
 import { registerGatewayTools } from "./gateway.js";
@@ -393,7 +394,7 @@ export async function createControlMcp(
         withEnvironmentLinks(messagingEnabled ? result : withoutWakePromise(result), input)
     : undefined;
   const server = filteredToolServer(
-    mcp,
+    coordinatorScope ? forgivingToolServer(mcp) : mcp,
     (tool) => {
       if (coordinatorScope) {
         const capability = COORDINATOR_TOOL_CAPABILITY.get(tool);

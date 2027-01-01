@@ -522,7 +522,7 @@ export async function turnMergeRequest(
   }
   if (!granted && waiting.length === 0) return null;
   const waitingNote = waiting.length
-    ? `Merge requests that wait for tests: ${pullNames(waiting.map((request) => request.url))}. You are woken when each can merge; do not ask the user again. If the user no longer wants one, call github_write kind cancel-merge with its number.`
+    ? `Merge requests that wait for tests: ${pullNames(waiting.map((request) => request.url))}. Nothing needs to be done for them now: you are woken when each can merge, so do not ask the user again. If the user no longer wants one, call github_write kind cancel-merge with its number.`
     : "";
   return {
     requests: (granted?.requests ?? []).map((request) => ({

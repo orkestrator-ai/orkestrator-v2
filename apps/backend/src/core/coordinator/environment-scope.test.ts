@@ -39,6 +39,7 @@ import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "../co
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
 import { graphRunFixture } from "../graph/run-test-support.js";
 import { coordinatorEnvironmentRefusals } from "./environment-refusals.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 // Real MCP dispatch and commands over real stores. Only the node link is
 // simulated. The world starts with the project's setting at its default, off.
@@ -1320,7 +1321,7 @@ for (const kind of ["build-pipeline", "multi-review", "graph-run"] as const) {
       if (remote) {
         const wrongNode = await tool("stop_environment", { environmentId });
         expect(wrongNode.isError).toBe(true);
-        expect(wrongNode.text).toBe("That environment does not belong to this project.");
+        expect(wrongNode.text).toBe(missingEnvironmentMessage(environmentId));
       }
       expect(stop).toHaveBeenCalledTimes(1);
     });
@@ -1626,9 +1627,10 @@ for (const remote of [false, true]) {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toBe(
-          remote
-            ? "That environment does not belong to this project on that node."
-            : "That environment does not belong to this project.",
+          missingEnvironmentMessage(
+            environmentId,
+            remote ? { nodeId: LEAF, name: "Build node" } : undefined,
+          ),
         );
         expect(result.text).not.toContain(COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL);
         expect(routed).not.toContain("stop_environment");

@@ -468,7 +468,7 @@ async function readWithoutChecks(
       throw new Error(
         unmet.failed.length + unmet.missing.length > 0
           ? `${message} Tell the user which they are; trying again does not help.`
-          : `${message} Do not retry: you are woken when the pull request can merge.`,
+          : `${message} Nothing needs to be done now: do not retry, you are woken when the pull request can merge.`,
       );
     }
   }
@@ -567,24 +567,16 @@ export async function decideCoordinatorMerge(
     // Without a follow no notice comes, so the coordinator has to ask itself.
     const unfollowed =
       "The user's request stays, but you could not be set up to be woken for it. Call github_write kind merge again in a few minutes, without asking the user again.";
-    if (decision.kind === "refused") {
+    if (!waits) {
       if (decision.cause === "failed") await input.request?.end();
-      throw new Error(
-        `This pull request does not merge by itself: ${decision.reason}${
-          kept === "followed"
-            ? " The user's request stays: you are woken when it can merge."
-            : kept === "unfollowed"
-              ? ` ${unfollowed}`
-              : ""
-        }`,
-      );
+      throw new Error(`This pull request does not merge by itself: ${decision.reason}`);
     }
     if (kept === "unfollowed")
       throw new Error(
         `Not merged yet: ${decision.reason} The affected tests run by themselves. ${unfollowed}`,
       );
     throw new Error(
-      `Not merged yet: ${decision.reason} The affected tests run by themselves, so do not retry. You are woken when they end; ${
+      `Not merged yet: ${decision.reason} Nothing needs to be done now: the affected tests run by themselves, so do not retry. You are woken when they end; ${
         input.mode === "autonomous"
           ? "merge it then"
           : kept === "followed"

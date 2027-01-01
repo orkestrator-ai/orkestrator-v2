@@ -18,6 +18,7 @@ import {
   paneTabs,
   type ControlMcpInvoker,
 } from "../control-shared-actions.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 /**
  * Cross-node coordinator tools (docs/architecture/command-nodes.md,
@@ -156,7 +157,9 @@ export function createNodeTargets(invoke: ControlMcpInvoker, scope: NodeToolScop
     const environment = async (environmentId: string): Promise<JsonRecord> => {
       const value = await call<unknown>("get_environment", { environmentId });
       if (!isRecord(value) || value.projectId !== project.ref.projectId) {
-        throw new Error("That environment does not belong to this project on that node.");
+        throw new Error(
+          missingEnvironmentMessage(environmentId, { nodeId, name: node.view.displayName }),
+        );
       }
       if (value.projectHome === true) {
         throw new Error("The node's project checkout is not a worker environment.");
@@ -486,7 +489,7 @@ export function registerNodeTools(
       if (nodeId === self.nodeId) {
         const environment = await invoke<unknown>("get_environment", { environmentId });
         if (!isRecord(environment) || environment.projectId !== scope.projectId) {
-          throw new Error("That environment does not belong to this project.");
+          throw new Error(missingEnvironmentMessage(environmentId));
         }
         if (environment.projectHome === true)
           throw new Error("The project checkout cannot be deleted.");

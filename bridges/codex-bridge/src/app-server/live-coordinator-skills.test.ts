@@ -275,4 +275,47 @@ describeLive("live coordinator skills", () => {
       await setup.stop();
     }
   }, 180_000);
+
+  test("Git reads the checkout with empty settings in place of the user's", async () => {
+    const setup = await fixture();
+    const git = (...args: string[]) => {
+      const run = Bun.spawnSync(["git", "-C", setup.workspace, ...args], {
+        env: {
+          PATH: process.env.PATH,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_AUTHOR_NAME: "Fixture",
+          GIT_AUTHOR_EMAIL: "fixture@example.com",
+          GIT_COMMITTER_NAME: "Fixture",
+          GIT_COMMITTER_EMAIL: "fixture@example.com",
+        },
+      });
+      expect(run.exitCode).toBe(0);
+    };
+    await rm(join(setup.workspace, ".git"), { recursive: true });
+    git("init", "--quiet");
+    await writeFile(join(setup.workspace, "notes.txt"), "GIT-GREP-CANARY\n");
+    git("add", "notes.txt");
+    git("commit", "--quiet", "-m", "COMMIT-CANARY");
+    const engine = engineFor(setup, setup.codexPath);
+    try {
+      await engine.start();
+      const run = (...args: string[]) => exec(engine, ["git", ...args], setup.workspace);
+      const log = await run("log", "-1", "--format=%s");
+      expect(log).toMatchObject({ exitCode: 0, stdout: "COMMIT-CANARY\n" });
+      const found = await run("grep", "-n", "GIT-GREP-CANARY");
+      expect(found).toMatchObject({ exitCode: 0, stdout: "notes.txt:1:GIT-GREP-CANARY\n" });
+      // The settings are the empty file, and Git still reads nothing of the user's.
+      const shown = await exec(
+        engine,
+        ["/bin/sh", "-c", 'echo "$GIT_CONFIG_GLOBAL $GIT_CONFIG_NOSYSTEM"'],
+        setup.workspace,
+      );
+      expect(shown.stdout).toBe("/dev/null 1\n");
+      expect(await run("config", "--global", "--list")).toMatchObject({ exitCode: 0, stdout: "" });
+    } finally {
+      await engine.stop();
+      await setup.stop();
+    }
+  }, 180_000);
 });

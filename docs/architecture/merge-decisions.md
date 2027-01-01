@@ -75,7 +75,7 @@ answers for one commit, right before a merge:
 | `checks-required` | The setting is on | GitHub's checks decide |
 | `ready` | The results hold | The merge, with a report |
 | `testing` | Tests have to run first | A [merge check](#the-merge-check) started, or is running. Nobody retries |
-| `refused` | It does not merge by itself | The reason is shown |
+| `refused` | It does not merge by itself | The reason is shown. With cause `held` its tests wait and start by themselves, so a coordinator is told what it is for `testing` |
 
 It reads, in this order:
 

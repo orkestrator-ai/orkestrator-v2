@@ -352,7 +352,7 @@ test("nested transfer scopes refuse cross-project and home endpoints before tran
             [side]: { nodeId, environmentId },
             files: ["x"],
           }),
-        ).rejects.toThrow(/cannot access/);
+        ).rejects.toThrow(environmentId === "home" ? /cannot access/ : /may have been deleted/);
         expect(calls.some((entry) => entry.command === "transfer_node_files")).toBe(false);
       }
   const { call, calls } = harness();

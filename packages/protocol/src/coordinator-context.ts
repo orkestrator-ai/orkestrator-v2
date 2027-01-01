@@ -458,8 +458,9 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   );
 }
 
-const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through Orkestrator. Never alter the project checkout directly.\n`;
-const SCOPE_LINE = `Scope: keep your own work to quick reads and searches. Anything bigger (multi-file investigation, builds, tests, reproducing a bug, deep coding or review) belongs in a worker environment you launch, even when it only reads.\n`;
+const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through Orkestrator. Never alter the checkout directly.\n`;
+// `git grep` comes with the checkout; `rg` is on no coordinator's path for sure.
+const SCOPE_LINE = `Scope: keep your own work to quick reads and \`git grep\` searches, not \`rg\`. Bigger work (multi-file investigation, builds, tests, reproducing a bug, coding or review) goes to a worker environment you launch, even if it only reads.\n`;
 const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after a call to it was refused.\n`;
 
 /**

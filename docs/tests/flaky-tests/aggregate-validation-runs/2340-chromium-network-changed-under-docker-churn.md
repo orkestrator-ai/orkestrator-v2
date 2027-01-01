@@ -539,5 +539,30 @@ timed out after 30 s with the page still on "Starting…".
   loads are repeated when a network change loses their modules. One change during
   sign-in is therefore enough to fail it, not only heavy churn.
 - Not rerun alone and not fixed there: the branch changed no gateway, renderer
-  startup or browser test code. Signing in through the context's request client,
-  or repeating the sign-in load the same way, would close the gap.
+  startup or browser test code.
+
+**Fixed the same day.** The case now signs in through the context's request client
+(`signInWithoutLoading`), which shares the browser's cookies and which no interface
+change aborts. Nothing loads through Chromium before `runDirectLoads`, so the first
+load, now with an empty browser cache, is one of the up to four that are repeated,
+and only when every lost module was lost to `net::ERR_NETWORK_CHANGED`. Any other
+failure still ends the case at once, and its error now names the files.
+`browser-test.test.ts` fails if the case loads a page outside `runDirectLoads` again.
+
+**Reproduced and proven** on a Linux host (x86_64, 16 cores), base `49ec1a3f8`, with the whole
+isolated run of this one case inside a private user and network namespace (`pasta`), so
+no other work on the host saw the changes. A temporary probe in the spec, not committed, had a dummy
+interface's address added and removed 15 times within about 0.1 s when a load asked
+for `main.tsx`. The case ran once per row:
+
+| Spec | Change | Result |
+| --- | --- | --- |
+| before the fix | during the sign-in load | Failed as above: 5 modules of the entry script's own graph lost, "Starting…" until the 30 s wait ended |
+| fixed | the same change, now during the first repeatable load | Passed: that load lost its modules, the second one loaded |
+| fixed | addresses changing without pause for 3 s, from before the sign-in to after it | Passed: signed in meanwhile, first load lost, second loaded |
+| fixed | the first change again, and `logger.ts` always answered 404 | Failed, naming `/src/lib/logger.ts (HTTP 404)` |
+
+Only a module of the entry script's own graph leaves the page on "Starting…". In two
+other runs of the old spec the change came later and took files of the app's own import;
+the page then showed its "couldn't connect" screen, which ended the sign-in wait, and the
+case passed. Real containers starting and stopping were not used.

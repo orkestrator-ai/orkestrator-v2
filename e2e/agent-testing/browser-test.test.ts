@@ -688,6 +688,11 @@ describe("one-shot login navigation recovery", () => {
 });
 
 describe("direct-load orchestration budget", () => {
+  const lost = (file: string, reason = NETWORK_CHANGED) => ({
+    url: `http://127.0.0.1:1/src/${file}?v=1`,
+    reason,
+  });
+
   test("four blank churn loads finish with the churn diagnostic inside the case budget", async () => {
     let elapsed = 120_000;
     let calls = 0;
@@ -696,7 +701,7 @@ describe("direct-load orchestration budget", () => {
         calls += 1;
         // Model both navigations exhausting their retries and the entire blank UI wait.
         elapsed += 2 * 3 * DIRECT_LOAD_NAVIGATION_MS + DIRECT_LOAD_WAIT_MS;
-        return { failures: [NETWORK_CHANGED], rendered: false };
+        return { failures: [lost("main.tsx")], rendered: false };
       }),
     ).rejects.toThrow("All 4 loads lost module requests");
     expect(calls).toBe(4);
@@ -709,13 +714,37 @@ describe("direct-load orchestration budget", () => {
   test("allows the fourth load to succeed and stops real module errors immediately", async () => {
     let calls = 0;
     await runDirectLoads(async () => ({
-      failures: ++calls < 4 ? [NETWORK_CHANGED] : [],
+      failures: ++calls < 4 ? [lost("main.tsx")] : [],
       rendered: calls === 4,
     }));
     expect(calls).toBe(4);
-    const load = mock(async () => ({ failures: ["HTTP 500"], rendered: false }));
+    const load = mock(async () => ({ failures: [lost("a.ts", "HTTP 500")], rendered: false }));
     await expect(runDirectLoads(load)).rejects.toThrow("HTTP 500");
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test("names the files that really failed, and not those a network change took", async () => {
+    const load = mock(async () => ({
+      failures: [lost("a.ts"), lost("b.ts", "HTTP 404"), lost("b.ts", "HTTP 404")],
+      rendered: false,
+    }));
+    await expect(runDirectLoads(load)).rejects.toThrow(
+      /^module loads failed: \/src\/b\.ts \(HTTP 404\)$/,
+    );
+    expect(load).toHaveBeenCalledTimes(1);
+    const many = Array.from({ length: 12 }, (_, index) => lost(`${index}.ts`, "HTTP 500"));
+    await expect(runDirectLoads(async () => ({ failures: many, rendered: false }))).rejects.toThrow(
+      /\/src\/9\.ts \(HTTP 500\) and 2 more$/,
+    );
+  });
+
+  test("the direct case loads nothing through Chromium outside the repeated loads", () => {
+    const spec = readFileSync(path.join(directory, "browser-gateway.spec.ts"), "utf8");
+    const title = "the gateway serves the renderer's modules to Chromium's own network stack";
+    const start = spec.indexOf(title);
+    const setup = spec.slice(start, spec.indexOf("await runDirectLoads(", start));
+    expect(setup).toContain("await signInWithoutLoading(page, status)");
+    expect(setup).not.toMatch(/\.goto\(|\.reload\(|authenticatedInvoke\(/);
   });
 });
 

@@ -14,8 +14,8 @@ import type { NodeActionRequest } from "../nodes/index.js";
 import { NodeUnavailableError } from "../nodes/node-link.js";
 import { NodeOutcomeLedger } from "../nodes/node-routing.js";
 import type { CommandContext, CommandHandler } from "./context.js";
-import { requestingTurnRuns } from "./registry-coordinator-machine-restart.js";
 import { createCommandRegistry } from "./registry.js";
+import { requestingTurnRuns } from "./user-turn.js";
 
 // A coordinator restarting Orkestrator on this machine and on others: the real
 // tool, command, request store and each machine's own restart record. Only the

@@ -86,7 +86,6 @@ import {
   withGitHubToken,
 } from "./commands/index.js";
 import { HomeStatusSender } from "./commands/home-status-sender.js";
-import { requestingTurnRuns } from "./commands/registry-coordinator-machine-restart.js";
 import { createSelfImprovementService } from "./commands/registry-self-improvement.js";
 import { resolveUserCommandLaunch } from "./commands/registry-user-commands.js";
 import { resolveManagedBinary } from "./commands/agent-support.js";
@@ -97,7 +96,7 @@ import {
   mcpRolloutLoader,
 } from "./commands/registry-mcp.js";
 import { createCommandRegistry } from "./commands/registry.js";
-import { requireGitHubToken } from "./commands/index.js";
+import { requestingTurnRuns, requireGitHubToken } from "./commands/index.js";
 import {
   scheduleMergeCleanupRecovery,
   tmuxLocalClaudeConfigDirectory,

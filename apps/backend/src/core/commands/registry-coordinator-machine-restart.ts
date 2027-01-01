@@ -26,7 +26,7 @@ import {
   type NodeCoordination,
 } from "../nodes/index.js";
 import type { CommandContext } from "./context.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
 const MAX_MACHINES = 32;
@@ -288,27 +288,6 @@ async function restartMachines(context: CommandContext, scope: unknown, value: u
         }
       : {}),
   });
-}
-
-/**
- * Whether the turn that asked for this request still runs. The user was not
- * told that a restart would interrupt it, so this machine waits for its end.
- * A turn the same conversation began later does not count.
- */
-export async function requestingTurnRuns(
-  context: CommandContext,
-  request: Pick<NodeActionRequest, "requestedBy" | "createdAt">,
-): Promise<boolean> {
-  const { projectId, coordinatorEnvironmentId } = request.requestedBy;
-  const workspace = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
-  const conversation = workspace?.conversations.find(
-    ({ id }) => coordinatorRuntimeId(workspace.id, id) === coordinatorEnvironmentId,
-  );
-  if (!workspace || !conversation || !userTurnActive(context, workspace, conversation)) {
-    return false;
-  }
-  const startedAt = Date.parse(conversation.lastTurnStartedAt ?? "");
-  return !(startedAt > Date.parse(request.createdAt));
 }
 
 export function registerCoordinatorMachineRestart(register: CommandRegistrar): void {

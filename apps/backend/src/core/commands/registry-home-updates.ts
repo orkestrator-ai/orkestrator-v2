@@ -24,7 +24,8 @@ import {
   validMailBody,
 } from "../nodes/index.js";
 import type { CommandContext } from "./context.js";
-import { handoffStatus, userTurnActive } from "./registry-home-delegation.js";
+import { handoffStatus } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
 export type Scope = { coordinatorId: string; conversationId: string; mailboxIncarnationId: string };

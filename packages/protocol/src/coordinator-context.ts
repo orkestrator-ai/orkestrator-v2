@@ -435,7 +435,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_ROUTING_RULE}\n` +
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
     `${COORDINATOR_PARALLEL_WORK_RULE}\n` +
-    `Actions: launch_multi_review runs the Multi Review button action; open_multi_review shows saved work (its Address Findings with addressFindings). ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
+    `Actions: launch_multi_review runs the Multi Review button action; open_multi_review shows a review (addressFindings: its Address Findings). ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
     `${COORDINATOR_ENVIRONMENT_LINK_RULE}\n` +
     `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the

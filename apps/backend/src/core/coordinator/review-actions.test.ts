@@ -657,7 +657,15 @@ test("Address Findings that cannot open yet names no tool the coordinator does n
     workflow.id,
     environmentId,
     1,
-    { ...workflow, addressPromptPending: true },
+    {
+      ...workflow,
+      phase: "interactive",
+      consolidatedReport: consolidatedReport(),
+      addressPromptPending: true,
+      addressSessionKey: `multi-review:${workflow.id}:interactive`,
+      addressRequestId: `multi-review-address:${workflow.id}`,
+      addressTabId: `multi-review-fix:${workflow.id}`,
+    },
     workflow.backendRevision,
   );
   const opened = (await commands.get("open_coordinator_multi_review_fix")!(

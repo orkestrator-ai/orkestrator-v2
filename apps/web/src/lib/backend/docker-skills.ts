@@ -305,8 +305,12 @@ export function createDockerSkillsApi(client: BackendClient) {
       ? ownMachineEnvironments()
       : domainApi(machineBackendClient(client, machine), environmentsClient);
 
-  async function checkDocker(machine?: AccountMachine): Promise<DockerAvailability> {
-    return dockerOn(machine).checkDocker();
+  /** `recheckPath`: the user asked, so a missing Docker is looked for thoroughly. */
+  async function checkDocker(
+    machine?: AccountMachine,
+    options: { recheckPath?: boolean } = {},
+  ): Promise<DockerAvailability> {
+    return dockerOn(machine).checkDocker(options);
   }
 
   /** The latest "can containers reach the agent tools server?" result. */

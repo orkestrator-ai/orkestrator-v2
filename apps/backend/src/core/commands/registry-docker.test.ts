@@ -2,6 +2,9 @@ import { registrarFrom } from "./registry-contracts.js";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { LogFields } from "@orkestrator/protocol/logger";
 import { describe, expect, mock, test } from "bun:test";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   initialContainerHostReachability,
   type ContainerHostReachability,
@@ -19,16 +22,104 @@ describe("Docker availability classification", () => {
   test("reports a missing Docker command", async () => {
     const logWarning = mock((_diagnostic: LogFields) => undefined);
     await expect(
-      checkDockerAvailability({ commandExists: async () => false, logWarning }),
+      checkDockerAvailability({ lookUpCommand: async () => "missing" as const, logWarning }),
     ).resolves.toEqual({ available: false, reason: "not-installed" });
     expect(logWarning).toHaveBeenCalledWith({ reason: "not-installed", commandExists: false });
   });
+
+  test("looks again after refreshing PATH before reporting Docker missing", async () => {
+    let onPath = false;
+    const logWarning = mock((_diagnostic: LogFields) => undefined);
+    const refreshPath = mock(async () => {
+      onPath = true;
+    });
+    const dependencies = {
+      lookUpCommand: async () => (onPath ? ("found" as const) : ("missing" as const)),
+      refreshPath,
+      runCommand: async () => ({ stdout: "", stderr: "" }),
+      logWarning,
+    };
+    await expect(checkDockerAvailability(dependencies)).resolves.toEqual({
+      available: true,
+      reason: null,
+    });
+    expect(logWarning).not.toHaveBeenCalled();
+    // A Docker that is found costs no login shell.
+    await checkDockerAvailability(dependencies);
+    expect(refreshPath).toHaveBeenCalledTimes(1);
+  });
+
+  test("asks the login shell at once only when the user asked", async () => {
+    const refreshPath = mock(async (_options?: { force?: boolean }) => undefined);
+    const dependencies = {
+      lookUpCommand: async () => "missing" as const,
+      refreshPath,
+      logWarning: () => undefined,
+    };
+    await checkDockerAvailability(dependencies);
+    await checkDockerAvailability(dependencies, { recheckPath: true });
+    expect(refreshPath.mock.calls).toEqual([[{ force: false }], [{ force: true }]]);
+  });
+
+  test("does not call Docker missing when a directory on PATH does not answer", async () => {
+    let lookup: "stalled" | "found" = "stalled";
+    const logWarning = mock((_diagnostic: LogFields) => undefined);
+    const dependencies = {
+      lookUpCommand: async () => lookup,
+      runCommand: async () => ({ stdout: "", stderr: "" }),
+      logWarning,
+    };
+    await expect(checkDockerAvailability(dependencies)).resolves.toEqual({
+      available: false,
+      reason: "timed-out",
+    });
+    expect(logWarning.mock.calls).toEqual([[{ reason: "timed-out", commandExists: null }]]);
+
+    lookup = "found";
+    await expect(checkDockerAvailability(dependencies)).resolves.toEqual({
+      available: true,
+      reason: null,
+    });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "does not call an installed Docker missing when no command can be started",
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-docker-probe-"));
+      const previous = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
+      const logWarning = mock((_diagnostic: LogFields) => undefined);
+      try {
+        await fs.writeFile(path.join(root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        process.env.PATH = [root, previous.PATH].join(path.delimiter);
+        // A restarted backend whose launcher's private temporary directory was
+        // removed: command output has nowhere to go, so every command fails.
+        process.env.TMPDIR = path.join(root, "removed");
+        await expect(checkDockerAvailability({ logWarning })).resolves.toEqual({
+          available: false,
+          reason: "unknown",
+        });
+        expect(logWarning.mock.calls[0]?.[0]).toMatchObject({ commandExists: true });
+
+        await fs.mkdir(process.env.TMPDIR);
+        await expect(checkDockerAvailability({ logWarning })).resolves.toEqual({
+          available: true,
+          reason: null,
+        });
+      } finally {
+        for (const [name, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("uses structured timeout metadata instead of error text", async () => {
     const logWarning = mock((_diagnostic: LogFields) => undefined);
     await expect(
       checkDockerAvailability({
-        commandExists: async () => true,
+        lookUpCommand: async () => "found" as const,
         runCommand: async () => {
           throw new CommandFailedError("Command failed: docker info", { timedOut: true });
         },
@@ -47,7 +138,7 @@ describe("Docker availability classification", () => {
   test("logs bounded metadata without copying Docker stderr", async () => {
     const logWarning = mock((_diagnostic: LogFields) => undefined);
     await checkDockerAvailability({
-      commandExists: async () => true,
+      lookUpCommand: async () => "found" as const,
       runCommand: async () => {
         throw new CommandFailedError(
           "Cannot connect to the Docker daemon at tcp://person:super-secret@example.invalid:2376",
@@ -71,7 +162,7 @@ describe("Docker availability classification", () => {
     const logWarning = mock((_diagnostic: LogFields) => undefined);
     let available = false;
     const dependencies = {
-      commandExists: async () => true,
+      lookUpCommand: async () => "found" as const,
       runCommand: async () => {
         if (!available) {
           throw new CommandFailedError("Cannot connect to the Docker daemon", { exitCode: 1 });
@@ -99,7 +190,7 @@ describe("Docker availability classification", () => {
   test("logs through the logger when no warning dependency is supplied", async () => {
     const logs = captureLogs();
     try {
-      await checkDockerAvailability({ commandExists: async () => false });
+      await checkDockerAvailability({ lookUpCommand: async () => "missing" as const });
       expect(logs.records()).toMatchObject([
         {
           level: "warn",

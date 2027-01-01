@@ -26,7 +26,7 @@
 
 ## Flaky sweep — 2026-12-08 (stays open)
 
-Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Not reproduced:
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; Linux host A, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Not reproduced:
 
 - `mise run test:contention -- --burners 6 -- bun test tests/unit/migrate-copy.test.ts -t 'completion times out' --isolate --rerun-each=5`:
   10 pass.
@@ -46,9 +46,9 @@ describes, and check for a `bash` child left `Z <defunct>`.
 
 ## Reproduction — 2026-12-11 (stays open)
 
-Base `69d101351` (`main`), branch `fix-listing-timeout-f02f2348e475-r1`; beelink2,
-Linux x86_64, 16 cores, Bun 1.4.4, GNU bash 5.3.20, git 2.56.0. Host load
-average was about 12 before the runs.
+Base `69d101351` (`main`), branch `fix-listing-timeout-f02f2348e475-r1`;
+Linux host B, Linux x86_64, 16 cores, Bun 1.4.4, GNU bash 5.3.20, git 2.56.0.
+Host load average was about 12 before the runs.
 
 **CPU starvation reproduced the Bash timeout in the sibling root case.**
 The contention runner pins the command and its burners to one core.

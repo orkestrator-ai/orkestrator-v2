@@ -11,7 +11,7 @@ afterEach(() => {
   mockWriteText.mockClear();
 });
 
-const MACHINES = ["Laptop", "Studio", "Build box", "CI 1", "CI 2", "CI 3", "Mini", "Spare"];
+const MACHINES = ["Laptop", "Studio", "Build box", "CI 1", "CI 2", "CI 3", "Mill", "Spare"];
 
 /** What sending a project mention from the top-level conversation produces. */
 function sentProjectMention(name: string, typed: (token: string) => string) {

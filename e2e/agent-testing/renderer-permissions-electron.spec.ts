@@ -100,7 +100,7 @@ test("real renderer sessions grant writes/fullscreen and deny other permissions 
       // Leaving fullscreen is only cleanup, so it is bounded. On a real macOS
       // display requestFullscreen() resolves while the window is still animating
       // into its own Space, and an exitFullscreen() issued during that animation
-      // never settles. On mbp3 (macOS 27.2, Electron 45.2.3, 2026-11-17) it hung
+      // never settles. On a Mac (macOS 27.2, Electron 45.2.3, 2026-11-17) it hung
       // 3 of 3 runs when called at once and settled 2 of 2 after a 5 s wait
       // (to-do 8301, retired; first bounded for to-do 2181). The app never calls
       // exitFullscreen(), so this is a test-only stall.

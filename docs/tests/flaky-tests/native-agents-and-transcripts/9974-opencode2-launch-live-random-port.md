@@ -7,7 +7,7 @@
 - **Test:** a launched 2.x server loads only root's plugins, applies its start environment and hides its password.
 - **File:** apps/backend/src/core/opencode2/opencode2-launch.live.test.ts (the same pattern in apps/backend/src/core/opencode2/opencode2-package-cache.live.test.ts).
 - **Original command:** `RUN_LIVE_OPENCODE2=1 OPENCODE2_CLI_PATH=<copy of the pinned 2.2.6 linux-x64 binary> bun test src/core/opencode2/opencode2- --parallel=1` from `apps/backend` (the `verify:opencode2:live` set).
-- **Worker configuration:** one worker; Linux x64 (beelink2), 2.2.6 binary, scripted loopback model, no credentials.
+- **Worker configuration:** one worker; Linux x64 (Linux host B, x64, 16 cores), 2.2.6 binary, scripted loopback model, no credentials.
 - **Failure:** `expect(ready).toBe(true)` received `false` after 30,250.97 ms. Suite counts: 32 pass, 1 fail, 33 tests across 14 files (94.64 s). An earlier run of the same set passed.
 - **Isolated rerun:** the file alone, in four loops that each stopped at their first failure, failed on run 3, run 2, run 5 and run 8, so it is not caused by load from the rest of the set.
 - **Root cause:** a test bug. The test chose `39_000 + Math.floor(Math.random() * 1_000)` as the server's port. With its stderr captured, the failing run showed `opencode serve` exiting with code 1: `Failed to start server. Is port 39886 in use?`. The port belonged to something else on the host. The readiness loop kept polling for its full 30 s budget after the server had already exited. The package-cache live test used the same pattern (`40_000 + random`).

@@ -27,7 +27,7 @@ exited or its process identity was unavailable during the check.
 
 ## Reproduction attempt (2026-12-11, not reproduced)
 
-Host beelink2 (Linux 7.2.15, 16 cores), worktree at `69d101351`. Bun 1.4.4
+Linux host B (Linux 7.2.15, 16 cores), worktree at `69d101351`. Bun 1.4.4
 (the `mise.toml` pin) unless a run says 1.4.5. The case ran 245 times across
 the runs below and never failed.
 
@@ -70,8 +70,8 @@ left alone.
 
 That leaves three explanations, none observed: the stub shell exited on its
 own (for example a refused fork for `sleep 300 &`, which the shell reports
-in the daemon log; `/bin/sh` is bash on beelink2), something outside the launcher signalled
-it, or reading its `/proc` entries failed. On beelink2,
+in the daemon log; `/bin/sh` is bash on Linux host B), something outside the
+launcher signalled it, or reading its `/proc` entries failed. On Linux host B,
 `user@1000.service` and its parents show three `max` events in `pids.events`,
 so a process-count limit somewhere in that hierarchy has refused forks at
 least three times since boot. That is consistent with the first explanation

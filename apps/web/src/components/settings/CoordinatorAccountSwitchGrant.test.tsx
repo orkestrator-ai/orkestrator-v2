@@ -82,8 +82,8 @@ const record: CoordinatorAccountSwitchRecord = {
   requestId: "switch-account:c:1",
   at: new Date(Date.now() - 5 * 60_000).toISOString(),
   platform: "claude",
-  nodeId: "bk_beelink",
-  nodeName: "beelink",
+  nodeId: "bk_birch",
+  nodeName: "birch",
   fromAccountLabel: "Host login",
   toAccountId: "acct-work",
   toAccountLabel: "Work (work@example.com)",
@@ -193,8 +193,8 @@ describe("coordinator account-switch permission in Settings", () => {
     state = { ...state, grants: { claude: true, codex: false }, recentSwitches: [record] };
     show();
     await openLog();
-    const row = await screen.findByRole("listitem", { name: "Switch on beelink" });
-    expect(row.textContent).toContain("beelink");
+    const row = await screen.findByRole("listitem", { name: "Switch on birch" });
+    expect(row.textContent).toContain("birch");
     expect(row.textContent).toContain("Host login");
     expect(row.textContent).toContain("Work (work@example.com)");
     expect(row.textContent).toContain("orkestrator-v2 Coordinator");
@@ -213,9 +213,9 @@ describe("coordinator account-switch permission in Settings", () => {
       ...record,
       requestId: "older",
       at: new Date(Date.now() - 4 * 24 * 60 * 60_000).toISOString(),
-      nodeName: "rkmbp",
-      fromAccountLabel: "618BTrading",
-      toAccountLabel: "arkaydeusdev",
+      nodeName: "rowan",
+      fromAccountLabel: "101ATrading",
+      toAccountLabel: "sampledev",
       coordinatorName: "Project coordinator",
       reason: "User asked to move off the limited account",
     };
@@ -223,7 +223,7 @@ describe("coordinator account-switch permission in Settings", () => {
       ...record,
       requestId: "middle",
       at: new Date(Date.now() - 60 * 60_000).toISOString(),
-      nodeName: "mini",
+      nodeName: "mill",
     };
     // Delivered out of order; the dialog still lists newest first.
     state = { ...state, recentSwitches: [older, record, middle] };
@@ -238,11 +238,11 @@ describe("coordinator account-switch permission in Settings", () => {
     ).toBeTruthy();
     const rows = within(dialog).getAllByRole("listitem");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
-      "Switch on beelink",
-      "Switch on mini",
-      "Switch on rkmbp",
+      "Switch on birch",
+      "Switch on mill",
+      "Switch on rowan",
     ]);
-    expect(rows[2]!.textContent).toContain("618BTrading → arkaydeusdev");
+    expect(rows[2]!.textContent).toContain("101ATrading → sampledev");
     expect(rows[2]!.textContent).toContain(
       "Asked by Project Coordinator: “User asked to move off the limited account”",
     );
@@ -268,7 +268,7 @@ describe("coordinator account-switch permission in Settings", () => {
     state = { ...state, recentSwitches: [timed] };
     show();
     await openLog();
-    const row = await screen.findByRole("listitem", { name: "Switch on beelink" });
+    const row = await screen.findByRole("listitem", { name: "Switch on birch" });
     expect(row.textContent).toContain(
       "Allowed by a timer you set: you asked “check in 2 hours and switch if they are limited”",
     );
@@ -283,7 +283,7 @@ describe("coordinator account-switch permission in Settings", () => {
     state = { ...state, recentSwitches: [record] };
     refresh?.();
     const { dialog } = await openLog();
-    await within(dialog).findByRole("listitem", { name: "Switch on beelink" });
+    await within(dialog).findByRole("listitem", { name: "Switch on birch" });
     state = {
       ...state,
       recentSwitches: [record, { ...record, requestId: "2", nodeName: "other leaf" }],
@@ -343,7 +343,7 @@ describe("coordinator account-switch permission in Settings", () => {
     (state) => {
       render(<CoordinatorAccountSwitchNotices />);
       notice!({ payload: { ...record, state, message: "Check target" } });
-      const description = `The orkestrator-v2 Coordinator tried to switch the active Claude account on beelink from “Host login” to “Work (work@example.com)”: “Workers are about to hit the 5-hour limit”${state === "outcome-unknown" ? " The outcome is unknown. Check the active account on the target machine." : ""} Check target`;
+      const description = `The orkestrator-v2 Coordinator tried to switch the active Claude account on birch from “Host login” to “Work (work@example.com)”: “Workers are about to hit the 5-hour limit”${state === "outcome-unknown" ? " The outcome is unknown. Check the active account on the target machine." : ""} Check target`;
       expect(mockToastWarning).toHaveBeenCalledWith(
         "Account switch did not complete",
         expect.objectContaining({ description }),
@@ -373,7 +373,7 @@ describe("coordinator account-switch permission in Settings", () => {
 
   test("the notice names the machine, both accounts, the coordinator and the reason", () => {
     expect(describeCoordinatorAccountSwitch(record)).toBe(
-      "The orkestrator-v2 Coordinator switched the active Claude account on beelink from “Host login” to “Work (work@example.com)”: “Workers are about to hit the 5-hour limit”",
+      "The orkestrator-v2 Coordinator switched the active Claude account on birch from “Host login” to “Work (work@example.com)”: “Workers are about to hit the 5-hour limit”",
     );
   });
 });

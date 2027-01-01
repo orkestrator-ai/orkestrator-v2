@@ -190,7 +190,7 @@ What it costs, on the two repositories measured:
 | Location | Pruned by | When |
 | --- | --- | --- |
 | `<main checkout>/.turbo/cache` (shared by every worktree) | Turborepo, `cacheMaxAge` 7 days and `cacheMaxSize` 10 GB in `turbo.json` | Start of each `turbo run` |
-| `~/.config/orkestrator-v2-dev/profiles/*` (Linux; `~/Library/Application Support/orkestrator-v2-dev` on macOS) | `dev`/`dev:test` start; `dev:prune --older-than` for the empty directories a reset or prune leaves | Stopped profiles whose checkout no longer exists |
+| `~/.config/orkestrator-v2-dev/profiles/*` (Linux; `~/Library/Application Support/orkestrator-v2-dev` on macOS) | `dev`/`dev:test` start; `dev:prune --older-than` for the empty directories a reset or prune leaves | Stopped profiles whose checkout is gone ([what counts as gone](#commands)) |
 | Worktrees a dev profile registered in an outside repository | `dev:reset`, `dev:prune`, start-up pruning | With the profile; branches only when merged |
 | A profile's macOS `safeStorage` key, the login Keychain item `<electronTitle> Safe Storage` | `dev:reset`, `dev:prune`, start-up pruning | After the profile state is gone; only the title `dev:test` gives that profile id, and only for the profile under the default development root. Matched by service alone: Electron 45.2.3 names the account `<electronTitle> Key`, earlier builds `<electronTitle>` (checked live on macOS 27.2 on 2026-11-13, when the old account match was found to remove nothing). Only `development` profiles make one: agent-test profiles use Chromium's mock Keychain on macOS |
 | `orkestrator-v2:dev-<hash>` images of a deleted checkout | Start-up pruning, `dev:prune` | With the last profile that used them |
@@ -288,6 +288,14 @@ mise run dev:prune --older-than 14      # ... and stopped profiles idle for 14 d
 mise run dev:prune --force              # explicitly discard changes in linked worktrees
 mise run dev:reset --profile <name>     # remove one stopped profile (--stop-first stops it)
 ```
+
+A checkout is gone when its folder does not exist, or when the folder has
+`output/agent-testing` but neither `.git` nor `mise.toml`, as after a test run
+that outlived its environment wrote its output there again. Any other folder
+does not count as gone, such as an empty one or one with only a stray file, and
+neither does a path that cannot be read. The folder itself is never deleted, so
+a small `output/agent-testing` can stay behind; remove it by hand once you have
+looked at it.
 
 `dev:prune` never touches a running profile or a `profile.json` that
 describes another directory. Directories without a valid profile sentinel

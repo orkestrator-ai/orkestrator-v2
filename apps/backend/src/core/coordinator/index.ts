@@ -177,7 +177,11 @@ export {
 export { coordinatorProviderQualifications } from "./providers.js";
 export {
   admittedMergeRequests,
+  MERGE_SETTING_CHANGED,
+  nothingPermitted,
   turnMayRequestMerge,
   turnMergeRequest,
   type ReadMergeTarget,
+  type SettledMerge,
 } from "./merge-request.js";
+export { SentMergeInstructions, sentTextDigest, type SentMessage } from "./sent-merges.js";

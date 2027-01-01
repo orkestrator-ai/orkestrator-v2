@@ -11,7 +11,7 @@ import {
 import { useFilesPanelStore } from "../../apps/web/src/stores/filesPanelStore";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 
-const leaf = "bk_mini" as BackendId;
+const leaf = "bk_mill" as BackendId;
 const MINUTE = 60_000;
 const ago = (minutes: number) => Date.now() - minutes * MINUTE;
 

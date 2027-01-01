@@ -9,7 +9,7 @@
   `e2e/agent-testing/sidebar-project.ts:17`.
 - **Base:** `922113751` (`main`), branch `20261208-004236-320feaa13e4c` with
   this sweep's spec changes (they do not touch this step).
-- **Host:** Linux (omarchy-hp, 12 cores), headless, credential-free; other
+- **Host:** Linux host C (12 cores), headless, credential-free; other
   worktrees' suites were running (load average 18.9, 29.7 and 28.0 over 1, 5
   and 15 minutes, read about 15 minutes after this run).
 - **Command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name design-isolated-N -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex`
@@ -37,7 +37,7 @@ the 30 s went. Nothing was changed.
 
 - **Base:** `69d101351` (`main`), branch
   `sidebar-project-reload-cc5cc1f13c0e-r1`, no other change.
-- **Host:** Linux (omarchy-hp, 12 cores), headless, credential-free; load
+- **Host:** Linux host C (12 cores), headless, credential-free; load
   average about 4 at the start, under 1 in the 15-minute figure.
 - **Profile:** one isolated profile,
   `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile flaky-10142-cc5c --fixture --headless --no-agent-credentials --no-host-seed --agent-platforms codex`,

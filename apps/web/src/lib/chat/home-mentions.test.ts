@@ -289,12 +289,12 @@ describe("machines", () => {
 
   test("with the same name carry a short id", () => {
     const twins = [
-      remote("bk_first-node", "Mini", [], []),
-      remote("bk_other-node", "Mini", [], []),
+      remote("bk_first-node", "Mill", [], []),
+      remote("bk_other-node", "Mill", [], []),
     ];
-    expect(labels(search({ nodes: twins })("mini"))).toEqual([
-      "Machine Mini (id first-no)",
-      "Machine Mini (id other-no)",
+    expect(labels(search({ nodes: twins })("mill"))).toEqual([
+      "Machine Mill (id first-no)",
+      "Machine Mill (id other-no)",
     ]);
   });
 

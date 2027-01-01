@@ -8,11 +8,11 @@ function mail(overrides: Partial<PeerMailPresentation> = {}): PeerMailPresentati
     messageId: "mail-1",
     kind: "notice",
     sender: "Orkestrator workflow",
-    subject: "Claude Code moved to b@example.com on mini",
+    subject: "Claude Code moved to b@example.com on mill",
     warning: "Orkestrator status notice.",
-    body: "Automatic account switching moved Claude Code on mini from a@example.com to b@example.com, because its general weekly limit reached 98%. Nothing needs doing.",
+    body: "Automatic account switching moved Claude Code on mill from a@example.com to b@example.com, because its general weekly limit reached 98%. Nothing needs doing.",
     notice: {
-      resource: { kind: "account-switch", id: "claude", label: "mini" },
+      resource: { kind: "account-switch", id: "claude", label: "mill" },
       accountSwitch: { provider: "Claude Code", from: "a@example.com", to: "b@example.com" },
       state: "account-switched",
       tone: "info",
@@ -27,7 +27,7 @@ describe("AccountSwitchNotice", () => {
   test("is one quiet line from the old account to the new one", () => {
     const { container } = render(<AccountSwitchNotice mail={mail()} timestampLabel="10:04" />);
     const row = container.querySelector<HTMLElement>("[data-account-switch-notice]")!;
-    expect(row.textContent).toBe("Claude Code· minia@example.comb@example.com10:04");
+    expect(row.textContent).toBe("Claude Code· milla@example.comb@example.com10:04");
     // Not a mail tile: no body, no buttons, none of the notice's prose.
     expect(container.querySelector("[data-mail-tile]") === null).toBe(true);
     expect(container.querySelectorAll("button")).toHaveLength(0);
@@ -46,6 +46,6 @@ describe("AccountSwitchNotice", () => {
         })}
       />,
     );
-    expect(container.textContent).toBe("Claude Code moved to b@example.com on mini");
+    expect(container.textContent).toBe("Claude Code moved to b@example.com on mill");
   });
 });

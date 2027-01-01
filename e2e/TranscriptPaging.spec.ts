@@ -2,11 +2,12 @@ import { expect, test, type Locator } from "@playwright/test";
 import { expectPlaceHeld, holdPosition } from "./transcript-hold";
 import { scrollQuiet } from "./scroll-quiet";
 import { slowEveryFrame, waitForFrames } from "./slow-frames";
-import { scrollDiagnostics, startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
-
-// What animates the layout around a held row. The probe is given these so that it
-// can also sample slow WebKit frames, whose samples are all late (flake 10774).
-const layoutAnimations = ".tool-group-fold-content, .tool-group-head-enter";
+import {
+  LAYOUT_ANIMATIONS,
+  scrollDiagnostics,
+  startAnchorProbe,
+  stopAnchorProbe,
+} from "./transcript-anchor-probe";
 
 // Finish the fixture's React lifetime before Playwright closes its context.
 // This stops view-owned polling, observers and scroll restoration while the
@@ -209,7 +210,7 @@ for (const view of ["native", "reviewer"]) {
         // Sample the held tool through the whole transition, not only once it
         // settles: a visible jump followed by recovery is a failure.
         if (slowFrames) await slowEveryFrame(page);
-        await startAnchorProbe(list, "call-40", slowFrames ? layoutAnimations : undefined);
+        await startAnchorProbe(list, "call-40", slowFrames ? LAYOUT_ANIMATIONS : undefined);
         await load.click();
         await expect(load).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Loading…", exact: true })).toHaveCount(0);
@@ -900,7 +901,7 @@ for (const slowFrames of [false, true]) {
     const before = await offsetOf();
     expect(before).not.toBeNull();
     if (slowFrames) await slowEveryFrame(page);
-    await startAnchorProbe(list, held!, slowFrames ? layoutAnimations : undefined);
+    await startAnchorProbe(list, held!, slowFrames ? LAYOUT_ANIMATIONS : undefined);
 
     await page.evaluate(() =>
       (

@@ -244,12 +244,24 @@ export type CoordinatorControlScope = {
    * workspace, never a credential or tool argument.
    */
   statusTurn?: true;
+  /**
+   * The user sent a merge instruction into that turn, so a merge may be tried.
+   * The command checks that it arrived and names the pull request
+   * (`assertSteeredMerge`).
+   */
+  mergeSteered?: true;
 };
 
 export type { CoordinatorPollGuard };
 
 /** What a status-question turn may call besides tools that declare themselves read-only. */
 const STATUS_TURN_TOOLS: ReadonlySet<string> = new Set(["answer_status_question", "ack_message"]);
+
+/** A merge, or taking one back: whether it is permitted is the merge's own check. */
+const isMergeCall = (tool: string, input: unknown): boolean =>
+  tool === "github_write" &&
+  isRecord(input) &&
+  (input.kind === "merge" || input.kind === "cancel-merge");
 
 /**
  * Registers only the tools a credential may use, so `tools/list` never offers
@@ -397,7 +409,12 @@ export async function createControlMcp(
     coordinatorScope
       ? async (tool, input, readOnly) => {
           // Undeclared means refused: a new tool must say it is read-only to run here.
-          if (coordinatorScope.statusTurn && !readOnly && !STATUS_TURN_TOOLS.has(tool))
+          if (
+            coordinatorScope.statusTurn &&
+            !readOnly &&
+            !STATUS_TURN_TOOLS.has(tool) &&
+            !(coordinatorScope.mergeSteered && isMergeCall(tool, input))
+          )
             throw new Error(COORDINATOR_STATUS_TURN_REFUSAL);
           const target = COORDINATOR_ENVIRONMENT_ACTIONS.get(tool)?.(isRecord(input) ? input : {});
           if (

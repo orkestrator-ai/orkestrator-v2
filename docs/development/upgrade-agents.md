@@ -333,9 +333,10 @@ every backend-only host, then restart the service.
 - **It is idempotent and self-repairing.** Verified installs are reused (a repeat
   run takes about two seconds), and a binary that no longer matches its digest is
   fetched again.
-- **A running backend does not notice.** The default is chosen at startup, and
-  bridges already launched keep the executable they resolved, so restart after
-  installing.
+- **A running backend does not notice.** The default is chosen at startup, so
+  restart after installing. The repair a backend runs itself (**Install** or
+  **Repair agent tools** in Settings, `host.toolchain.repair`) needs no restart
+  ([host-updates.md](../architecture/host-updates.md#when-a-new-set-of-tools-takes-effect)).
 - **A service runs it for you.** A backend installed with `orkestrator service
   install` runs it before every start of a release, and its self-update runs the
   new release's installer before it restarts. Any other backend-only host does
@@ -1350,12 +1351,12 @@ members, `initialize_not_first` and `config_file_invalid`, now mapped in
 `config_file_invalid` and `worktree_resume_refused` put the specifics there.
 Not rerun at 2.1.319: the billed coordinator-skills probe (in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)).
-The macOS sandbox checks passed at 2.1.319 on 2026-11-14 on arktech-mini
-(macOS 27.2, arm64, Bun 1.4.4), with the SDK's bundled CLI, temporary Claude
-homes, a fixture-only API key and a scripted loopback model:
-`mise run verify:claude:sandbox-live` 1 of 1 (99 assertions: no write outside
-the workspace and no unlisted host, with or without an escape request, and
-no approval card for either; an asking escape writes only once accepted),
+The macOS sandbox checks passed at 2.1.319 on 2026-11-14 on Mac A
+(Apple M5 Pro, 18 cores; macOS 27.2, arm64, Bun 1.4.4), with the SDK's bundled
+CLI, temporary Claude homes, a fixture-only API key and a scripted loopback
+model: `mise run verify:claude:sandbox-live` 1 of 1 (99 assertions: no write
+outside the workspace and no unlisted host, with or without an escape request,
+and no approval card for either; an asking escape writes only once accepted),
 `conformance-coordinator-sandbox-live.test.ts` 18 of 18 with the Linux-only
 `read-only-required-refused` skipped, and the read-boundary live test 6 of
 6. The first run of the coordinator file lost two cases to the fixture's
@@ -1687,10 +1688,11 @@ streaming, questions, abort, resume, model discovery, and a background task.
 
 ### Signed-in checks at the 2026-11-28 pins
 
-Run on 2026-11-28 on mbp3 (macOS 27.2, arm64) against `main` at `a2fd20d91`,
-with the user's approval for billed turns. It covered 1020 (retired) task 9's
-signed-in part, 1031 (retired) task 9's signed-in part and 1031 tasks 10 to
-15, in one disposable profile, `qa-signin-batch`:
+Run on 2026-11-28 on Mac B (MacBook Pro, Apple M5 Max, 18 cores; macOS 27.2,
+arm64) against `main` at `a2fd20d91`, with the user's approval for billed turns.
+It covered 1020 (retired) task 9's signed-in part, 1031 (retired) task 9's
+signed-in part and 1031 tasks 10 to 15, in one disposable profile,
+`qa-signin-batch`:
 
 - Started with `mise run dev:test --fixture --fixture-environments
   local,container --headless --no-host-seed`, every credential source, and
@@ -1700,7 +1702,7 @@ signed-in part, 1031 (retired) task 9's signed-in part and 1031 tasks 10 to
   2.3.1, Pi 1.5.2, Cursor SDK 1.4.1 and Grok 1.0.88.
 - Logins: Claude, Codex, OpenCode and Pi were signed in. Cursor had no valid
   login and Grok's had expired (see their sections).
-- Evidence, git-ignored on mbp3: `output/qa-batch/`,
+- Evidence, git-ignored on Mac B: `output/qa-batch/`,
   `output/agent-testing/qa-signin-*/` and screenshots in
   `output/visual-previews/`.
 
@@ -2534,7 +2536,7 @@ the pinned binary's parser over the production argument shape.
 
 ### Signed-in checks at the 2026-11-28 pins (Codex)
 
-From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). Codex 0.169.0 on the host's ChatGPT login (the profile's
+From the 2026-11-28 signed-in run on Mac B (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). Codex 0.169.0 on the host's ChatGPT login (the profile's
 access-only snapshot). Billed: 7 Codex turns, plus one sub-agent child turn.
 
 - **Web-search canary** (1020 (retired) task 9 step 3): pass (33.1 s).
@@ -2719,6 +2721,12 @@ To bump it:
      (`GET /api/experimental/job`, experimental upstream, `Job.Info`) and
      `DELETE /api/shell/{id}`, which a stop uses; then
      `opencode2-shell-timeout.live.test.ts`.
+   - How a shell command is split and checked (`shell/scan.ts`,
+     `shell/parse.ts`, `shell/permissions.ts`): a reviewer's rules and guard
+     (`opencode2/policy-rules.ts`, `review-shell-plugin.ts`) rely on it, and the
+     guard hands Git its settings in an `export` the check must go on dropping;
+     then `opencode2-review-shell.live.test.ts`, which refuses a binary that is
+     not the pin.
 
 At 2.3.0 (re-checked 2026-11-17, Linux x64, all without a login): the live
 set passed (52 tests in 20 files, the new `opencode2-subagents.live.test.ts`
@@ -2795,7 +2803,10 @@ passed (55 tests in 21 files) after four changes the release forced.
   fold.
 - **Model list.** The model routes no longer wait for plugins, so the first
   read in a fresh location is empty for about 200 ms. An empty list is read
-  again after `awaitPlugins` (`readOpenCode2ModelCatalogue`).
+  again after `awaitPlugins` (`readOpenCode2ModelCatalogue`). Host work without
+  a session waits for the plugins before its first read
+  (`withOpenCode2HostDatabaseServer`), because the list can also be partial and
+  the integration routes answer the same way (measured on 2.6.6).
 - **Read-only boundary.** `experimental_image_generate` became
   `generate_image`, and `generate_video` is offered whenever a provider has a
   video model. 2.4.0 maps the old name only in configuration files, so a
@@ -2888,7 +2899,7 @@ The `real-stack` and `container` halves were not re-run for 2.5.1.
 
 ### Signed-in checks at the 2026-11-28 pins (OpenCode)
 
-From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). OpenCode 2.3.1 on the host's `opencode` and `opencode-go` API keys.
+From the 2026-11-28 signed-in run on Mac B (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). OpenCode 2.3.1 on the host's `opencode` and `opencode-go` API keys.
 Billed: 5 OpenCode turns, plus one sub-agent child turn.
 
 - **`close-retention-live.spec.ts`** (1031 (retired) task 9 step 2): pass
@@ -3255,7 +3266,7 @@ On upgrade, check the new SDK's `navigateTree` and
 
 ### Signed-in checks at the 2026-11-28 pins (Pi)
 
-From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). Pi 1.5.2, with the host's `openai-codex` subscription login and its
+From the 2026-11-28 signed-in run on Mac B (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). Pi 1.5.2, with the host's `openai-codex` subscription login and its
 `opencode-go` key. Billed: 8 Pi turns. `--wait` exits 7 on every Pi turn with
 "Completion of pi runs is not qualified", as `public-api/providers.ts` intends.
 That is not a turn failure.
@@ -3624,7 +3635,7 @@ rather than be widened.
 
 ### Signed-in checks at the 2026-11-28 pins (Cursor)
 
-From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). None ran: there was no valid login. The `dev:test` Cursor
+From the 2026-11-28 signed-in run on Mac B (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). None ran: there was no valid login. The `dev:test` Cursor
 credential route found no unexpired host key and wrote no snapshot, and the
 backend reported Cursor `signed-out`. No sign-in was attempted. Left open, at
 Cursor SDK 1.4.1:
@@ -4261,7 +4272,7 @@ observes it.
 
 ### Signed-in checks at the 2026-11-28 pins (Grok)
 
-From the 2026-11-28 signed-in run on mbp3 (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). None ran: there was no valid login. The host Grok login expired
+From the 2026-11-28 signed-in run on Mac B (see the Claude section's [signed-in checks](#signed-in-checks-at-the-2026-11-28-pins) for the profile, pins and evidence). None ran: there was no valid login. The host Grok login expired
 at 2026-11-27T01:28:51Z, so the launcher withheld it, and the backend reported
 `needs-auth`. No sign-in was attempted. Left open, at Grok 1.0.88:
 
@@ -4484,7 +4495,7 @@ both stale production pins and meaningless mechanical fixture churn.
 
 The phase 1 bump (Codex 0.177.1, ACP SDK 2.15.0, Grok 1.0.106, Antigravity
 1.5.29) built and smoked the image in its own session on 2026-12-11, on
-beelink (Linux x86_64, Docker 29.9.2), without credentials:
+Linux host A (x64, 16 cores, Docker 29.9.2), without credentials:
 
 - **Image build: passed.** `mise run docker:build:dev` built
   `orkestrator-v2:dev-5afbc2ce5fca` (image id `sha256:8a33859a5784…`, amd64)
@@ -4507,8 +4518,8 @@ configuration that leaves out `danger-full-access`.
 
 The 2026-12-03 upgrade (#2629) could not build the image or run the
 final-image smoke, because its session was refused the Docker socket. Both
-were run afterwards, on 2026-12-06, on beelink (Linux x86_64, Docker 29.9.2),
-at `main` `5124c9a58`, without credentials and with fake engines only:
+were run afterwards, on 2026-12-06, on Linux host A (Linux x86_64, Docker
+29.9.2), at `main` `5124c9a58`, without credentials and with fake engines only:
 
 - **Image build: passed.** `mise run docker:build:dev` built
   `orkestrator-v2:dev-7fabb319e3db` (image id `sha256:54b133357b8c…`, amd64).
@@ -4548,7 +4559,7 @@ at `main` `5124c9a58`, without credentials and with fake engines only:
     the Files spec opens that container, its unread toast appears over the
     Files panel's Changes tab, and the pointer hovering it keeps it open.
     To-do 8348 (retired 2026-12-07) tracked the fix. The spec dismisses the
-    toast after each selection. On beelink at `5bdc0b951` (2026-12-07), the
+    toast after each selection. On Linux host A at `5bdc0b951` (2026-12-07), the
     ordered pair passed 7 of 7 and the Files spec alone passed 3 of 3. The
     isolated Docker suite then failed only the narrow
     `container-settings.spec.ts` case, blocked by the same toast. That spec

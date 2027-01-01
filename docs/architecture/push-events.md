@@ -852,9 +852,9 @@ observation latency under 250 ms on a local fixture. All three were met.
 ### The polling baseline (2026-11-15)
 
 Taken with the two live specs the efficiency rules name for transport
-changes, on isolated `dev:test` profiles on arktech-mini (macOS, Apple
-silicon, other work running). The baseline used `a8b89f154` as its base,
-with the live-tab spec edits for workload A. Those edits, including the
+changes, on isolated `dev:test` profiles on Mac A (Apple M5 Pro, 18 cores;
+macOS, Apple silicon, other work running). The baseline used `a8b89f154` as its
+base, with the live-tab spec edits for workload A. Those edits, including the
 two-viewer case, landed in `0b89e9be4`. Before push, a visible running
 Claude tab sent about 2.1 requests a second (to-do 1202, retired, task 4),
 one combined read (`get_native_agent_live_update`) per 500 ms round.
@@ -1150,16 +1150,17 @@ Claude run does not use the Pi bridge.
 
 ### Live spec A, real Claude (2026-11-28)
 
-Baseline A rerun with push on beelink (Linux x64, other work running) at
-`a8e5ea708`, isolated profile `push-quiet-beelink` (`--headless`,
-`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, `--credential-source claude`),
-with the user's approval for three billed turns: `running-quiet` sends two
-(the quiet turn and the reconnect turn) and `running-quiet-two-viewers` one,
-each running a foreground `sleep`. The spec selects the catalogue's Haiku
-entry. Both cases passed at the first attempt. The spec does not record the
-`push` block, so a side process polled `/__orkestrator/metrics` every 2 s and
-kept only that block; it started late, so the one-viewer `push` figures cover
-22.095 s of the 40 s window and the two-viewer ones 38.221 s.
+Baseline A rerun with push on Linux host A (x64, 16 cores, other work
+running) at `a8e5ea708`, isolated profile `push-quiet-linux-host-a`
+(`--headless`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`,
+`--credential-source claude`), with the user's approval for three billed turns:
+`running-quiet` sends two (the quiet turn and the reconnect turn) and
+`running-quiet-two-viewers` one, each running a foreground `sleep`. The spec
+selects the catalogue's Haiku entry. Both cases passed at the first attempt. The
+spec does not record the `push` block, so a side process polled
+`/__orkestrator/metrics` every 2 s and kept only that block; it started late, so
+the one-viewer `push` figures cover 22.095 s of the 40 s window and the
+two-viewer ones 38.221 s.
 
 | Measure | Baseline A, one viewer | Push, one viewer | Push, two viewers (first / second) |
 | --- | --- | --- | --- |
@@ -1184,9 +1185,9 @@ kept only that block; it started late, so the one-viewer `push` figures cover
 
 ### Discovery answers in a quiet running Claude tab (2026-11-28)
 
-The beelink averages (16.8 and 22.3 KB) were far above the few hundred bytes
-an `unchanged` discovery answer costs, and the gateway's totals could not say
-how many were `unchanged`. Measured per answer on arktech-mini at
+The Linux host A averages (16.8 and 22.3 KB) were far above the few hundred
+bytes an `unchanged` discovery answer costs, and the gateway's totals could not
+say how many were `unchanged`. Measured per answer on Mac A at
 `a8e5ea708` (two billed Haiku turns, Claude CLI 2.1.326, a profile with
 `--no-host-seed --credential-source claude`, reconnect turn skipped):
 
@@ -1196,7 +1197,7 @@ how many were `unchanged`. Measured per answer on arktech-mini at
 | Two viewers, first | 2 | 1 (481 B) | 1 (26,693 B) | 27,174 |
 | Two viewers, second | 1 | 0 | 1 (26,693 B) | 26,693 |
 
-Beelink's totals fit the same split exactly: 33,670 = 481 + 33,189 and
+Linux host A's totals fit the same split exactly: 33,670 = 481 + 33,189 and
 66,859 = 481 + 2 × 33,189 (its command catalogue is larger).
 
 - **What changed.** The first renewal after the view mounted (about 30 s
@@ -1320,10 +1321,10 @@ How the case is built:
 
 ### Not measured
 
-- **The host effect.** The polling baseline ran only on arktech-mini and the
-  real-Claude push rerun only on beelink; the baseline's 2.2 requests a
+- **The host effect.** The polling baseline ran only on Mac A and the
+  real-Claude push rerun only on Linux host A; the baseline's 2.2 requests a
   second agrees with 1202's 2.1, but the old commit was not rerun on
-  beelink.
+  Linux host A.
 - **A real slow link.** The 400 kbit/s figures use a simulated queue in place
   of the socket's. How much a phone's kernel, Tailscale or a proxy holds beyond
   what the gateway sees was not measured

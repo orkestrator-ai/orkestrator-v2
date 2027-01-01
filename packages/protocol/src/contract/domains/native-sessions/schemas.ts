@@ -542,6 +542,11 @@ export const PendingSteerSchema = openRecord({
    * can be long after `createdAt`. A Retry keeps the first one.
    */
   unconfirmedAt: optionalString,
+  /**
+   * What the coordinator is told about merging beside the user's text. Kept so
+   * that a repeated send is byte for byte the same.
+   */
+  mergeNote: optionalString,
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingSteer = Mutable<typeof PendingSteerSchema.Type>;
@@ -570,6 +575,8 @@ export const WaitingSteerSchema = openRecord({
   unread: Schema.optional(Schema.Literal(true)),
   /** The queued message it was, with its settings, when it came from the queue. */
   queueMessage: Schema.optional(Schema.Unknown),
+  /** As on the pending record. */
+  mergeNote: optionalString,
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentWaitingSteer = Mutable<typeof WaitingSteerSchema.Type>;

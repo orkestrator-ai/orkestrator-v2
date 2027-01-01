@@ -78,7 +78,7 @@ import {
   wantsHtml,
 } from "./gateway-internals.js";
 import type { ListenerKind, GatewayRequestMetrics } from "./gateway-internals.js";
-import { parseHostUpdaterReport } from "@orkestrator/protocol/host-maintenance";
+import { parseHostUpdaterReport } from "@orkestrator/protocol/host-updater-report";
 import {
   BACKEND_CAPABILITIES,
   BACKEND_HELLO_PATH,

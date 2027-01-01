@@ -36,7 +36,7 @@ import {
   withCoordinatorReceipt,
   type CoordinatorCaller,
 } from "./action-scope.js";
-import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { assertSteeredMerge, mergeCoordinatorPr } from "./authorized-merge.js";
 import { cancelMergeRequest } from "./merge-permissions.js";
 import { projectPullUrl } from "./merge-request.js";
 import { launchWorkerPr, launchWorkerResolve } from "./pr.js";
@@ -318,8 +318,16 @@ export function registerCoordinatorSurfaceActions(
     }
   });
 
+  /** Control MCP says so when the newest turn answers a status question. */
+  const isStatusTurn = (scope: unknown): boolean =>
+    (scope as { statusTurn?: unknown } | undefined)?.statusTurn === true;
+
   register(mergeCoordinatorPrCommand, async (args, context) => {
     const caller = await coordinatorCaller(args.scope, context);
+    if (isStatusTurn(args.scope)) {
+      const url = await projectPullUrl(context.storage, caller.projectId, args.number);
+      if (url) await assertSteeredMerge(context.storage, caller, url);
+    }
     return mergeCoordinatorPr(context, caller, args.number);
   });
 
@@ -327,6 +335,7 @@ export function registerCoordinatorSurfaceActions(
     const caller = await coordinatorCaller(args.scope, context);
     const url = await projectPullUrl(context.storage, caller.projectId, args.number);
     if (!url) throw new Error("Expected a pull request in this project's GitHub repository.");
+    if (isStatusTurn(args.scope)) await assertSteeredMerge(context.storage, caller, url);
     return { url, ended: await cancelMergeRequest(context.storage, caller, url) };
   });
 

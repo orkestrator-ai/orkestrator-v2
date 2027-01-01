@@ -16,8 +16,8 @@ function message(overrides: Partial<AgentMailMessage>): AgentMailMessage {
     createdAt: "2026-11-04T03:00:00.000Z",
     from: {
       kind: "node",
-      nodeId: "bk_mini",
-      nodeName: "mini",
+      nodeId: "bk_mill",
+      nodeName: "mill",
       role: "coordinator",
       projectId: "project",
       environmentId: "coordinator:c:v",

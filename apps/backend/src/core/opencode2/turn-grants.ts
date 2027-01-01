@@ -12,6 +12,9 @@
  *   `{ requestId, settled: false }`) into the session, reads them back, and
  *   only then may the prompt be sent. A grant that did not persist refuses
  *   the turn before anything is dispatched.
+ * - **A reviewer's shell needs its guard.** Its rules cannot see everything
+ *   (`review-shell-plugin.ts`), so a turn that carries them is refused unless
+ *   the server lists the guard plugin as active.
  * - **Ownership lives in OpenCode.** The owner, the session's base rules and
  *   its reviewer marker are session metadata, so a recreated provider can
  *   settle a turn, and an old request cannot revoke a newer one's grant.
@@ -33,6 +36,8 @@ import {
 } from "../agent-provider-contract.js";
 import { openCode2ConfiguredUserMcpServers } from "./mcp.js";
 import { OpenCode2RequestError, type OpenCode2Client } from "./client.js";
+import { OPENCODE_REVIEW_SHELL_MARKER } from "./policy-rules.js";
+import { OPENCODE2_REVIEW_SHELL_PLUGIN_ID } from "./review-shell-plugin.js";
 import {
   openCode2SteadyRules,
   openCode2TurnNeedsGrant,
@@ -44,6 +49,8 @@ import {
 import type { OpenCode2PermissionRule, OpenCode2Session } from "./types.js";
 
 const METADATA_VERSION = 1;
+/** A location loads its plugins within a second; a server still starting may need longer. */
+const REVIEW_SHELL_GUARD_TIMEOUT_MS = 30_000;
 
 /** What Orkestrator keeps under `metadata.orkestrator` on a 2.x session. */
 export interface OpenCode2SessionMarker {
@@ -147,6 +154,9 @@ export class OpenCode2TurnGrants {
         return;
       }
       const rules = openCode2TurnRules(base, sessionId, input);
+      if (rules.some((rule) => rule.action === OPENCODE_REVIEW_SHELL_MARKER)) {
+        await this.requireReviewShellGuard();
+      }
       const owner = {
         version: METADATA_VERSION,
         requestId: turn.requestId,
@@ -166,9 +176,23 @@ export class OpenCode2TurnGrants {
       if (error instanceof OpenCode2RequestError && error.status === 404) {
         throw new PromptRejectedError("The OpenCode 2 session was not found");
       }
+      if (error instanceof ProviderDispatchPreparationError) throw error;
       throw new ProviderDispatchPreparationError("OpenCode 2 turn permissions are unavailable", {
         cause: error,
       });
+    }
+  }
+
+  /** Refuses the turn unless the guard is active in the session's location right now. */
+  private async requireReviewShellGuard(): Promise<void> {
+    const state = await this.client.awaitPlugins({
+      timeoutMs: REVIEW_SHELL_GUARD_TIMEOUT_MS,
+      pluginId: OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
+    });
+    if (state !== "loaded") {
+      throw new ProviderDispatchPreparationError(
+        `OpenCode's reviewer shell guard is not active (${state}), so the review was not started; restart the environment`,
+      );
     }
   }
 

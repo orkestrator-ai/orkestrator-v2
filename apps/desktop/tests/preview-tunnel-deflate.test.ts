@@ -189,8 +189,8 @@ describe("tunnel per-frame deflate (network-bytes 3010)", () => {
     expect(previewTunnelPeerIsRemote(url)).toBe(false);
     expect(previewTunnelPeerIsRemote("ws://localhost:1/x")).toBe(false);
     expect(previewTunnelPeerIsRemote("wss://[::1]:1/x")).toBe(false);
-    expect(previewTunnelPeerIsRemote("wss://machine.tail1234.ts.net/x")).toBe(true);
-    expect(previewTunnelPeerIsRemote("ws://100.64.1.2:4000/x")).toBe(true);
+    expect(previewTunnelPeerIsRemote("wss://machine.tailnet.ts.net/x")).toBe(true);
+    expect(previewTunnelPeerIsRemote("ws://100.64.0.2:4000/x")).toBe(true);
     expect(previewTunnelPeerIsRemote("not a url")).toBe(false);
   });
 

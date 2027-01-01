@@ -16,6 +16,7 @@ Arch host running the AppImage build. Most steps apply to any Linux host.
 | Core dump `SIGBUS`, `--type=utility` network service, on quit | Chromium child outliving the main process | `coredumpctl`; journal shows `tmp-.mount_orkest….mount: Deactivated` the same second |
 | `core.<pid>` (about 1 GB) in a checkout, SIGTRAP, `electron --ozone-platform=headless` | A headless `dev:test` profile's Electron main process | The profile's `logs/electron.log`: `FATAL` line just before `exited with signal SIGTRAP`; see section 5 |
 | Core dump of `~/.cache/ms-playwright/…/chrome` | A test's Playwright browser, not the app | `coredumpctl`; its command line has `--user-data-dir=/tmp/playwright_chromiumdev_profile-*` |
+| Nothing died, but an Electron main process holds a whole processor core for hours after its launcher or terminal went away | The reader of its stdout and stderr | `strace -c -p <PID>` or `/proc/<PID>/io`: thousands of failing writes a second; `ss -xp` shows the sockets on descriptors 1 and 2 without a peer. Each write failed with EPIPE, which became an uncaught exception that was logged to the same stream. Fixed by `apps/desktop/electron/standard-streams.ts`; older builds still do it |
 | Everything times out (mail, MCP, controls) but nothing died | Nothing: the backend's or the desktop's event loop was held | App log: `[event-loop] stalled lagMs=N` (`[desktop] main-thread.stalled` for the desktop), or a gap in the log followed by `[Backend] Dropped N log line(s) … the log reader was not draining output` (the desktop stopped reading); `eventLoop` and `consoleOutput` in `/__orkestrator/metrics`. See todo 0741 |
 
 Commands:
@@ -294,7 +295,7 @@ its PID, never by name: a running app follows events with the same command.
 
 ## 7. A native dialog during a quit (macOS SIGSEGV)
 
-Unlike the rest of this page, this was found on macOS: on mbp3's real display
+Unlike the rest of this page, this was found on macOS: on Mac B's real display
 on 2026-11-15 (to-do 6303, retired that day). A main-process exception raised
 during `will-quit`, after every window had closed, opened the uncaught-exception
 dialog on a newly created host window (`native-dialogs.ts` gives every macOS
@@ -334,18 +335,18 @@ Self-improvement raises `logging:writer-died:desktop` when the essential log
 holds a desktop `essential.started` with no `essential.stopped` since the
 previous one. The essential log has no messages or stacks, so the signal says
 only that the marker is missing. Found on 2026-11-22 (one occurrence on
-omarchy-hp, 2026-11-15T21:13:03Z; that machine's files could not be read), the
-known ways to get it without a crash:
+Linux host C, x64, 12 cores, 2026-11-15T21:13:03Z; that machine's files could
+not be read), the known ways to get it without a crash:
 
 | Cause | What the log shows | Status |
 | --- | --- | --- |
 | An AppImage update used to start the new version as soon as the old one released the single-instance lock, while the old one was still quitting | `started`, `started`, then the old process's `stopped` after the second start | Fixed: the updater applies the image, then schedules a restart after orderly exit only when the stop marker has been confirmed. An unconfirmed stop leaves the installed image for manual launch |
 | "Close application" on the missing-CLI dialog, which called `app.exit(0)` and skipped `will-quit` (and with it the backend's drain) | The backend's last lines, no `quit.stopping-backend`, no `stopped` | Fixed: exit code 0 is an ordinary `app.quit()` (`exitApplication`) |
-| Logout, reboot or shutdown on Omarchy. Omarchy sets `DefaultTimeoutStopSec=5s`, so `user@1000.service` gets 5 s (`systemctl show user@1000.service -p TimeoutStopUSec`, seen on beelink2) | In the affected desktop run, look for `quit.signal-received` and then `essential.stopped`. `quitAlreadyRequested` says whether a quit request had already reached Electron. Inspect the records for that run up to the next desktop `essential.started`. | SIGTERM and SIGHUP cap the backend drain at 3 s after receipt, or earlier when the existing allowance runs out. The log holds release by 4.5 s. An ordinary quit keeps its existing backend and log timeouts. The 2026-11-15 incident is unconfirmed. Select its journal by UTC time or exact boot ID ([to-do 8315](../todo/cross-cutting/8315-desktop-killed-during-system-shutdown.md), task 2). |
+| Logout, reboot or shutdown on Omarchy. Omarchy sets `DefaultTimeoutStopSec=5s`, so `user@1000.service` gets 5 s (`systemctl show user@1000.service -p TimeoutStopUSec`, seen on Linux host B, x64, 16 cores) | In the affected desktop run, look for `quit.signal-received` and then `essential.stopped`. `quitAlreadyRequested` says whether a quit request had already reached Electron. Inspect the records for that run up to the next desktop `essential.started`. | SIGTERM and SIGHUP cap the backend drain at 3 s after receipt, or earlier when the existing allowance runs out. The log holds release by 4.5 s. An ordinary quit keeps its existing backend and log timeouts. The 2026-11-15 incident is unconfirmed. Select its journal by UTC time or exact boot ID ([to-do 8315](../todo/cross-cutting/8315-desktop-killed-during-system-shutdown.md), task 2). |
 
 A real native crash leaves a core (`coredumpctl list`); a kill leaves none.
 
-## 9. The 2026-11-15 incidents (omarchy-hp)
+## 9. The 2026-11-15 incidents (Linux host C)
 
 Found from the self-improvement digest's `backend:crashed` signal (two runs
 without a clean-exit marker) on app 2.38.2-beta.

@@ -75,6 +75,11 @@ export interface AgentPlatformPaneProps {
   refreshingModels?: boolean;
   refreshModelsDisabled?: boolean;
   modelCatalogScopeDescription?: string;
+  /**
+   * The provider to sign in to when that is why the saved model is missing
+   * from the catalog. `onShow` leads to its sign-in.
+   */
+  missingModelSignIn?: { providerLabel: string; onShow: () => void };
   /** Show the entry point into this platform's saved MCP servers. */
   showMcpServersLink?: boolean;
   renderSettingExplanation?: (setting: string) => React.ReactNode;
@@ -140,6 +145,7 @@ export function AgentPlatformPane({
   refreshingModels = false,
   refreshModelsDisabled = false,
   modelCatalogScopeDescription,
+  missingModelSignIn,
   showMcpServersLink = false,
   renderSettingExplanation,
   tmuxModeEnabled = false,
@@ -407,12 +413,27 @@ export function AgentPlatformPane({
             {canInherit ? "Clear and inherit" : "Clear"}
           </button>
         )}
-        {modelMissingFromCatalog && (
-          <p className="text-xs text-amber-300">
-            {stored?.model} is not in the current catalog. It is still saved and will be sent as-is;
-            pick another model to replace it.
-          </p>
-        )}
+        {modelMissingFromCatalog &&
+          (missingModelSignIn ? (
+            <p className="text-xs text-amber-300 [overflow-wrap:anywhere]">
+              {stored?.model} is not in the current catalog, and {label} is not signed in to its
+              provider.{" "}
+              <button
+                type="button"
+                className="underline underline-offset-2 hover:no-underline"
+                onClick={missingModelSignIn.onShow}
+              >
+                Sign in to {missingModelSignIn.providerLabel}
+              </button>{" "}
+              to use it, or pick another model to replace it. It is still saved and will be sent
+              as-is.
+            </p>
+          ) : (
+            <p className="text-xs text-amber-300">
+              {stored?.model} is not in the current catalog. It is still saved and will be sent
+              as-is; pick another model to replace it.
+            </p>
+          ))}
         <UnavailableReasoningNote
           effort={reasoning.unavailableEffort}
           modelName={reasoningModel?.name}

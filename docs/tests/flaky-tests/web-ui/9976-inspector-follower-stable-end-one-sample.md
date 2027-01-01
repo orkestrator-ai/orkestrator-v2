@@ -26,8 +26,8 @@ the loop, or a single frame took 750 ms. The assertion order hid which.
 
 ## Runs
 
-- macOS 27.2 on arktech-mini, Playwright 1.65.0 WebKit 27.2 (build 2388)
-  installed natively, load average about 50 with nine other builds:
+- macOS 27.2 on Mac A (Apple M5 Pro, 18 cores), Playwright 1.65.0 WebKit 27.2
+  (build 2388) installed natively, load average about 50 with nine other builds:
   `ORKESTRATOR_E2E_BROWSER=webkit ORKESTRATOR_E2E_PORT=15766 bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=2 --repeat-each=3`:
   41 passed, 1 failed here (repeat 2).
 - Linux WebKit: the same command with `--workers=2 --repeat-each=3` and
@@ -69,13 +69,13 @@ answered `open`. No failure of this case has been recorded since the
 per-sample assertions were moved ahead of the count on 2026-11-13.
 
 - **Not reproduced.**
-  - `PLAYWRIGHT_BROWSERS_PATH=/home/arkaydeus/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-graph-run -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=20 --grep "Graph Run shows the newest message" e2e/InspectorTranscriptHide.spec.ts`
+  - `PLAYWRIGHT_BROWSERS_PATH=/home/me/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-graph-run -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=20 --grep "Graph Run shows the newest message" e2e/InspectorTranscriptHide.spec.ts`
     passed 40 of 40, with a host load average of 25 to 36 over the run.
   - The whole file, 10 repeats each in WebKit and Chromium at
     `--workers=2` (9981's stress runs), passed 140 of 140 in each engine,
     including 20 of this test in each.
 - **Observed once, 2026-12-08, with the reordered assertions.** In
-  `PLAYWRIGHT_BROWSERS_PATH=/home/arkaydeus/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-recheck -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=4 e2e/InspectorTranscriptHide.spec.ts`
+  `PLAYWRIGHT_BROWSERS_PATH=/home/me/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-recheck -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=4 e2e/InspectorTranscriptHide.spec.ts`
   (55 passed, 1 failed), `[desktop-chromium] Graph Run shows the newest message when its pane returns`
   failed at line 114, `expect(sample.bottomGap).toBeLessThanOrEqual(1)`, with
   2. It was reached from line 146, the follower's check after the pane

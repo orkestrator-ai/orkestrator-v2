@@ -80,8 +80,8 @@
   watchdog default (`6302f96c6`, #2306). The worker SIGKILL is unattributed;
   every recorded occurrence was on a shared developer host.
 - **Needed:** on the next SIGKILL, the kernel log for that minute
-  (`journalctl -k`, readable without root on omarchy-hp when checked on
-  2026-12-08) and,
+  (`journalctl -k`, readable without root on Linux host C when
+  checked on 2026-12-08) and,
   for the sender, an audit record (auditd `kill` syscall rule). Without them
   the case cannot be resolved or marked environmental.
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -27,7 +27,29 @@ export interface SourceIndex {
   exists(relative: string): boolean;
 }
 
-export class RepositoryIndex implements SourceIndex {
+/** What Git has staged for a file whose working copy differs from it. */
+export interface StagedEntry {
+  /** The staged text, or a symbolic link's target. `null` when it was not asked for. */
+  readonly text: string | null;
+  readonly isLink: boolean;
+}
+
+/**
+ * Everything a commit would publish, for a guard that looks for what must not
+ * leave the machine: `read` alone shows neither where a link points nor what
+ * is staged under a working copy that has since changed.
+ */
+export interface CommitIndex extends SourceIndex {
+  /** Where a symbolic link points, as Git stores it; `null` for anything else. Never opens the target. */
+  linkTarget(relative: string): string | null;
+  /**
+   * The files whose staged content differs from the working tree, those deleted
+   * from it included. Reads the text of links and of the files `reads` accepts.
+   */
+  staged(reads: (relative: string) => boolean): ReadonlyMap<string, StagedEntry>;
+}
+
+export class RepositoryIndex implements CommitIndex {
   private readonly sources = new Map<string, string | null>();
 
   constructor(
@@ -86,6 +108,71 @@ export class RepositoryIndex implements SourceIndex {
 
   exists(relative: string): boolean {
     return lstatSync(path.join(this.root, relative), { throwIfNoEntry: false }) !== undefined;
+  }
+
+  linkTarget(relative: string): string | null {
+    const absolute = path.join(this.root, relative);
+    const isLink = lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+    return isLink ? readlinkSync(absolute) : null;
+  }
+
+  staged(reads: (relative: string) => boolean): ReadonlyMap<string, StagedEntry> {
+    // `git diff` compares the index with the working tree, and unlike
+    // `diff-files` leaves out a file that only has a new modification time.
+    const options =
+      "--raw -z --no-abbrev --no-renames --no-ext-diff --relative --ignore-submodules";
+    const fields = this.git(["diff", ...options.split(" ")])
+      .toString("utf8")
+      .split("\0");
+    const changed: { file: string; isLink: boolean; blob: string | null }[] = [];
+    // Each entry is `:<staged mode> <mode> <staged blob> <blob> <status>`, then the path.
+    for (let at = 0; at + 1 < fields.length; at += 2) {
+      const [mode, , blob] = fields[at]!.slice(1).split(" ");
+      // All zeros: nothing is staged (an unmerged path, or `git add -N`).
+      if (!blob || /^0+$/.test(blob)) continue;
+      const file = fields[at + 1]!;
+      const isLink = mode === "120000";
+      changed.push({ file, isLink, blob: isLink || reads(file) ? blob : null });
+    }
+    const texts = this.blobs(changed.flatMap(({ blob }) => (blob === null ? [] : [blob])));
+    return new Map(
+      changed.map(({ file, isLink, blob }) => [
+        file,
+        { isLink, text: blob === null ? null : texts.get(blob)! },
+      ]),
+    );
+  }
+
+  /** The text of each blob, in one `git cat-file` call. */
+  private blobs(ids: readonly string[]): Map<string, string> {
+    const texts = new Map<string, string>();
+    if (ids.length === 0) return texts;
+    const output = this.git(["cat-file", "--batch"], `${ids.join("\n")}\n`);
+    let at = 0;
+    for (const id of ids) {
+      // `<id> blob <size>`, a newline, the content, a newline.
+      const headerEnd = output.indexOf("\n", at);
+      const size = / blob (\d+)$/.exec(output.toString("utf8", at, headerEnd))?.[1];
+      if (size === undefined) throw new Error(`git cat-file gave no blob for ${id}`);
+      const start = headerEnd + 1;
+      const end = start + Number(size);
+      texts.set(id, output.toString("utf8", start, end));
+      at = end + 1;
+    }
+    return texts;
+  }
+
+  private git(args: readonly string[], input = ""): Buffer {
+    const result = spawnSync("git", ["--no-optional-locks", ...args], {
+      cwd: this.root,
+      input,
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (result.status !== 0)
+      throw new Error(
+        `git ${args[0]} failed in ${this.root}: ${result.stderr?.toString() || result.error?.message}`,
+      );
+    return result.stdout;
   }
 
   /** Files equal to `prefix` or beneath it, as `git ls-files -- <prefix>` lists them. */

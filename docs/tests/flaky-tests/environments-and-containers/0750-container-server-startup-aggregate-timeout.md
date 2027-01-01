@@ -2,7 +2,7 @@
 
 - **ID:** 0750
 - **Status:** resolved
-- **Date observed:** 2026-10-24, node mbp3
+- **Date observed:** 2026-10-24, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
 - **Owner:** `apps/backend/tests/commands-registry-servers.test.ts`.
 - **Tests:** `Electron backend command registry > starts the in-container Codex bridge with bun and its configured thread limit`; `Electron backend command registry > starts the in-container Cursor SDK bridge`.
 - **Original command:** `mise run test:logged -- --name merge-suite -- mise run test`, default 4/1/2/1 workspace/root/bridge/protocol plan, two isolated backend workers.

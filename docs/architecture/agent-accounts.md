@@ -741,10 +741,22 @@ it. It calls OpenCode 2's integration and credential routes
 (`opencode2/provider-login.ts`, `opencode2/credentials.ts`):
 
 - **List:** `GET /api/integration` and `GET /api/provider`, read field by
-  field (provider rows carry their settings, API keys included, so only id,
-  name and activation are read). `storedLogin` means OpenCode reports a stored
+  field. Provider rows carry their settings, API keys included, so only id, name
+  and activation are passed on, and a key is only compared with OpenCode's
+  shared free-access one. `storedLogin` means OpenCode reports a stored
   credential connection for the provider; a provider enabled only by the
-  user's own configuration cannot be signed out here.
+  user's own configuration cannot be signed out here. OpenCode's own provider
+  is enabled without any login for its free models (with the shared key
+  `public`), which does not count as connected. OpenCode and OpenCode Go are
+  listed first, signed in or not, and so is the default model's provider while
+  it is not signed in; the rest are found by search. None of this changes
+  which providers' models are offered (`openCodeModelProviders`).
+- **Loading:** a server answers before its providers have loaded, with an empty
+  or partial list, so `withOpenCode2HostDatabaseServer` hands it over only once
+  they have (sign-out, which reads stored credentials only, does not wait).
+  When that takes longer than 50 seconds, waiting for other OpenCode starts
+  included, the pane says so and offers to try again. That is below the 60
+  seconds a command to a connected machine may take.
 - **API key:** `POST /api/integration/:id/connect/key`. The key goes straight
   through; nothing in Orkestrator stores, returns or logs it.
 - **OAuth:** `POST /api/integration/:id/connect/oauth` returns the link and
@@ -933,7 +945,8 @@ the same everywhere:
 - **When.** "Updated 9 Nov 2026, 14:03 (3m ago)": the reading's `fetchedAt` in
   the reader's own locale and time zone, with its age, which moves on every half
   minute while the page is open. A [shared reading](#shared-readings) adds the
-  machine that took it ("… on beelink"); a reading this machine took names none.
+  machine that took it ("… on Linux host A"); a reading this machine took names
+  none.
 - **Stale.** Past `PLAN_USAGE_DISPLAY_STALE_MS` (30 minutes), or served as the
   last known reading after a failed read (`stale: true`), or with an unreadable
   time, the bars are muted and the line carries a **Stale** label
@@ -957,10 +970,10 @@ without a refresh.
 
 Each machine reads usage only for its own logins, and the same login is often
 signed in on several machines under different local account ids (`default` is
-the host login). On 2026-11-08 omarchy-hp moved to a login on its own
-2.5-day-old 31% reading while another machine had just read it at 100%. So the
-newest reading of each login, from any machine, is kept by the command node and
-handed to every machine with the same login.
+the host login). On 2026-11-08 Linux host C (x64, 12 cores) moved to a login on
+its own 2.5-day-old 31% reading while another machine had just read it at 100%.
+So the newest reading of each login, from any machine, is kept by the command
+node and handed to every machine with the same login.
 
 - **Identity.** A login is its provider, its email (trimmed, lower case) and,
   where the provider reports one, its organisation or workspace id: Claude's
@@ -1505,11 +1518,11 @@ On 2026-11-16 two machines moved between two logins every few minutes: a fresh
 reading it idle from an earlier, lower reading, moved back because its week ended
 sooner (`soonest-reset`). `agent-accounts/auto-switch-flap.test.ts` replays that
 for both limits on Claude and Codex. On 2.39.2-beta, with that hold in place,
-beelink2 and omarchy-hp (where the other login was the host login) still cycled
-the same way: the hold skipped any idle entry whose reading was fresh, and a
-fresh weekly window with no percentage counted as room, so the login came back
-first in the order. `agent-accounts/auto-switch-flap-replay.test.ts` replays both
-machines' sequences, with the reset-only reading, a failed read, an older reading
+Linux host B (x64, 16 cores) and Linux host C (where the other login was the
+host login) still cycled the same way: the hold skipped any idle entry whose
+reading was fresh, and a fresh weekly window with no percentage counted as room,
+so the login came back first in the order.
+`agent-accounts/auto-switch-flap-replay.test.ts` replays both machines' sequences, with the reset-only reading, a failed read, an older reading
 below 98% and a stale lower one, and checks that a later fresh reading below 98%
 or the weekly reset still lets the login back.
 
@@ -1542,15 +1555,15 @@ the second one disputes it. Every automatic move is now logged too, as
 ([logging.md](logging.md#the-essential-event-log)), so a machine's own record says
 why it moved.
 
-On 2026-11-17, on 2.39.3-beta, mbp3 shared a reading filed under one login
-(84% weekly, its week ending on the 21st on every other machine) that matched a
-different login to the digit: 0%, ending on the 24th, with the other login's
-limit-reset grants. Whichever of the two was newest won
-([Shared readings](#shared-readings)), so machines with that login and one whose
-week ended between the two moved off it and back (`soonest-reset` both ways)
-every time the newest reading changed sides; neither reading was near 98%, so the
-hold did not apply. `agent-accounts/auto-switch-reset-dispute.test.ts` replays
-it on Claude and Codex. How mbp3 came to read the other login's usage was not
+On 2026-11-17, on 2.39.3-beta, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
+shared a reading filed under one login (84% weekly, its week ending on the 21st
+on every other machine) that matched a different login to the digit: 0%, ending
+on the 24th, with the other login's limit-reset grants. Whichever of the two was
+newest won ([Shared readings](#shared-readings)), so machines with that login
+and one whose week ended between the two moved off it and back (`soonest-reset`
+both ways) every time the newest reading changed sides; neither reading was near
+98%, so the hold did not apply.
+`agent-accounts/auto-switch-reset-dispute.test.ts` replays it on Claude and Codex. How Mac B came to read the other login's usage was not
 established; this rule keeps any such reading from moving machines back and forth.
 
 ### Paid overage

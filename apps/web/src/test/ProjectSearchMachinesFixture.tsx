@@ -21,8 +21,8 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import type { Environment, Project } from "@/types";
 
 /**
- * The ⌘K search on a command node with three leaves: mbp3 (connected),
- * mini (offline, last-known rows), and empty (connected, no projects).
+ * The ⌘K search on a command node with three leaves: lab3 (connected),
+ * mill (offline, last-known rows), and empty (connected, no projects).
  * This machine has orkestrator-v2 too, so
  * that project appears once per machine.
  */
@@ -100,8 +100,8 @@ function node(
 
 const nodes: NodeSummary[] = [
   node(
-    "bk_mbp3",
-    "mbp3",
+    "bk_lab3",
+    "lab3",
     "teal",
     true,
     [
@@ -125,8 +125,8 @@ const nodes: NodeSummary[] = [
     ],
   ),
   node(
-    "bk_mini",
-    "mini",
+    "bk_mill",
+    "mill",
     "rose",
     false,
     [{ id: "ork-m", name: "orkestrator-v2", gitUrl: "https://github.com/acme/orkestrator-v2.git" }],

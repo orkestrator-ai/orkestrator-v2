@@ -21,7 +21,7 @@ writes the transcript's scroll position; React Virtuoso renders and measures.
 | `apps/web/src/lib/transcript-scroll/arrivals.ts` | Live arrivals: which appended rows and group calls grow in, and their entrance |
 | `apps/web/src/hooks/useVirtuosoScrollState.ts` | Hook: lifetime, persistence, activation policy, compatible return shape |
 | `apps/web/src/hooks/useHeldTranscriptPlace.ts` | History paging: semantic place, source indexes, pre-commit re-capture |
-| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames; rows measured before a browser clamp is reported |
+| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames; rows measured before a browser clamp is reported; a reader who turns down right after a correction stays put |
 
 ## Intent and ownership
 
@@ -189,6 +189,12 @@ its desired offset and writes at most one correction per phase per frame.
   operation that its budget ends is not measured again.
 - A row target stays mounted while it converges, within the keep-mounted
   bound; beyond it the protection is released.
+- When that protection ends the window shrinks, and a spacer takes the place of
+  the rows that leave it. Nothing scrolls, so nothing would correct a spacer of
+  another height. Virtuoso rounds each row's height by default; the transcript
+  passes `itemSize` to keep the fraction. With rounded heights five rows left the
+  window 1.25 px taller, and a prompt-rail glide came to rest that much further
+  from its place than where it had converged (flake 10971).
 - Protection overscan only grows for one protected row
   (`useRatchetedOverscan`). A larger overscan re-renders the list, and the
   range measured during that re-render can need less, which would shrink it
@@ -535,6 +541,11 @@ runner read them; nothing else does.
   per wheel gesture), so it is left to a future library patch or migration.
   The patch keeps "up" for up to two frames longer after an upward move that
   ends away from the end (below), which widens this window by those frames.
+- A reader who scrolls down after an upward scroll has mounted a row above, but
+  before that row is measured (two frames) and with no correction in the 200 ms
+  before, loses that row's compensation: the direction is then "down". The place
+  was 231 px off in a probe, with and without the patch's handling of a turn
+  after a correction (below), which does not cover this.
 - Find indexes text parts only (as before); tool entries inside a group are
   not searched, so inner virtualization cannot shift find's pairing.
 - Exact reading-line preservation inside a reflowed paragraph is block-level:
@@ -572,6 +583,31 @@ and `dist/index.d.ts`:
   `ToolGroupFold.spec.ts` (`a reader scrolling up into unmeasured rows keeps
   their place across slow frames`) slows the frames after each scroll; without
   this it failed 13 of 16 runs.
+- For 200 ms after a `scrollBy` of its own, Virtuoso keeps the scroll direction
+  it had, so that its own write is not taken for the reader's. A reader who
+  scrolled down in that time was still "up", and the rows that came into view
+  below, measured shorter than estimated, moved the list by what they lost (230
+  to 930 px; flake
+  [10971](../tests/flaky-tests/aggregate-validation-runs/10971-webkit-transcript-specs-under-host-load.md)).
+  The direction cannot simply become "down": the correction itself often mounts
+  one more row above, whose own compensation would then be lost (233 px). So the
+  patch notes where the reader turned (`orkTurned`: the list offset of the
+  viewport's bottom at that moment, with the library's own writes taken off).
+  Until the reader moves up again, or scrolls after the 200 ms, only what changes
+  above that row is compensated, and the two frames above are owed then too. An
+  upward scroll and a write of the library's own are compensated as before.
+  A scroll down that takes back exactly the library's write repeats the offset
+  last reported, so a repeated offset still counts while a write is outstanding.
+  Only an offset that holds such a write gets a pixel of tolerance, for the
+  browser's rounding: a slow trackpad's single pixels are a turn too. A history
+  prepend shifts the noted row by the rows it adds and does not end the turn,
+  because the library's write for it starts another 200 ms; rows removed from
+  the start end it.
+  Virtuoso 4.18.28, the newest release on 2027-01-01, has the same 200 ms, and no
+  prop or handle method reaches the direction, so neither an upgrade nor the app
+  could fix it. `StreamingTranscript.spec.ts` (`after an upward correction stays
+  there`) scrolls down inside the 200 ms in both engines, and
+  `virtuoso-cancellation.test.tsx` checks both builds.
 - A `scroll` event that finds the list shorter than last measured, with the
   offset at its end, measures the rows before it reports the offset
   (`orkMeasured`). That is a browser clamp: rows mount at an estimate (320 px),

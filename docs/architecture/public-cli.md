@@ -367,7 +367,7 @@ not advertise at its version before sending it.
 | `host update check [--wait]` | `host.update.check` | check request answered by the host's updater | metadata |
 | `host update apply --yes [--release V] [--when-idle [--max-wait D]] [--wait]` | `host.update.apply` | update job applied by the desktop app or the standalone self-updater; see [host-updates.md](host-updates.md) | process (restarts the host's app or service) |
 | `host update cancel` | `host.update.cancel` | cancels the job before its restart | metadata |
-| `host toolchain repair [--wait]` | `host.toolchain.repair` | pinned toolchain manager under its install lock | filesystem |
+| `host toolchain repair [--wait]` | `host.toolchain.repair` | pinned toolchain manager under its install lock; the running backend uses the result at once ([host-updates.md](host-updates.md#when-a-new-set-of-tools-takes-effect)) | filesystem |
 | `host image update [--wait]` | `host.image.update` | `docker pull` of the matching release image, then retag | filesystem |
 | `host gh latest/pinned [--wait]` | `host.gh.update` | checksum-verified newest `gh`, or back to the pin (unqualified) | filesystem |
 | `service install/uninstall/status` | local | launchd or systemd user service running versioned releases through the launcher | filesystem, process |

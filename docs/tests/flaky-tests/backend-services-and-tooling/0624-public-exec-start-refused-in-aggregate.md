@@ -69,7 +69,7 @@
   `writer-guards.test.ts` breakages fixed on
   `repair-failing-tests-f6ca1b640dea-r1`.
 - **Owning-file rerun:** the runner's rerun alone passed (3.5 s). Locally on
-  2026-11-26 (beelink2, Linux) `bun test
+  2026-11-26 (Linux host B, x64, 16 cores, Linux) `bun test
   src/core/public-api/public-api-exec-processes.test.ts` from `apps/backend`
   passed: 18 pass, 0 fail.
 - **Assessment:** consistent with the 2026-11-18 explanation: the start
@@ -125,4 +125,5 @@
   "The command exited with 3"). With the same injection the fixed test
   passed.
 - **Stress:** `mise run test:logged -- --name exec-0624-stress -- bun scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/public-api/public-api-exec-processes.test.ts --rerun-each=10`
-  passed (exit 0, 99.3 s) on omarchy-hp (Linux x64), base `922113751`.
+  passed (exit 0, 99.3 s) on Linux host C (x64, 12 cores), base
+  `922113751`.

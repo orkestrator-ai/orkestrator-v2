@@ -3,14 +3,14 @@
 - **ID:** 10235
 - **Status:** resolved
 - **Date observed:** 2026-12-08 (flake sweeps #2722 and #2723), reproduced
-  2026-12-09 on omarchy-hp.
+  2026-12-09 on Linux host C (x64, 12 cores).
 - **Base:** `c99e02ba0` (`main`).
 - **Test:** `remote gateway > a client disconnect after its upstream finished
   leaves the next request on that socket alone (streaming)`
   (`apps/backend/tests/gateway-proxy.test.ts`).
 - **Failure:** `expect(stdout).toContain("SECOND_REQUEST_SERVED")`; the
   scenario child printed `PRECONDITIONS_NEVER_HELD` after all five attempts
-  (about 1.6 s). Failed every run on omarchy-hp in the default suite and
+  (about 1.6 s). Failed every run on Linux host C in the default suite and
   alone; GitHub CI passed it at `da4296984`.
 - **Original command:** `mise run test` (workspace group) in both sweeps; the
   aggregate runner's isolated rerun of the file failed the same way.

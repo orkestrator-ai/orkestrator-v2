@@ -53,6 +53,7 @@ import {
   recordAgentBranchStall,
   recordAgentBranchUnavailable,
 } from "./agent-branch-stall.js";
+import { withOpenCodeReviewerShell } from "./reviewer-shell-instructions.js";
 import {
   agentBranchResultTransport,
   prepareAgentBranchContinuation,
@@ -530,8 +531,24 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     // retry into a whole-owner failure over drift the branch's own authorised
     // validation writes caused.
     let prompt = branch.schemaRepairPrompt ?? branch.continuationPrompt;
+    let reviewShellPolicy: NativeAgentExecutionPolicy | undefined;
+    if (host.mode === "plan" && branch.agent === "opencode") {
+      try {
+        // Before the prompt, which says whether this policy has a shell, and
+        // like every fallible argument before the at-most-once window. Once
+        // `dispatching` is saved, the next await must be send.
+        reviewShellPolicy = await host.executionPolicy(branch);
+      } catch (error) {
+        throw new AgentBranchPolicyUnavailableError(error);
+      }
+    }
     if (!prompt) {
       prompt = await host.branchPrompt(branch, index, count);
+      // The turns that get OpenCode's reviewer shell: this policy, on a
+      // session created as a reviewer's.
+      if (reviewShellPolicy && host.reviewerSession?.(branch) !== false) {
+        prompt = withOpenCodeReviewerShell(prompt, reviewShellPolicy);
+      }
       this.record({ operation: "reviewer.prompt", bytes: Buffer.byteLength(prompt, "utf8") });
     }
     await host.assertFence();
@@ -544,16 +561,6 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     const capabilityPlugins = takesCapabilitySessionPlugins(branch.agent)
       ? ((await host.capabilityPlugins?.(branch)) ?? [])
       : [];
-    let reviewShellPolicy: NativeAgentExecutionPolicy | undefined;
-    if (host.mode === "plan" && branch.agent === "opencode") {
-      try {
-        // Resolve every fallible argument before opening the at-most-once
-        // window. Once `dispatching` is saved, the next await must be send.
-        reviewShellPolicy = await host.executionPolicy(branch);
-      } catch (error) {
-        throw new AgentBranchPolicyUnavailableError(error);
-      }
-    }
     const workerTurn = agentMcp ? undefined : await host.workerMailTurn?.(branch);
     const resultTurn = host.resultTurn(branch, requestId);
     const artifactTurn = this.beginArtifactTurn(branch, index, agentMcp);

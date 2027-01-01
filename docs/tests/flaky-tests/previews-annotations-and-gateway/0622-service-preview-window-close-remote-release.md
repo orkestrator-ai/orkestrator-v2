@@ -75,8 +75,8 @@ Original command: `mise run test:logged -- --name merge-electron -- mise run tes
 ## Baseline-count race fixed; window-close symptom open (to-do 0042 task 11), 2026-11-01
 
 The baseline-count race is resolved; the original window-close symptom remains
-open pending reproduction and an explanation. Run on Linux (beelink), branch
-`preview-flakes-d5abda30c5f5-r1` from
+open pending reproduction and an explanation. Run on Linux host A (x64,
+16 cores), branch `preview-flakes-d5abda30c5f5-r1` from
 `main` at `93b99bfba`, with one worker while other builds ran on the host.
 Electron used a private Xvfb display inside a private, loopback-only network
 namespace. Durations are not reference figures.
@@ -117,7 +117,7 @@ namespace. Durations are not reference figures.
 
 ## Window-close symptom: cause found and fixed (to-do 0042 task 11), 2026-11-06
 
-Resolved. Run on Linux (beelink, 16 logical CPUs), branch
+Resolved. Run on Linux host A (16 logical CPUs), branch
 `preview-flakes-1bb27c3be3fd-r1` from `main` at `e6c3da899`, fix commit
 `03cbf0191`. Electron 45.0.0 headless (`ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1`)
 inside a private loopback-only network namespace (`unshare --user --net`, see

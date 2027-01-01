@@ -109,7 +109,7 @@ run excluded).
 The fix named above, letting the gateway allow the addresses its DNS filter
 hands out, changes the restricted firewall. Per the change note it is left for
 a decision. Not attempted here: the sweep may not change firewall
-behaviour, and beelink's rootless Docker cannot start a gateway (see
+behaviour, and Linux host A's rootless Docker cannot start a gateway (see
 [9833](9833-egress-worker-restart-dns-timeout.md#flaky-sweep--2026-12-08-stays-open)).
 The case stays open on that decision.
 

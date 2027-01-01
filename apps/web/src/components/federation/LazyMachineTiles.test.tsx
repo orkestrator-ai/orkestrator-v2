@@ -10,7 +10,7 @@ type Tiles = (props: { machines: readonly MachineView[] }) => ReactNode;
 
 const INITIAL_MACHINE_VIEW_STATE = useMachineViewStore.getState();
 
-const machines = ["bk_self", "bk_mini", "bk_bee"].map(
+const machines = ["bk_self", "bk_mill", "bk_birch2"].map(
   (connectionId) => ({ connectionId }) as MachineView,
 );
 

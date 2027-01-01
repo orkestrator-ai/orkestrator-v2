@@ -2,7 +2,7 @@
 
 - **ID:** 0995
 - **Status:** environmental
-- **Date observed:** 2026-10-26, node mbp3
+- **Date observed:** 2026-10-26, Mac B (MacBook Pro, Apple M5 Max, 18 cores)
 - **Scope:** todo 0003 branch (`todo-0003-agent-accounts-sign-in-7ea5f29c4c61`) on `main` at `93018933`, after the live qualification fixes.
 
 ## Non-iOS repository suite

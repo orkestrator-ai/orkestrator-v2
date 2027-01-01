@@ -22,7 +22,7 @@ test("reads and fingerprints the frozen default relay sample", () => {
   const sample = readRelaySample();
   expect(sample.bytes.byteLength).toBe(100_980);
   expect(sample.sampleSha256).toBe(
-    "513cb6720dcf2c8b20d46a85ab8f2eddfb9aa85931ef87fef6b7205a40a2a892",
+    "f3a4da662b232f96fcf94c7b06d8dd79b0e09140eda616b0aff74bbcdbebeda8",
   );
   expect(readRelaySample().sampleSha256).toBe(sample.sampleSha256);
 

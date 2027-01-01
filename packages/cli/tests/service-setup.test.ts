@@ -36,7 +36,7 @@ function operatorMissing(granted = true) {
   const grants: Array<[string, string]> = [];
   const probe: SetupProbe = {
     ...tailscaleReady,
-    tailscaleOperatorNeeded: () => "arkaydeus",
+    tailscaleOperatorNeeded: () => "sampleuser",
     grantTailscaleOperator: (cli, user) => {
       grants.push([cli, user]);
       return granted;
@@ -150,8 +150,8 @@ describe("service setup questions", () => {
     const { io } = scripted(["1", "", "n", "n", "y"]);
     const args = await askServeArguments(io, { installCommand, probe });
     expect(args).toEqual(["--tailscale-serve"]);
-    expect(grants).toEqual([["/usr/bin/tailscale", "arkaydeus"]]);
-    expect(io.err.join("")).toContain("sudo /usr/bin/tailscale set --operator=arkaydeus");
+    expect(grants).toEqual([["/usr/bin/tailscale", "sampleuser"]]);
+    expect(io.err.join("")).toContain("sudo /usr/bin/tailscale set --operator=sampleuser");
     expect(io.err.join("")).not.toContain("Continuing without it");
   });
 
@@ -174,7 +174,7 @@ describe("service setup questions", () => {
     await askServeArguments(io, { installCommand, probe, dryRun: true });
     expect(grants).toEqual([]);
     expect(asked.join("")).not.toContain("sudo");
-    expect(io.err.join("")).toContain("--operator=arkaydeus");
+    expect(io.err.join("")).toContain("--operator=sampleuser");
   });
 
   test("the other ways to connect never look at the operator", async () => {
@@ -213,7 +213,7 @@ describe("scripted install operator warning", () => {
       ["--tailscale-serve", "--tailscale-bin", "/opt/my tailscale"],
       probe,
     );
-    expect(io.err.join("")).toContain("sudo '/opt/my tailscale' set --operator=arkaydeus");
+    expect(io.err.join("")).toContain("sudo '/opt/my tailscale' set --operator=sampleuser");
   });
 
   test("stays quiet without --tailscale-serve, with an operator or without a CLI", () => {

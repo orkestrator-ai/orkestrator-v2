@@ -19,7 +19,7 @@ export interface AgentMailBenchFixture {
  * A synthetic data directory in the system temporary directory: one project,
  * `environments` local environments with `tabs` native agent tabs each, and
  * `messages` mails of 1.8 KB spread across the mailboxes. The defaults of the
- * agent mail benches (100 × 6 tabs, 600 messages) approximate arktech-mini on
+ * agent mail benches (100 × 6 tabs, 600 messages) approximate an 18-core Mac on
  * 2026-10-28: about 600 mailboxes and a 1.2 MB agent mail store.
  *
  * Silences the console while it exists, because storage and mail logging

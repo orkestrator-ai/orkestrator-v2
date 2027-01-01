@@ -1,8 +1,18 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
 import { expect, test, type Page } from "./browser-test";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { invokeRequestBody, invokeResultOf } from "./invoke-request";
+import {
+  LOGGED_ERROR_BUDGET_MS,
+  rendererErrorEntryProblems,
+  rendererErrorUploadAnswer,
+  waitForLoggedError,
+  type LoggedRendererError,
+  type RendererErrorUploadAnswer,
+} from "./renderer-error-entry";
 
 /**
  * A browser tab's renderer error ring reaches the essential log of the backend
@@ -24,6 +34,7 @@ const SECRET = "synthetic-private-browser-ring";
 /** `RENDERER_ERROR_CLIENT_KEY` in apps/web/src/lib/renderer-error-client.ts. */
 const CLIENT_KEY = "orkestrator:renderer-error-client";
 const ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const UPLOAD_COMMAND = "record_renderer_errors";
 
 function profileCommand<T>(command: string): T {
   const result = spawnSync("mise", ["run", command, "--profile", profile, "--json"], {
@@ -60,7 +71,7 @@ function pageInvoke(page: Page): Invoke {
     );
 }
 
-type EssentialRecord = { area?: string; event?: string; fields?: Record<string, unknown> };
+type EssentialRecord = LoggedRendererError & { area?: string; event?: string };
 
 function records(text: string): EssentialRecord[] {
   return text
@@ -75,12 +86,34 @@ function records(text: string): EssentialRecord[] {
     });
 }
 
+/** Collects the backend's answer to each of the tab's uploads that holds this error. */
+function collectUploadAnswers(page: Page, fingerprint: string): RendererErrorUploadAnswer[] {
+  type Upload = { command?: string; args?: { entries?: { fingerprint?: unknown }[] } };
+  const answers: RendererErrorUploadAnswer[] = [];
+  page.on("response", (response) => {
+    void (async () => {
+      const result = await invokeResultOf<{ accepted: number }>(response, UPLOAD_COMMAND);
+      if (!result) return;
+      const body = invokeRequestBody<Upload & { batch?: Upload[] }>(response.request());
+      const upload = (body?.batch ?? [body]).find((call) => call?.command === UPLOAD_COMMAND);
+      const answer = rendererErrorUploadAnswer(
+        upload?.args?.entries ?? [],
+        result.accepted,
+        fingerprint,
+      );
+      if (answer) answers.push(answer);
+      // An answer that cannot be read, as when the page goes away, is none.
+    })().catch(() => undefined);
+  });
+  return answers;
+}
+
 test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 
 test("a browser tab sends its error ring to its backend's essential log, within its share", async ({
   page,
 }) => {
-  test.setTimeout(480_000);
+  test.setTimeout(480_000 + LOGGED_ERROR_BUDGET_MS);
   const status = profileCommand<Status>("dev:status");
   expect(status.status).toBe("ready");
   if (!status.dataDir) throw new Error("The profile reports no data directory");
@@ -105,24 +138,43 @@ test("a browser tab sends its error ring to its backend's essential log, within 
     }),
   ).toBe(true);
 
-  // A real uncaught error, caught by the page's own `error` handler.
-  await page.evaluate((secret) => {
-    setTimeout(() => {
-      throw new TypeError(secret);
-    }, 0);
-  }, SECRET);
-  await expect
-    .poll(async () => (await browserEntries()).length, { timeout: 90_000 })
-    .toBeGreaterThan(before);
-  const entry = (await browserEntries()).at(-1)!;
-  expect(Object.keys(entry.fields ?? {}).sort()).toEqual([
-    "boundary",
-    "count",
-    "errorClass",
-    "fingerprint",
-    "route",
-  ]);
-  expect(entry.fields).toMatchObject({ errorClass: "TypeError", boundary: "window" });
+  // A real uncaught error, caught by the page's own `error` handler. Every
+  // throw uses the same object, so the same stack and fingerprint, and the
+  // random part keeps that fingerprint apart from any other error's.
+  const synthetic = await page.evaluateHandle(
+    (message) => new TypeError(message),
+    `${SECRET}-${randomUUID()}`,
+  );
+  // Worked out by the app's own module, as its error ring does.
+  const fingerprint = await synthetic.evaluate(async (error) => {
+    const modulePath = "/src/lib/failure-diagnostic.ts";
+    const { createLazyLoadFailureDiagnostic } = await import(modulePath);
+    return createLazyLoadFailureDiagnostic(error).fingerprint as string;
+  });
+  const answers = collectUploadAnswers(page, fingerprint);
+  const entry = await waitForLoggedError({
+    throwError: () =>
+      synthetic.evaluate((error) => {
+        setTimeout(() => {
+          throw error;
+        }, 0);
+      }),
+    nextAnswer: () => answers.shift(),
+    findEntry: async () =>
+      (await browserEntries())
+        .slice(before)
+        .find(
+          ({ fields }) =>
+            fields?.fingerprint === fingerprint &&
+            fields.errorClass === "TypeError" &&
+            fields.boundary === "window",
+        ),
+    progress: (message) => console.log(message),
+  });
+  // Nothing but what the log documents, in this entry and any other the tab sent.
+  for (const record of (await browserEntries()).slice(before)) {
+    expect(rendererErrorEntryProblems(record.fields)).toEqual([]);
+  }
   expect(await essential()).not.toContain(SECRET);
 
   // A tab opened from this one starts with a copy of its session storage, id
@@ -171,18 +223,18 @@ test("a browser tab sends its error ring to its backend's essential log, within 
   let share: Record<string, Result> = {};
   await expect(async () => {
     // A lone tab has a full batch of 20 logged...
-    const burst = await invoke<Result>("record_renderer_errors", {
+    const burst = await invoke<Result>(UPLOAD_COMMAND, {
       entries: batch(20),
       client: parentId,
     });
     expect(burst).toEqual({ accepted: 20, dropped: 0 });
     // ...and no more, so the minute keeps room for another renderer...
-    const over = await invoke<Result>("record_renderer_errors", {
+    const over = await invoke<Result>(UPLOAD_COMMAND, {
       entries: batch(10),
       client: parentId,
     });
     // ...which the tab opened from it has, under its own id.
-    const other = await invoke<Result>("record_renderer_errors", {
+    const other = await invoke<Result>(UPLOAD_COMMAND, {
       entries: batch(10),
       client: childId,
     });

@@ -255,7 +255,8 @@ cases also failed once, as in the first Test step.
 ## Two more cases from the Test step (2027-01-01)
 
 Both are in `e2e/StreamingTranscript.spec.ts`, and in both the test asked too
-early. The second also met an app fault, which has its own ticket.
+early. The second also met an app fault, fixed since: see "The jump after a
+turn" below.
 
 - **`a real wheel after a history jump is never pulled back`.** The test read
   `scrollTop` ten frames after a wheel of 240 px, and again one second later.
@@ -321,6 +322,33 @@ early. The second also met an app fault, which has its own ticket.
   average of 11 to 23. In the 320 of these that were recorded, old and new, the
   list had the same end when the wheel turned and shrank after it. The wait does
   not remove that step, so the failure may come back.
+
+## The jump after a turn: cause and fix (2027-01-01)
+
+The app fault of the exact-height case above: a reader who scrolls down within
+200 ms of a correction of Virtuoso's own was moved.
+
+- **Cause, proved:** the 200 ms for which Virtuoso keeps its direction. In a page
+  that scrolled up 300 px and then down 500 or 900 px, 0 to 170 ms after the
+  correction, the row being read ended up to 480 px from where the scroll put it,
+  in both engines. By 1500 px in Chromium it was up to 929 px.
+- **With a real wheel:** three turns up and then four down in Chromium moved the
+  reader 489 px in 5 of 18 runs, and in 0 of 18 with the fix. In WebKit the same
+  probe says nothing: each scripted wheel cuts the last one's animation short.
+- **Not by an upgrade or in the app:** Virtuoso 4.18.28 has the same code, and
+  nothing in its interface reaches the direction.
+- **Not by calling it "down":** tried, and a reader who then scrolled 60 px was
+  moved 233 px, because the row that the correction had mounted above lost its own
+  compensation. `main` did not do that.
+- **Fix:** in the library patch, only what changes above the place where the
+  reader turned is compensated
+  ([transcript-scroll.md](../../../architecture/transcript-scroll.md#maintaining-the-virtuoso-patch)).
+  The same page then came to rest within 0.75 px in Chromium and 1.5 px in WebKit
+  (whole-pixel offsets), in normal and slow frames.
+- **Test:** `a reader who scrolls … px down … after an upward correction stays
+  there` in `e2e/StreamingTranscript.spec.ts`. On the old library its 900 px cases
+  failed 8 of 8 in each engine, by 467 to 478 px. Its 60 px cases pass there, and
+  failed 8 of 8 in each engine with the direction simply called "down".
 
 ## Still open
 

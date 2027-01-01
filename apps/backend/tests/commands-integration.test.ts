@@ -19,6 +19,7 @@ import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resou
 import { eventSink } from "../src/core/backend-emit.js";
 import { hostAgentVersion } from "../src/core/host-agent-version.js";
 import { createCommandFixtures } from "./command-fixtures";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 const {
   ASYNC_TEST_BUDGET_MS,
@@ -2628,9 +2629,7 @@ if [ "$1" = "exec" ]; then
       ;;
     *--prepare-only*)
       touch "$FAKE_DOCKER_LOG.preparing"
-      while [ ! -f "$FAKE_DOCKER_LOG.release" ]; do
-        sleep 0.01
-      done
+      ${waitForFileScript('"$FAKE_DOCKER_LOG.release"')}
       printf '\\036ORKESTRATOR_PREPARE_OK\\037'
       exit 0
       ;;

@@ -6,6 +6,7 @@ import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import type { Environment, Project } from "@/types";
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores";
+import { agentActivityStore } from "@/stores/agentActivityStore";
 import { prMonitorStore } from "@/stores/prMonitorStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { uiStore } from "@/stores/uiStore";
@@ -226,6 +227,36 @@ describe("ProjectSearchBar", () => {
     expect(screen.getByTestId("project-search-item-env-local")).toBeTruthy();
     expect(screen.getByTestId("project-search-item-env-container")).toBeTruthy();
     expect(screen.getByText("primary")).toBeTruthy();
+  });
+
+  test("a project's row without a machine is named by its content, its active count in words", async () => {
+    const activity = appCommandStore(agentActivityStore);
+    const initial = activity.getState();
+    try {
+      renderSearchBar();
+      await openSearch();
+      const row = screen.getByRole("option", {
+        name: /^orkestrator-v2\s*0 of 2 environments active$/,
+      });
+      expect(row.getAttribute("data-testid")).toBe("project-search-item-project-1");
+      expect(row.hasAttribute("aria-describedby")).toBe(false);
+      expect(screen.getByText("0/2").getAttribute("aria-hidden")).toBe("true");
+
+      act(() =>
+        activity.setState({
+          containerStates: { [localEnvironment.id]: "working" },
+          containerStateUpdatedAt: { [localEnvironment.id]: "2026-09-13T09:00:00.000Z" },
+        }),
+      );
+      const updated = screen.getByRole("option", {
+        name: /^orkestrator-v2\s*1 of 2 environments active$/,
+      });
+      expect(updated === row).toBe(true);
+      expect(screen.getByText("1/2").getAttribute("aria-hidden")).toBe("true");
+    } finally {
+      cleanup();
+      activity.setState(initial, true);
+    }
   });
 
   test("shimmers a result whose PR is ready to merge and stops when it is merged", async () => {

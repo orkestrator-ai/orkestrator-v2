@@ -5,7 +5,7 @@ import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
  * and the activity list's controls bar. The facts-level parity of a row is
  * pinned by `environment-row-model.parity.test.ts`.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -51,7 +51,17 @@ beforeEach(() => {
   useRemoteWorkspaceStore.setState(initialRemote, true);
 });
 
+/** Holds the clock still, so a row's elapsed seconds do not depend on how fast it renders. */
+let frozenClock: { mockRestore(): void } | null = null;
+function freezeClock(): number {
+  const now = Date.parse("2026-11-06T12:00:00.000Z");
+  frozenClock = spyOn(Date, "now").mockReturnValue(now);
+  return now;
+}
+
 afterEach(() => {
+  frozenClock?.mockRestore();
+  frozenClock = null;
   cleanup();
   uninstallDesktopFake();
   appCommandStore(uiStore).setState(initialUI, true);
@@ -123,24 +133,41 @@ test("a row whose delete failed says why and offers a retry instead of spinning"
 });
 
 test("a delete past two minutes says how long it has been running", () => {
-  const started = new Date(Date.now() - 5 * 60_000).toISOString();
+  const now = freezeClock();
+  const started = new Date(now - 345_000).toISOString();
   const slow = environment("slow", { deleting: true, deletingSince: started });
   const { container } = renderInAppCommandScope(
     <RemoteEnvironmentItem machine={machineView([slow])} environment={slow} />,
   );
-  expect(screen.getByText("Still deleting after 5 min")).toBeTruthy();
+  expect(screen.getByText("Still deleting after 5m 45s")).toBeTruthy();
   expect(container.querySelector(".animate-spin")).toBeTruthy();
   cleanup();
 
-  const fresh = environment("fresh", { deleting: true, deletingSince: new Date().toISOString() });
+  const fresh = environment("fresh", {
+    deleting: true,
+    deletingSince: new Date(now).toISOString(),
+  });
   renderInAppCommandScope(
     <RemoteEnvironmentItem machine={machineView([fresh])} environment={fresh} />,
   );
   expect(screen.queryByText(/Still deleting/) === null).toBe(true);
 });
 
+test("a delete past an hour says how long in hours and minutes", () => {
+  const now = freezeClock();
+  const slow = environment("slow", {
+    deleting: true,
+    deletingSince: new Date(now - 70 * 60_000).toISOString(),
+  });
+  renderInAppCommandScope(
+    <RemoteEnvironmentItem machine={machineView([slow])} environment={slow} />,
+  );
+  expect(screen.getByText("Still deleting after 1h 10m")).toBeTruthy();
+});
+
 test("a slow delete says which step it is on, when its machine reports one this client knows", () => {
-  const started = new Date(Date.now() - 5 * 60_000).toISOString();
+  const now = freezeClock();
+  const started = new Date(now - 345_000).toISOString();
   const slow = environment("slow", {
     deleting: true,
     deletingSince: started,
@@ -149,7 +176,7 @@ test("a slow delete says which step it is on, when its machine reports one this 
   renderInAppCommandScope(
     <RemoteEnvironmentItem machine={machineView([slow])} environment={slow} />,
   );
-  expect(screen.getByText("Still deleting after 5 min: removing the worktree")).toBeTruthy();
+  expect(screen.getByText("Still deleting after 5m 45s: removing the worktree")).toBeTruthy();
   cleanup();
 
   // A step a newer machine added is left out rather than shown raw.
@@ -161,7 +188,7 @@ test("a slow delete says which step it is on, when its machine reports one this 
   renderInAppCommandScope(
     <RemoteEnvironmentItem machine={machineView([newer])} environment={newer} />,
   );
-  expect(screen.getByText("Still deleting after 5 min")).toBeTruthy();
+  expect(screen.getByText("Still deleting after 5m 45s")).toBeTruthy();
   cleanup();
 
   // A failed delete shows its failure, not a step.
@@ -425,13 +452,16 @@ test("the cross-machine activity list has the controls bar and home rows this wi
   const machine = machineView([
     environment("home", { isProjectHome: true, name: "project-home", buildActive: true }),
     environment("feature", { hasUnreadWork: true }),
-    environment("other"),
+    environment("other", { buildActive: true }),
   ]);
   renderWithFederation(<FederatedActivityList machines={[machine]} renderBoundRow={() => null} />);
   await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
   const list = screen.getByTestId("federated-activity-list");
   expect(within(list).getByTestId("activity-controls-bar")).toBeTruthy();
-  expect(within(list).getByLabelText("2 environments")).toBeTruthy();
+  // Said in words, as text; the ratio is for the eye only.
+  const spoken = within(list).getByText("1 of 2 environments active");
+  expect(spoken.closest("[aria-hidden]") === null).toBe(true);
+  expect(within(list).getByText("1/2").getAttribute("aria-hidden")).toBe("true");
   expect(within(list).getByLabelText("1 waiting environment")).toBeTruthy();
   // A working build pipeline on the home reads as working, as on its own machine.
   expect(within(list).getByRole("button", { name: "app home working" })).toBeTruthy();

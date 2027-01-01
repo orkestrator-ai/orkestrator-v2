@@ -13,6 +13,7 @@ export {
   parsePromptTranscriptReferences,
   sendableTranscriptAnnotations,
   stripTranscriptAnnotations,
+  transcriptAnnotationsFromReferences,
 } from "@orkestrator/protocol/transcript-annotations";
 export type {
   PromptTranscriptReference,
@@ -27,4 +28,14 @@ export function transcriptAnnotationSourceLabel(
   if (source === "browser") return "Browser element";
   if (source === "design") return "Design context";
   return "Selected text";
+}
+
+/**
+ * Whose words the note on a sent quote is: a quote collected inside a browser
+ * page carries that page's content, every other note is the user's own.
+ */
+export function transcriptReferenceNoteLabel(
+  source: TranscriptAnnotationSource | undefined,
+): string {
+  return source === "browser" ? "Note from the page" : "Your comment";
 }

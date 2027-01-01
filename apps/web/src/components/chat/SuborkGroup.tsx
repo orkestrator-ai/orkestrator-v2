@@ -10,7 +10,7 @@ import {
 } from "@orkestrator/protocol/suborks";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { useElapsedTimer } from "@/hooks/useElapsedTimer";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
 import { cn } from "@/lib/utils";
 import { SuborkGroupActionsContext } from "./subork-context";
@@ -47,7 +47,7 @@ function SuborkElapsed({ startedAt, endedAt }: { startedAt?: string; endedAt?: s
   if (seconds === null || seconds === undefined) return null;
   return (
     <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-      {formatElapsedWithHours(seconds)}
+      {formatElapsed(seconds)}
     </span>
   );
 }

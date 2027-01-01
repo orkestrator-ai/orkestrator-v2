@@ -314,7 +314,9 @@ export function NativeComposeBar({
                           <div className="min-w-0 space-y-1.5">
                             <div>
                               <p className="text-xs font-medium text-muted-foreground">
-                                {transcriptAnnotationSourceLabel(annotation.source)}
+                                {transcriptAnnotationSourceLabel(
+                                  annotation.pageNote === undefined ? annotation.source : "browser",
+                                )}
                               </p>
                               <p className="mt-0.5 max-h-28 overflow-y-auto whitespace-pre-wrap break-words text-foreground">
                                 {annotation.text}
@@ -322,10 +324,14 @@ export function NativeComposeBar({
                             </div>
                             <div>
                               <p className="text-xs font-medium text-muted-foreground">
-                                User comment
+                                {annotation.pageNote === undefined
+                                  ? "User comment"
+                                  : "Note from the page"}
                               </p>
                               <p className="mt-0.5 whitespace-pre-wrap break-words text-foreground">
-                                {annotation.comment.trim() || "No comment added"}
+                                {annotation.pageNote === undefined
+                                  ? annotation.comment.trim() || "No comment added"
+                                  : annotation.pageNote.trim() || "No note"}
                               </p>
                             </div>
                           </div>

@@ -5,7 +5,7 @@
  */
 import type { GraphRun } from "@orkestrator/protocol/graphs/run";
 import { formatTokenCount } from "@/lib/context-usage";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 
 export function graphRunHeaderSummary(
   run: Pick<GraphRun, "plan" | "usage" | "mock" | "startedAt" | "createdAt" | "finishedAt">,
@@ -16,9 +16,9 @@ export function graphRunHeaderSummary(
   const endMs = run.finishedAt ? Date.parse(run.finishedAt) : options.now;
   let elapsed: string | null = null;
   if (Number.isFinite(startMs)) {
-    elapsed = formatElapsedWithHours(Math.max(0, Math.floor((endMs - startMs) / 1_000)));
+    elapsed = formatElapsed(Math.max(0, Math.floor((endMs - startMs) / 1_000)));
     if (maxWallClockMs !== undefined) {
-      elapsed += ` of ${formatElapsedWithHours(Math.floor(maxWallClockMs / 1_000))}`;
+      elapsed += ` of ${formatElapsed(Math.floor(maxWallClockMs / 1_000))}`;
     }
   }
   const tokens = run.usage.tokens;

@@ -420,7 +420,7 @@ test("a fake worker whose launcher has died exits with its grandchild (0248)", a
       "sh",
       [
         "-c",
-        '"$0" "$1" --fake-launcher-pid=$$ <"$2" >"$3" 2>/dev/null & echo $!; while [ ! -s "$3" ]; do sleep 0.05; done',
+        '"$0" "$1" --fake-launcher-pid=$$ <"$2" >"$3" 2>/dev/null & echo $!; n=0; while [ ! -s "$3" ] && [ "$n" -lt 3600 ]; do n=$((n+1)); sleep 0.05; done',
         process.execPath,
         FAKE_WORKER,
         job,

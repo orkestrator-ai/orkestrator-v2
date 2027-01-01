@@ -20,6 +20,7 @@ export function renderWithFederation(node: ReactNode) {
 export const NO_BOUND_ROWS: BoundEnvironmentRendering = {
   renderEnvironment: () => null,
   selectedEnvironmentId: null,
+  workingIds: new Set(),
   onDragEnd: () => undefined,
   onCreate: () => undefined,
 };

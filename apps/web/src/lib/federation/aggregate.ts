@@ -67,9 +67,65 @@ function countLabel(count: number, noun: string, atLeast = false): string {
   return atLeast ? `${count}+ ${noun}s` : `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-export function machineEnvironmentSubtitle(machines: number, environments: number | null): string {
+/** Whether an environment's row shows the turning ring (`useEnvironmentWorking`). */
+export type EnvironmentWorking = (
+  machine: MachineView,
+  environment: FederatedEnvironment,
+) => boolean;
+
+/** How many environments there are, and how many of them are working now. */
+export interface EnvironmentCounts {
+  active: number;
+  total: number;
+}
+
+/** A line as it is shown, and as a screen reader says it. */
+export interface SpokenText {
+  text: string;
+  spoken: string;
+}
+
+/**
+ * A number of environments with the active ones first: "8/19 environments",
+ * or "8/19" (`ratio`) where only the number fits. A screen reader reads "8/19"
+ * badly, so `spoken` says it in words. With no environments there is nothing
+ * to be active: "0 environments".
+ */
+export function environmentCountText(
+  { active, total }: EnvironmentCounts,
+  atLeast = false,
+): SpokenText & { ratio: string } {
+  const label = countLabel(total, "environment", atLeast);
+  if (total === 0) return { ratio: "0", text: label, spoken: label };
+  const noun = total === 1 && !atLeast ? "environment" : "environments";
+  return {
+    ratio: `${active}/${total}${atLeast ? "+" : ""}`,
+    text: `${active}/${label}`,
+    spoken: `${active} of ${atLeast ? "at least " : ""}${total} ${noun} active`,
+  };
+}
+
+function joinSpoken(parts: readonly SpokenText[]): SpokenText {
+  return {
+    text: parts.map((part) => part.text).join(" · "),
+    spoken: parts.map((part) => part.spoken).join(", "),
+  };
+}
+
+function machineCountText(machines: number): SpokenText {
   const label = countLabel(machines, "machine");
-  return environments === null ? label : `${label} · ${countLabel(environments, "environment")}`;
+  return { text: label, spoken: label };
+}
+
+/** "2 machines · 1/5 environments", or only the machines while there are no environments. */
+export function machineEnvironmentSubtitle(
+  machines: number,
+  environments: EnvironmentCounts,
+): SpokenText {
+  return joinSpoken([
+    machineCountText(machines),
+    ...(environments.total > 0 ? [environmentCountText(environments)] : []),
+  ]);
 }
 
 export interface OrkestratorTotalsInput {
@@ -77,6 +133,8 @@ export interface OrkestratorTotalsInput {
   machines: readonly MachineView[];
   /** This window's own non-home environments listed so far. */
   localCount: number;
+  /** How many of those are working (`useWorkingEnvironmentIds`). */
+  localActive: number;
   /** False while the local list can still grow: its first read is pending or failed. */
   localComplete: boolean;
   /**
@@ -84,28 +142,34 @@ export interface OrkestratorTotalsInput {
    * so neither total is final. True for a client or backend without the portal.
    */
   rosterKnown: boolean;
+  /** Whether another machine's environment is working. */
+  isWorking: EnvironmentWorking;
 }
 
 /**
  * The Orkestrator row's totals. The local list exists even before this
  * window's machine has an identity, so it is counted once; every other
  * machine adds its known rows, regardless of filters, without project homes.
+ * The working ones are counted beside them ("8/19 environments").
  *
  * A total is stated exactly only when every source is complete. A machine
  * never read (whatever its transport), one whose summary was capped, a local
  * list still loading or an unread roster make the environment total a lower
- * bound ("5+ environments"), and drop it while nothing is known. An unread
+ * bound ("2/5+ environments"), and drop it while nothing is known. An unread
  * roster drops the machine count, which could only say "1+". Cached rows of
  * an offline machine that was read before count as its last known list.
  */
 export function orkestratorSubtitle({
   machines,
   localCount,
+  localActive,
   localComplete,
   rosterKnown,
-}: OrkestratorTotalsInput): string | undefined {
+  isWorking,
+}: OrkestratorTotalsInput): SpokenText | undefined {
   let machineCount = 1;
-  let environmentCount = localCount;
+  let total = localCount;
+  let active = localActive;
   let complete = localComplete && rosterKnown;
   for (const machine of machines) {
     if (machine.bound) continue;
@@ -113,16 +177,16 @@ export function orkestratorSubtitle({
     if (machine.loadedAt === null || machine.truncated) complete = false;
     for (const rows of machine.environmentsByProject.values()) {
       for (const row of rows) {
-        if (!row.isProjectHome) environmentCount++;
+        if (row.isProjectHome) continue;
+        total++;
+        if (isWorking(machine, row)) active++;
       }
     }
   }
-  const parts: string[] = [];
-  if (rosterKnown) parts.push(countLabel(machineCount, "machine"));
-  if (complete || environmentCount > 0) {
-    parts.push(countLabel(environmentCount, "environment", !complete));
-  }
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+  const parts: SpokenText[] = [];
+  if (rosterKnown) parts.push(machineCountText(machineCount));
+  if (complete || total > 0) parts.push(environmentCountText({ active, total }, !complete));
+  return parts.length > 0 ? joinSpoken(parts) : undefined;
 }
 
 /** The machines `filter` shows, in their order (`shownMachineIds`). */

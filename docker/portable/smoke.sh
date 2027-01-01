@@ -317,8 +317,8 @@ supervisor=$(cat <<'CONTAINER'
 umask 077
 shims=$(mktemp -d)
 printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
-# The engine runs until told to fail, then exits like a crashed dockerd.
-printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
+# The engine runs until told to fail, or for half an hour, then exits like a crashed dockerd.
+printf '#!/bin/sh\nn=0\nwhile [ ! -e /tmp/stop-engine ] && [ "$n" -lt 9000 ]; do n=$((n+1)); sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
 cat > "$shims/docker" <<'SHIM'
 #!/bin/bash
 case $1 in
@@ -672,16 +672,20 @@ CONTAINER
 # name PID 1, which every container has: only the recovery can clear it.
 # The step stops itself the moment it holds the lock, however fast the host
 # is: taking the lock is one synchronous call, and everything after it returns
-# to the event loop, where this preload looks first.
+# to the event loop, where this preload looks first. It gives up after ten
+# minutes without the lock, or with it, should this script be killed meanwhile.
 lock_checks() {
   local step=(docker run --label "orkestrator.agent-session=$session_id" --network none --pull never
     --mount "type=volume,src=$1,dst=/home/bun") killed started held=no
   local freeze='const { existsSync } = require("node:fs");
     const lock = process.env.HOME + "/worker/backend/.activation-lock";
+    const limit = 600_000, giveUpAt = performance.now() + limit;
     const look = () => {
+      if (performance.now() >= giveUpAt) process.exit(1);
       if (!existsSync(lock)) return void setImmediate(look);
       console.log("The step holds the lock");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, limit);
+      process.exit(1);
     };
     look();'
   "${step[@]}" --rm -i "$image" bash -seu <<<"$older_release"

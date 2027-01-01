@@ -6,16 +6,12 @@ import {
 } from "@orkestrator/protocol/web-annotations";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { openWebAnnotationRequest } from "@/lib/web-annotations/navigation";
+import { webAnnotationRequestLabel } from "@/lib/web-annotations/request-label";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 
 export function webAnnotationMarkerFor(text: string | null | undefined) {
   return text ? parseWebAnnotationRequestMarker(text) : null;
 }
-
-const OPERATION: Record<WebAnnotationRequestOperation, string> = {
-  discuss: "discussion",
-  implement: "change request",
-};
 
 /**
  * Compact link from a browser-originated chat turn back to its annotation
@@ -44,8 +40,7 @@ export function WebAnnotationRequestChip({
     >
       <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-foreground">
         <MessageSquare className="h-3 w-3" aria-hidden />
-        Web annotation request · {OPERATION[operation]} · {annotationCount} note
-        {annotationCount === 1 ? "" : "s"}
+        {webAnnotationRequestLabel(operation, annotationCount)}
       </span>
       <button
         type="button"

@@ -27,6 +27,7 @@ import { selectOnNode } from "@/test/node-selection";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { noteAuthoritativeRead } from "@/lib/node-scope/snapshot-sync";
+import { agentActivityStore } from "@/stores/agentActivityStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { appCommandStore } from "@/test/app-command-store";
@@ -60,15 +61,15 @@ const localEnvironment: Environment = {
   environmentType: "local",
 };
 
-const MBP3 = remoteConnection("mbp3", "mbp3", "teal");
-const MINI = remoteConnection("mini", "mini", "rose", { transport: "unreachable" });
+const LAPTOP = remoteConnection("laptop", "laptop", "teal");
+const STUDIO = remoteConnection("studio", "studio", "rose", { transport: "unreachable" });
 
 function install(respond?: (call: InvokeCall) => unknown) {
   return installDesktopFake({
-    list: connectionList([MBP3, MINI]),
+    list: connectionList([LAPTOP, STUDIO]),
     respond,
     datasets: {
-      mbp3: {
+      laptop: {
         projects: [
           {
             id: "tg",
@@ -98,7 +99,7 @@ function install(respond?: (call: InvokeCall) => unknown) {
           ],
         },
       },
-      mini: {
+      studio: {
         projects: [
           {
             id: "ork-m",
@@ -172,11 +173,11 @@ describe("ProjectSearchBar across machines", () => {
           .updateGlobalConfig({ autoMergeRequireChecks: true });
         renderSearch();
         await openAndType("run-desktop");
-        await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
+        await option("run-desktop-app, environment of orkestrator-v2 on laptop");
         act(() =>
           portalStore.store.setState((current) => ({
             nodes: current.nodes.map((node) =>
-              node.nodeId !== "bk_mbp3"
+              node.nodeId !== "bk_laptop"
                 ? node
                 : {
                     ...node,
@@ -196,7 +197,7 @@ describe("ProjectSearchBar across machines", () => {
         );
         const nodes = portalStore.getState().nodes;
         const row = await option(
-          new RegExp("run-desktop-app, environment of orkestrator-v2 on mbp3"),
+          new RegExp("run-desktop-app, environment of orkestrator-v2 on laptop"),
         );
         for (const requireChecks of [true, false, true]) {
           act(() =>
@@ -219,8 +220,8 @@ describe("ProjectSearchBar across machines", () => {
   test("finds another machine's project with no environments in the one merged list", async () => {
     const { onSelectMachineProject } = renderSearch();
     const input = await openAndType("tel");
-    const row = await option("telegram-scraper, project on mbp3");
-    expect(within(row).getByText("mbp3")).toBeTruthy();
+    const row = await option("telegram-scraper, project on laptop");
+    expect(within(row).getByText("laptop")).toBeTruthy();
     expect(within(row).getByTestId("machine-dot")).toBeTruthy();
     expectDomAbsent(screen.queryByText("Other machines"), "separate machines section");
     expectDomAbsent(
@@ -231,17 +232,66 @@ describe("ProjectSearchBar across machines", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelectMachineProject).toHaveBeenCalledTimes(1);
     const [machine, projectId] = onSelectMachineProject.mock.calls[0]!;
-    expect([machine.name, projectId]).toEqual(["mbp3", "tg"]);
+    expect([machine.name, projectId]).toEqual(["laptop", "tg"]);
     // Opened on its machine as well, as its sidebar row opens it.
     expect(useRemoteWorkspaceStore.getState().active).toMatchObject({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_laptop",
       projectId: "tg",
       environmentId: null,
     });
-    expect(useRemoteWorkspaceStore.getState().requests.bk_mbp3?.request).toMatchObject({
+    expect(useRemoteWorkspaceStore.getState().requests.bk_laptop?.request).toMatchObject({
       projectId: "tg",
       landingTab: "coordinator",
     });
+  });
+
+  test("a project's row shows its active count and describes the row with it in words", async () => {
+    const activity = appCommandStore(agentActivityStore);
+    const initial = activity.getState();
+    try {
+      renderSearch();
+      await openAndType("orkestrator");
+      const remote = await option("orkestrator-v2, project on laptop");
+      const local = await option("orkestrator-v2, project on This computer");
+      const count = (row: HTMLElement) => ({
+        shown: within(row).getByText(/^\d+\/\d+$/).textContent,
+        description: document.getElementById(row.getAttribute("aria-describedby") ?? "")
+          ?.textContent,
+      });
+      const idle = { shown: "0/1", description: "0 of 1 environment active" };
+      const working = { shown: "1/1", description: "1 of 1 environment active" };
+      expect([count(remote), count(local)]).toEqual([idle, idle]);
+
+      // The other machine's environment starts working, by its summary.
+      act(() =>
+        portalStore.store.setState((current) => ({
+          nodes: current.nodes.map((node) =>
+            node.nodeId === "bk_laptop"
+              ? {
+                  ...node,
+                  environments: node.environments.map((environment) => ({
+                    ...environment,
+                    activity: "working" as const,
+                  })),
+                }
+              : node,
+          ),
+        })),
+      );
+      expect([count(remote), count(local)]).toEqual([working, idle]);
+
+      // This machine's starts too, by its live activity.
+      act(() =>
+        activity.setState({
+          containerStates: { [localEnvironment.id]: "working" },
+          containerStateUpdatedAt: { [localEnvironment.id]: "2026-09-13T09:00:00.000Z" },
+        }),
+      );
+      expect([count(remote), count(local)]).toEqual([working, working]);
+    } finally {
+      cleanup();
+      activity.setState(initial, true);
+    }
   });
 
   test("search opens a paired checkout on its machine without a Coordinator hint", async () => {
@@ -251,8 +301,8 @@ describe("ProjectSearchBar across machines", () => {
       store.getState().setProjects([localProject]);
       renderSearch();
       await openAndType("orkestrator");
-      fireEvent.click(await option("orkestrator-v2, project on mbp3"));
-      expect(useRemoteWorkspaceStore.getState().requests.bk_mbp3?.request).toEqual({
+      fireEvent.click(await option("orkestrator-v2, project on laptop"));
+      expect(useRemoteWorkspaceStore.getState().requests.bk_laptop?.request).toEqual({
         projectId: "ork-3",
       });
     } finally {
@@ -263,15 +313,15 @@ describe("ProjectSearchBar across machines", () => {
   test("lists a project once per machine, each labelled, offline rows greyed with the note", async () => {
     renderSearch();
     await openAndType("orkestrator");
-    await option("orkestrator-v2, project on mbp3");
+    await option("orkestrator-v2, project on laptop");
     const rows = screen
       .getAllByRole("option")
       .filter((row) => row.getAttribute("data-testid")?.startsWith("project-search-item"));
     const projectRows = rows.filter((row) => /, project on /.test(row.getAttribute("aria-label")!));
     expect(projectRows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "orkestrator-v2, project on This computer",
-      "orkestrator-v2, project on mbp3",
-      "orkestrator-v2, project on mini, offline",
+      "orkestrator-v2, project on laptop",
+      "orkestrator-v2, project on studio, offline",
     ]);
     const offline = projectRows[2]!;
     expect(offline.getAttribute("data-availability")).toBe("offline");
@@ -283,15 +333,15 @@ describe("ProjectSearchBar across machines", () => {
   test("remote rows match on branch and worktree directory and show primary from the leaf", async () => {
     renderSearch();
     await openAndType("run-desktop-wt");
-    const row = await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
-    // mbp3 sent its configured default branch, so its develop worktree is primary.
+    const row = await option("run-desktop-app, environment of orkestrator-v2 on laptop");
+    // laptop sent its configured default branch, so its develop worktree is primary.
     expect(within(row).getByText("primary")).toBeTruthy();
   });
 
   test("Alt+Down and the machine filter apply to other machines' rows", async () => {
     renderSearch();
     const input = await openAndType("orkestrator");
-    await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
+    await option("run-desktop-app, environment of orkestrator-v2 on laptop");
 
     fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
     expect(await screen.findByLabelText("Filter results: Projects")).toBeTruthy();
@@ -302,7 +352,7 @@ describe("ProjectSearchBar across machines", () => {
     fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
     expect(await screen.findByLabelText("Filter results: Environments")).toBeTruthy();
     expectDomAbsent(
-      screen.queryByRole("option", { name: "orkestrator-v2, project on mbp3" }),
+      screen.queryByRole("option", { name: "orkestrator-v2, project on laptop" }),
       "remote project under the environments filter",
     );
     // Actions, Settings and History, then back to All.
@@ -313,16 +363,16 @@ describe("ProjectSearchBar across machines", () => {
     expect(await screen.findByLabelText("Filter results: All")).toBeTruthy();
 
     fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /mbp3/ }));
-    expect(await screen.findByLabelText("Filter results: All, mbp3")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /laptop/ }));
+    expect(await screen.findByLabelText("Filter results: All, laptop")).toBeTruthy();
     await waitFor(() =>
       expectDomAbsent(
         screen.queryByRole("option", { name: "orkestrator-v2, project on This computer" }),
-        "this machine's project under the mbp3 filter",
+        "this machine's project under the laptop filter",
       ),
     );
-    expect(screen.getByRole("option", { name: "orkestrator-v2, project on mbp3" })).toBeTruthy();
-    // mini is out of scope, so its absence no longer makes the results incomplete.
+    expect(screen.getByRole("option", { name: "orkestrator-v2, project on laptop" })).toBeTruthy();
+    // studio is out of scope, so its absence no longer makes the results incomplete.
     expectDomAbsent(screen.queryByTestId("federated-search-incomplete"), "incomplete note");
 
     fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
@@ -330,8 +380,8 @@ describe("ProjectSearchBar across machines", () => {
     expect(await screen.findByLabelText("Filter results: All, This computer")).toBeTruthy();
     await waitFor(() =>
       expectDomAbsent(
-        screen.queryByRole("option", { name: "orkestrator-v2, project on mbp3" }),
-        "mbp3 project under the this-machine filter",
+        screen.queryByRole("option", { name: "orkestrator-v2, project on laptop" }),
+        "laptop project under the this-machine filter",
       ),
     );
   });
@@ -341,8 +391,8 @@ describe("ProjectSearchBar across machines", () => {
       if (scope === "remote") {
         uninstallDesktopFake();
         installDesktopFake({
-          list: connectionList([MBP3]),
-          datasets: { mbp3: { projects: [], environments: {} } },
+          list: connectionList([LAPTOP]),
+          datasets: { laptop: { projects: [], environments: {} } },
         });
       }
       renderSearch(scope === "local" ? [] : [localProject], []);
@@ -351,7 +401,7 @@ describe("ProjectSearchBar across machines", () => {
       fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
       fireEvent.click(
         await screen.findByRole("menuitemradio", {
-          name: scope === "remote" ? /mbp3/ : /^This machine/,
+          name: scope === "remote" ? /laptop/ : /^This machine/,
         }),
       );
       expect(
@@ -361,7 +411,7 @@ describe("ProjectSearchBar across machines", () => {
       fireEvent.change(input, { target: { value: "" } });
       expect(
         await screen.findByText(
-          scope === "remote" ? "No projects on mbp3" : "No projects on this machine",
+          scope === "remote" ? "No projects on laptop" : "No projects on this machine",
         ),
       ).toBeTruthy();
     });
@@ -370,8 +420,8 @@ describe("ProjectSearchBar across machines", () => {
   test("shows the initial empty state when no machine has projects", async () => {
     uninstallDesktopFake();
     installDesktopFake({
-      list: connectionList([MBP3]),
-      datasets: { mbp3: { projects: [], environments: {} } },
+      list: connectionList([LAPTOP]),
+      datasets: { laptop: { projects: [], environments: {} } },
     });
     renderSearch([], []);
     await openAndType("");
@@ -382,7 +432,7 @@ describe("ProjectSearchBar across machines", () => {
     const { onSelectProject, onSelectEnvironment, onSelectMachineProject } = renderSearch();
     const input = await openAndType("orkestrator");
     const local = await option("orkestrator-v2, project on This computer");
-    const remote = await option("orkestrator-v2, project on mbp3");
+    const remote = await option("orkestrator-v2, project on laptop");
 
     expect(local.getAttribute("aria-selected")).toBe("true");
     for (const [key, selected, unselected] of [
@@ -398,11 +448,11 @@ describe("ProjectSearchBar across machines", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelectMachineProject).toHaveBeenCalledTimes(1);
     expect(onSelectMachineProject).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: "bk_mbp3" }),
+      expect.objectContaining({ connectionId: "bk_laptop" }),
       "ork-3",
     );
     expect(useRemoteWorkspaceStore.getState().active).toMatchObject({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_laptop",
       projectId: "ork-3",
     });
     expect(onSelectProject).not.toHaveBeenCalled();
@@ -413,11 +463,11 @@ describe("ProjectSearchBar across machines", () => {
   test("arrow keys traverse local and remote environments before Enter opens the remote workspace", async () => {
     const { onSelectProject, onSelectEnvironment, onSelectMachineProject } = renderSearch();
     const input = await openAndType("orkestrator");
-    await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
+    await option("run-desktop-app, environment of orkestrator-v2 on laptop");
     fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
     fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
     const local = await option("main, environment of orkestrator-v2 on This computer");
-    const remote = await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
+    const remote = await option("run-desktop-app, environment of orkestrator-v2 on laptop");
 
     expect(local.getAttribute("aria-selected")).toBe("true");
     for (const [key, selected, unselected] of [
@@ -432,7 +482,7 @@ describe("ProjectSearchBar across machines", () => {
     }
     fireEvent.keyDown(input, { key: "Enter" });
     expect(useRemoteWorkspaceStore.getState().active).toMatchObject({
-      nodeId: "bk_mbp3",
+      nodeId: "bk_laptop",
       projectId: "ork-3",
       environmentId: "run",
     });
@@ -446,24 +496,24 @@ describe("ProjectSearchBar across machines", () => {
     test(`closing via ${close} resets the machine filter when the palette reopens`, async () => {
       renderSearch();
       const input = await openAndType("orkestrator");
-      await option("orkestrator-v2, project on mbp3");
+      await option("orkestrator-v2, project on laptop");
       fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
-      fireEvent.click(await screen.findByRole("menuitemradio", { name: /mbp3/ }));
-      expect(await screen.findByLabelText("Filter results: All, mbp3")).toBeTruthy();
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /laptop/ }));
+      expect(await screen.findByLabelText("Filter results: All, laptop")).toBeTruthy();
       expectDomAbsent(
         screen.queryByRole("option", { name: "orkestrator-v2, project on This computer" }),
-        "local project while scoped to mbp3",
+        "local project while scoped to laptop",
       );
 
       if (close === "Escape") fireEvent.keyDown(input, { key: "Escape" });
-      else fireEvent.click(await option("orkestrator-v2, project on mbp3"));
+      else fireEvent.click(await option("orkestrator-v2, project on laptop"));
       expectDomAbsent(screen.queryByRole("combobox"), "closed palette");
 
       await openAndType("orkestrator");
       expect(await screen.findByLabelText("Filter results: All")).toBeTruthy();
       expect(await option("orkestrator-v2, project on This computer")).toBeTruthy();
-      expect(await option("orkestrator-v2, project on mbp3")).toBeTruthy();
-      expect(await option("orkestrator-v2, project on mini, offline")).toBeTruthy();
+      expect(await option("orkestrator-v2, project on laptop")).toBeTruthy();
+      expect(await option("orkestrator-v2, project on studio, offline")).toBeTruthy();
       fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
       expect(
         (await screen.findByRole("menuitemradio", { name: "All machines" })).getAttribute(
@@ -476,25 +526,25 @@ describe("ProjectSearchBar across machines", () => {
   test("a remote environment opens on its machine and is recorded as recently used", async () => {
     const { onSelectEnvironment } = renderSearch();
     await openAndType("run-desktop");
-    fireEvent.click(await option("run-desktop-app, environment of orkestrator-v2 on mbp3"));
+    fireEvent.click(await option("run-desktop-app, environment of orkestrator-v2 on laptop"));
     expect(onSelectEnvironment).not.toHaveBeenCalled();
-    expect(useRemoteWorkspaceStore.getState().active?.nodeId).toBe("bk_mbp3");
+    expect(useRemoteWorkspaceStore.getState().active?.nodeId).toBe("bk_laptop");
     expect(useMachineViewStore.getState().recentKeys).toContain(
-      projectKey(projectRef("bk_mbp3" as BackendId, "ork-3")),
+      projectKey(projectRef("bk_laptop" as BackendId, "ork-3")),
     );
   });
 
   test("the empty-query recent list includes a recently used remote project first", async () => {
     useMachineViewStore.setState({
-      recentKeys: [projectKey(projectRef("bk_mbp3" as BackendId, "tg"))],
+      recentKeys: [projectKey(projectRef("bk_laptop" as BackendId, "tg"))],
     });
     renderSearch();
     fireEvent.click(screen.getByTestId("project-search-trigger"));
-    await option("telegram-scraper, project on mbp3");
+    await option("telegram-scraper, project on laptop");
     const projectRows = screen
       .getAllByRole("option")
       .filter((row) => /, project on /.test(row.getAttribute("aria-label") ?? ""));
-    expect(projectRows[0]!.getAttribute("aria-label")).toBe("telegram-scraper, project on mbp3");
+    expect(projectRows[0]!.getAttribute("aria-label")).toBe("telegram-scraper, project on laptop");
     expect(screen.getByText("Recent projects")).toBeTruthy();
   });
   test("qualifies legacy local recents behind machine recents without duplicating rows", async () => {
@@ -504,38 +554,38 @@ describe("ProjectSearchBar across machines", () => {
     appCommandStore(uiStore).setState({ recentProjectIds: ["tg", "legacy-second", "overlap"] });
     useMachineViewStore.setState({
       recentKeys: [
-        projectKey(projectRef("bk_mbp3" as BackendId, "tg")),
+        projectKey(projectRef("bk_laptop" as BackendId, "tg")),
         projectKey(projectRef(SELF_NODE_ID, "modern")),
         projectKey(projectRef(SELF_NODE_ID, "overlap")),
       ],
     });
     renderSearch(localProjects, []);
     await openAndType("");
-    await option("telegram-scraper, project on mbp3");
+    await option("telegram-scraper, project on laptop");
     const labels = screen
       .getAllByRole("option")
       .filter((row) => /, project on /.test(row.getAttribute("aria-label") ?? ""))
       .map((row) => row.getAttribute("aria-label"));
     expect(labels).toEqual([
-      "telegram-scraper, project on mbp3",
+      "telegram-scraper, project on laptop",
       "modern, project on This computer",
       "overlap, project on This computer",
       "tg, project on This computer",
       "legacy-second, project on This computer",
       "unranked, project on This computer",
-      "orkestrator-v2, project on mbp3",
-      "orkestrator-v2, project on mini, offline",
+      "orkestrator-v2, project on laptop",
+      "orkestrator-v2, project on studio, offline",
     ]);
   });
 
   test("navigation in another node's workspace leads the empty-query recent results", async () => {
     renderSearch();
     await openAndType("telegram");
-    await option("telegram-scraper, project on mbp3");
+    await option("telegram-scraper, project on laptop");
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     act(() => {
-      useRemoteWorkspaceStore.getState().open("bk_mbp3", { projectId: "tg" });
-      selectOnNode("bk_mbp3", { projectId: "ork-3", environmentId: "run" });
+      useRemoteWorkspaceStore.getState().open("bk_laptop", { projectId: "tg" });
+      selectOnNode("bk_laptop", { projectId: "ork-3", environmentId: "run" });
     });
     await openAndType("");
     const rows = screen.getAllByRole("option");
@@ -543,23 +593,23 @@ describe("ProjectSearchBar across machines", () => {
       rows
         .find((row) => /, project on /.test(row.getAttribute("aria-label") ?? ""))
         ?.getAttribute("aria-label"),
-    ).toBe("orkestrator-v2, project on mbp3");
+    ).toBe("orkestrator-v2, project on laptop");
     expect(
       rows
         .find((row) => /, environment of /.test(row.getAttribute("aria-label") ?? ""))
         ?.getAttribute("aria-label"),
-    ).toBe("run-desktop-app, environment of orkestrator-v2 on mbp3");
+    ).toBe("run-desktop-app, environment of orkestrator-v2 on laptop");
   });
 
   for (const state of ["loading", "truncated"] as const) {
     test(`empty-query recent results warn about a ${state} machine with no rows`, async () => {
       renderSearch();
       await openAndType("");
-      await option("telegram-scraper, project on mbp3");
+      await option("telegram-scraper, project on laptop");
       act(() =>
         portalStore.store.setState((current) => ({
           nodes: current.nodes.map((node) =>
-            node.nodeId === "bk_mini"
+            node.nodeId === "bk_studio"
               ? {
                   ...node,
                   available: true,
@@ -579,7 +629,7 @@ describe("ProjectSearchBar across machines", () => {
       );
       expect(screen.getByTestId("federated-search-incomplete")).toBeTruthy();
       fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
-      fireEvent.click(await screen.findByRole("menuitemradio", { name: /mbp3/ }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /laptop/ }));
       await waitFor(() =>
         expectDomAbsent(
           screen.queryByTestId("federated-search-incomplete"),
@@ -592,7 +642,7 @@ describe("ProjectSearchBar across machines", () => {
   test("a forgotten frozen owner leaves History unavailable until explicitly refreshed", async () => {
     renderSearch();
     await waitFor(() =>
-      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_mbp3")).toBe(true),
+      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_laptop")).toBe(true),
     );
     const layouts = appCommandStore(paneLayoutStore).getState();
     act(() => {
@@ -608,14 +658,14 @@ describe("ProjectSearchBar across machines", () => {
       );
       useRemoteWorkspaceStore
         .getState()
-        .open("bk_mbp3", { projectId: "ork-3", environmentId: "run" });
+        .open("bk_laptop", { projectId: "ork-3", environmentId: "run" });
     });
     await openAndType("unique-history");
     act(() => {
       portalStore.store.setState((state) => ({
-        nodes: state.nodes.filter((node) => node.nodeId !== "bk_mbp3"),
+        nodes: state.nodes.filter((node) => node.nodeId !== "bk_laptop"),
       }));
-      useRemoteWorkspaceStore.getState().closeNode("bk_mbp3");
+      useRemoteWorkspaceStore.getState().closeNode("bk_laptop");
     });
     await screen.findByText("Open tabs could not be searched.");
     expectDomAbsent(
@@ -644,12 +694,14 @@ describe("ProjectSearchBar across machines", () => {
         );
         renderSearch([localProject], [{ ...localEnvironment, id: "run" }]);
         await waitFor(() =>
-          expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_mbp3")).toBe(true),
+          expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_laptop")).toBe(
+            true,
+          ),
         );
         act(() => {
           portalStore.store.setState((state) => ({
             nodes: state.nodes.map((node) =>
-              node.nodeId !== "bk_mbp3"
+              node.nodeId !== "bk_laptop"
                 ? node
                 : {
                     ...node,
@@ -664,7 +716,7 @@ describe("ProjectSearchBar across machines", () => {
           }));
           useRemoteWorkspaceStore
             .getState()
-            .open("bk_mbp3", { projectId: "ork-3", environmentId: "run" });
+            .open("bk_laptop", { projectId: "ork-3", environmentId: "run" });
         });
         const input = await openAndType(dockerAvailable ? "stop" : "start environment");
         const row = await screen.findByTestId(
@@ -674,13 +726,13 @@ describe("ProjectSearchBar across machines", () => {
         const unsubscribe = onGlobalSettingsRequest(requested);
         try {
           if (dockerAvailable) fireEvent.click(row);
-          act(() => useRemoteWorkspaceStore.getState().closeNode("bk_mbp3"));
+          act(() => useRemoteWorkspaceStore.getState().closeNode("bk_laptop"));
           if (dockerAvailable) {
             fireEvent.click(await screen.findByTestId("command-palette-confirm-run"));
             await waitFor(() =>
-              expect(fake.callsTo("mbp3", "run_environment_lifecycle")).toEqual([
+              expect(fake.callsTo("laptop", "run_environment_lifecycle")).toEqual([
                 {
-                  connectionId: "mbp3",
+                  connectionId: "laptop",
                   command: "run_environment_lifecycle",
                   args: expect.objectContaining({ kind: "stop", environmentIds: ["run"] }),
                 },
@@ -693,7 +745,7 @@ describe("ProjectSearchBar across machines", () => {
           } else {
             expect(row.textContent).toContain("Open Docker settings");
             fireEvent.keyDown(input, { key: "Enter" });
-            expect(requested).toHaveBeenCalledWith("docker", "bk_mbp3");
+            expect(requested).toHaveBeenCalledWith("docker", "bk_laptop");
           }
         } finally {
           unsubscribe();
@@ -705,11 +757,11 @@ describe("ProjectSearchBar across machines", () => {
   test("a remote History row and the Changes panel route to the frozen remote scope", async () => {
     renderSearch();
     await waitFor(() =>
-      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_mbp3")).toBe(true),
+      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_laptop")).toBe(true),
     );
     const scope = getWindowScope().open({
       role: "leaf",
-      client: new FakeNodeClient({ nodeId: "bk_mbp3" as BackendId }),
+      client: new FakeNodeClient({ nodeId: "bk_laptop" as BackendId }),
       tier: "warm",
     });
     try {
@@ -723,13 +775,13 @@ describe("ProjectSearchBar across machines", () => {
         );
         useRemoteWorkspaceStore
           .getState()
-          .open("bk_mbp3", { projectId: "ork-3", environmentId: "run" });
+          .open("bk_laptop", { projectId: "ork-3", environmentId: "run" });
       });
       await openAndType("unique-history");
       fireEvent.click(await screen.findByTestId("command-palette-history-remote-tab"));
       const remote = useRemoteWorkspaceStore.getState();
-      expect(remote.active?.nodeId).toBe("bk_mbp3");
-      expect(remote.requests["bk_mbp3"]?.request.workTarget).toMatchObject({
+      expect(remote.active?.nodeId).toBe("bk_laptop");
+      expect(remote.requests["bk_laptop"]?.request.workTarget).toMatchObject({
         type: "worker-tab",
         projectId: "ork-3",
         environmentId: "run",
@@ -737,7 +789,7 @@ describe("ProjectSearchBar across machines", () => {
       });
       await openAndType("open changes");
       fireEvent.click(await screen.findByTestId("command-palette-item-environment.open-changes"));
-      expect(useRemoteWorkspaceStore.getState().requests["bk_mbp3"]?.request).toMatchObject({
+      expect(useRemoteWorkspaceStore.getState().requests["bk_laptop"]?.request).toMatchObject({
         environmentId: "run",
         filesPanelTab: "changes",
       });
@@ -749,13 +801,13 @@ describe("ProjectSearchBar across machines", () => {
   test("a disconnected past-session owner refuses activation and relists on reconnect", async () => {
     renderSearch();
     await waitFor(() =>
-      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_mbp3")).toBe(true),
+      expect(portalStore.getState().nodes.some((node) => node.nodeId === "bk_laptop")).toBe(true),
     );
     const list = mock(async () => [
       { sessionId: "remote-past", title: "Unique past conversation" },
     ]);
     const client = new FakeNodeClient({
-      nodeId: "bk_mbp3" as BackendId,
+      nodeId: "bk_laptop" as BackendId,
       invoke: {
         list_native_agent_resumable_sessions: list,
         get_pane_layout: null,
@@ -768,7 +820,7 @@ describe("ProjectSearchBar across machines", () => {
       act(() =>
         portalStore.store.setState((current) => ({
           nodes: current.nodes.map((node) =>
-            node.nodeId === "bk_mbp3"
+            node.nodeId === "bk_laptop"
               ? { ...node, view: { ...node.view, connection: { ...node.view.connection, state } } }
               : node,
           ),
@@ -791,7 +843,7 @@ describe("ProjectSearchBar across machines", () => {
         );
         useRemoteWorkspaceStore
           .getState()
-          .open("bk_mbp3", { projectId: "ork-3", environmentId: "run" });
+          .open("bk_laptop", { projectId: "ork-3", environmentId: "run" });
       });
       const query = await openAndType("unique past");
       const row = await screen.findByTestId("command-palette-session-remote-past");
@@ -799,7 +851,7 @@ describe("ProjectSearchBar across machines", () => {
       expect(query.getAttribute("aria-activedescendant")).toBe(row.id);
 
       setTransport("unavailable");
-      expect(await screen.findByText("mbp3 is offline.")).toBeTruthy();
+      expect(await screen.findByText("laptop is offline.")).toBeTruthy();
       fireEvent.keyDown(query, { key: "Enter" });
       expect(layouts.getAllTabs("run").map((tab) => tab.id)).toEqual(["remote-chat"]);
       expect(client.invocations.some(({ command }) => command === "save_pane_layout")).toBe(false);
@@ -818,29 +870,29 @@ describe("ProjectSearchBar across machines", () => {
   test("a forgotten machine filter falls back to all machines", async () => {
     renderSearch();
     await openAndType("orkestrator");
-    await option("orkestrator-v2, project on mbp3");
+    await option("orkestrator-v2, project on laptop");
     fireEvent.pointerDown(screen.getByTestId("project-search-filter"));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /mbp3/ }));
-    expect(await screen.findByLabelText("Filter results: All, mbp3")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /laptop/ }));
+    expect(await screen.findByLabelText("Filter results: All, laptop")).toBeTruthy();
     act(() =>
       portalStore.store.setState((state) => ({
-        nodes: state.nodes.filter((node) => node.nodeId !== "bk_mbp3"),
+        nodes: state.nodes.filter((node) => node.nodeId !== "bk_laptop"),
       })),
     );
     expect(await screen.findByLabelText("Filter results: All")).toBeTruthy();
     expect(await option("orkestrator-v2, project on This computer")).toBeTruthy();
-    expect(await option("orkestrator-v2, project on mini, offline")).toBeTruthy();
+    expect(await option("orkestrator-v2, project on studio, offline")).toBeTruthy();
   });
 
   for (const availability of ["offline", "stale"] as const) {
     test(`greyed ${availability} project accepts Enter and its environment accepts a click`, async () => {
       const { onSelectMachineProject, onSelectProject, onSelectEnvironment } = renderSearch();
       const input = await openAndType("telegram");
-      await option("telegram-scraper, project on mbp3");
+      await option("telegram-scraper, project on laptop");
       act(() =>
         portalStore.store.setState((state) => ({
           nodes: state.nodes.map((node) =>
-            node.nodeId === "bk_mbp3"
+            node.nodeId === "bk_laptop"
               ? {
                   ...node,
                   freshness: "stale",
@@ -857,24 +909,24 @@ describe("ProjectSearchBar across machines", () => {
           ),
         })),
       );
-      const row = await option(`telegram-scraper, project on mbp3, ${availability}`);
+      const row = await option(`telegram-scraper, project on laptop, ${availability}`);
       expect(row.className).toContain("opacity-60");
       fireEvent.keyDown(input, { key: "Enter" });
       expect(onSelectMachineProject).toHaveBeenCalledWith(
-        expect.objectContaining({ connectionId: "bk_mbp3" }),
+        expect.objectContaining({ connectionId: "bk_laptop" }),
         "tg",
       );
       expect(useRemoteWorkspaceStore.getState().active).toMatchObject({
-        nodeId: "bk_mbp3",
+        nodeId: "bk_laptop",
         projectId: "tg",
       });
       expect(onSelectProject).not.toHaveBeenCalled();
       await openAndType("run-desktop");
       fireEvent.click(
-        await option(`run-desktop-app, environment of orkestrator-v2 on mbp3, ${availability}`),
+        await option(`run-desktop-app, environment of orkestrator-v2 on laptop, ${availability}`),
       );
       expect(useRemoteWorkspaceStore.getState().active).toMatchObject({
-        nodeId: "bk_mbp3",
+        nodeId: "bk_laptop",
         projectId: "ork-3",
         environmentId: "run",
       });
@@ -884,12 +936,12 @@ describe("ProjectSearchBar across machines", () => {
   test("a machine whose scope the window holds warm is searched from that scope's stores", async () => {
     renderSearch();
     await openAndType("run-desktop");
-    await option("run-desktop-app, environment of orkestrator-v2 on mbp3");
+    await option("run-desktop-app, environment of orkestrator-v2 on laptop");
     const summaries = portalStore.getState().nodes;
-    // mbp3's scope, holding its own records with an environment renamed since the summary.
+    // laptop's scope, holding its own records with an environment renamed since the summary.
     const scope = getWindowScope().open({
       role: "leaf",
-      client: new FakeNodeClient({ nodeId: "bk_mbp3" as BackendId }),
+      client: new FakeNodeClient({ nodeId: "bk_laptop" as BackendId }),
       tier: "warm",
     });
     try {
@@ -933,7 +985,7 @@ describe("ProjectSearchBar across machines", () => {
       });
       const input = screen.getByRole("combobox", { name: "Search projects and environments" });
       fireEvent.change(input, { target: { value: "ship-desktop" } });
-      await option("ship-desktop-app, environment of orkestrator-v2 on mbp3");
+      await option("ship-desktop-app, environment of orkestrator-v2 on laptop");
       expect(portalStore.getState().nodes).toBe(summaries);
     } finally {
       scope.dispose();

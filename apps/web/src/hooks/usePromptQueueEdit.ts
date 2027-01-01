@@ -11,8 +11,10 @@ import {
   type PromptQueueEditFinish,
   type PromptQueueEditFinishResult,
   type PromptQueueEditRenewResult,
+  type QueuedPromptEditSource,
   type QueuedPromptStoredAttachment,
 } from "@/lib/prompt-queue-edit";
+import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
 
 /** The commands an in-place edit uses, bound to one queue. */
 export interface PromptQueueEditApi {
@@ -35,11 +37,18 @@ export interface PromptQueueEditSession {
   leaseId: string;
   /** Whether the stored text hid a path-reference block the commit writes back. */
   referencesStripped: boolean;
-  /** The text and files the edit began from, to tell whether anything changed. */
+  /** Guidance the stored text hid around the person's words; the commit writes it back. */
+  guidance: QueuedPromptEditSource["guidance"];
+  /** The part of it a design reference brought, which goes when that quote is removed. */
+  designOpening?: QueuedPromptEditSource["designOpening"];
+  /** What the edit began from, to tell whether anything changed. */
   initialText: string;
   initialAttachments: readonly QueuedPromptStoredAttachment[];
+  initialQuotes: readonly TranscriptAnnotation[];
   text: string;
   attachments: QueuedPromptStoredAttachment[];
+  /** The quotes sent with the prompt, less those removed here. */
+  quotes: TranscriptAnnotation[];
   /** Set when a renewal or a save found the edit no longer holds. */
   conflict?: PromptQueueEditConflict;
   /** A save or cancel is on its way. */
@@ -53,6 +62,7 @@ export interface PromptQueueEditController {
   setText: (text: string) => void;
   removeAttachment: (path: string) => void;
   addAttachment: (attachment: QueuedPromptStoredAttachment) => void;
+  removeQuote: (id: string) => void;
   /** Commit text and attachments together. */
   save: () => Promise<void>;
   /** Release the lease; the prompt stays queued as it was. */
@@ -66,7 +76,11 @@ export interface PromptQueueEditController {
 }
 
 function changed(session: PromptQueueEditSession): boolean {
-  return session.text !== session.initialText || session.attachments !== session.initialAttachments;
+  return (
+    session.text !== session.initialText ||
+    session.attachments !== session.initialAttachments ||
+    session.quotes !== session.initialQuotes
+  );
 }
 
 function ownsLease(session: PromptQueueEditSession): boolean {
@@ -204,10 +218,15 @@ export function usePromptQueueEdit(api: PromptQueueEditApi): PromptQueueEditCont
       messageId: id,
       leaseId: result.lease.leaseId,
       referencesStripped: source.referencesStripped || Boolean(kept?.referencesStripped),
+      // The kept quotes and their guidance belong together.
+      guidance: (kept ?? source).guidance,
+      designOpening: (kept ?? source).designOpening,
       initialText: source.text,
       initialAttachments: source.attachments,
+      initialQuotes: source.quotes,
       text: kept?.text ?? source.text,
       attachments: kept?.attachments ?? source.attachments,
+      quotes: kept?.quotes ?? source.quotes,
       busy: true,
     };
     replace(lifetime, next);
@@ -243,7 +262,12 @@ export function usePromptQueueEdit(api: PromptQueueEditApi): PromptQueueEditCont
   };
 
   const commit = async (lifetime: EditorLifetime, current: PromptQueueEditSession) => {
-    const payload = queuedPromptEditCommit(current, current.text, current.attachments);
+    const payload = queuedPromptEditCommit(
+      current,
+      current.text,
+      current.attachments,
+      current.quotes,
+    );
     const result = await finish(current.messageId, current.leaseId, {
       outcome: "commit",
       text: payload.text,
@@ -256,9 +280,9 @@ export function usePromptQueueEdit(api: PromptQueueEditApi): PromptQueueEditCont
   };
 
   const requireContent = (current: PromptQueueEditSession) => {
-    if (queuedPromptEditEmpty(current.text, current.attachments)) {
+    if (queuedPromptEditEmpty(current.text, current.attachments, current.quotes)) {
       throw new PromptQueueActionError(
-        "A queued prompt needs text or an attachment. Remove it from the queue instead.",
+        "A queued prompt needs text, a quote or an attachment. Remove it from the queue instead.",
       );
     }
   };
@@ -288,6 +312,11 @@ export function usePromptQueueEdit(api: PromptQueueEditApi): PromptQueueEditCont
               attachments: [...current.attachments, attachment],
             },
       ),
+    removeQuote: (id) =>
+      edit((current) => ({
+        ...current,
+        quotes: current.quotes.filter((quote) => quote.id !== id),
+      })),
     save: () =>
       perform(async (lifetime, current) => {
         if (!current || current.conflict) return;

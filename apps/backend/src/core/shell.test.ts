@@ -146,7 +146,12 @@ describe("runCommand timeout", () => {
     try {
       const failure = await runCommand(
         "sh",
-        ["-c", 'echo $$ > "$1"; while :; do sleep 0.01 & wait; done', "sh", groupPidFile],
+        [
+          "-c",
+          'echo $$ > "$1"; n=0; while [ -f "$1" ] && [ "$n" -lt 18000 ]; do n=$((n+1)); sleep 0.01 & wait; done',
+          "sh",
+          groupPidFile,
+        ],
         { timeoutMs: 400, waitForDescendants: true },
       ).catch((error: unknown) => error);
       expect((failure as CommandFailedError).timedOut).toBe(true);

@@ -35,7 +35,7 @@ describe("web annotation diagnostics summary", () => {
       "Turn outcomes: 2 completed, 0 failed, 1 unknown",
       "Evidence sections omitted by the budget: 3",
       "Notes reopened: 1",
-      "Accepted results: 2 · mean 2.0 min",
+      "Accepted results: 2 · mean 2m 0s",
       expect.stringMatching(/^Pending captures on this desktop: 1 of 16, /),
       "Pins resolved on this desktop: 4 (3 matched)",
     ]);

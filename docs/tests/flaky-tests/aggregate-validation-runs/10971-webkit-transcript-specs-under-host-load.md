@@ -41,8 +41,8 @@ three and the last run in the page, and the wheel turns before any probe starts.
   cases also wait a fixed 800 ms, which may hold fewer than ten slow frames.
 - **The anchor off by 213.25 or 246 px.** The values repeat exactly, on the base's
   code too: a sampled layout had the reader's part one row's height away. For the
-  246 px case that layout was also drawn on screen, see the last section. Why the
-  app draws it is not explained.
+  246 px case that layout was also drawn on screen. Both are one app fault, now
+  fixed: see the last section.
 - **The wheel and the prompt rail.** Seen in the runs above only; not explained.
 
 ## The Test step's WebKit runs (2026-12-31)
@@ -106,5 +106,59 @@ cases also failed once, as in the first Test step.
 - **Not from the branch.** It changes no app code. This probe names no animation,
   so it samples by the base's rule, and the base's code failed by the same 246 px
   (3 of 24, first table).
-- **Open:** why WebKit draws that frame, and whether real Safari does the same.
-  The 213.25 px case was not looked at this way.
+- **Open then:** why WebKit draws that frame (answered in the next section), and
+  whether real Safari does the same (still not tested).
+
+## The 246, 213.25 and 12 px jumps: cause and fix (2026-12-31)
+
+- **Root cause:** the app relied on the order in which resize observers are
+  delivered. New rows are placed at an estimate and measure shorter. The scroll
+  controller corrects that before paint. Virtuoso measures the rows one frame
+  later and moves the list by the same amount again. The controller undoes that in
+  its own frame callback, which has to run after Virtuoso's. It asks for that
+  callback from its own observer, so the order of the two observers decides.
+- **Measured on a bare page:** six observers created 1 to 6 that first observed in
+  the order 3 1 6 2 5 4 are delivered 1 to 6 by Chromium 161 and 3 1 6 2 5 4 by
+  WebKit 27.2. The controller observes the scroller before the list mounts, so in
+  WebKit it comes before Virtuoso's list observer. A trace of the page shows it:
+  the controller's callback, then `scrollBy(-246)`, then the paint, then the undo
+  one frame later.
+- **Fix:** each frame of a navigation to a row measures once more after all of the
+  frame's callbacks and before its paint (`frame-settle.ts`,
+  [transcript-scroll.md](../../../architecture/transcript-scroll.md#measured-convergence)).
+- **Before and after, WebKit, load average 50 to 100 on 16 cores.** The cases now
+  also run with 40 ms of work in every frame. Their probe names the animations
+  that move its layout, so it takes samples there, and they wait for 40 frames
+  rather than a fixed time.
+
+  | Case | Base's code | With the fix |
+  | --- | --- | --- |
+  | widening, normal and slow frames | 10 of 16 moved: 7 by 246 px, 3 by 12 px | 0 of 16 moved |
+  | byte-bounded paging, normal and slow frames | 4 of 8 moved, by 213.25 px | 0 of 8 moved |
+
+  One more run on each side of the widening case took too few samples (8 and 10,
+  more than 10 needed), with a fixed 2 s wait that 40 frames has since replaced.
+  After that the slow cases passed 16 of 16.
+- **Checked without WebKit:** `frame-settle.test.ts` runs the callbacks in WebKit's
+  order and fails on the base's code by the same 246 px.
+
+## The find case: cause and fix (2026-12-31)
+
+- **Root cause:** the test, twice. It looked for the row by a key that starts with
+  `row-3`, which also matches rows 30 to 39. Those are on screen until find has
+  moved the list, so it could read one of them (index 64 to 79). It also read once,
+  as soon as the row appeared. On the way find's own index navigation takes the row
+  out and puts it back within one frame, and a read in between finds no list.
+- **The reader does not see that:** in 12 traced runs on each side no painted
+  frame lacked the row once it was shown.
+- **Fix:** the test finds the row by its sentence and reads once the list has come
+  to rest (`scrollQuiet`). Its three checks are unchanged. WebKit passed 28 of 28
+  on the base's code and 28 of 28 with the fix above; before, 17 of 48 and 25 of 48
+  failed.
+- **The app fault above reached find too:** the base's code drew find's row 78 px
+  away for a frame in 9 of 12 traced runs, the fixed code in none.
+
+## Still open
+
+The reflow case with too few samples, the wheel in `ToolGroupFold.spec.ts`, the
+prompt rail and the dock notice cases are as described above.

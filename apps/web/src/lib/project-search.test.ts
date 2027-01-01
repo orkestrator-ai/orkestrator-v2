@@ -10,7 +10,11 @@ import {
   toNodeEnvironmentSummary,
   toNodeProjectSummary,
 } from "@orkestrator/protocol/node-summaries";
-import { ALL_MACHINES, type MachineView } from "@/lib/federation/aggregate";
+import {
+  ALL_MACHINES,
+  type EnvironmentWorking,
+  type MachineView,
+} from "@/lib/federation/aggregate";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
 import type { Environment, Project } from "@/types";
 import {
@@ -25,6 +29,10 @@ import {
   type ProjectSearchFilter,
   type ProjectSearchSource,
 } from "./project-search";
+
+const NONE_WORKING: ReadonlySet<string> = new Set();
+/** As another machine's row decides it for a reachable machine. */
+const working: EnvironmentWorking = (_machine, environment) => environment.activity === "working";
 
 /** This machine alone, as outside a multi-machine view. */
 function buildProjectSearchResults({
@@ -49,7 +57,15 @@ function buildProjectSearchResults({
   return searchProjectsAndEnvironments({
     query,
     filter,
-    sources: [localSearchSource({ machine: null, projects, environments, defaultBranches })],
+    sources: [
+      localSearchSource({
+        machine: null,
+        projects,
+        environments,
+        workingIds: NONE_WORKING,
+        defaultBranches,
+      }),
+    ],
     recentKeys: recentProjectIds,
     ...(recentLimit === undefined ? {} : { recentLimit }),
     ...(resultLimit === undefined ? {} : { resultLimit }),
@@ -402,6 +418,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
         name: "run-desktop-app",
         branch: "run-desktop-app",
         status: "running",
+        agentActivityState: "working",
         lastActivityAt: "2026-09-12T00:00:00.000Z",
       },
       { id: "home", projectId: "ork-3", name: "orkestrator-v2", projectHome: true },
@@ -420,9 +437,10 @@ describe("searchProjectsAndEnvironments across machines", () => {
         machine: bound,
         projects,
         environments: [main, feature, docsEnv],
+        workingIds: new Set([feature.id]),
         defaultBranches,
       }),
-      ...machines.map((machine) => machineSearchSource(machine, true)),
+      ...machines.map((machine) => machineSearchSource(machine, true, working)),
     ];
   }
 
@@ -458,6 +476,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
     expect(results.projects.map((hit) => hit.machine?.name)).toEqual(["studio", "mbp3", "mini"]);
     expect(new Set(results.projects.map((hit) => hit.id)).size).toBe(3);
     expect(results.projects.map((hit) => hit.environmentCount)).toEqual([2, 1, 0]);
+    expect(results.projects.map((hit) => hit.activeCount)).toEqual([1, 1, 0]);
     expect(
       results.environments.map((hit) => `${hit.machine?.name}/${hit.environment.name}`),
     ).toEqual(["studio/main", "mbp3/run-desktop-app", "studio/build-modal-steps"]);
@@ -606,7 +625,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
       ],
       state,
     );
-    const results = search("feature", { sources: [machineSearchSource(leaf, true)] });
+    const results = search("feature", { sources: [machineSearchSource(leaf, true, working)] });
     expect(results.environments).toHaveLength(1);
     expect(results.environments[0]?.environment.readyToMerge).toBeUndefined();
   });
@@ -635,6 +654,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
       machine: null,
       projects: [project(rawProject)],
       environments: [environment(rawEnvironment)],
+      workingIds: NONE_WORKING,
       defaultBranches: new Map([["p-parity", "develop"]]),
     });
     const leaf = machineView(
@@ -673,7 +693,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
           results.environments.map((hit) => [hit.environment.id, hit.score, hit.isPrimary]),
         ];
       });
-    expect(matches(machineSearchSource(leaf, true))).toEqual(matches(localSource));
+    expect(matches(machineSearchSource(leaf, true, working))).toEqual(matches(localSource));
     // Hosts, schemes and the rest of a path never match.
     const local = matches(localSource);
     for (const query of ["github", "someone", "worktrees"]) {
@@ -692,7 +712,7 @@ describe("searchProjectsAndEnvironments across machines", () => {
     for (const field of ["pathName", "defaultBranch"] as const) {
       expect(older.projects[0]![field]).toBeUndefined();
     }
-    const source = machineSearchSource(older, true);
+    const source = machineSearchSource(older, true, working);
     const results = searchProjectsAndEnvironments({
       query: "legacy-repo",
       filter: "all",

@@ -174,6 +174,12 @@ An account cannot be removed while it is active, while a live local bridge was
 launched on it, or while a terminal opened on it is still running. Removal
 deletes its directory and, on macOS, its Keychain entry.
 
+When the backend refuses a switch, rename, removal or automatic-switching
+change, Settings shows the refusal above the list and reads the list again. An
+account that no longer exists (`Unknown agent account`) therefore loses its
+row. If the list cannot be read, the row stays, but its usage line does not
+repeat the refusal.
+
 ## Login
 
 `start_agent_account_login` drives the provider CLI's own login from the

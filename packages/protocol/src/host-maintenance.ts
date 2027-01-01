@@ -359,75 +359,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isTimestamp(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
-}
-
-function boundedText(value: unknown, max: number): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
-}
-
-function isId(value: unknown): value is string {
+/** Whether a value has the form of a job or check request id. */
+export function isHostMaintenanceId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= HOST_MAINTENANCE_LIMITS.idMaxChars &&
     /^[A-Za-z0-9_.:-]+$/.test(value)
   );
-}
-
-/** Validates an executor report; null when it is malformed. */
-export function parseHostUpdaterReport(value: unknown): HostUpdaterReport | null {
-  if (!isRecord(value)) return null;
-  if (value.type === "ready") return { type: "ready" };
-  if (value.type === "check") {
-    if (!isTimestamp(value.checkedAt)) return null;
-    if (value.latestVersion !== null && !isHostVersion(value.latestVersion)) return null;
-    if (value.updateAvailable !== null && typeof value.updateAvailable !== "boolean") return null;
-    if (value.checkRequestId !== undefined && !isId(value.checkRequestId)) return null;
-    if (value.channel !== undefined && !isHostUpdateChannel(value.channel)) return null;
-    return {
-      type: "check",
-      latestVersion: value.latestVersion,
-      updateAvailable: value.updateAvailable,
-      checkedAt: value.checkedAt,
-      error: boundedText(value.error, HOST_MAINTENANCE_LIMITS.errorMaxChars),
-      ...(value.checkRequestId !== undefined ? { checkRequestId: value.checkRequestId } : {}),
-      ...(value.channel !== undefined ? { channel: value.channel } : {}),
-    };
-  }
-  if (value.type === "job") {
-    if (!isId(value.jobId)) return null;
-    if (!HOST_UPDATER_REPORTED_JOB_STATES.includes(value.state as HostUpdaterReportedJobState)) {
-      return null;
-    }
-    const report: Extract<HostUpdaterReport, { type: "job" }> = {
-      type: "job",
-      jobId: value.jobId,
-      state: value.state as HostUpdaterReportedJobState,
-    };
-    if (value.progressPercent !== undefined) {
-      if (typeof value.progressPercent !== "number" || !Number.isFinite(value.progressPercent)) {
-        return null;
-      }
-      report.progressPercent = Math.min(100, Math.max(0, Math.round(value.progressPercent)));
-    }
-    if (value.targetVersion !== undefined) {
-      if (!isHostVersion(value.targetVersion)) return null;
-      report.targetVersion = value.targetVersion;
-    }
-    if (value.restartAt !== undefined) {
-      if (!isTimestamp(value.restartAt)) return null;
-      report.restartAt = value.restartAt;
-    }
-    const error = boundedText(value.error, HOST_MAINTENANCE_LIMITS.errorMaxChars);
-    if (error) report.error = error;
-    return report;
-  }
-  return null;
 }
 
 /** Shallow shape check for a snapshot read back from a backend. */
@@ -437,29 +376,8 @@ export function isHostMaintenanceSnapshot(value: unknown): value is HostMaintena
   if (!isRecord(value.updater) || typeof value.updater.available !== "boolean") return false;
   if (value.checkRequest !== null && !isRecord(value.checkRequest)) return false;
   if (value.job !== null) {
-    if (!isRecord(value.job) || !isId(value.job.id)) return false;
+    if (!isRecord(value.job) || !isHostMaintenanceId(value.job.id)) return false;
     if (!HOST_UPDATE_JOB_STATES.includes(value.job.state as HostUpdateJobState)) return false;
   }
   return true;
-}
-
-/**
- * The tools a finished repair installed that this backend still does not use.
- * A backend switches to the new set by itself; it asks for a restart only when
- * it cannot, as one from before that did whenever a tool was added. The task is
- * kept across restarts, and such an older backend leaves the request in it, so
- * only a tool stated not to be in use is listed: one the backend has by now is
- * not, and neither is one whose status the snapshot does not give.
- */
-export function toolsWaitingForRestart(
-  snapshot: Pick<HostMaintenanceSnapshot, "tasks" | "tools">,
-): string[] {
-  const repair = snapshot.tasks["toolchain-repair"];
-  if (repair?.state !== "succeeded" || repair.result?.restartRequired !== true) return [];
-  const { versions } = repair.result;
-  const installed = isRecord(versions) ? Object.keys(versions) : [];
-  const unused = new Set(
-    snapshot.tools?.filter((tool) => tool.source !== "managed").map((tool) => tool.name),
-  );
-  return installed.filter((name) => unused.has(name));
 }

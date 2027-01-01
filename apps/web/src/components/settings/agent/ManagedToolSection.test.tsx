@@ -144,6 +144,8 @@ test("a missing tool installs with progress and is in use without a reload", asy
 test("an answer asked for before the click does not end the install on screen", async () => {
   mount();
   const install = await screen.findByRole("button", { name: "Install: Grok Build" });
+  // The button shows when React commits; the effect that starts the poll can run later.
+  await waitFor(() => expect(polls).toHaveLength(1));
   const beforeClick = snapshotOf(undefined, false);
   const answer = Promise.withResolvers<HostMaintenanceSnapshot>();
   const read = spyOn(backend, "getHostMaintenance").mockImplementation(() => answer.promise);

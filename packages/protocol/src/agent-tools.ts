@@ -1,4 +1,5 @@
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "./agent-platforms.js";
+import type { HostMaintenanceSnapshot } from "./host-maintenance.js";
 
 /**
  * The managed tool each agent platform runs, by its name in
@@ -39,4 +40,25 @@ export function missingAgentToolMessage(platform: AgentPlatform): string {
     `To install it, open Settings → ${AGENT_PLATFORM_SETTINGS_LABELS[platform]}, ` +
     "choose that machine and select Install."
   );
+}
+
+/**
+ * The tools a finished repair installed that this backend still does not use.
+ * A backend switches to the new set by itself; it asks for a restart only when
+ * it cannot, as one from before that did whenever a tool was added. The task is
+ * kept across restarts, and such an older backend leaves the request in it, so
+ * only a tool stated not to be in use is listed: one the backend has by now is
+ * not, and neither is one whose status the snapshot does not give.
+ */
+export function toolsWaitingForRestart(
+  snapshot: Pick<HostMaintenanceSnapshot, "tasks" | "tools">,
+): string[] {
+  const repair = snapshot.tasks["toolchain-repair"];
+  if (repair?.state !== "succeeded" || repair.result?.restartRequired !== true) return [];
+  const { versions } = repair.result;
+  const installed = versions && typeof versions === "object" ? Object.keys(versions) : [];
+  const unused = new Set(
+    snapshot.tools?.filter((tool) => tool.source !== "managed").map((tool) => tool.name),
+  );
+  return installed.filter((name) => unused.has(name));
 }

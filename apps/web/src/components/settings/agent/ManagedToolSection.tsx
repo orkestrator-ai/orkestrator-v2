@@ -11,12 +11,8 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Download, Loader2, RotateCcw } from "lucide-react";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { AGENT_PLATFORM_TOOLS } from "@orkestrator/protocol/agent-tools";
-import {
-  toolsWaitingForRestart,
-  type HostMaintenanceSnapshot,
-  type HostTask,
-} from "@orkestrator/protocol/host-maintenance";
+import { AGENT_PLATFORM_TOOLS, toolsWaitingForRestart } from "@orkestrator/protocol/agent-tools";
+import type { HostMaintenanceSnapshot, HostTask } from "@orkestrator/protocol/host-maintenance";
 import { Button } from "@/components/ui/button";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import * as backend from "@/lib/backend";

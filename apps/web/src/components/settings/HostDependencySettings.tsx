@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Container, Loader2, Wrench } from "lucide-react";
 import { toast } from "sonner";
-import {
-  toolsWaitingForRestart,
-  type HostImageStatus,
-  type HostMaintenanceSnapshot,
-  type HostTask,
-  type HostTaskKind,
-  type HostToolStatus,
+import { toolsWaitingForRestart } from "@orkestrator/protocol/agent-tools";
+import type {
+  HostImageStatus,
+  HostMaintenanceSnapshot,
+  HostTask,
+  HostTaskKind,
+  HostToolStatus,
 } from "@orkestrator/protocol/host-maintenance";
 import {
   AlertDialog,

@@ -557,6 +557,45 @@ export async function readContainerBridgeToken(
   return token;
 }
 
+/** Bounds {@link containerBridgeIsGone}: both of its reads share it. */
+export const CONTAINER_BRIDGE_GONE_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether a bridge that missed a health check is certainly not one to wait
+ * for: nothing listens on its port, something the backend did not start does,
+ * or the container holds no token for it. A read that failed throws, and a
+ * socket scan that could not finish is not proof either.
+ *
+ * Only a hint. It returns no token and records no listener, because the port
+ * can change hands before the bridge answers: whoever reuses the bridge reads
+ * its token then ({@link readContainerBridgeToken}).
+ */
+export async function containerBridgeIsGone(
+  containerId: string,
+  kind: ContainerBridgeKind,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? CONTAINER_BRIDGE_GONE_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const root = await readRootCredential(containerId, kind, timeoutMs, signal);
+  if (root.listener) {
+    const verdict = judgeBridgeListener(root.listener);
+    if (verdict.kind === "idle") return true;
+    if (BRIDGE_TOKEN_PATTERN.test(root.token)) {
+      return verdict.kind === "refused" && verdict.reason !== "scan-incomplete";
+    }
+  }
+  const token = await dockerExec(
+    containerId,
+    `cat ${CONTAINER_TOKEN_FILES[kind]} 2>/dev/null || true`,
+    timeoutMs,
+    undefined,
+    signal,
+  );
+  return !BRIDGE_TOKEN_PATTERN.test(token.trim());
+}
+
 /**
  * Deliver `secrets` on stdin to a mode 600 file, and return the lines that
  * export them and remove it. `docker exec -d` has no stdin of its own, so this

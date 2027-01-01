@@ -297,7 +297,9 @@ Every bridge that may hold the previous login is then flagged:
   container environment is flagged
   (`LocalServerRuntime.markContainerLoginStale`).
   `reconcileContainerAgentAccount` then pushes the new login in and replaces
-  the idle in-container bridge even when its marker already matches. The
+  the idle in-container bridge even when its marker already matches. A bridge
+  that misses the health check is stopped too, unless it is certainly gone: a
+  slow one would otherwise be reused on its old login. The
   in-process flag is only a hint: the durable `loginGeneration` in the
   container marker catches a renewal missed across a backend restart.
 

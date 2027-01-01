@@ -21,6 +21,7 @@ import {
   AGENT_INTERACTION_LIMITS,
   AGENT_INTERACTION_SUMMARY_VERSION,
   UNATTENDED_AGENT_INTERACTION_POLICY,
+  isAgentInteractionResolution,
   type AgentInteractionRequest,
 } from "@orkestrator/protocol/agent-interactions";
 
@@ -1147,6 +1148,57 @@ describe("BuildPipelineService", () => {
           sessionId: session.sdkSessionId,
           requestId: request.id,
         },
+      });
+    });
+  });
+
+  test("declines a question stamped by a bridge whose clock runs ahead", async () => {
+    await withService(async (service, storage, provider) => {
+      const { started, session } = await startBuilding(service, storage);
+      const createdAt = Date.now() + 60_000;
+      const request: AgentInteractionRequest = {
+        ...pendingQuestion(session.sdkSessionId),
+        presentation: {
+          title: "Choose a safe implementation",
+          questions: [
+            {
+              id: "choice",
+              prompt: "Choose safely",
+              required: true,
+              multiple: false,
+              secret: false,
+              allowFreeText: true,
+              options: [],
+            },
+          ],
+        },
+        createdAt,
+        updatedAt: createdAt,
+      };
+      let requests = [request];
+      installInteractions(provider, {
+        async listPendingInteractions() {
+          return { version: AGENT_INTERACTION_CONTRACT_VERSION, revision: 1, requests };
+        },
+        // As the real adapters do: an answer dated before its request is refused.
+        async resolveInteraction(sessionId, interactionId, resolution) {
+          const accepted = isAgentInteractionResolution(resolution, request);
+          if (accepted) requests = [];
+          return {
+            result: accepted ? "applied" : "rejected",
+            sessionId,
+            interactionId,
+            revision: 2,
+          };
+        },
+      });
+
+      await service.advanceNow(started.id);
+
+      expect(requests).toEqual([]);
+      expect(await pipeline(storage, started.id)).toMatchObject({
+        phase: "building",
+        autoDeclineCount: 1,
       });
     });
   });

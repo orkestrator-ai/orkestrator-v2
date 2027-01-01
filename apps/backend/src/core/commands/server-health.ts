@@ -87,20 +87,27 @@ export function isHealthyHttpResponse(
   return !(contentType ?? "").trim().toLowerCase().startsWith("text/html");
 }
 
-export async function checkHttpHealth(
+/**
+ * What one probe learned. `refused` is a 4xx: the server is up and said no,
+ * so asking again changes nothing. `unhealthy` is everything else, a missed
+ * probe included.
+ */
+export type HttpHealthAnswer = "healthy" | "refused" | "unhealthy";
+
+export async function probeHttpHealth(
   port: number,
   pathName = "/global/health",
   headers?: Record<string, string>,
   timeoutMs = 2_000,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<HttpHealthAnswer> {
   const http = await import("node:http");
   return new Promise((resolve) => {
     let settled = false;
-    const complete = (healthy: boolean) => {
+    const complete = (answer: HttpHealthAnswer) => {
       if (settled) return;
       settled = true;
-      resolve(healthy);
+      resolve(answer);
     };
     const request = http.get(
       {
@@ -113,15 +120,23 @@ export async function checkHttpHealth(
       },
       (response) => {
         response.resume();
-        complete(isHealthyHttpResponse(response.statusCode, response.headers["content-type"]));
+        const status = response.statusCode ?? 0;
+        if (isHealthyHttpResponse(status, response.headers["content-type"])) complete("healthy");
+        else complete(status >= 400 && status < 500 ? "refused" : "unhealthy");
       },
     );
     request.once("timeout", () => {
       request.destroy();
-      complete(false);
+      complete("unhealthy");
     });
-    request.once("error", () => complete(false));
+    request.once("error", () => complete("unhealthy"));
   });
+}
+
+export async function checkHttpHealth(
+  ...probe: Parameters<typeof probeHttpHealth>
+): Promise<boolean> {
+  return (await probeHttpHealth(...probe)) === "healthy";
 }
 
 /**
@@ -228,7 +243,8 @@ export async function waitForHealth(
  * test suite or container build can stall a healthy bridge's event loop for
  * seconds. Replacing it kills its agent process tree mid-turn, so the server is
  * unhealthy only after consecutive misses. `isAlive` ends the wait early once
- * the process has exited, when there is nothing left to wait for.
+ * the process has exited, when there is nothing left to wait for; it is asked
+ * after every miss and again after the pause that follows.
  */
 export async function confirmRunningServerHealth(
   port: number,
@@ -261,6 +277,7 @@ export async function confirmRunningServerHealth(
         ? LOCAL_SERVER_REUSE_HEALTH_INTERVAL_MS
         : localServerPollMs(LOCAL_SERVER_REUSE_HEALTH_INTERVAL_MS),
     );
+    if (!isAlive()) break;
   }
   return { healthy: false, failedProbes };
 }

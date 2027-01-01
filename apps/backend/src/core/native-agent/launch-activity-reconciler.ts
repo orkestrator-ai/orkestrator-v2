@@ -2047,7 +2047,8 @@ export class NativeAgentLaunchActivityReconciler {
         sessionId: session.providerSessionId,
         interactionId: request.id,
         action: "decline",
-        resolvedAt: this.host.now(),
+        // The bridge stamped the request, and its clock may run ahead of ours.
+        resolvedAt: Math.max(this.host.now(), request.createdAt),
       });
       allDeclined &&= result.result === "applied" || result.result === "already-resolved";
     }

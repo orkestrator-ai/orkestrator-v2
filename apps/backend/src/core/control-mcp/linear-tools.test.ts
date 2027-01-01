@@ -39,10 +39,11 @@ describe("Control MCP Linear tools", () => {
       "create_linear_issue",
       "update_linear_issue",
       "add_linear_comment",
-      "list_linear_board_options",
     ]) {
       expect(names).toContain(tool);
     }
+    // Folded into list_linear_issues to keep the tool list within its bound.
+    expect(names).not.toContain("list_linear_board_options");
     const tool = listed.body.result?.tools?.find(({ name }) => name === "list_linear_issues") as
       { description?: string } | undefined;
     // Kanban stays the default board.
@@ -175,7 +176,7 @@ describe("Control MCP Linear tools", () => {
       labels: [{ id: "l1", name: "bug" }],
       members: [{ id: "m1", name: "Ada" }],
     }));
-    const result = await call("list_linear_board_options", { projectId: "project-1" });
+    const result = await call("list_linear_issues", { projectId: "project-1", options: true });
     expect(result?.structuredContent).toMatchObject({
       board: { teamId: "team-1" },
       states: [{ id: "s1" }],

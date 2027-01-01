@@ -4,7 +4,12 @@
  */
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
+  activeStandingInstruction,
+  standingInstructionEndNotice,
+} from "@orkestrator/protocol/coordinator-standing-instruction";
+import {
   COORDINATOR_WAITING_ON_NAMES,
+  type CoordinatorStandingNotice,
   coordinatorOpenWorkerRecords,
   coordinatorOpenWorkers,
   coordinatorRecordedWorkerName,
@@ -13,6 +18,7 @@ import {
 } from "@orkestrator/protocol/coordinator-context";
 import {
   coordinatorMainConversation,
+  type CoordinatorConversation,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
@@ -98,6 +104,22 @@ async function waitingMergeUrls(
   return standingMergeRequests(main, rules)
     .filter((request) => request.waiting)
     .map((request) => request.url);
+}
+
+/**
+ * What the next turn is told about the user's standing instruction: it while
+ * it counts (also after a compaction or a restart, because the record is
+ * stored), or that it ended, when the user cleared it or its time passed, until
+ * a dispatched turn has carried that (`standingInstructionEndTold`).
+ */
+export function readStandingInstructionNotice(
+  conversation: Pick<CoordinatorConversation, "standingInstruction">,
+  now: number,
+): CoordinatorStandingNotice | null {
+  const instruction = activeStandingInstruction(conversation.standingInstruction, now);
+  if (instruction) return { kind: "active", instruction };
+  const ended = standingInstructionEndNotice(conversation.standingInstruction, now);
+  return ended ? { kind: "ended", ...ended } : null;
 }
 
 /**

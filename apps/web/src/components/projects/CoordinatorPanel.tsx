@@ -27,6 +27,7 @@ import {
 } from "./CoordinatorPanelNotices";
 import type { AgentPlatformBadge } from "@/components/chat/AgentModelPicker";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { parseStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
 import { CoordinatorPaneTree } from "./CoordinatorPaneTree";
 import { CoordinatorConversationTab } from "./CoordinatorConversationTab";
 import { isCoordinatorTurnPhaseActive } from "@/lib/coordinator-active-turn";
@@ -443,6 +444,27 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
       { failureMessage: "Could not close conversation" },
     );
   };
+  const clearStandingInstruction = (conversationId: string, instructionId: string) => {
+    void runAction(
+      "conversation",
+      async () => {
+        const next = await nodeBackend.clearCoordinatorStandingInstruction(
+          projectId,
+          conversationId,
+          instructionId,
+        );
+        setSnapshot(next);
+        const standing = parseStandingInstruction(
+          next.workspace.conversations.find(({ id }) => id === conversationId)?.standingInstruction,
+        );
+        if (standing && standing.id !== instructionId)
+          throw new Error(
+            "Nothing was cleared: a newer standing instruction had replaced the one you saw. It is shown now.",
+          );
+      },
+      { failureMessage: "Could not clear the standing instruction" },
+    );
+  };
   const retryConversation = (conversationId: string) => {
     void runAction(
       "conversation",
@@ -643,6 +665,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                       onCreateConversation={() => createConversation()}
                       onRetry={() => void load()}
                       onRetryConversation={retryConversation}
+                      onClearStandingInstruction={clearStandingInstruction}
                       onCloseConversation={(id) => {
                         const item = conversationById.get(id);
                         if (item?.role === "main") {

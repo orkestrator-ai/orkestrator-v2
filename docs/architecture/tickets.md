@@ -1214,8 +1214,9 @@ record was lost meets Linear's uniqueness check, and the backend returns the
 issue it already made.
 
 **Coordinator tools.** `list_linear_issues`, `get_linear_issue`,
-`create_linear_issue`, `update_linear_issue`, `add_linear_comment` and
-`list_linear_board_options` (`control-mcp/linear-tools.ts`) are offered to
+`create_linear_issue`, `update_linear_issue` and `add_linear_comment`
+(`control-mcp/linear-tools.ts`; `list_linear_issues` with `options: true`
+returns the board's states, labels and members) are offered to
 coordinators, not to operator credentials. They run on the coordinator's own
 machine with its own key; with a `nodeId` they act on the coordinator's
 project on that machine through `invoke_on_node`. On another machine every

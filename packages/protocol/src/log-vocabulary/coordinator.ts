@@ -9,6 +9,12 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "GitHub confirmed a coordinator merge for the project, with PR number, method and commit.",
       "pr.merge-reconciled":
         "A coordinator merge whose answer was lost was read back from GitHub as merged; `pr.merged` follows.",
+      "standing-instruction.saved":
+        "The main coordinator saved the user's standing instruction in a turn the user started (`chars`, `ends`: whether it has an end time).",
+      "standing-instruction.finished":
+        "The main coordinator marked the standing instruction finished.",
+      "standing-instruction.cleared":
+        "The user cleared the standing instruction they saw, or dismissed one that had ended.",
       "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
       "pr.merge-request-kept":
         "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",

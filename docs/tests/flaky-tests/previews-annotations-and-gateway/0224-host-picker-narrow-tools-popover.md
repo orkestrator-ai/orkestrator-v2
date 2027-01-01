@@ -1,7 +1,7 @@
 # Host picker (narrow): "Repository settings" never became visible after "Open tools" (`e2e/agent-testing/browser-gateway.spec.ts`)
 
 - **ID:** 0224
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-15
 - **Test:** `host path browsing › host picker creates and browses folders through the authenticated gateway above fullscreen settings (narrow)`
 - **Owning file:** `e2e/agent-testing/browser-gateway.spec.ts:147`
@@ -871,3 +871,29 @@ may belong in the app and not only in the test.
 **Not caused by the branch.** It changes only the scripts that start and clean up test
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
+
+## Resolution (2027-01-01)
+
+- **Root cause:** an app fault. On a phone-width page, choosing a project closes the
+  drawer and asks for the project's Home. `MobileAppShellLayout` closed the drawer (and the
+  tools) on every change of selection, so the Home that arrived later closed a drawer the
+  user had opened again meanwhile. The table above is that sequence, read from a trace.
+  The October failures with the tools popover fit the same sequence; they left no trace.
+- **Fix:** a selection that only fills in the Home of the project already chosen leaves open
+  what was opened since that choice. Every other change of selection, and choosing the same
+  project again, still closes it. This case is unchanged.
+- **Reproduced:** yes. `e2e/agent-testing/mobile-drawer-home.spec.ts` holds the
+  `ensure_project_home_environment` answer, reopens the drawer, then lets the answer
+  through. On the app before the fix the drawer closed and the case failed; after it, the
+  case passes. The narrow picker case itself could not repeat the failure on a profile whose
+  project already has its Home (6 of 6 passed before the fix), which is why the new case
+  makes its own project each time. `mise run test:prove` proved the component tests in
+  `MobileAppShellLayout.test.tsx` and `AppShell.test.tsx`.
+- **Stress:** with the suite's current module route, on four cores shared with 24 busy
+  processes, each in its own session (load average 63 at the end, on 16 cores), one worker:
+  `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts --workers=1 --repeat-each=8 browser-gateway.spec.ts mobile-drawer-home.spec.ts -g "fullscreen settings \(narrow\)|drawer"`
+  passed 16 of 16. The picker case took 18 to 26 s.
+- **Still catches its own fault:** with the picker put back on the ordinary dialog layer,
+  the case failed at the layer check (50, expected above 60).
+- **Not shown:** the slow start of 2026-12-31 (the drawer toggle not clickable within 15 s)
+  did not recur in these runs. It was recorded with the old module route and left no trace.

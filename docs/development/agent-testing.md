@@ -137,7 +137,10 @@ profile whose reset runs over is reported and keeps its state folder, so a later
 `dev:reset` still finds its containers. If the supervisor is killed too, each
 profile [ends by itself](#a-profile-nobody-is-left-to-stop); its state folder
 then stays until `dev:reset`, and Playwright runs on until its tests fail.
-Test failures and cleanup failures return a nonzero exit status. Artifacts stay
+Test failures and cleanup failures return a nonzero exit status. For each
+failed case the log also says which step it was in, its longest steps and how
+long its clean-up took (`step-times-report.ts`), including when the case ran out
+its whole limit with no step running. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
 
 These tasks provision Codex without agent credentials and run ordinary local
@@ -271,6 +274,13 @@ churn all four loads can still lose, and its error then says so.
 `browser-test.test.ts` fails when a new spec in
 `playwright.browser.config.ts` uses neither, creates a context it does not
 route, or another case opts out.
+
+A spec that creates an environment or project removes it with the `cleanup`
+fixture of `browser-test.ts`, not in a `finally`: register the removal straight
+after the creation. Registered tasks run newest first once the case has ended,
+with their own time limit. In a `finally`, a removal that runs past the case's
+limit replaces the error that had really failed the case
+([10848](../tests/flaky-tests/web-ui/10848-file-save-conflicts-exceeds-test-budget.md)).
 
 With `ORKESTRATOR_AGENT_TEST_OBSERVE_INVOKES=<directory>` set, every context
 `browser-test.ts` routes also records which path each `window.orkestrator`

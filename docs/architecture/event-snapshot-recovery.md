@@ -223,6 +223,12 @@ in which case the window takes the three-way `apply_pane_layout_intent` as
 before. A node without the command answers `unknown-command` once, and that
 window uses the intent from then on.
 
+A tab can be opened before the first read of its environment's layout has
+answered. The store then keeps what that read held (`hydrationBase`), and
+persistence saves the tab over it as an ordinary intent. Only tabs the backend
+really held may be recorded as stored: a tab recorded there but never saved is
+lost on the next reload, and the next intent reads it as removed elsewhere.
+
 ## Notifications versus state
 
 State convergence and notifications are separate contracts.

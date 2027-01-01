@@ -88,7 +88,7 @@
     appear took 26.6, 24.6 and 22.7 s. Not the closed tools popover first recorded
     in [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md),
     but probably the slow start for which that case was reopened on 2026-12-31.
-    See "Two open cases this may explain" below.
+    See "Two cases this was thought to explain" below.
   - `account switching and errors rehydrate from the real backend`
     (`agent-accounts.spec.ts:146`): 2,914 modules, and 24.9 and 22.4 s for the first
     action after each load.
@@ -105,12 +105,13 @@
 - **Not shown:** the new split has not run yet, and how much the cheaper route saves over
   the whole suite was not measured.
 
-### Two open cases this may explain
+### Two cases this was thought to explain
 
 Another branch's run of the same suite on 2026-12-31, on a busy host at base
 `e8955630f`, recorded two slow loads. That base has the old module route, so the
 route is a likely cause of both. That is not proved: neither run kept a trace that
-shows it. Both stay open until they are repeated under load with the new route.
+shows it. Both were repeated under load on 2027-01-01. Each had a fault in the app that
+makes it fail, and neither slow load recurred; their own records have the details.
 
 - [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md):
   the narrow host picker case could not click the drawer toggle within 15 s, because

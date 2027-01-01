@@ -333,14 +333,46 @@ things can tell its cause, and neither needs to know the tool or the language
 this order, when the run's package is made:
 
 1. **The files its errors name.** An error in a file the change added is the
-   change's, and nothing else runs. A file counts only where the output says
-   something is wrong with it: not in the command it echoes, a list of files that
-   passed, quoted source, or a warning while another file has the error. A name
-   that also fits another file of the repository counts for none.
+   change's, and nothing else runs. The output of every failed check is read for
+   this. A file counts only where the output says something is wrong with it: not in
+   the command it echoes, a list of files that passed, quoted source, or a warning
+   while another file has the error. A name that also fits another file of the
+   repository counts for none, unless it was printed with the folder of the checkout.
 2. **The same check on the merge base.** Otherwise that one command, and no other,
    runs again on the commit the change started from, in a temporary checkout with a
-   copy of the installed packages. It waits for room on the machine like any test,
-   and all repeats of a run together get five minutes.
+   copy of the installed packages. This also happens when its output could not be
+   read: a pass there still says that the change broke it.
+
+Rules for the repeat:
+
+- **What ran is what runs again.** When the project's rules put another command in
+  the check's place (`executedCommand`), that one is repeated. When the record does
+  not say which, nothing is, and the reason says so.
+- **It holds the scheduler labels the check held** (`resources` on the result, or
+  the plan's), so two workspaces never use one exclusive thing at a time.
+- **It waits up to five minutes for room on the machine and those labels**
+  (`CHECK_QUEUE_TIMEOUT_MS`), longer than the 30 seconds the rerun of a failing test
+  file gets. Once started, all repeats of a run together get five more.
+- **Each check gets a checkout of its own.** A check may write files before it
+  fails, and the next one has to see what was committed.
+- **Nothing is written outside that checkout.** Where a package's folder is a link
+  on the merge base, no packages are copied and the comparison is unavailable.
+- **At most 12 checks of a run are repeated** (`MAX_CHECK_REPEATS`). One beyond that
+  is judged by the files its errors name.
+
+Two outputs are compared line by line, with the message and the file it is about.
+Only positions in a file and run times are left out. Names, rule codes and other
+numbers stay, and a count that went up is a new error. Warnings count only when the
+check fails for nothing else.
+
+The output is read from the run's own log, in the workspace, where anyone can write.
+So it has to be a regular file in the run's folder whose bytes still match the digest
+the worker recorded (`validation-check-logs.ts`).
+
+Only the backend can ask for a repeat. The internal command `seal_change_test_run`
+takes the run the Test step holds and builds the list of failed checks itself
+(`commands/seal-change-tests.ts`). `generate_review_package`, which a workspace may
+call, runs no check whatever its arguments say.
 
 | On the merge base | Cause |
 | --- | --- |
@@ -354,7 +386,12 @@ the error, without credentials and home folders. Where the cause stays unclear,
 `causeTried` says what was tried, for a test as well, and the gap repeats it. A
 [problem on the machine](#required-checks) is told apart first and keeps its
 own way. The answer is stored as `check` in the sealed package's `failureTriage`,
-which an older version ignores.
+which an older version ignores. It is stored also when the classifier of failed tests
+could not run, beside the limitation that says so.
+
+A check can run tests itself. When one of those is the change's, the check is too and
+needs a pass, whatever else its output leaves unexplained. When the change broke both,
+Fix gets the error and the names of the failing tests.
 
 What is not seen: an error printed without a path, together with a merge base
 that fails in other words. That stays unclear.

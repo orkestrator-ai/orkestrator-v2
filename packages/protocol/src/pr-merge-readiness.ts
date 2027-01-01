@@ -230,9 +230,10 @@ export function parseRelayedPrPipelineResult(
 }
 
 /**
- * Whether a finished build left a format, lint, type or guard check failing that
- * its change broke. Only then does a failed result of the build itself name the
- * commit it is for: a build that did not end well has none that counts.
+ * Whether the build left a format, lint, type or guard check failing that its
+ * change broke, also while it still delivers the pull request. Only then does a
+ * failed result of the build itself name the commit it is for: a build that did
+ * not end well has none that counts.
  */
 export function leftCheckFailing(
   result: Partial<Pick<PrPipelineResult, "status" | "source" | "headSha">> | null | undefined,

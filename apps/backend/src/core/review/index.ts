@@ -125,6 +125,7 @@ export {
   type AddressFindingsPackageVerifier,
   type AddressFindingsValidationCheck,
 } from "./address-findings-validation.js";
+export { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
 export {
   WorkspaceFileHashError,
   hashEnvironmentWorkspaceFile,

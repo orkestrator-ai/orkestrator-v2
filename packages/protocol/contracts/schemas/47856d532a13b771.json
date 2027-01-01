@@ -1,13 +1,18 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:3a96094e54079cc491ec32542d36dcbd7b1f3510e003dda87e51cf88ce012b0a",
+  "digest": "sha256:47856d532a13b7718569219c8eec1451699c84c828e47733ccf60700c81662a0",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
     "schema": {
       "additionalProperties": true,
       "properties": {
-        "additionalLimitations": {},
+        "additionalLimitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "checkIds": {
           "items": {
             "type": "string"
@@ -17,19 +22,15 @@
         "environmentId": {
           "type": "string"
         },
-        "expectedHead": {},
-        "packageId": {},
-        "preparation": {},
-        "round": {},
+        "round": {
+          "type": "number"
+        },
+        "run": {},
         "targetBranch": {
           "type": "string"
-        },
-        "targetCi": {
-          "type": "boolean"
-        },
-        "validationPlan": {}
+        }
       },
-      "required": ["environmentId", "targetBranch"],
+      "required": ["additionalLimitations", "checkIds", "environmentId", "round", "targetBranch"],
       "type": "object"
     }
   }

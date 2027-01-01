@@ -131,6 +131,8 @@ export interface ReviewValidationResult {
   status: "pending" | "queued" | "running" | "passed" | "failed" | "skipped" | "incomplete";
   /** Actual command when the scheduler replaced the sealed command. */
   executedCommand?: string;
+  /** The scheduler labels it held, when the project's policy replaced those of the plan. */
+  resources?: string[];
   /** Everything it waited before it ran: {@link machineWaitMs} and its own run's waits. */
   queuedMs?: number;
   /**
@@ -383,6 +385,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       r.id === plan.commands[i]!.id &&
       r.command === plan.commands[i]!.command &&
       (r.executedCommand === undefined || text(r.executedCommand, 8192)) &&
+      (r.resources === undefined || strings(r.resources)) &&
       ["pending", "queued", "running", "passed", "failed", "skipped", "incomplete"].includes(
         String(r.status),
       ) &&

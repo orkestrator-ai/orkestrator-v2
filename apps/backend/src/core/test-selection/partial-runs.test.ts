@@ -209,8 +209,11 @@ function project(files: Record<string, string[]>) {
           }),
         };
       }
-      case "generate_review_package":
-        return { ...testGeneratedReviewPackage(args), headRef: args.expectedHead };
+      case "seal_change_test_run":
+        return {
+          ...testGeneratedReviewPackage({ ...args, packageId: run.id }),
+          headRef: run.plan.headRef,
+        };
       case "start_review_validation":
         return {
           ...run,

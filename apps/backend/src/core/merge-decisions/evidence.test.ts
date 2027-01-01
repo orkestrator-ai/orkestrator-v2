@@ -41,6 +41,21 @@ test("a complete build passed at the commit its Test step tested", () => {
   ).toMatchObject({ status: "failed", reason: expect.any(String) });
 });
 
+test("a build that has not ended gives its results only for a check it left failing", () => {
+  const lint = testItem("npm run lint", { kind: "check", status: "failed", verdict: "related" });
+  const evidence = (unrepaired: boolean) =>
+    buildPipelineEvidence(
+      buildPipelineRecord({
+        phase: "creating-pr",
+        changeTests: finishedTests([unrepaired ? { ...lint, unrepaired } : lint]),
+      }),
+    );
+  expect(evidence(true)).toMatchObject({ status: "running", headSha: sha("a") });
+  expect(evidence(true).tests).toBeDefined();
+  expect(evidence(false)).not.toHaveProperty("headSha");
+  expect(evidence(false)).not.toHaveProperty("tests");
+});
+
 test("a build whose pull request step alone failed keeps the results it had", () => {
   const stoppedIn = (phase: "creating-pr" | "resolving-conflicts" | "reviewing", change = {}) =>
     buildPipelineEvidence(

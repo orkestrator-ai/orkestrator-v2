@@ -202,7 +202,6 @@ export function registerPullRequestCommands(
           ? {}
           : { expectedHead: asString(args.expectedHead, "expectedHead") }),
         ...(args.targetCi === undefined ? {} : { targetCi: args.targetCi }),
-        ...(args.checkIds === undefined ? {} : { checkIds: [...args.checkIds] }),
       },
     );
   });

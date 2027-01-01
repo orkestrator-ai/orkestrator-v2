@@ -3,6 +3,7 @@ import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pi
 import { isBuildPipeline, pipelineRoundsUsed } from "@orkestrator/protocol/build-pipeline";
 import {
   newChangeTestState,
+  unrepairedChecks,
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
@@ -804,6 +805,29 @@ describe("a format, lint, type or guard check that fails", () => {
         expect(notice.details.join("\n")).toContain(ERROR);
       },
       { maxIterations: 2 },
+    );
+  });
+
+  test("among more of them than are repeated is still explained, repaired or reported", async () => {
+    const repo = failing(change, "b");
+    const others = Array.from({ length: 12 }, (_, index) => `bun run check-${index}`);
+    repo.rules = JSON.stringify({ checks: others });
+    for (const target of others) {
+      repo.outcomes.set(target, "unclear");
+      repo.checkCauses.set(target, { cause: "target", tried: "It fails there too." });
+    }
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const done = await build.until(ended);
+        expect(done.phase).toBe("complete");
+        expect(new Set(repo.explained[0])).toEqual(new Set([...others, LINT]));
+        expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+        expect(reworks(build)[0]).toContain(ERROR);
+        expect(unrepairedChecks(done.changeTests).map(({ target }) => target)).toEqual([LINT]);
+        expect(buildPipelineStatus(done, build.id)!.tone).toBe("attention");
+      },
+      { maxIterations: 1 },
     );
   });
 

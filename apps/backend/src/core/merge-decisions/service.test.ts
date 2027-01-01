@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { evaluatePrMergeReadiness } from "@orkestrator/protocol/pr-merge-readiness";
 import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
 import type { ReviewValidationStoppedBy } from "@orkestrator/protocol/review-workflow";
 import { PrAutoMergeController } from "../git/pr-auto-merge.js";
@@ -692,6 +693,22 @@ describe("a check the build left failing because of its change", () => {
         detail: "Exit code 2. The error: src/app.ts:3: bad type",
       }),
     ]);
+  /** The stored result, which makes the pull request not ready whatever the setting. */
+  const expectHeld = () => {
+    const { prPipelineResult } = harness.environment;
+    expect(prPipelineResult).toMatchObject({ status: "failed", headSha: sha("a"), reason });
+    for (const requireChecks of [true, false])
+      expect(
+        evaluatePrMergeReadiness({
+          prState: "open",
+          hasMergeConflicts: false,
+          mergeability: "clean",
+          fresh: true,
+          requireChecks,
+          pipelineResult: prPipelineResult,
+        }),
+      ).toEqual({ ready: false, reason: "pipeline-failed" });
+  };
   const reason =
     "Not ready to merge: `npm run types` still fails because of this change. Exit code 2. The error: src/app.ts:3: bad type";
 
@@ -719,6 +736,38 @@ describe("a check the build left failing because of its change", () => {
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
     expect(harness.repo.ran.map(({ command }) => command)).toContain("npm run types");
     expect(await harness.decide(sha("b"))).toMatchObject({ kind: "ready" });
+    // That pass is for the later commit. The branch goes back to the one that fails.
+    harness.monitored = sha("a");
+    await harness.service.refresh("env-1");
+    expectHeld();
+    expect(await harness.decide(sha("a"))).toEqual({ kind: "refused", reason, cause: "failed" });
+  });
+
+  test("holds while the build still delivers it, also where GitHub's checks decide", async () => {
+    for (const phase of ["creating-pr", "paused", "failed"] as const)
+      for (const requireChecks of [true, false]) {
+        harness.service.stop();
+        harness = new MergeHarness();
+        harness.requireChecks = requireChecks;
+        harness.pipelines = [buildPipelineRecord({ phase, changeTests: unrepaired() })];
+        await harness.service.refresh("env-1");
+        expectHeld();
+        expect(await harness.decide()).toEqual({ kind: "refused", reason, cause: "failed" });
+        // Another commit than the tested one is told apart, as before.
+        expect(await harness.decide(sha("b"))).not.toMatchObject({ reason });
+      }
+  });
+
+  test("leaves a merge somebody asks for to GitHub's checks while those decide", async () => {
+    harness.requireChecks = true;
+    harness.origin = {
+      kind: "coordinator",
+      projectId: "project",
+      coordinatorId: "chat-1",
+      mode: "autonomous",
+    };
+    harness.pipelines = [buildPipelineRecord({ changeTests: unrepaired() })];
+    expect(await harness.decide()).toEqual({ kind: "checks-required" });
   });
 });
 

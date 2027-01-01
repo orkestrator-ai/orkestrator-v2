@@ -107,6 +107,20 @@ describe("a check the change still makes fail", () => {
     );
   });
 
+  test("many of them stay within one section, and say how many are left out", () => {
+    const many = state(
+      Array.from({ length: 200 }, (_, index) =>
+        failing(`check-${index}`, `${index} ${"x".repeat(900)}`),
+      ),
+    );
+    const section = unrepairedCheckSection(many);
+    expect(section.length).toBeLessThan(21_000);
+    const listed = section.match(/still fails because of this change\. \d+ x{900}$/gm)!.length;
+    expect(listed).toBeGreaterThan(10);
+    expect(section).toContain("- `check-0` still fails because of this change. 0 xxx");
+    expect(section).toEndWith(`- ${200 - listed} more, listed in the Test step.`);
+  });
+
   test("leaves room for the others, and says nothing where there is none", () => {
     const three = state([failing("lint", "x".repeat(900)), failing("types"), failing("format")]);
     const line = unrepairedCheckLine(three, 200)!;

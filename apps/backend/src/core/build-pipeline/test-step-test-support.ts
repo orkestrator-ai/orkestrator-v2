@@ -333,15 +333,19 @@ export class FakeRepository {
         if (args.expectedHead && args.expectedHead !== this.head) {
           throw new Error("Repository HEAD changed after validation; prepare it again");
         }
-        if (args.checkIds && this.currentRun) {
-          const { results } = this.currentRun;
-          this.explained.push(
-            (args.checkIds as string[]).map(
-              (id) => results.find((result) => result.id === id)!.command,
-            ),
-          );
-        }
         return { ...testGeneratedReviewPackage(args), headRef: this.head };
+      case "seal_change_test_run": {
+        const { id, plan, results } = args.run as ReviewValidationRun;
+        if (plan.headRef !== this.head) {
+          throw new Error("Repository HEAD changed after validation; prepare it again");
+        }
+        this.explained.push(
+          (args.checkIds as string[]).map(
+            (checkId) => results.find((result) => result.id === checkId)!.command,
+          ),
+        );
+        return { ...testGeneratedReviewPackage({ ...args, packageId: id }), headRef: this.head };
+      }
       case "start_review_validation": {
         const run = args.run as ReviewValidationRun;
         if (this.startLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);

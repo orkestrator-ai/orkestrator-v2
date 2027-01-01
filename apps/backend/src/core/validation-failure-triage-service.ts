@@ -38,6 +38,8 @@ import { gitHubCli, gitHubCliEnv } from "./git/index.js";
 import type { Environment } from "./models.js";
 import { runCommand } from "./shell.js";
 import { explainFailedChecks, type FailedCheck } from "./validation-check-cause.js";
+import { readCheckLogs } from "./validation-check-logs.js";
+import { CHECK_OUTPUT_BYTES } from "./validation-check-output.js";
 import { mergeBaseRerunExec, type MergeBaseRerunExec } from "./validation-merge-base-process.js";
 import { rerunFailuresOnMergeBase, needsMergeBaseRerun } from "./validation-merge-base-rerun.js";
 import {
@@ -86,14 +88,31 @@ export interface TriageValidationFailuresOptions {
    * (its unit tests drive it directly).
    */
   mergeBaseExec?: MergeBaseRerunExec | false;
+  /** Replaces how a check's recorded output is read, for tests. */
+  readCheckOutput?: (check: FailedCheck) => Promise<readonly string[]>;
+  /** Replaces this machine's test queue and the clock its waits are measured on, for tests. */
+  admission?: {
+    scheduler: () => ReturnType<typeof createHostTestScheduler>;
+    clock: AdmissionClock;
+  };
 }
 
 const BASELINE_QUEUE_TIMEOUT_MS = 30_000;
+/**
+ * How long the repeat of a failed check waits for the machine. Without its answer
+ * the check may have to pass before anything goes on, which costs far more.
+ */
+export const CHECK_QUEUE_TIMEOUT_MS = 300_000;
 
 type BaselineScheduler = Pick<
   ReturnType<typeof createHostTestScheduler>,
   "capacity" | "enqueue" | "poll" | "release"
 >;
+
+interface AdmissionClock {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
 
 export async function withMergeBaseAdmission<T>(
   scheduler: BaselineScheduler,
@@ -101,9 +120,10 @@ export async function withMergeBaseAdmission<T>(
   run: () => Promise<T>,
   queueTimeoutMs = BASELINE_QUEUE_TIMEOUT_MS,
   resources: string[] = [],
+  clock: AdmissionClock = { now: () => performance.now(), sleep: (ms) => Bun.sleep(ms) },
 ): Promise<T | undefined> {
   const capacity = scheduler.capacity();
-  const deadline = performance.now() + queueTimeoutMs;
+  const deadline = clock.now() + queueTimeoutMs;
   let ticket: string | undefined;
   /** The answer of the queue, or none yet while it is full or busy. */
   const ask = <A>(question: () => A): A | undefined => {
@@ -125,10 +145,10 @@ export async function withMergeBaseAdmission<T>(
     );
   try {
     ticket = enqueue();
-    while (performance.now() < deadline) {
+    while (clock.now() < deadline) {
       const place = (ticket ??= enqueue());
       if (place && ask(() => scheduler.poll(place))?.state === "running") return await run();
-      await Bun.sleep(Math.min(100, Math.max(0, deadline - performance.now())));
+      await clock.sleep(Math.min(100, Math.max(0, deadline - clock.now())));
     }
   } finally {
     if (ticket) scheduler.release(ticket);
@@ -236,77 +256,109 @@ async function gitHubRepository(
 export async function triageValidationFailures(
   options: TriageValidationFailuresOptions,
 ): Promise<ValidationFailureTriageOutcome> {
-  const { environment, runner, context, commands } = options;
+  const { environment, runner, commands } = options;
   if (commands.length === 0) return {};
+  const root = environment.environmentType === "local" ? environment.worktreePath : "/workspace";
+  if (!root) return { limitation: "Failure triage was skipped: the workspace is unavailable" };
+  let mergeBase: string | null = null;
   try {
-    const root = environment.environmentType === "local" ? environment.worktreePath : "/workspace";
-    if (!root) return { limitation: "Failure triage was skipped: the workspace is unavailable" };
-    let mergeBase: string | null = null;
-    try {
-      const output = (
-        await runner("git", ["merge-base", options.headRef, options.baseRef], 30_000)
-      ).trim();
-      mergeBase = /^[a-f0-9]{40}$/.test(output) ? output : null;
-    } catch {
-      mergeBase = null;
-    }
-    const repository =
-      options.targetCi === false
-        ? null
-        : await gitHubRepository(context, environment).catch(() => null);
-    const local = environment.environmentType === "local";
-    const payload = classifierPayload({
-      root,
-      commands,
-      changedFiles: options.changedFiles,
-      mergeBase,
-      ci: repository
-        ? { repository, gh: local ? gitHubCli(context.runtime.gitHubCli) : "gh" }
-        : null,
-      budgetMs: CLASSIFIER_BUDGET_MS,
-      includeBaselineFingerprints: true,
-    });
-    const env = local ? await gitHubCliEnv(context.storage).catch(() => process.env) : process.env;
-    const execute =
-      options.execute ??
-      ((script, data, environmentVariables) =>
-        executeInEnvironment(environment, context, script, data, environmentVariables));
-    const stdout = await execute(VALIDATION_FAILURE_CLASSIFIER_SCRIPT, payload, env);
-    const parsed: unknown = JSON.parse(stdout);
-    const result = parsed as { triage?: unknown; fingerprints?: unknown };
-    const report = result?.triage ?? parsed;
-    if (!isValidationFailureTriage(report) || report.mergeBase !== mergeBase) {
-      return {
-        limitation: "Failure triage was skipped: the classifier returned an invalid result",
-      };
-    }
-    const rows = result?.fingerprints;
-    const fingerprints = new Map<TriagedValidationFailure, string>();
-    if (Array.isArray(rows)) {
-      report.commands.forEach((command, commandIndex) => {
-        const row: unknown = rows[commandIndex];
-        if (!Array.isArray(row)) return;
-        command.failures.forEach((failure, index) => {
-          const digest: unknown = row[index];
-          if (typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) {
-            fingerprints.set(failure, digest);
-          }
-        });
-      });
-    }
-    const shared = applySharedBaseEvidence(
-      report,
-      await sharedFailureSummaries(context, environment).catch(() => []),
-    );
-    const tested = await runMergeBaseTriage(options, shared, fingerprints);
-    return { triage: await explainChecks(options, tested, root) };
+    const output = (
+      await runner("git", ["merge-base", options.headRef, options.baseRef], 30_000)
+    ).trim();
+    mergeBase = /^[a-f0-9]{40}$/.test(output) ? output : null;
+  } catch {
+    mergeBase = null;
+  }
+  let outcome: ValidationFailureTriageOutcome;
+  try {
+    outcome = await classifyFailures(options, root, mergeBase);
   } catch (error) {
     log.warn("failure-triage.failed", {
       environmentId: environment.id,
       error: formatLogError(error),
     });
-    return { limitation: "Failure triage was skipped: the classifier could not run" };
+    outcome = { limitation: "Failure triage was skipped: the classifier could not run" };
   }
+  if (outcome.triage) return { triage: await explainChecks(options, outcome.triage, root) };
+  // A check names no test, so why it failed does not depend on the classifier.
+  const explained = await explainChecks(options, bareTriage(options, mergeBase), root);
+  const known = explained.commands.filter(({ check }) => check !== undefined);
+  return known.length === 0 ? outcome : { ...outcome, triage: { ...explained, commands: known } };
+}
+
+/** What a triage says of the failed checks when nothing could look at the tests. */
+function bareTriage(
+  { checks }: TriageValidationFailuresOptions,
+  mergeBase: string | null,
+): ValidationFailureTriage {
+  return {
+    version: 1,
+    mergeBase,
+    commands: (checks?.failed ?? []).map(({ key }) => ({
+      command: key,
+      failures: [],
+      omittedFailures: 0,
+      unattributed: true,
+      unattributedReason: "The classifier of failed tests could not look at this command",
+    })),
+    limitations: [],
+  };
+}
+
+/** Which failed tests the change caused. Rejects when the classifier cannot run. */
+async function classifyFailures(
+  options: TriageValidationFailuresOptions,
+  root: string,
+  mergeBase: string | null,
+): Promise<ValidationFailureTriageOutcome> {
+  const { environment, context, commands } = options;
+  const repository =
+    options.targetCi === false
+      ? null
+      : await gitHubRepository(context, environment).catch(() => null);
+  const local = environment.environmentType === "local";
+  const payload = classifierPayload({
+    root,
+    commands,
+    changedFiles: options.changedFiles,
+    mergeBase,
+    ci: repository ? { repository, gh: local ? gitHubCli(context.runtime.gitHubCli) : "gh" } : null,
+    budgetMs: CLASSIFIER_BUDGET_MS,
+    includeBaselineFingerprints: true,
+  });
+  const env = local ? await gitHubCliEnv(context.storage).catch(() => process.env) : process.env;
+  const execute =
+    options.execute ??
+    ((script, data, environmentVariables) =>
+      executeInEnvironment(environment, context, script, data, environmentVariables));
+  const stdout = await execute(VALIDATION_FAILURE_CLASSIFIER_SCRIPT, payload, env);
+  const parsed: unknown = JSON.parse(stdout);
+  const result = parsed as { triage?: unknown; fingerprints?: unknown };
+  const report = result?.triage ?? parsed;
+  if (!isValidationFailureTriage(report) || report.mergeBase !== mergeBase) {
+    return {
+      limitation: "Failure triage was skipped: the classifier returned an invalid result",
+    };
+  }
+  const rows = result?.fingerprints;
+  const fingerprints = new Map<TriagedValidationFailure, string>();
+  if (Array.isArray(rows)) {
+    report.commands.forEach((command, commandIndex) => {
+      const row: unknown = rows[commandIndex];
+      if (!Array.isArray(row)) return;
+      command.failures.forEach((failure, index) => {
+        const digest: unknown = row[index];
+        if (typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) {
+          fingerprints.set(failure, digest);
+        }
+      });
+    });
+  }
+  const shared = applySharedBaseEvidence(
+    report,
+    await sharedFailureSummaries(context, environment).catch(() => []),
+  );
+  return { triage: await runMergeBaseTriage(options, shared, fingerprints) };
 }
 
 async function runMergeBaseTriage(
@@ -316,8 +368,11 @@ async function runMergeBaseTriage(
 ): Promise<ValidationFailureTriage> {
   const { changedFiles } = options;
   if (options.mergeBaseExec === false || !needsMergeBaseRerun(triage, changedFiles)) return triage;
-  const ran = await besideWorktree(options, options.resources ?? [], (exec, checkoutDir) =>
-    rerunFailuresOnMergeBase({ triage, changedFiles, fingerprints, exec, checkoutDir }),
+  const ran = await besideWorktree(
+    options,
+    { resources: options.resources ?? [], queueTimeoutMs: BASELINE_QUEUE_TIMEOUT_MS },
+    (exec, checkoutDir) =>
+      rerunFailuresOnMergeBase({ triage, changedFiles, fingerprints, exec, checkoutDir }),
   );
   return "value" in ran
     ? ran.value
@@ -336,7 +391,7 @@ async function explainChecks(
   triage: ValidationFailureTriage,
   root: string,
 ): Promise<ValidationFailureTriage> {
-  const { checks, runner, changedFiles, environment } = options;
+  const { checks, runner, changedFiles, environment, context } = options;
   if (!checks || checks.failed.length === 0) return triage;
   try {
     const causes = await explainFailedChecks({
@@ -346,9 +401,26 @@ async function explainChecks(
       mergeBase: triage.mergeBase,
       root,
       runner,
-      onBase: async (use) => {
+      readOutput:
+        options.readCheckOutput ??
+        (({ stdoutPath, stderrPath, stdoutSha256, stderrSha256 }) =>
+          readCheckLogs(
+            root,
+            [
+              ...(stdoutPath ? [{ path: stdoutPath, sha256: stdoutSha256 }] : []),
+              ...(stderrPath ? [{ path: stderrPath, sha256: stderrSha256 }] : []),
+            ],
+            CHECK_OUTPUT_BYTES,
+            (script, payload, limits) =>
+              executeInEnvironment(environment, context, script, payload, process.env, limits),
+          )),
+      onBase: async (use, resources) => {
         if (options.mergeBaseExec === false) return "It was not repeated on the target branch.";
-        const ran = await besideWorktree(options, [], use);
+        const ran = await besideWorktree(
+          options,
+          { resources, queueTimeoutMs: CHECK_QUEUE_TIMEOUT_MS },
+          use,
+        );
         return "value" in ran
           ? undefined
           : `It could not be repeated on the target branch: that ${ran.unavailable}.`;
@@ -376,15 +448,15 @@ async function explainChecks(
  * Answers why not when that could not be had.
  */
 async function besideWorktree<T>(
-  { environment, runner, context, mergeBaseExec }: TriageValidationFailuresOptions,
-  needed: readonly string[],
+  { environment, runner, context, mergeBaseExec, admission }: TriageValidationFailuresOptions,
+  { resources: needed, queueTimeoutMs }: { resources: readonly string[]; queueTimeoutMs: number },
   use: (exec: MergeBaseRerunExec, checkoutDir: string) => Promise<T>,
 ): Promise<{ value: T } | { unavailable: string }> {
   const checkoutDir = mergeBaseCheckoutDir(environment);
   const run = async (exec: MergeBaseRerunExec) => ({ value: await use(exec, checkoutDir) });
   if (mergeBaseExec) return run(mergeBaseExec);
   try {
-    const scheduler = createHostTestScheduler();
+    const scheduler = admission?.scheduler() ?? createHostTestScheduler();
     try {
       const owner =
         environment.environmentType === "local"
@@ -415,8 +487,9 @@ async function besideWorktree<T>(
               reservation.release();
             }
           },
-          BASELINE_QUEUE_TIMEOUT_MS,
+          queueTimeoutMs,
           resources,
+          admission?.clock,
         )) ?? { unavailable: "timed out waiting for host validation capacity" }
       );
     } finally {

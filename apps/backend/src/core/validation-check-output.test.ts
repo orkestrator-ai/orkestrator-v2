@@ -73,6 +73,26 @@ describe("the changed files a check's errors name", () => {
     expect(named(output, files, "lint src/new.ts")).toEqual([]);
   });
 
+  test("keeps a diagnostic that only contains the name of the command", () => {
+    const output = "tsconfig.json(2,3): error TS5023: Unknown compiler option 'bad'.";
+    expect(named(output, ["tsconfig.json"], "tsc")).toEqual(["tsconfig.json"]);
+    // The command names the file, and so does the error it gives.
+    const own = "$ lint src/new.ts\nlint src/new.ts: src/new.ts:1: error: bad";
+    expect(named(own, files, "lint src/new.ts")).toEqual(["src/new.ts"]);
+    // What only repeats the command still names nothing.
+    for (const echo of ['error: script "tsc" exited with code 2', "tsc", "`tsc` failed"])
+      expect(named(`${echo}\nerror: crashed`, ["tsc"], "tsc")).toEqual([]);
+  });
+
+  test("tells a name printed in full from one that is only the end of a path", () => {
+    const text = `app.ts:1: error: a\n${ROOT}/app.ts:2: error: b`;
+    const output = { text, roots: [ROOT] };
+    expect(mentionsOf(outputLines(output), ["app.ts"], "", output)).toEqual([
+      { file: "app.ts", suffix: "app.ts", line: 0 },
+      { file: "app.ts", line: 1 },
+    ]);
+  });
+
   test("marks a warning as weak only where something else is an error", () => {
     const warning = "src/new.ts\n  1:1  warning  no-console";
     expect(named(`${warning}\n\nsrc/other.ts\n  2:1  error  no-eval`, files)).toEqual([
@@ -125,6 +145,59 @@ describe("the same check on another commit", () => {
         .same,
     ).toBe(false);
     expect(compare("", "").same).toBe(false);
+  });
+
+  test("keeps the numbers in names, rules and messages apart", () => {
+    const added = (own: string, other: string) => compare(own, other).added;
+    expect(added("src/v2.ts:1:1: error: bad", "src/v1.ts:1:1: error: bad")).toEqual([0]);
+    expect(added("src/a.ts:1:1: error TS2322: bad", "src/a.ts:1:1: error TS2345: bad")).toEqual([
+      0,
+    ]);
+    const unused = (line: number, name: string) => `src/a.ts:${line}: error: '${name}' is unused`;
+    expect(added(unused(9, "item2"), unused(3, "item1"))).toEqual([0]);
+  });
+
+  test("takes a higher count for more problems, and a lower one for fewer", () => {
+    const more = compare("error: 3 untyped commands", "error: 2 untyped commands");
+    expect(more).toMatchObject({ same: false, added: [0], comparable: true });
+    expect(compare("error: 2 untyped commands", "error: 3 untyped commands").same).toBe(true);
+    // How many files it looked at is no problem.
+    const looked = (files: number) =>
+      `src/a.ts:1:1: error: bad\nFound 1 error.\nFinished in ${files}ms on ${files} files with 90 rules.`;
+    expect(compare(looked(121), looked(120)).same).toBe(true);
+  });
+
+  test("leaves a warning the change adds out where both runs fail for an error", () => {
+    const error = "src/old.ts:1:1: error: bad";
+    expect(compare(`src/new.ts:3:1: warning: long\n${error}`, error).same).toBe(true);
+    const listed = (warning: string) =>
+      `${warning}src/old.ts\n  1:1  error  bad  no-bad\n\n✖ ${warning ? "2 problems (1 error, 1 warning)" : "1 problem (1 error, 0 warnings)"}`;
+    expect(compare(listed("src/new.ts\n  3:1  warning  long  max-len\n\n"), listed("")).same).toBe(
+      true,
+    );
+    // Where warnings are all it fails for, a new one is a new problem.
+    const warned = compare(
+      "src/a.ts:1: warning: x\nsrc/b.ts:1: warning: x",
+      "src/a.ts:1: warning: x",
+    );
+    expect(warned).toMatchObject({ same: false, added: [1] });
+  });
+
+  test("is not the same where only the place or a pointer to help is", () => {
+    const help = "See docs/guards.md";
+    expect(
+      compare(
+        `error: guard failed\nalpha is too large\n${help}`,
+        `error: guard failed\nbeta is too large\n${help}`,
+      ).same,
+    ).toBe(false);
+    // One file under another rule.
+    expect(compare("src/a.ts\n  has no owner", "src/a.ts\n  has no test").same).toBe(false);
+    // The same two messages, each now about the other file.
+    const files = (first: string, second: string) =>
+      `src/a.ts\n  1:1  error  ${first}\n\nsrc/b.ts\n  1:1  error  ${second}`;
+    expect(compare(files("no-eval", "no-var"), files("no-var", "no-eval")).same).toBe(false);
+    expect(compare(files("no-eval", "no-var"), files("no-eval", "no-var")).same).toBe(true);
   });
 });
 

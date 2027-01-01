@@ -101,19 +101,26 @@ export function unrepairedCheckLine(
   return `${says}${more}${detail && room > 20 ? ` ${clip(detail, room)}` : ""}`;
 }
 
+/** Characters of one section; a pull request description holds 65,536. */
+const SECTION_LENGTH = 20_000;
+
 /** The same as the pull request states it, ready to copy; empty without any. */
 export function unrepairedCheckSection(state: ChangeTestState | undefined): string {
   const checks = unrepairedChecks(state);
   if (checks.length === 0) return "";
-  const lines = checks.map(
-    ({ target, detail }) =>
-      `- ${code(target)} still fails because of this change.${detail ? ` ${flat(detail)}` : ""}`,
-  );
+  const lines: string[] = [];
+  let length = 0;
+  for (const { target, detail } of checks) {
+    const line = `- ${code(target)} still fails because of this change.${detail ? ` ${flat(detail)}` : ""}`;
+    // The first one is always there, and whole: a half error helps nobody.
+    if (lines.length > 0 && length + line.length > SECTION_LENGTH) break;
+    length += line.length + 1;
+    lines.push(line);
+  }
+  const rest = checks.length - lines.length;
+  if (rest > 0) lines.push(`- ${rest} more, listed in the Test step.`);
   return `### ${NOT_READY_TO_MERGE}\n\n${lines.join("\n")}`;
 }
-
-/** Characters of the section; a pull request description holds 65,536. */
-const SECTION_LENGTH = 20_000;
 
 /** The gaps as the pull request states them, ready to copy; empty without any. */
 export function testGapSection(state: ChangeTestState | undefined): string {

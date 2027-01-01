@@ -524,13 +524,22 @@ function settleCommand(
         item.kind === "check" && strict && !missedGroups(result)
           ? causeOfCheck(
               report?.check,
-              hasUnexplainedFailure(report) ? { verdict: "undetermined" } : judgement,
+              // What is unexplained can add to the failure but never excuse it.
+              judgement.verdict === "unrelated" && hasUnexplainedFailure(report)
+                ? { verdict: "undetermined" }
+                : judgement,
               limitation || `Exit code ${result.exitCode}.`,
             )
           : undefined;
       if (explained) {
         // It answers as a whole: what is wrong need not be one of the tests it names.
-        settle(item, result, run, { status: "failed", ...explained });
+        // Those the change broke as well are named too, so that Fix gets both.
+        const stop = /[.!?…]$/.test(explained.detail) ? "" : ".";
+        const detail =
+          judgement.verdict === "related"
+            ? `${explained.detail}${stop} ${failingNames(verdicts.map((entry) => entry.name))}.`
+            : explained.detail;
+        settle(item, result, run, { status: "failed", ...explained, detail });
         continue;
       }
       const named = verdicts.map((entry) => entry.name);

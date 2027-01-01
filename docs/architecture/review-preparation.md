@@ -566,8 +566,9 @@ one self-contained function. It reads:
   Jest and pytest. A command whose output does not account for its failure (a
   type or lint error, a crash, a timeout, a total its listed tests do not
   match) is `unattributed` and is judged from its diagnostics as before. The Test
-  step names its format, lint, type and guard checks (`checkIds`), and for those the
-  triage also says [why they failed](test-step.md#why-a-check-failed).
+  step seals its runs with `seal_change_test_run`, which names the format, lint, type
+  and guard checks among them, and for those the triage also says
+  [why they failed](test-step.md#why-a-check-failed).
   `outsideTests` says that Bun or Playwright reported an error outside any test.
 - **The branch diff and the test's static import graph** (`Bun.Transpiler` and
   `Bun.resolveSync`, which follow tsconfig paths and workspace packages; every

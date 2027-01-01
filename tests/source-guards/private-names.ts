@@ -1,14 +1,16 @@
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { SourceIndex } from "./repository-index";
+import type { CommitIndex, StagedEntry } from "./repository-index";
 
 /**
  * Names that must not reach this public repository: the maintainers' machines,
  * their accounts and their private network addresses
  * (docs/development/machine-names.md).
  *
- * Two checks run over every text file a commit could contain, paths included:
+ * They are looked for in everything a commit could contain: the text and the
+ * path of every file, the target of every symbolic link, and the staged version
+ * of a file whose working copy differs from it. Two checks run:
  *
  * - **Listed names.** The names themselves come from a file outside the
  *   repository, because a list in here would publish them. Without that file
@@ -17,7 +19,9 @@ import type { SourceIndex } from "./repository-index";
  *   name, and a tailnet address or name, other than the documented examples.
  *
  * A finding never repeats what it matched. CI logs are public, so it gives the
- * file, the line and, for a listed name, the line of the private list.
+ * file, the line and, for a listed name, the line of the private list. A match
+ * in the path is masked, and a file that cannot be read is reported by its error
+ * code, since the error's message holds the whole path.
  */
 
 /** Names another path for the private list. */
@@ -91,8 +95,19 @@ const EXAMPLE_TAILNET_ADDRESSES: ReadonlySet<string> = new Set([
   "100.127.255.255",
 ]);
 
-const HOME_FOLDER =
-  /(?:(?<![\w.~}>)-])\/(?:home|Users)\/|(?<![A-Za-z0-9])[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/))([A-Za-z0-9_][\w.-]*)/g;
+/**
+ * An escape in source text or a colour code, which ends in a letter or digit
+ * without being part of the word after it. A colour code's escape character may
+ * be the byte itself or any of its spellings.
+ */
+const ESCAPE = String.raw`(?:\\[nrtfv]|%[0-9a-fA-F]{2}|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|(?:[\x1b\]e3]|[xX]1[bB]|[uU]001[bB]|[uU]\{1[bB]\})\[[0-9;]*m)`;
+/** Windows ignores the capitals in `Users`; in a URL or on Linux `/users/` is no home. */
+const HOME_FOLDER = new RegExp(
+  String.raw`(?:(?:(?<![\w.~}>)-])|(?<=${ESCAPE}))/(?:home|Users)/` +
+    String.raw`|(?:(?<![A-Za-z0-9])|(?<=${ESCAPE}))[A-Za-z]:(?:\\+|/)[Uu][Ss][Ee][Rr][Ss](?:\\+|/))` +
+    String.raw`([A-Za-z0-9_][\w.-]*)`,
+  "g",
+);
 const TAILNET_IPV4 = /(?<![\d.])100\.(\d{1,3})\.(\d{1,3})\.\d{1,3}(?!\d|\.\d)/g;
 /** What follows Tailscale's IPv6 prefix; an example is short, a real address is not. */
 const TAILNET_IPV6 = /fd7a:115c:a1e0:([0-9a-f:]*)/gi;
@@ -111,11 +126,16 @@ export interface PrivateName {
 }
 
 export interface PrivateNameFinding {
-  /** The file's path, with any listed name in it masked. */
+  /** The file's path, with any match in it masked. */
   file: string;
-  /** 0 when the path itself holds the name. */
+  /** What holds the match; `unread` when the file could not be checked. */
+  place: "path" | "text" | "link" | "unread";
+  /** The line in the text, and 0 for every other place. */
   line: number;
+  /** The kind of match, or the error code of an `unread` file. */
   what: string;
+  /** Set when only the staged version holds it, and the working copy does not. */
+  staged?: boolean;
 }
 
 /** One name per line; blank lines and lines starting with `#` are skipped. */
@@ -139,9 +159,9 @@ function namePattern(name: string): string {
 
 const isLetterOrDigit = (character: string) => /[\p{L}\p{N}]/u.test(character);
 const isUpper = (character: string) => /\p{Lu}/u.test(character);
-/** Text before a name that ends in a letter or digit without being part of the word. */
-const ESCAPE_BEFORE =
-  /(?:\\[nrtfv]|%[0-9a-f]{2}|\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|[\x1b\]e3]\[[0-9;]*m)$/i;
+const ESCAPE_BEFORE = new RegExp(`${ESCAPE}$`, "i");
+/** Longer than any escape, a 24-bit colour code included. */
+const ESCAPE_LENGTH = 32;
 
 /**
  * Whether the text at `start`..`end` is a whole word. A hyphen or underscore
@@ -155,7 +175,7 @@ function isWholeWord(text: string, start: number, end: number): boolean {
   const startsWord =
     !isLetterOrDigit(before) ||
     (isUpper(text[start]!) && !isUpper(before)) ||
-    ESCAPE_BEFORE.test(text.slice(Math.max(0, start - 16), start));
+    ESCAPE_BEFORE.test(text.slice(Math.max(0, start - ESCAPE_LENGTH), start));
   const endsWord =
     !isLetterOrDigit(after) ||
     (isUpper(after) && !isUpper(text[end - 1]!)) ||
@@ -181,65 +201,140 @@ function createNameSearch(names: readonly PrivateName[]) {
   };
 }
 
-function findForms(text: string): { start: number; what: string }[] {
+/** A match's range is what has to be masked when it is in a path. */
+interface Match {
+  start: number;
+  end: number;
+  what: string;
+}
+
+function findForms(text: string): Match[] {
   if (!MAY_HOLD_FORM.test(text)) return [];
-  const found: { start: number; what: string }[] = [];
+  const found: Match[] = [];
+  const add = (match: RegExpExecArray, what: string, start = match.index) =>
+    found.push({ start, end: match.index + match[0].length, what });
   for (const match of text.matchAll(HOME_FOLDER))
     if (!EXAMPLE_ACCOUNTS.has(match[1]!.replace(/[.-]+$/, "").toLowerCase()))
-      found.push({ start: match.index, what: "a home folder with an account name" });
+      add(
+        match,
+        "a home folder with an account name",
+        match.index + match[0].length - match[1]!.length,
+      );
   for (const match of text.matchAll(TAILNET_IPV4)) {
     const second = Number(match[1]);
     if (second < 64 || second > 127 || EXAMPLE_TAILNET_ADDRESSES.has(match[0])) continue;
     if (second === 64 && match[2] === "0") continue;
-    found.push({ start: match.index, what: "a tailnet address" });
+    add(match, "a tailnet address");
   }
   for (const match of text.matchAll(TAILNET_IPV6))
-    if (!EXAMPLE_IPV6_REST.test(match[1]!))
-      found.push({ start: match.index, what: "a tailnet address" });
+    if (!EXAMPLE_IPV6_REST.test(match[1]!)) add(match, "a tailnet address");
   for (const match of text.matchAll(TAILNET_NAME))
-    if (!EXAMPLE_TAILNETS.has(match[1]!.toLowerCase()))
-      found.push({ start: match.index, what: "a tailnet name" });
+    if (!EXAMPLE_TAILNETS.has(match[1]!.toLowerCase())) {
+      // The machine's own name comes before the tailnet's; 253 is a host name's limit.
+      const before = text.slice(Math.max(0, match.index - 253), match.index);
+      const machine = /[A-Za-z0-9.-]*$/.exec(before)![0];
+      add(match, "a tailnet name", match.index - machine.length);
+    }
   return found;
 }
 
-/** Every listed name and recognisable form in the indexed files and their paths. */
+/** `text` with every match masked; matches that overlap share one mask. */
+function masked(text: string, matches: readonly Match[]): string {
+  let shown = "";
+  let at = 0;
+  for (const { start, end } of [...matches].sort((a, b) => a.start - b.start)) {
+    if (start >= at) shown += `${text.slice(at, start)}[private name]`;
+    at = Math.max(at, end);
+  }
+  return shown + text.slice(at);
+}
+
+/** An error's code, which unlike its message never holds a path. */
+function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "unknown error";
+}
+
+/** Every listed name and recognisable form in what a commit of the index could contain. */
 export function findPrivateNames(
-  index: SourceIndex,
+  index: CommitIndex,
   names: readonly PrivateName[],
 ): PrivateNameFinding[] {
   const searchNames = createNameSearch(names);
-  const findings: PrivateNameFinding[] = [];
-  const listed = (entry: PrivateName) => `a private name (line ${entry.line} of the private list)`;
-  for (const file of index.files) {
-    if (!index.exists(file)) continue;
-    const inPath = searchNames(file);
-    let shown = file;
-    for (const { start, end } of [...inPath].sort((a, b) => b.start - a.start))
-      shown = `${shown.slice(0, start)}[private name]${shown.slice(end)}`;
-    for (const { entry } of inPath) findings.push({ file: shown, line: 0, what: listed(entry) });
-
-    if (BINARY_FILE.test(file)) continue;
-    const text = index.read(file);
-    if (text === null || text.includes("\0")) continue;
-    const found = [
-      ...searchNames(text).map(({ start, entry }) => ({ start, what: listed(entry) })),
+  const search = (text: string): Match[] =>
+    [
+      ...searchNames(text).map(({ start, end, entry }) => ({
+        start,
+        end,
+        what: `a private name (line ${entry.line} of the private list)`,
+      })),
       ...findForms(text),
     ].sort((a, b) => a.start - b.start);
+  const findings: PrivateNameFinding[] = [];
+  let allStaged: ReadonlyMap<string, StagedEntry> = new Map();
+  try {
+    allStaged = index.staged((file) => !BINARY_FILE.test(file));
+  } catch (error) {
+    const file = "the staged versions";
+    findings.push({ file, place: "unread", line: 0, what: errorCode(error) });
+  }
+  for (const file of index.files) {
+    const inPath = search(file);
+    const shown = masked(file, inPath);
     const reported = new Set<string>();
-    let line = 1;
-    let counted = 0;
-    for (const { start, what } of found) {
-      for (let at = text.indexOf("\n", counted); at !== -1 && at < start;) {
-        line += 1;
-        counted = at + 1;
-        at = text.indexOf("\n", counted);
-      }
-      const key = `${line} ${what}`;
-      if (!reported.has(key)) findings.push({ file: shown, line, what });
+    const report = (finding: Omit<PrivateNameFinding, "file">) => {
+      const key = `${finding.place} ${finding.line} ${finding.what}`;
+      if (!reported.has(key)) findings.push({ file: shown, ...finding });
       reported.add(key);
+    };
+    const searchText = (text: string, staged: { staged?: boolean }) => {
+      if (text.includes("\0")) return;
+      let line = 1;
+      let counted = 0;
+      for (const { start, what } of search(text)) {
+        for (let at = text.indexOf("\n", counted); at !== -1 && at < start;) {
+          line += 1;
+          counted = at + 1;
+          at = text.indexOf("\n", counted);
+        }
+        report({ place: "text", line, what, ...staged });
+      }
+    };
+    const searchLink = (target: string, staged: { staged?: boolean }) => {
+      for (const { what } of search(target)) report({ place: "link", line: 0, what, ...staged });
+    };
+
+    const staged = allStaged.get(file);
+    try {
+      const exists = index.exists(file);
+      if (!exists && !staged) continue;
+      for (const { what } of inPath) report({ place: "path", line: 0, what });
+      const target = exists ? index.linkTarget(file) : null;
+      if (target !== null) searchLink(target, {});
+      else if (exists && !BINARY_FILE.test(file)) searchText(index.read(file) ?? "", {});
+    } catch (error) {
+      for (const { what } of inPath) report({ place: "path", line: 0, what });
+      report({ place: "unread", line: 0, what: errorCode(error) });
     }
+    // After the working copy, so a match in both is reported once, as the working copy's.
+    if (staged && staged.text !== null)
+      (staged.isLink ? searchLink : searchText)(staged.text, { staged: true });
   }
   return findings;
+}
+
+function describeFinding({ file, place, line, what, staged }: PrivateNameFinding): string {
+  const version = staged ? " (staged)" : "";
+  switch (place) {
+    case "path":
+      return `${file}: the path holds ${what}`;
+    case "link":
+      return `${file}${version}: the link's target holds ${what}`;
+    case "text":
+      return `${file}:${line}${version} holds ${what}`;
+    case "unread":
+      return `${file} could not be checked: ${what}`;
+  }
 }
 
 export interface PrivateNamesList {
@@ -270,14 +365,16 @@ export function readPrivateNames(
   let text: string;
   try {
     const inside = path.relative(realpathSync(root), realpathSync(file));
-    if (!inside.startsWith("..") && !path.isAbsolute(inside))
+    const outside =
+      inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside);
+    if (!outside)
       return {
         names: [],
         problem: `the private list (${source}) is inside the repository; move it out`,
       };
     text = readFileSync(file, "utf8");
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+    const code = errorCode(error);
     if (code === "ENOENT" || code === "ENOTDIR")
       return { names: [], missing: `there is no private list at ${source}` };
     return { names: [], problem: `the private list (${source}) cannot be read: ${code}` };
@@ -290,7 +387,7 @@ export function readPrivateNames(
 
 /** One problem line per finding, for the guard stage. */
 export function checkPrivateNames(
-  index: SourceIndex,
+  index: CommitIndex,
   root: string,
   note: (line: string) => void = () => {},
   environment: NodeJS.ProcessEnv = process.env,
@@ -303,8 +400,6 @@ export function checkPrivateNames(
     );
   return [
     ...(list.problem ? [list.problem] : []),
-    ...findPrivateNames(index, list.names).map(({ file, line, what }) =>
-      line === 0 ? `${file}: the path holds ${what}` : `${file}:${line} holds ${what}`,
-    ),
+    ...findPrivateNames(index, list.names).map(describeFinding),
   ];
 }

@@ -846,8 +846,8 @@ not a terminal snapshot, so it is outside this audit. The backend scripts under
 
 ### Linux re-check, 2026-11-11 (task 1)
 
-On Linux host C (Linux, Hyprland), `main` at `498b68766`. Profile `t2181-hp`
-(`mise run dev:test --profile t2181-hp --fixture --no-agent-credentials
+On Linux host C (Linux, Hyprland), `main` at `498b68766`. Profile `t2181-linux`
+(`mise run dev:test --profile t2181-linux --fixture --no-agent-credentials
 --agent-platforms codex`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`), started
 with stdin from `/dev/null` and output to a file, with fake
 `DISPLAY=:4242` and `WAYLAND_DISPLAY=ork-no-such-display`. Stopped and reset

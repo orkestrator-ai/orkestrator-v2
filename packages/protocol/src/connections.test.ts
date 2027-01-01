@@ -5,10 +5,10 @@ describe("expandTailscaleMachineName", () => {
   test("reuses the first known ts.net suffix for a bare machine name", () => {
     expect(
       expandTailscaleMachineName("workstation", [
-        "https://laptop.example.ts.net",
-        "https://other.second-tailnet.ts.net",
+        "https://laptop.second-tailnet.ts.net",
+        "https://other.example.ts.net",
       ]),
-    ).toBe("workstation.example.ts.net");
+    ).toBe("workstation.second-tailnet.ts.net");
   });
 
   test("leaves complete addresses, localhost, and unknown bare names alone", () => {

@@ -38,8 +38,11 @@ describe("public backend address", () => {
   });
 
   test("expands a bare machine name with a saved tailnet suffix", () => {
-    saveConnection({ address: "https://laptop.example.ts.net", token });
-    expect(normalizeBackendAddress("workstation")).toBe("https://workstation.example.ts.net");
+    // Hyphenated, as the tailnet names Tailscale gives out are.
+    saveConnection({ address: "https://laptop.second-tailnet.ts.net", token });
+    expect(normalizeBackendAddress("workstation")).toBe(
+      "https://workstation.second-tailnet.ts.net",
+    );
   });
 
   test("requires one full tailnet address before accepting a bare machine name", () => {

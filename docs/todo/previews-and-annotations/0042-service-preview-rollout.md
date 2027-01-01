@@ -1813,9 +1813,9 @@ plus the change that admits the spec to the headless config.
 2026-11-04, default flip and legacy tab migration (tasks 4, 7 and 8), branch
 `build-delete-file-5d96944a6cd8-r1` based on `4e3caa079`, Linux, one machine.
 
-- Two machines: not run. `tailscale ping Mac B` answered in 5 ms over a direct
-  path, but SSH to it was refused on port 22 on every attempt, so nothing ran on
-  a second machine and no baseline or threshold exists from this work.
+- Two machines: not run. `tailscale ping <machine>` to Mac B answered in 5 ms
+  over a direct path, but SSH to it was refused on port 22 on every attempt, so
+  nothing ran on a second machine and no baseline or threshold exists from this work.
 - Observed in a fresh agent-test profile (`dev:test --fixture --headless-electron`):
   **Issue new preview access** and **Container relay** are both on, Desktop tunnel
   and Container relay show Available, and both switches turn off.

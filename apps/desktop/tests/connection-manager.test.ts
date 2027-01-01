@@ -594,8 +594,8 @@ describe("Electron connection manager", () => {
       connections: [
         {
           id: "remote-1",
-          name: "laptop.example.ts.net",
-          address: "https://laptop.example.ts.net",
+          name: "laptop.second-tailnet.ts.net",
+          address: "https://laptop.second-tailnet.ts.net",
           encryptedToken: encrypted(token),
           lastConnectedAt: "2026-07-14T00:00:00.000Z",
         },
@@ -612,8 +612,8 @@ describe("Electron connection manager", () => {
     await manager.connect({ address: "workstation", token });
 
     expect(manager.getList().connections.find((connection) => connection.active)).toMatchObject({
-      address: "https://workstation.example.ts.net",
-      name: "workstation.example.ts.net",
+      address: "https://workstation.second-tailnet.ts.net",
+      name: "workstation.second-tailnet.ts.net",
     });
   });
 

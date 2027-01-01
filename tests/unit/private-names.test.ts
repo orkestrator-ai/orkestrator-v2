@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { REPOSITORY_GUARDS, runGuards } from "../../scripts/guards";
@@ -11,7 +12,7 @@ import {
   PRIVATE_NAMES_FILE_ENV,
   readPrivateNames,
 } from "../source-guards/private-names";
-import type { SourceIndex } from "../source-guards/repository-index";
+import { RepositoryIndex, type CommitIndex } from "../source-guards/repository-index";
 
 // The guard reads this file too, so planted home folders and tailnet addresses
 // are put together from parts. The listed names are invented.
@@ -21,12 +22,14 @@ const TAILNET = ".ts.net";
 const ADDRESS = ["100", "71", "20", "9"].join(".");
 const ADDRESS_V6 = ["fd7a:115c:a1e0", "ab12:4843:cd96:6258:1f2e"].join(":");
 
-/** An in-memory listing: the guard reads nothing but `files`, `read` and `exists`. */
-function index(files: Record<string, string | null>): SourceIndex {
+/** An in-memory listing with no links and nothing staged; real ones need Git (below). */
+function index(files: Record<string, string | null>): CommitIndex {
   return {
     files: Object.keys(files).sort(),
     read: (relative) => files[relative] ?? null,
     exists: (relative) => typeof files[relative] === "string",
+    linkTarget: () => null,
+    staged: () => new Map(),
   };
 }
 
@@ -87,6 +90,21 @@ describe("listed names", () => {
     );
   });
 
+  test("listed names that overlap in a path share one mask, whatever their order", () => {
+    for (const list of ["birch\nbirch-hq\n", "birch-hq\nbirch\n"])
+      expect(
+        findPrivateNames(index({ "docs/birch-hq.md": "" }), parsePrivateNames(list)).map(
+          ({ file, line }) => `${file}:${line}`,
+        ),
+      ).toEqual(["docs/[private name].md:0", "docs/[private name].md:0"]);
+  });
+
+  test("a name twice in a path is one finding, with both masked", () => {
+    expect(found({ "quillfen/quillfen.md": "" })).toEqual([
+      "[private name]/[private name].md:0 a private name (line 3 of the private list)",
+    ]);
+  });
+
   test("hyphens, underscores, capitals and escapes end a word", () => {
     for (const text of [
       "id: quillfen-1",
@@ -96,6 +114,11 @@ describe("listed names", () => {
       "#quillfens-disk",
       '"first\\nquillfen"',
       "path%2Fquillfen",
+      "\x1b[31mquillfen",
+      "\\x1b[31mquillfen",
+      "\\u001b[1;31mquillfen",
+      "\\u{1b}[38;2;255;255;255mquillfen",
+      "\\033[0mquillfen",
       "QUILLFEN",
     ])
       expect({ text, hit: foundIn(text) }).toEqual({ text, hit: true });
@@ -132,6 +155,14 @@ describe("forms that need no list", () => {
       `"${USERS}quill/Library"`,
       `file://${HOME}quill`,
       ["C:", "Users", "quill"].join("\\"),
+      ["c:", "users", "quill"].join("\\"),
+      ["C:", "USERS", "quill"].join("\\\\"),
+      ["c:", "uSeRs", "quill"].join("/"),
+      // Straight after an escape, whose last letter is no part of the path.
+      `"first\\n${HOME}quill"`,
+      `"first\\t${USERS}quill"`,
+      `"first\\n${["C:", "Users", "quill"].join("\\\\")}"`,
+      `\\x1b[32m${HOME}quill`,
     ])
       expect({ text, forms: forms(text) }).toEqual({
         text,
@@ -140,7 +171,14 @@ describe("forms that need no list", () => {
   });
 
   test("example home folders, and folders that are not homes, pass", () => {
-    for (const text of ["/home/me/x", "/Users/me", "/home/bun/app", "~/projects", "a/home/quill"])
+    for (const text of [
+      "/home/me/x",
+      "/Users/me",
+      "/home/bun/app",
+      "~/projects",
+      "a/home/quill",
+      "/users/quill",
+    ])
       expect({ text, forms: forms(text) }).toEqual({ text, forms: [] });
     expect(forms(`${HOME}<you>/x ${HOME}$USER ${HOME}`)).toEqual([]);
   });
@@ -149,6 +187,26 @@ describe("forms that need no list", () => {
     expect(forms(`\nhttp://${ADDRESS}:3000`)).toEqual(["2 a tailnet address"]);
     expect(forms(`[${ADDRESS_V6}]`)).toEqual(["1 a tailnet address"]);
     expect(forms(`https://box.tail1a2b3${TAILNET}/`)).toEqual(["1 a tailnet name"]);
+  });
+
+  test("a form in a path is found and masked, in the findings of the text too", () => {
+    const inPath = (file: string, text: string) =>
+      checkPrivateNames(index({ [file]: text }), root, undefined, { HOME: config });
+    expect(inPath(`logs/${ADDRESS}.txt`, "clean\n")).toEqual([
+      "logs/[private name].txt: the path holds a tailnet address",
+    ]);
+    expect(inPath(`logs/${ADDRESS}.txt`, `\n${HOME}quill\n`)).toEqual([
+      "logs/[private name].txt: the path holds a tailnet address",
+      "logs/[private name].txt:2 holds a home folder with an account name",
+    ]);
+    expect(inPath(`logs/${ADDRESS_V6}.txt`, "")).toEqual([
+      "logs/[private name].txt: the path holds a tailnet address",
+    ]);
+    // The machine's own name in front of the tailnet's goes too.
+    expect(inPath(`logs/box.tail1a2b3${TAILNET}.txt`, "")).toEqual([
+      "logs/[private name].txt: the path holds a tailnet name",
+    ]);
+    expect(inPath("logs/100.64.0.7.txt", "clean\n")).toEqual([]);
   });
 
   test("example addresses, and addresses outside the tailnet range, pass", () => {
@@ -165,6 +223,123 @@ describe("forms that need no list", () => {
       "*.ts.net",
     ])
       expect({ text, forms: forms(text) }).toEqual({ text, forms: [] });
+  });
+});
+
+describe("a file that cannot be read", () => {
+  const denied = (what: string) =>
+    Object.assign(new Error(`EACCES: permission denied, ${what} '${HOME}quill/quillfen.md'`), {
+      code: "EACCES",
+    });
+
+  test("fails the guard with a masked path and the error's code alone", () => {
+    for (const method of ["exists", "linkTarget", "read"] as const) {
+      const problems = checkPrivateNames(
+        {
+          ...index({ "docs/quillfen.md": "" }),
+          [method]: () => {
+            throw denied(method);
+          },
+        },
+        root,
+        undefined,
+        { [PRIVATE_NAMES_FILE_ENV]: writeList("quillfen\n") },
+      );
+      expect({ method, problems }).toEqual({
+        method,
+        problems: [
+          "docs/[private name].md: the path holds a private name (line 1 of the private list)",
+          "docs/[private name].md could not be checked: EACCES",
+        ],
+      });
+    }
+  });
+
+  test("a failed look at the staged versions fails too, and the files are still checked", () => {
+    const problems = checkPrivateNames(
+      {
+        ...index({ "a.md": `${HOME}quill\n` }),
+        staged: () => {
+          throw new Error(`git diff failed in ${HOME}quill/project`);
+        },
+      },
+      root,
+      undefined,
+      { HOME: config },
+    );
+    expect(problems).toEqual([
+      "the staged versions could not be checked: unknown error",
+      "a.md:1 holds a home folder with an account name",
+    ]);
+  });
+});
+
+describe("what Git would commit", () => {
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  };
+  const write = (file: string, text: string) => writeFileSync(path.join(root, file), text);
+  const check = (list = "quillfen\n") =>
+    checkPrivateNames(RepositoryIndex.fromGit(root), root, undefined, {
+      [PRIVATE_NAMES_FILE_ENV]: writeList(list),
+    });
+  beforeEach(() => git("init", "-q", "-b", "main"));
+
+  test("a name that is staged and gone from the working copy is found until it is staged again", () => {
+    write("a.md", "first\nran on quillfen\n");
+    write("other.md", "clean\n");
+    git("add", ".");
+    write("a.md", "first\nran on a laptop\n");
+    write("other.md", "still clean\n");
+    expect(check()).toEqual(["a.md:2 (staged) holds a private name (line 1 of the private list)"]);
+    git("add", ".");
+    expect(check()).toEqual([]);
+  });
+
+  test("a match in both versions is reported once, and one on another line as well", () => {
+    write("a.md", "quillfen\nclean\nquillfen\n");
+    git("add", ".");
+    write("a.md", "quillfen\nclean\nedited\n");
+    expect(check()).toEqual([
+      "a.md:1 holds a private name (line 1 of the private list)",
+      "a.md:3 (staged) holds a private name (line 1 of the private list)",
+    ]);
+  });
+
+  test("a staged file deleted from the working tree is still read, and its path masked", () => {
+    write("quillfen.md", `${HOME}quill\n`);
+    write("quillfen.png", "quillfen");
+    git("add", ".");
+    for (const file of ["quillfen.md", "quillfen.png"]) rmSync(path.join(root, file));
+    expect(check()).toEqual([
+      "[private name].md: the path holds a private name (line 1 of the private list)",
+      "[private name].md:1 (staged) holds a home folder with an account name",
+      "[private name].png: the path holds a private name (line 1 of the private list)",
+    ]);
+  });
+
+  test("a symbolic link's target is read, dangling, untracked or only staged", () => {
+    const link = path.join(root, "tools.png");
+    symlinkSync(`${HOME}quill/tools`, link);
+    const problem = "the link's target holds a home folder with an account name";
+    expect(check("")).toEqual([`tools.png: ${problem}`]);
+    git("add", ".");
+    expect(check("")).toEqual([`tools.png: ${problem}`]);
+    rmSync(link);
+    symlinkSync("../quillfen", link);
+    expect(check()).toEqual([
+      "tools.png: the link's target holds a private name (line 1 of the private list)",
+      `tools.png (staged): ${problem}`,
+    ]);
+    rmSync(link);
+    symlinkSync("docs", link);
+    git("add", ".");
+    expect(check()).toEqual([]);
   });
 });
 
@@ -206,14 +381,28 @@ describe("where the list is read from", () => {
   });
 
   test("a list inside the repository fails, without printing where it is", () => {
-    const inside = path.join(root, "names.txt");
-    writeFileSync(inside, "quillfen\n");
-    const problems = checkPrivateNames(index({}), root, undefined, {
-      [PRIVATE_NAMES_FILE_ENV]: inside,
-    });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("is inside the repository");
-    expect(problems[0]).not.toContain(root);
+    // A folder whose name starts with two dots is not the parent folder.
+    mkdirSync(path.join(root, "..local"));
+    for (const name of ["names.txt", "..names.txt", "..local/names.txt"]) {
+      const inside = path.join(root, name);
+      writeFileSync(inside, "quillfen\n");
+      const problems = checkPrivateNames(index({}), root, undefined, {
+        [PRIVATE_NAMES_FILE_ENV]: inside,
+      });
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain("is inside the repository");
+      expect(problems[0]).not.toContain(root);
+    }
+  });
+
+  test("a list beside the repository is outside it, whatever its folder is called", () => {
+    const repository = path.join(root, "repository");
+    const beside = path.join(root, "..local");
+    for (const directory of [repository, beside]) mkdirSync(directory);
+    writeFileSync(path.join(beside, "names.txt"), "quillfen\n");
+    expect(
+      readPrivateNames(repository, { [PRIVATE_NAMES_FILE_ENV]: path.join(beside, "names.txt") }),
+    ).toEqual({ names: [{ name: "quillfen", line: 1 }] });
   });
 
   test("a list that cannot be read fails instead of passing unchecked", () => {

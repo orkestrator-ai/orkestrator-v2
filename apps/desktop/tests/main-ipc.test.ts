@@ -1081,13 +1081,13 @@ describe("main IPC registration", () => {
     expect(harness.previewCommandHandover).toHaveBeenCalledWith("remote-1", expect.anything());
     await harness.invoke("orkestrator:connections:hand-over-command", {
       targetConnectionId: "remote-1",
-      nodeIds: ["bk_gram"],
+      nodeIds: ["bk_rowan"],
       connectionIds: ["remote-2"],
     });
     expect(harness.handOverCommandNode).toHaveBeenCalledWith(
       {
         targetConnectionId: "remote-1",
-        nodeIds: ["bk_gram"],
+        nodeIds: ["bk_rowan"],
         connectionIds: ["remote-2"],
         includeSelf: true,
       },

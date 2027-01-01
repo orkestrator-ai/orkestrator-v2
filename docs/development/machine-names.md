@@ -61,8 +61,11 @@ names for different machines. The tests use `birch`, `birch2`, `orchard-hq`,
 `mise run guards -- --only private-names` runs it alone; `mise run guards`,
 `mise run check`, `mise run test` and the CI lint job run it with the other
 guards. It is `tests/source-guards/private-names.ts`, with its fixtures in
-`tests/unit/private-names.test.ts`, and it reads the text and the path of every
-file a commit could contain.
+`tests/unit/private-names.test.ts`, and it reads everything a commit could
+contain: the text and the path of every file, the target of every symbolic link,
+and what is staged where the working copy has changed since. A line marked
+`(staged)` is only in the staged version: run `git add` on the file again once
+the working copy is clean.
 
 - **With a private list** it reports each name in the list.
 - **With or without one** it reports a home folder with an account name, a
@@ -75,7 +78,8 @@ were not checked.
 
 A finding gives the file and the line, and for a listed name the line of the
 list. It never prints the name, because CI logs are public: open the file at
-that line to see it.
+that line to see it. In a path, `[private name]` stands for the match. A file
+that cannot be read fails the guard with its error code alone.
 
 It does not read images, other binary files, commit messages or pull request
 text.

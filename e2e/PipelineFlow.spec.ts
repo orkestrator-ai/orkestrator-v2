@@ -821,19 +821,23 @@ test("ticket references show BMP and SVG images, preview, and the changed indica
   }
 });
 
+/** The page's time, `seconds` after the `building` fixture's Build step started. */
+async function setBuildElapsed(page: Page, seconds: number) {
+  await page.clock.setFixedTime(Date.parse("2026-10-26T09:00:30.000Z") + seconds * 1_000);
+}
+
 test("a running node keeps its whole title above its model and its clock", async ({ page }) => {
+  await setBuildElapsed(page, 12 * 60 + 5);
   await page.goto("/pipeline-flow?scenario=building");
   const build = node(page, "Build");
   await expect(build).toHaveAttribute("data-flow-state", "running");
-  await expect(build.getByLabel("Build runtime and token usage")).toHaveText(
-    /^\d+m \d+s · 48k tokens$/,
-  );
+  await expect(build.getByLabel("Build runtime and token usage")).toHaveText("12m 5s · 48k tokens");
   const { box, rows, titleTruncated } = await face(page, "Build");
   expect(rows.map((row) => row.name)).toEqual(["title", "detail", "runtime"]);
   expect(rows[0]!.text).toBe("Build");
   expect(titleTruncated).toBe(false);
   expect(rows[1]!.text).toBe("claude · Opus · high");
-  expect(rows[2]!.text).toMatch(/^\d+m \d+s · 48k tokensrunning$/);
+  expect(rows[2]!.text).toBe("12m 5s · 48k tokensrunning");
   // Three rows, top to bottom, inside the node.
   for (const [index, row] of rows.entries()) {
     expect(row.box.y).toBeGreaterThanOrEqual(box.y);
@@ -858,9 +862,11 @@ test("a running node keeps its whole title above its model and its clock", async
 });
 
 test("a running node whose provider has not reported usage shows a dash", async ({ page }) => {
+  // Long enough to read in hours and minutes.
+  await setBuildElapsed(page, 1_043 * 60 + 33);
   await page.goto("/pipeline-flow?scenario=building&usage=none");
   const build = node(page, "Build");
-  await expect(build.getByLabel("Build runtime and token usage")).toHaveText(/^\d+m \d+s · —$/);
+  await expect(build.getByLabel("Build runtime and token usage")).toHaveText("17h 23m · —");
   await expect(page.getByText("Tokens pending")).toHaveCount(0);
 });
 

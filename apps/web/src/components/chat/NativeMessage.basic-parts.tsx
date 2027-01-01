@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { ToolOutputTailView } from "@/lib/chat/tool-output-tail";
 import { formatBytes } from "@/lib/chat/rich-markdown/media-types";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
@@ -395,14 +396,10 @@ function backgroundTaskState(
   }
 }
 
-/** Render a tool invocation part - expandable to show input/output */
-/** Human-readable elapsed time for a running tool's progress sub-line. */
-function formatElapsed(elapsedMs: number): string {
+/** Elapsed time for a running tool's progress sub-line; a value that is no duration shows nothing. */
+function formatProgressElapsed(elapsedMs: number): string {
   if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return "";
-  const seconds = Math.round(elapsedMs / 1_000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return formatElapsed(elapsedMs / 1_000);
 }
 
 /**
@@ -735,7 +732,9 @@ export const ToolPart = memo(function ToolPart({
         <div className="flex min-w-0 items-center gap-2 pl-9 pr-2 pb-1 text-[11px] text-muted-foreground">
           <span className="truncate">{livingProgress.content}</span>
           {livingProgress.elapsedMs !== undefined ? (
-            <span className="shrink-0 tabular-nums">{formatElapsed(livingProgress.elapsedMs)}</span>
+            <span className="shrink-0 tabular-nums">
+              {formatProgressElapsed(livingProgress.elapsedMs)}
+            </span>
           ) : null}
         </div>
       ) : null}

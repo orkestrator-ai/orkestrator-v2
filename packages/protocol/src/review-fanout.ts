@@ -165,6 +165,8 @@ export interface ReviewerRecord extends ReviewerModelSelection {
   stalledSince?: string;
   report?: StructuredReviewReport;
   error?: string;
+  /** How long the provider that stopped this reviewer asked to wait, from `completedAt`. */
+  providerRetryAfterMs?: number;
   /**
    * The reviewer failed before its first agent turn was accepted: its bridge, CLI or
    * provider could not be started on this host, so `error` is why the agent
@@ -432,6 +434,7 @@ const REVIEWER_KEYS = [
   "restartContinuationSent",
   "usageLimitResends",
   "error",
+  "providerRetryAfterMs",
   "startFailed",
   "agentStarted",
   "tokenCount",
@@ -485,6 +488,7 @@ export function isReviewerRecord(value: unknown): value is ReviewerRecord {
     optionalCount(value.usageLimitResends) &&
     optionalPollCount(value.idleResultPolls) &&
     optionalString(value.error, 4_096) &&
+    optionalCount(value.providerRetryAfterMs) &&
     (value.agentStarted === undefined || typeof value.agentStarted === "boolean") &&
     (value.startFailed === undefined || typeof value.startFailed === "boolean") &&
     optionalCount(value.tokenCount) &&

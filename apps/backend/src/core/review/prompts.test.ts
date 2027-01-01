@@ -1,13 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
-import { reviewValidationArtifactPaths } from "@orkestrator/protocol/review-artifacts";
 import {
   buildReviewBody,
   type LegacyReviewPackage,
   type ReviewPackageReference,
 } from "@orkestrator/protocol/review-workflow";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
-import { GIT_REFUSED_RULE, withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
+import {
+  reviewDiffArtifactPath,
+  reviewDiffChunkArtifactPath,
+  reviewPackageArtifactPath,
+  reviewValidationArtifactPaths,
+} from "@orkestrator/protocol/review-artifacts";
+import {
+  GIT_REFUSED_RULE,
+  withCodexReviewerShell,
+  withOpenCodeReviewerShell,
+} from "../reviewer-shell-instructions.js";
 import {
   createDiscoveryPrompt,
   createReviewPreparationPrompt,
@@ -443,6 +452,75 @@ describe("prompt contract edge cases", () => {
     expect(prompt).toContain("Read the package's `validationReport` first");
     expect(prompt).toContain("do not attribute a `pre-existing` failure to this change");
     expect(prompt).toContain("Do not modify, create, or delete files");
+  });
+
+  const packaged = (diffPaths?: string[]): Parameters<typeof createDiscoveryPrompt>[0] => ({
+    reviewPackage: {
+      kind: "file",
+      id: "package-1",
+      round: 1,
+      preparedAt: "2026-08-31T00:00:00.000Z",
+      targetBranch: "main",
+      baseRef: "a".repeat(40),
+      headRef: "b".repeat(40),
+      sha256: "c".repeat(64),
+      filePath: reviewPackageArtifactPath("package-1", "c".repeat(64)),
+      bytes: 1,
+      changedFileCount: 1,
+      ...(diffPaths ? { diffPaths } : {}),
+      limitations: [],
+    },
+  });
+
+  test("a reviewer gets the exact path of every package file", () => {
+    const diff = reviewDiffArtifactPath("package-1", "d".repeat(64));
+    const parts = ["e", "f"].map((digit, index) =>
+      reviewDiffChunkArtifactPath("package-1", index + 1, digit.repeat(64)),
+    );
+    const input = packaged([diff, ...parts]);
+    const prompt = createDiscoveryPrompt(input);
+    expect(prompt).toContain(
+      `- Review package: \`${reviewPackageArtifactPath("package-1", "c".repeat(64))}\``,
+    );
+    expect(prompt).toContain(`- Prepared diff of the whole range: \`${diff}\``);
+    expect(prompt).toContain(`- Diff part 1: \`${parts[0]}\`\n- Diff part 2: \`${parts[1]}\``);
+    expect(prompt).toContain("no file pattern is needed");
+    expect(prompt).toContain("- Validation output: the `stdoutPath` and `stderrPath`");
+    // No results exist yet when the tests run after the fixes.
+    expect(createDiscoveryPrompt({ ...input, testsRunLater: true })).not.toContain(
+      "Validation output",
+    );
+    // A reference written before the paths were recorded.
+    expect(createDiscoveryPrompt(packaged())).toContain(
+      "- Prepared diff of the whole range: the package's `diffArtifact.path`, when it has one",
+    );
+  });
+
+  test("a Codex reviewer in a container reads the prepared diff first", () => {
+    const policy = (environmentType: "local" | "containerized") =>
+      resolveNativeAgentExecutionPolicy(
+        { environmentType, networkAccessMode: "restricted" },
+        "automated-review",
+      );
+    const diff = reviewDiffArtifactPath("package-1", "d".repeat(64));
+    const prompt = createDiscoveryPrompt(packaged([diff]));
+    expect(withCodexReviewerShell(prompt, policy("local"))).toBe(prompt);
+    for (const container of [
+      policy("containerized"),
+      // A stricter setting inside the container keeps the container's network beside it.
+      { ...policy("local"), sandbox: "provider", containerNetworkAccess: "restricted" } as const,
+    ]) {
+      const codex = withCodexReviewerShell(prompt, container);
+      expect(codex).toContain("- Read the prepared diff first:");
+      expect(codex).toContain(diff);
+      expect(codex).not.toContain("run that command yourself");
+      expect(codex).not.toContain("When this session refuses Git commands");
+      expect(codex).toContain("This session declines `git diff`, `git show` and `git log`");
+      expect(codex).toContain("an unquoted file pattern (`*.ts`)");
+      // `diff -l` starts another program, so the bridge's rules leave `diff` out.
+      expect(codex).toContain("programs such as `diff`, `sed`");
+      expect(codex.match(/^- These run: .*$/m)?.[0]).not.toContain("`diff`");
+    }
   });
 
   test("only an OpenCode reviewer is told to try the plain Git command once more", () => {

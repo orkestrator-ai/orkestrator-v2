@@ -75,7 +75,10 @@ another, because each startup compiles into the same checkout.
 `BROWSER_SUITE_PARTS` (`apps/desktop/scripts/dev/isolated-browser.ts`) lists the
 heavy specs per part, balanced by measured run time; one more part runs every
 other spec in the config, so a new spec needs no list. Specs must therefore not
-rely on what an earlier file left in the profile.
+rely on what an earlier file left in the profile, nor on finding it unused: the
+essential log's [budget per event](../architecture/logging.md#a-repeating-fault),
+for one, is shared by every spec in it (flake
+[11145](../tests/flaky-tests/previews-annotations-and-gateway/11145-error-ring-entry-after-used-up-log-budget.md)).
 
 **Name specs to run only those.** Names may be given with or without their path
 and `.spec.ts`, beside any profile flags:
@@ -1230,8 +1233,8 @@ rather than running whatever version the host has on PATH. OpenCode, Cursor,
 Grok and Antigravity resolve **only** through the managed toolchain everywhere,
 by design (`opencode` on PATH is often 1.x, and `cursor` on PATH is the desktop
 editor). A profile without them
-reports `Cursor Agent is enabled but not installed yet` when a session is
-created, which reads like a broken install rather than a missing selection.
+reports `Grok Build is not installed on the machine this runs on` when a session
+is created, which reads like a broken install rather than a missing selection.
 A terminal tab is a shell, not a backend launch: a command typed there still
 resolves through the shell's PATH, with the managed directories first.
 

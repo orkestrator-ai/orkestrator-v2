@@ -28,6 +28,7 @@ import {
   withActivationLock,
   type CommandRunner,
   type StandaloneServiceConfig,
+  serviceUnitName,
 } from "./standalone-service.js";
 
 let dataDir: string;
@@ -331,6 +332,18 @@ describe("rollback target", () => {
     );
     expect(readServiceConfig(layout)?.rollbackTarget).toBeUndefined();
   });
+});
+
+test("a service is named after its platform, and after its data folder unless that is the default", () => {
+  const home = "/home/a/.config/orkestrator-v2";
+  expect(serviceUnitName("linux", home, home)).toBe("orkestrator-backend.service");
+  expect(serviceUnitName("linux", `${home}/`, home)).toBe("orkestrator-backend.service");
+  expect(serviceUnitName("darwin", home, home)).toBe("ai.orkestrator.backend");
+  const other = serviceUnitName("linux", "/srv/ork", home);
+  expect(other).toMatch(/^orkestrator-backend-[0-9a-f]{8}\.service$/);
+  expect(serviceUnitName("darwin", "/srv/ork", home)).toBe(
+    other.replace("orkestrator-backend", "ai.orkestrator.backend").replace(".service", ""),
+  );
 });
 
 test("isNewerVersion orders releases numerically, prereleases before their release", () => {

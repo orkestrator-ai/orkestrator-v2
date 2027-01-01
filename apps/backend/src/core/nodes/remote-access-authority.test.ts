@@ -369,7 +369,7 @@ test("a bearer that calls its proof stable cannot take an unmarked binding; the 
     () => controllerCaller(leaf, id, mintBridgeAuthorityKeyPair(), stolen)(attach(digest)),
     () => controllerCaller(leaf, id, signer, stolen)(attach(linkProofDigest(old))),
   ]) {
-    expect((await attempt()).result).toBeDefined();
+    expect((await attempt()).result).toMatchObject({ linkAccepted: false });
     expect(await reads(stolen)).toBe(false);
     expect(await reads(old)).toBe(true);
   }

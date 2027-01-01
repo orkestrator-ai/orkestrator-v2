@@ -45,6 +45,7 @@ import { machineConnectedNow, type MachineEntry } from "./machine-list";
 import { MachineSection, MachineStatusDot, errorText, formatMachineTime } from "./machine-ui";
 import type { ConnectionsApi } from "./useMachines";
 import { MachineDiagnostics } from "./MachineDiagnostics";
+import type { LinkRepair } from "./MachineLinkRepair";
 import { MachineAgentAccountsSection } from "./MachineAgentAccountsSection";
 
 const MODE_TEXT = { standalone: "Standalone", command: "Command node", leaf: "Leaf" } as const;
@@ -76,6 +77,7 @@ export function MachineSettingsDialog({
   api,
   status,
   snapshot,
+  repair,
   onChanged,
 }: {
   focusGitHub?: boolean;
@@ -85,6 +87,7 @@ export function MachineSettingsDialog({
   api: ConnectionsApi | null;
   status: NodeStatus | null;
   snapshot: HostMaintenanceSnapshot | null;
+  repair: LinkRepair;
   onChanged: () => void;
 }) {
   const node = machine.node;
@@ -162,7 +165,11 @@ export function MachineSettingsDialog({
               ) : null}
               {accountsFirst ? agentAccounts : null}
               {node && machine.connected && machine.role === "node" ? (
-                <MachineDiagnostics key={`diagnostics-${node.nodeId}`} nodeId={node.nodeId} />
+                <MachineDiagnostics
+                  key={`diagnostics-${node.nodeId}`}
+                  node={node}
+                  repair={repair}
+                />
               ) : null}
             </div>
             <div

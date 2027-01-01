@@ -419,6 +419,8 @@ describe("createCoordinatorReadOnlyHook", () => {
       "file -0fpaths.list",
       "file --files-from=paths.list",
       "sha256sum -bc paths.list",
+      "shasum -c paths.list",
+      "shasum -a 256 --check paths.list",
       "md5sum --chec=paths.list",
       "cksum --check paths.list",
       "find -files0-from paths.list",

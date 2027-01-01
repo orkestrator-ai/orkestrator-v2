@@ -39,7 +39,7 @@ export type {
 export type BuildPipelineProvider = Omit<AgentSessionProvider, "createSession"> &
   /**
    * The live-turn steer surface of the runtime provider, and its model
-   * connectivity and login catalogue answers. Optional so a provider without
+   * connectivity, login catalogue and sign-in answers. Optional so a provider without
    * them (and narrow test providers) simply cannot steer, keeps the configured
    * model, and has its efforts checked against the environment catalogue.
    */
@@ -52,6 +52,7 @@ export type BuildPipelineProvider = Omit<AgentSessionProvider, "createSession"> 
       | "performSessionAction"
       | "resolveDefaultModel"
       | "loginModelCatalog"
+      | "authStatus"
     >
   > & {
     createSession(

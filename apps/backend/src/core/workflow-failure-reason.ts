@@ -11,28 +11,10 @@ import {
 import {
   buildStepReason,
   reviewFailureReason,
-  type FailureCause,
   type FailureReason,
 } from "@orkestrator/protocol/failure-reasons";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
-import { turnFailureCause } from "@orkestrator/protocol/provider-failures";
-
-/**
- * How a workflow words an error its step's session reported. Any other error
- * is Orkestrator's, git's or GitHub's, whose text says nothing about an agent.
- */
-const SESSION_FAILURE = /^The [\s\S]+? session failed(?: before this prompt was sent)?: ([\s\S]+)$/;
-const SOURCE_CONTROL_ERROR =
-  /^(?:(?:git|gh)(?:\s|:)|github\s+(?:api|request)|fatal:\s+authentication failed for|remote:)/i;
-/** Orkestrator's own bridge refused the call, which is no provider's answer. */
-const BRIDGE_REJECTION = /^[\w-]+ rejected the prompt \(HTTP \d{3}\)/i;
-
-/** The cause a step's session reported, or undefined when the error is not a session's. */
-function sessionFailureCause(error: string | undefined): FailureCause | undefined {
-  const text = SESSION_FAILURE.exec(error?.trim() ?? "")?.[1]?.trim();
-  if (!text || SOURCE_CONTROL_ERROR.test(text) || BRIDGE_REJECTION.test(text)) return undefined;
-  return turnFailureCause({ text, allowAmbiguousAuthentication: false });
-}
+import { sessionFailureCause } from "./provider-stop.js";
 
 const testsFailed = (tests: ChangeTestState | undefined): boolean =>
   tests !== undefined && blockingChangeTestFailures(tests).length > 0;

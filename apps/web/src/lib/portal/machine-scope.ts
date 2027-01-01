@@ -23,7 +23,6 @@ import { CONFIG_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
 import { DOCKER_COMMANDS } from "@orkestrator/protocol/contract/domains/docker";
 import { ENVIRONMENTS_COMMANDS } from "@orkestrator/protocol/contract/domains/environments";
 import { KANBAN_COMMANDS } from "@orkestrator/protocol/contract/domains/kanban";
-import { MCP_COMMANDS } from "@orkestrator/protocol/contract/domains/mcp";
 import { NODES_COMMANDS } from "@orkestrator/protocol/contract/domains/nodes";
 import { PREVIEWS_COMMANDS } from "@orkestrator/protocol/contract/domains/previews";
 import { PROJECTS_COMMANDS } from "@orkestrator/protocol/contract/domains/projects";
@@ -43,9 +42,9 @@ import { portalStore } from "./portal-store";
  * connect dialog, which sends the key to each machine on its own scope when
  * the window holds one, so it does not pass through the command node.
  *
- * `graphs` and `web-annotations` are not here: their contract modules load
- * with the first call that needs them, not with the shell (plan item 2003),
- * see {@link LAZY_MACHINE_DOMAINS}.
+ * `graphs`, `web-annotations` and `mcp` are not here: their contract modules
+ * load with the first call that needs them, not with the shell (plan item
+ * 2003), see {@link LAZY_MACHINE_DOMAINS}.
  */
 const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   ReadonlyArray<{ readonly name: string; readonly access: string }>
@@ -56,7 +55,6 @@ const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   DOCKER_COMMANDS,
   ENVIRONMENTS_COMMANDS,
   KANBAN_COMMANDS,
-  MCP_COMMANDS,
   NODES_COMMANDS,
   PREVIEWS_COMMANDS,
   PROJECTS_COMMANDS,
@@ -65,21 +63,27 @@ const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
 
 /**
  * Machine domains whose definitions load on the first call that needs them,
- * each with the prefix every one of its command names starts with
- * (`machine-scope.test.ts` pins the prefixes). A command with neither prefix
- * is answered from the eager domains alone, synchronously.
+ * each with the pattern every one of its command names matches
+ * (`machine-scope.test.ts` pins the patterns). A command that matches none is
+ * answered from the eager domains alone, synchronously.
  */
 export const LAZY_MACHINE_DOMAINS = [
   {
-    prefix: "graph_",
+    names: /^graph_/,
     load: async () =>
       (await import("@orkestrator/protocol/contract/domains/graphs")).GRAPHS_COMMANDS,
   },
   {
-    prefix: "web_annotation",
+    names: /^web_annotation/,
     load: async () =>
       (await import("@orkestrator/protocol/contract/domains/web-annotations"))
         .WEB_ANNOTATIONS_COMMANDS,
+  },
+  {
+    // Not `get_control_mcp_settings` and the like, which other domains own.
+    names:
+      /_mcp_(?:management|definition|mutation|configuration|operation|apply|environment)(?:_|$)/,
+    load: async () => (await import("@orkestrator/protocol/contract/domains/mcp")).MCP_COMMANDS,
   },
 ] as const;
 
@@ -123,7 +127,7 @@ function loadLazyWorkspaceCommands(load: LoadMachineCommands): Promise<ReadonlyS
 export function isWorkspaceGrantCommand(command: string): boolean | Promise<boolean> {
   eagerWorkspaceCommands ??= workspaceCommandNames(MACHINE_DOMAIN_COMMANDS);
   if (eagerWorkspaceCommands.has(command)) return true;
-  const domain = LAZY_MACHINE_DOMAINS.find(({ prefix }) => command.startsWith(prefix));
+  const domain = LAZY_MACHINE_DOMAINS.find(({ names }) => names.test(command));
   if (!domain) return false;
   const names = lazyWorkspaceCommands.get(domain.load);
   return names

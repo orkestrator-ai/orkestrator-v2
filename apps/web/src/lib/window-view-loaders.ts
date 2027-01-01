@@ -36,6 +36,18 @@ export async function loadBackendVersionReminder() {
   };
 }
 
+// A switch made before this mounts is listed under that provider's accounts in Settings.
+export async function loadCoordinatorAccountSwitchNotices() {
+  return {
+    default: (await import("@/components/layout/window-observers")).CoordinatorAccountSwitchNotices,
+  };
+}
+
+// Reads the open prompts when it mounts, so one raised earlier still shows.
+export async function loadNodeSshPromptDialog() {
+  return { default: (await import("@/components/layout/window-observers")).NodeSshPromptDialog };
+}
+
 /**
  * Both dialogs read what is pending when they mount, so a request made earlier
  * still shows. If their code cannot load, a toast says so and the rest of the

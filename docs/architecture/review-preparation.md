@@ -559,6 +559,12 @@ spot-checking it with searches. Integrity verification checks every part as
 it checks the diff, and a part that cannot be written leaves the package with
 the whole diff and a limitation. An older backend ignores `diffChunks`.
 
+The package reference records the exact paths of the diff and its parts
+(`diffPaths`), checked against the package before each dispatch. The reviewer's
+prompt lists them with the package's own path, because a reviewer that looked
+for them with a file pattern could have its whole command refused. A reference
+written before the field existed points to the package's `diffArtifact.path`.
+
 Reviewer locations are pinned to the reviewed commit: the packaged reviewer
 prompt names `headRef`, and every `line` a reviewer reports is the line at that
 commit (`git show <headRef>:<path>`, or the new side of the diff), never one

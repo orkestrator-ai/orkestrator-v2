@@ -1,3 +1,4 @@
+import { AGENT_PLATFORM_SETTINGS_LABELS } from "@orkestrator/protocol/agent-tools";
 import type { GlobalSettingsSection } from "@/lib/settings-navigation";
 
 /** Every Settings section's name, shared by the menu and search results. */
@@ -11,13 +12,8 @@ export const SETTINGS_SECTION_LABELS: Record<GlobalSettingsSection, string> = {
   platforms: "Platforms",
   coordinator: "Coordinator",
   review: "Review",
-  claude: "Claude",
-  codex: "Codex",
-  cursor: "Cursor",
-  grok: "Grok",
-  opencode: "OpenCode",
-  pi: "Pi",
-  antigravity: "Antigravity",
+  // Also named in the message a missing tool gives.
+  ...AGENT_PLATFORM_SETTINGS_LABELS,
   capabilities: "Capabilities",
   skills: "Skills and plugins",
   terminal: "Terminal",

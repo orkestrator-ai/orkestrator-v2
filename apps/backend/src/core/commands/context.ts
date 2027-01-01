@@ -59,6 +59,12 @@ export type CommandContext = {
    */
   registryWriterLease?: import("../registry-writer-lease.js").RegistryWriter;
   toolchainBinDir?: string;
+  /**
+   * The explicit `--toolchain-bin-dir` this backend moved on from when a repair
+   * switched sets. Searched after `toolchainBinDir`, for the Bun runtime and on
+   * the PATH of terminals and bridges only: agents run the pinned set's tools.
+   */
+  suppliedToolchainBinDir?: string;
   agentTools?: {
     connection(
       environmentId: string,
@@ -103,6 +109,10 @@ export type CommandContext = {
   prAutoMerge?: import("../git/pr-auto-merge.js").PrAutoMergeController;
   featurePlanning?: FeaturePlanningService;
   workflowResults?: import("../workflows/index.js").WorkflowResultService;
+  /** How this backend was started, which decides how it is restarted. Absent in fixtures. */
+  runsAs?: "desktop" | "service" | "manual";
+  /** How Orkestrator is set up here (`node-setup.ts`), for this machine's diagnostics. */
+  readSetup?: () => Promise<import("@orkestrator/protocol/contract/domains/nodes").NodeSetup>;
   /** Remote-initiated Orkestrator updates of this host. */
   hostMaintenance?: import("../host-maintenance.js").HostMaintenanceService;
   /** Environment deletion: drops the environment's workflow result slots. */
@@ -192,6 +202,12 @@ export type CommandInvocation = {
   readonly desktopRemoteAccess?: true;
   readonly shellProof?: import("../nodes/index.js").ShellProof;
   readonly diagnosticsLink?: import("../nodes/index.js").DiagnosticsLink;
+  /**
+   * This machine's own coordinator reads its diagnostics, in process. Like the
+   * link proof it is never decoded from the envelope: only the Control MCP
+   * invoker sets it.
+   */
+  readonly ownDiagnostics?: { readonly redactGateway: (text: string) => string };
   readonly domain?: string;
   readonly version?: number;
   readonly critical?: readonly string[];

@@ -85,9 +85,11 @@ describe("provider refusal log level", () => {
 
       expect(rejection).toBeInstanceOf(Error);
       expect(session.status).toBe("error");
-      expect(session.error).toBe("Claude ended the turn on an API error.");
+      expect(session.error).toBe(
+        "Claude ended the turn on an API error: API Error: 500 Internal server error.",
+      );
       expect(session.errorCode).toBeUndefined();
-      // The error text says nothing; the SDK's code is what names the reason.
+      // The SDK's code is what names the reason; the text is the CLI's own.
       expect(session.failureReason).toBe("provider-unavailable");
       // The route reads this marker to keep its own completion log a non-error.
       expect((rejection as { providerRefused?: unknown }).providerRefused).toBe(true);
@@ -155,7 +157,9 @@ describe("provider refusal log level", () => {
       ]);
 
       expect(session.status).toBe("error");
-      expect(session.error).toBe("Claude ended the turn on an API error.");
+      expect(session.error).toBe(
+        "Claude ended the turn on an API error: Failed to authenticate. API Error: 403 Attention Required! | Cloudflare",
+      );
       expect(session.errorCode).toBeUndefined();
       expect(session.failureReason).toBe("authentication");
       expect((rejection as { providerRefused?: unknown }).providerRefused).toBe(true);
@@ -207,7 +211,7 @@ describe("provider refusal log level", () => {
         );
 
         expect(session.status).toBe("error");
-        expect(session.error).toBe("Claude ended the turn on an API error.");
+        expect(session.error).toBe(`Claude ended the turn on an API error: ${text}`);
         expect((rejection as { providerRefused?: unknown }).providerRefused).toBe(true);
         expect(logs.bridgeErrorLines()).toEqual([]);
         expect(logs.warnLines()).toContain(
@@ -306,4 +310,28 @@ describe("provider refusal log level", () => {
       logs.restore();
     }
   });
+});
+
+test("an API error nobody classified keeps the CLI's own words, without a credential", async () => {
+  const { session } = await runFailedTurn("provider-refusal-unknown", [
+    apiErrorReply("unknown", "API Error: 418 gateway refused Bearer abcdefgh12345678\n  try later"),
+    { type: "result", subtype: "success", is_error: true, result: "My private answer" },
+  ]);
+  expect(session.failureReason).toBeUndefined();
+  expect(session.error).toBe(
+    "Claude ended the turn on an API error: API Error: 418 gateway refused Bearer [redacted] try later",
+  );
+});
+
+test("an API error nobody classified keeps no quoted credential", async () => {
+  const { session } = await runFailedTurn("provider-refusal-quoted", [
+    apiErrorReply(
+      "unknown",
+      "API Error: 418 refused password='exampleSecret123' token='exampleToken456'",
+    ),
+    { type: "result", subtype: "success", is_error: true, result: "My private answer" },
+  ]);
+  expect(session.error).toStartWith("Claude ended the turn on an API error: API Error: 418");
+  expect(session.error).not.toContain("exampleSecret123");
+  expect(session.error).not.toContain("exampleToken456");
 });

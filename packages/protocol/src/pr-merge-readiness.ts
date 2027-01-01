@@ -101,6 +101,18 @@ export function mergeabilityFromMergeStateStatus(
 export const PR_PIPELINE_STATUSES = ["passed", "running", "failed", "untested"] as const;
 export type PrPipelineStatus = (typeof PR_PIPELINE_STATUSES)[number];
 
+/** How far the tests of a running merge check are. */
+export interface PrPipelineTests {
+  done: number;
+  total: number;
+  /** How many run at this moment. Absent from a record that predates it, like the rest. */
+  running?: number;
+  /** How many of the finished ones failed, a failure that runs again on its own included. */
+  failed?: number;
+  /** The one that has run longest, and since when (ISO time). */
+  now?: { name: string; since?: string };
+}
+
 export interface PrPipelineResult {
   status: PrPipelineStatus;
   /** The pull request this describes; a result for another one is ignored. */
@@ -119,7 +131,7 @@ export interface PrPipelineResult {
   /** When that running check started (ISO time). */
   since?: string;
   /** What that running check has to run, and how much of it is done. Absent until known. */
-  tests?: { done: number; total: number };
+  tests?: PrPipelineTests;
   /** When a check on hold is tried again (ISO time). */
   retryAt?: string;
 }
@@ -127,13 +139,34 @@ export interface PrPipelineResult {
 const isTime = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
 
+/** Longest name of a running test that is stored: a file's path, or a command's start. */
+export const PR_PIPELINE_TEST_NAME_MAX = 200;
+
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0;
+
+function parseRunningTest(value: unknown): PrPipelineTests["now"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { name, since } = value as Record<string, unknown>;
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  return {
+    name: name.slice(0, PR_PIPELINE_TEST_NAME_MAX),
+    ...(isTime(since) ? { since } : {}),
+  };
+}
+
 function parsePipelineTests(value: unknown): PrPipelineResult["tests"] {
   if (typeof value !== "object" || value === null) return undefined;
-  const { done, total } = value as Record<string, unknown>;
-  const counts = [done, total].every((count) => Number.isSafeInteger(count) && Number(count) >= 0);
-  return counts && Number(done) <= Number(total)
-    ? { done: Number(done), total: Number(total) }
-    : undefined;
+  const { done, total, running, failed, now } = value as Record<string, unknown>;
+  if (!isCount(done) || !isCount(total) || done > total) return undefined;
+  const current = parseRunningTest(now);
+  return {
+    done,
+    total,
+    ...(isCount(running) && done + running <= total ? { running } : {}),
+    ...(isCount(failed) && failed <= total ? { failed } : {}),
+    ...(current ? { now: current } : {}),
+  };
 }
 
 const PIPELINE_STATUS_SET: ReadonlySet<unknown> = new Set(PR_PIPELINE_STATUSES);

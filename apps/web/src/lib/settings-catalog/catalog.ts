@@ -10,6 +10,7 @@
  */
 import { createDefaultGlobalConfig } from "@orkestrator/protocol/app-config-defaults";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { AGENT_PLATFORM_TOOLS } from "@orkestrator/protocol/agent-tools";
 import {
   isNativeOnlyPlatform,
   resolveMultiReviewSettings,
@@ -230,8 +231,19 @@ const signIn = (platform: AgentPlatform, extra: readonly string[] = []): Setting
   id: `${platform}.sign-in`,
   section: platform,
   label: `${AGENT_PLATFORM_LABELS[platform]} sign-in and accounts`,
-  description: `Sign ${AGENT_PLATFORM_LABELS[platform]} in on this machine, add accounts and see plan usage.`,
-  aliases: ["login", "log in", "account", "subscription", "usage", "plan", ...extra],
+  description: `${AGENT_PLATFORM_TOOLS[platform] ? "Install" : "Sign"} ${AGENT_PLATFORM_LABELS[platform]} ${
+    AGENT_PLATFORM_TOOLS[platform] ? "and sign it in" : "in"
+  } on this machine, add accounts and see plan usage.`,
+  aliases: [
+    "login",
+    "log in",
+    "account",
+    "subscription",
+    "usage",
+    "plan",
+    ...(AGENT_PLATFORM_TOOLS[platform] ? ["install", "tool"] : []),
+    ...extra,
+  ],
   appliesWhen: "new-sessions",
   owner: "machine",
   availability: {

@@ -58,11 +58,13 @@ const TEXT_RULES: Array<{ pattern: RegExp; replacement: string }> = [
    * command-line flag redaction. The lookahead keeps this
    * from swallowing an auth *scheme* whose
    * token an earlier rule has already replaced, and `&` is excluded from the
-   * value so it stops at the end of one query parameter.
+   * value so it stops at the end of one query parameter. A value in single or
+   * double quotes is taken whole, spaces included, up to its quote or the end
+   * of the line when a cut removed the quote.
    */
   {
     pattern:
-      /(?<![A-Za-z0-9_-])(-*\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))("?\s*[:=]\s*)("?)(?!Bearer\b|Basic\b|\[redacted\])[^\s"',;)&]{6,}\3/gi,
+      /(?<![A-Za-z0-9_-])(-*\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))(["']?\s*[:=]\s*)(?!["']?(?:Bearer\b|Basic\b|\[redacted\]))(?:"[^"\r\n]{6,}"?|'[^'\r\n]{6,}'?|[^\s"',;)&]{6,})/gi,
     replacement: "$1$2[redacted]",
   },
   /**

@@ -13,6 +13,7 @@
 
 import type { AgentsMdChange, AgentsMdSection } from "@orkestrator/protocol/agents-md-orkestrator";
 import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinator";
+import type { DeletionWait } from "@orkestrator/protocol/environment-deletion-follow";
 import type { RootChangeFile } from "@orkestrator/protocol/coordinator-surfaces";
 import type { AgentInteractionQuestionAnswer } from "@orkestrator/protocol/agent-interactions";
 import type { WorkerQuestionRelay } from "@orkestrator/protocol/worker-question-relay";
@@ -486,6 +487,7 @@ export interface NodeOutcomeRecord {
   outcomeId: string;
   nodeId: string;
   command: string;
+  requestKey: string;
   recordedAt: string;
 }
 
@@ -722,6 +724,8 @@ export interface NodeActionRequestView {
       environmentId: string;
       status: "deleted" | "failed" | "outcome-unknown" | "not-attempted";
       reason?: string;
+      /** It was sent, and its end is awaited. */
+      waiting?: DeletionWait;
     }>;
   };
 }
@@ -755,7 +759,7 @@ export async function readNodeActionRequest(
   requestId: string,
   owner?: BackendId,
 ): Promise<(NodeActionRequestView & { approval?: { merge?: boolean } }) | null> {
-  const requests: readonly unknown[] = await actionApi(owner).actionRequests({});
+  const requests: readonly unknown[] = await actionApi(owner).actionRequests({ requestId });
   return (
     (requests as NodeActionRequestView[]).find((entry) => entry.requestId === requestId) ?? null
   );
@@ -778,12 +782,15 @@ export async function resolveNodeActionRequest(
     answers?: AgentInteractionQuestionAnswer[];
   },
   owner?: BackendId,
+  /** The caller reads the end of a deletion that takes longer. */
+  detach = false,
 ): Promise<NodeActionRequestView> {
   // The request is an open record (every key kept); `NodeActionRequestView` is its shape.
   return actionApi(owner).resolveActionRequest({
     requestId,
     decision,
     ...(approval ? { approval } : {}),
+    ...(detach ? { detach } : {}),
   }) as Promise<unknown> as Promise<NodeActionRequestView>;
 }
 

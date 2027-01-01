@@ -7,6 +7,7 @@
  * the settings pane can read plan usage when it opens rather than behind a
  * refresh control.
  */
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +39,7 @@ import {
   resolveCursorApiKey,
   resolveOpenCodeZenApiKey,
 } from "../commands/index.js";
-import { getClaudeOAuthAccessToken } from "../claude-host-credentials.js";
+import { claudeOAuthExpiry, getClaudeOAuthAccessToken } from "../claude-host-credentials.js";
 import { resolveContainerClaudeCredentials } from "../commands/files.js";
 import {
   claudePlanResets,
@@ -605,6 +606,32 @@ function jwtExpiryMs(token: string | undefined): number | undefined {
     : undefined;
 }
 
+/** A stored token that can be sent, or why the one that is stored cannot. */
+type StoredLogin = { token?: string; expiry?: { renewable: boolean } };
+
+/** Codex's login from the raw `auth.json`, with the account its requests name. */
+function codexLogin(
+  authRaw: string | undefined,
+  now: number,
+): StoredLogin & { accountId?: string } {
+  const tokens = asRecord(asRecord(parseJson(authRaw))?.tokens);
+  const token = nonEmptyString(tokens?.access_token ?? tokens?.accessToken);
+  if (!token) return {};
+  const expiresAt = jwtExpiryMs(token);
+  if (expiresAt !== undefined && expiresAt <= now) {
+    const refreshToken = nonEmptyString(tokens?.refresh_token ?? tokens?.refreshToken);
+    return { expiry: { renewable: Boolean(refreshToken) } };
+  }
+  return { token, accountId: chatGptAccountId(tokens) };
+}
+
+/** Names a credential without holding it: what a verdict belongs to. */
+function credentialDigest(credential: string, accountId = ""): string {
+  return createHash("sha256")
+    .update(JSON.stringify([credential, accountId]))
+    .digest("hex");
+}
+
 /** Codex tags requests with the ChatGPT account the plan belongs to. */
 function chatGptAccountId(tokens: Record<string, unknown> | null | undefined): string | undefined {
   const direct = nonEmptyString(tokens?.account_id ?? tokens?.accountId);
@@ -653,20 +680,22 @@ async function defaultCursorApiKey(
 }
 
 /**
- * The active Claude account's OAuth token: an added account's own login, or
- * the host's from the Keychain or the credentials file.
+ * The active Claude account's OAuth login: an added account's own, or the
+ * host's from the Keychain or the credentials file.
  */
-async function defaultClaudeOAuthToken(
-  context: CommandContext,
-  now: number,
-): Promise<string | undefined> {
+async function defaultClaudeLogin(context: CommandContext, now: number): Promise<StoredLogin> {
   const active = await resolveActiveAgentAccount(context, "claude");
+  let credentials: string | undefined;
   if (active.home) {
-    return getClaudeOAuthAccessToken(await readAddedClaudeCredentials(active.home), now);
+    credentials = await readAddedClaudeCredentials(active.home);
+  } else if (hostCredentialAllowed(context, "claude")) {
+    const { global } = await context.storage.loadConfig();
+    credentials = await resolveContainerClaudeCredentials(global);
   }
-  if (!hostCredentialAllowed(context, "claude")) return undefined;
-  const { global } = await context.storage.loadConfig();
-  return getClaudeOAuthAccessToken(await resolveContainerClaudeCredentials(global), now);
+  return {
+    token: getClaudeOAuthAccessToken(credentials, now),
+    expiry: claudeOAuthExpiry(credentials, now),
+  };
 }
 
 async function defaultCodexAuthFile(context: CommandContext): Promise<string | undefined> {
@@ -708,6 +737,18 @@ export type PlanUsageRead = (
   options?: PlanUsageReadOptions,
 ) => Promise<PlanUsageSnapshot>;
 
+/** Whether a provider takes the stored sign-in, and when that was established. */
+export type SignInVerdict = {
+  accepted: boolean;
+  at: number;
+  /**
+   * Set when no provider was asked: the stored token is past its own expiry.
+   * `renewable` means a refresh token is stored with it, so the login as a
+   * whole may still work.
+   */
+  expiry?: { renewable: boolean };
+};
+
 export type PlanUsageReader = PlanUsageRead & {
   /**
    * Fold account windows a running session just reported into the cache.
@@ -717,6 +758,25 @@ export type PlanUsageReader = PlanUsageRead & {
    */
   recordSessionWindows: (platform: AgentPlatform, windows: NativeAgentAccountUsageWindow[]) => void;
   invalidate: (platform: PlanUsagePlatform) => void;
+  /**
+   * What is known about the sign-in stored now, without asking the provider.
+   * A token past its own expiry says so itself. Otherwise it is the last answer
+   * that settled it for this very credential: a 2xx accepts it and a 401
+   * rejects it. Anything else (a 403, a rate limit, no network) says nothing
+   * and leaves the earlier verdict, with its time. Undefined for a credential
+   * nobody asked about, such as one that replaced the one checked. A session's
+   * windows never count: they prove no request of ours.
+   */
+  signInVerdict: (
+    context: CommandContext,
+    platform: AgentPlatform,
+  ) => Promise<SignInVerdict | undefined>;
+  /**
+   * Asks the provider about the sign-in stored now; `signInVerdict` then has
+   * the answer, if it gave one. Callers that ask about the same credential at
+   * the same time share one read.
+   */
+  checkSignIn: (context: CommandContext, platform: AgentPlatform) => Promise<void>;
 };
 
 type CursorTokenCache = { entry?: { apiKey: string; token: string; expiresAt: number } };
@@ -726,19 +786,46 @@ type ReaderRuntime = {
   /** Read for the agent-test usage origin; `process.env` outside tests. */
   env: NodeJS.ProcessEnv;
   now: () => number;
-  claudeToken: (context: CommandContext, now: number) => Promise<string | undefined>;
+  claudeLogin: (context: CommandContext, now: number) => Promise<StoredLogin>;
   codexAuth: (context: CommandContext) => Promise<string | undefined>;
   cursorApiKey: (context: CommandContext, now: number) => Promise<string | undefined>;
   cursorTokens: CursorTokenCache;
+  /** Exchange the Cursor key again even while an earlier token is still good. */
+  exchangeCursorKey?: boolean;
   /**
    * Whether the Claude token comes from an added account. The host-credential
    * opt-out only governs the host login, so it must not hide an added one.
    */
   claudeUsesAddedAccount: (context: CommandContext) => Promise<boolean>;
+  /** Told the status of each request that carried the stored credential, and its digest. */
+  onCredentialAnswer?: (status: number, digest: string) => void;
 };
 
 async function defaultClaudeUsesAddedAccount(context: CommandContext): Promise<boolean> {
   return Boolean((await resolveActiveAgentAccount(context, "claude")).home);
+}
+
+async function openCodeApiKey(context: CommandContext): Promise<string | undefined> {
+  if (!hostCredentialAllowed(context, "opencode")) return undefined;
+  return resolveOpenCodeZenApiKey((await context.storage.loadConfig()).global).apiKey;
+}
+
+/** The stored credential a read of `platform` would send now: its digest, or its expiry. */
+async function storedCredential(
+  context: CommandContext,
+  platform: PlanUsagePlatform,
+  runtime: ReaderRuntime,
+): Promise<{ digest?: string; expiry?: { renewable: boolean } }> {
+  const named = (credential: string | undefined, accountId?: string) =>
+    credential ? { digest: credentialDigest(credential, accountId) } : {};
+  const now = runtime.now();
+  if (platform === "opencode") return named(await openCodeApiKey(context));
+  if (platform === "cursor") return named(await runtime.cursorApiKey(context, now));
+  const login: StoredLogin & { accountId?: string } =
+    platform === "claude"
+      ? await runtime.claudeLogin(context, now)
+      : codexLogin(await runtime.codexAuth(context), now);
+  return login.expiry ? { expiry: login.expiry } : named(login.token, login.accountId);
 }
 
 async function readOpenCodePlanUsage(
@@ -746,10 +833,7 @@ async function readOpenCodePlanUsage(
   runtime: ReaderRuntime,
 ): Promise<PlanUsageSnapshot> {
   const nowIso = new Date(runtime.now()).toISOString();
-  const config = await context.storage.loadConfig();
-  const { apiKey } = hostCredentialAllowed(context, "opencode")
-    ? resolveOpenCodeZenApiKey(config.global)
-    : { apiKey: undefined as string | undefined };
+  const apiKey = await openCodeApiKey(context);
   if (!apiKey) {
     return unavailableSnapshot(
       "opencode",
@@ -761,6 +845,7 @@ async function readOpenCodePlanUsage(
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
   });
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status, credentialDigest(apiKey));
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "opencode",
@@ -796,7 +881,7 @@ async function readClaudePlanUsage(
       nowIso,
     );
   }
-  const token = await runtime.claudeToken(context, runtime.now());
+  const { token } = await runtime.claudeLogin(context, runtime.now());
   if (!token) {
     return unavailableSnapshot(
       "claude",
@@ -825,6 +910,7 @@ async function readClaudePlanUsage(
     response = await requestJson(runtime.fetchImpl, claudeUrl, claudeInit);
   }
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status, credentialDigest(token));
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "claude",
@@ -900,20 +986,18 @@ async function readCodexPlanUsage(
   runtime: ReaderRuntime,
 ): Promise<PlanUsageSnapshot> {
   const nowIso = new Date(runtime.now()).toISOString();
-  const tokens = asRecord(asRecord(parseJson(await runtime.codexAuth(context)))?.tokens);
-  const accessToken = nonEmptyString(tokens?.access_token ?? tokens?.accessToken);
-  if (!accessToken) {
-    return unavailableSnapshot("codex", "Sign in to Codex to see plan usage.", nowIso);
-  }
-  const expiresAt = jwtExpiryMs(accessToken);
-  if (expiresAt !== undefined && expiresAt <= runtime.now()) {
+  const login = codexLogin(await runtime.codexAuth(context), runtime.now());
+  if (login.expiry) {
     return unavailableSnapshot(
       "codex",
       "Codex's stored sign-in has expired. Start a Codex session or sign in again to refresh it.",
       nowIso,
     );
   }
-  const accountId = chatGptAccountId(tokens);
+  const { token: accessToken, accountId } = login;
+  if (!accessToken) {
+    return unavailableSnapshot("codex", "Sign in to Codex to see plan usage.", nowIso);
+  }
   const response = await requestJson(
     runtime.fetchImpl,
     planUsageUrl(context, "codex", runtime.env),
@@ -926,6 +1010,7 @@ async function readCodexPlanUsage(
     },
   );
   const { status, body } = response;
+  runtime.onCredentialAnswer?.(status, credentialDigest(accessToken, accountId));
   if (status === 401 || status === 403) {
     return unavailableSnapshot(
       "codex",
@@ -958,10 +1043,12 @@ async function cursorDashboardToken(
   runtime: ReaderRuntime,
 ): Promise<string | undefined> {
   const now = runtime.now();
-  const cached = runtime.cursorTokens.entry;
-  if (cached && cached.apiKey === apiKey && cached.expiresAt > now + CURSOR_TOKEN_EXPIRY_SKEW_MS) {
-    return cached.token;
-  }
+  const entry = runtime.cursorTokens.entry;
+  const cached =
+    entry?.apiKey === apiKey && entry.expiresAt > now + CURSOR_TOKEN_EXPIRY_SKEW_MS
+      ? entry.token
+      : undefined;
+  if (cached && !runtime.exchangeCursorKey) return cached;
   const { status, body } = await requestJson(
     runtime.fetchImpl,
     `${CURSOR_API_BASE}${CURSOR_EXCHANGE_PATH}`,
@@ -971,9 +1058,16 @@ async function cursorDashboardToken(
       body: "{}",
     },
   );
-  if (status < 200 || status >= 300) return undefined;
+  runtime.onCredentialAnswer?.(status, credentialDigest(apiKey));
+  if (status === 401) {
+    // The key itself was refused, so nothing it was exchanged for is used again.
+    runtime.cursorTokens.entry = undefined;
+    return undefined;
+  }
+  // Any other failure says nothing about the key: a token still in hand serves the read.
+  if (status < 200 || status >= 300) return cached;
   const token = cursorExchangeAccessToken(body);
-  if (!token) return undefined;
+  if (!token) return cached;
   runtime.cursorTokens.entry = {
     apiKey,
     token,
@@ -1017,6 +1111,8 @@ async function readCursorPlanUsage(
     },
   );
   const { status, body } = response;
+  // This answer is about the exchanged token, which can outlive the stored
+  // key, so neither a 2xx nor a 401 here says anything about the key.
   if (status === 401 || status === 403) {
     // The exchanged token, not the key, is what the dashboard rejected: drop it
     // so the next read mints a fresh one instead of repeating the rejection.
@@ -1058,21 +1154,35 @@ export function createPlanUsageReader(
   const flights = new Map<PlanUsagePlatform, Promise<PlanUsageSnapshot>>();
   const readGenerations = new Map<PlanUsagePlatform, number>();
   const rateLimits = new Map<PlanUsagePlatform, { until: number; snapshot: PlanUsageSnapshot }>();
-  const runtime: ReaderRuntime = {
+  // The last settled answer per platform, for the credential its digest names.
+  // `read` is the generation that got it: an older read never replaces a newer
+  // one's answer, and none from before an `invalidate` counts.
+  const verdicts = new Map<
+    PlanUsagePlatform,
+    { read: number; digest?: string; verdict?: SignInVerdict }
+  >();
+  type SignInCheck = { digest: string; read: Promise<unknown> };
+  const checks = new Map<PlanUsagePlatform, SignInCheck>();
+  const claudeToken = overrides.credentials?.claude;
+  const sharedRuntime: ReaderRuntime = {
     fetchImpl: overrides.fetchImpl ?? fetch,
     env: overrides.env ?? process.env,
     now,
-    claudeToken: overrides.credentials?.claude ?? defaultClaudeOAuthToken,
+    claudeLogin: claudeToken
+      ? async (context, at) => ({ token: await claudeToken(context, at) })
+      : defaultClaudeLogin,
     codexAuth: overrides.credentials?.codex ?? defaultCodexAuthFile,
     cursorApiKey: overrides.credentials?.cursor ?? defaultCursorApiKey,
     cursorTokens: {},
     // An injected Claude credential stands in for the host login.
-    claudeUsesAddedAccount: overrides.credentials?.claude
-      ? async () => false
-      : defaultClaudeUsesAddedAccount,
+    claudeUsesAddedAccount: claudeToken ? async () => false : defaultClaudeUsesAddedAccount,
   };
 
-  const reader = ((context, platform, options) => {
+  const startRead = (
+    context: CommandContext,
+    platform: AgentPlatform,
+    options: PlanUsageReadOptions & { exchangeCursorKey?: boolean } = {},
+  ): Promise<PlanUsageSnapshot> => {
     if (!isPlanUsagePlatform(platform)) {
       return Promise.resolve(
         unavailableSnapshot(
@@ -1088,7 +1198,7 @@ export function createPlanUsageReader(
     if (rateLimit && rateLimit.until > now()) {
       return Promise.resolve(cache.peek(platform) ?? rateLimit.snapshot);
     }
-    const forced = options?.force === true;
+    const forced = options.force === true;
     // Only an unforced caller may be served by, or join, an existing read. A
     // forced refresh starts its own so it cannot inherit a result produced
     // under the credential the user just replaced.
@@ -1100,6 +1210,17 @@ export function createPlanUsageReader(
     }
     const generation = (readGenerations.get(platform) ?? 0) + 1;
     readGenerations.set(platform, generation);
+    const runtime: ReaderRuntime = {
+      ...sharedRuntime,
+      exchangeCursorKey: options.exchangeCursorKey,
+      onCredentialAnswer: (status, digest) => {
+        if ((verdicts.get(platform)?.read ?? 0) > generation) return;
+        const accepted = status >= 200 && status < 300;
+        if (accepted || status === 401) {
+          verdicts.set(platform, { read: generation, digest, verdict: { accepted, at: now() } });
+        }
+      },
+    };
     const read = (async (): Promise<PlanUsageSnapshot> => {
       try {
         const snapshot =
@@ -1148,14 +1269,44 @@ export function createPlanUsageReader(
     });
     flights.set(platform, read);
     return read;
-  }) as PlanUsageReader;
+  };
+  const reader = ((context, platform, options) =>
+    startRead(context, platform, { force: options?.force })) as PlanUsageReader;
 
   reader.recordSessionWindows = cache.recordSessionWindows;
   reader.invalidate = (platform) => {
-    readGenerations.set(platform, (readGenerations.get(platform) ?? 0) + 1);
+    const generation = (readGenerations.get(platform) ?? 0) + 1;
+    readGenerations.set(platform, generation);
     flights.delete(platform);
+    checks.delete(platform);
     rateLimits.delete(platform);
+    verdicts.set(platform, { read: generation });
     cache.invalidate(platform);
+  };
+  reader.signInVerdict = async (context, platform) => {
+    if (!isPlanUsagePlatform(platform)) return undefined;
+    const { digest, expiry } = await storedCredential(context, platform, sharedRuntime);
+    if (expiry) return { accepted: false, at: now(), expiry };
+    const last = verdicts.get(platform);
+    return digest && last?.digest === digest ? last.verdict : undefined;
+  };
+  reader.checkSignIn = async (context, platform) => {
+    if (!isPlanUsagePlatform(platform)) return;
+    const { digest } = await storedCredential(context, platform, sharedRuntime);
+    if (!digest) return;
+    let check = checks.get(platform);
+    if (check?.digest !== digest) {
+      const read = startRead(context, platform, { force: true, exchangeCursorKey: true });
+      const started: SignInCheck = {
+        digest,
+        read: read.finally(() => {
+          if (checks.get(platform) === started) checks.delete(platform);
+        }),
+      };
+      check = started;
+      checks.set(platform, started);
+    }
+    await check.read;
   };
 
   return reader;
@@ -1178,7 +1329,7 @@ export async function readAgentAccountPlanUsage(
     fetchImpl: overrides.fetchImpl ?? fetch,
     env: overrides.env ?? process.env,
     now,
-    claudeToken: async () => credential,
+    claudeLogin: async () => ({ token: credential }),
     codexAuth: async () => credential,
     cursorApiKey: async () => undefined,
     cursorTokens: {},

@@ -673,6 +673,7 @@ const BUILT_IN_SPECS: readonly BuiltInSpec[] = [
         minimum: 1,
         maximum: REVIEW_PACKAGE_MAX_DIFF_CHUNKS,
       }),
+      diffPaths: nullable({ type: "array", items: { type: "string" } }),
       limitations: { type: "array", items: { type: "string" } },
     }),
     budgets: { maxBytes: REVIEW_PACKAGE_MAX_BYTES, maxItems: 128 },
@@ -1198,10 +1199,9 @@ export function validateGraphArtifactValue(
     definition.validator === "review-package-reference" &&
     typeof value === "object" &&
     value !== null &&
-    !Array.isArray(value) &&
-    !Object.hasOwn(value, "diffChunkCount")
+    !Array.isArray(value)
   ) {
-    schemaValue = { ...value, diffChunkCount: null };
+    schemaValue = { diffChunkCount: null, diffPaths: null, ...value };
   }
   const structural = validateGraphSchemaValue(schema, schemaValue);
   if (structural.length > 0) return structural;

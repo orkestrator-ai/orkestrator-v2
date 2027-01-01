@@ -5,6 +5,7 @@ import {
   COORDINATOR_POLL_BUDGET,
   COORDINATOR_POLL_WINDOW_MS,
   CoordinatorPollTracker,
+  environmentFingerprint,
   pollKey,
   tabStateFingerprint,
   transcriptFingerprint,
@@ -95,6 +96,38 @@ describe("poll fingerprints", () => {
     expect(transcriptFingerprint(rows(["m1", "m2", "m3", "m4"]))).not.toBe(
       transcriptFingerprint(rows(["m1", "m2", "m3"])),
     );
+  });
+
+  test("every part of a merge's test progress is news", () => {
+    const at = (overrides: Record<string, unknown>) =>
+      environmentFingerprint({
+        id: "env",
+        status: "running",
+        prMergeTests: {
+          state: "running",
+          done: 2,
+          total: 9,
+          running: 1,
+          left: 7,
+          failed: 0,
+          now: { name: "app.test.ts", since: "2026-12-26T10:00:00.000Z" },
+          ...overrides,
+        },
+      });
+    expect(at({})).toBe(at({}));
+    for (const change of [
+      { state: "waiting" },
+      { done: 3 },
+      { total: 10 },
+      { running: 2 },
+      { left: 6 },
+      { failed: 1 },
+      { retryAt: "2026-12-26T10:10:00.000Z" },
+      { now: { name: "other.test.ts", since: "2026-12-26T10:00:00.000Z" } },
+      { now: { name: "app.test.ts", since: "2026-12-26T10:01:00.000Z" } },
+    ]) {
+      expect(at(change)).not.toBe(at({}));
+    }
   });
 
   test("a tab's streaming revision is not news; a new question or phase is", () => {

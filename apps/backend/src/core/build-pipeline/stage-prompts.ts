@@ -75,7 +75,7 @@ import {
   type AddressFindingsPreExistingFailurePolicy,
 } from "@orkestrator/protocol/address-findings-pre-existing";
 import { readsReviewPackage, usesPackagePreparationSession } from "./stages.js";
-import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
+import { withReviewerShell } from "../reviewer-shell-instructions.js";
 import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
 import { latestFixReport, testedPackagePath } from "./test-step.js";
 import {
@@ -190,11 +190,11 @@ export class BuildPipelineStagePrompts {
         pipelineReviewTestCoverage(pipeline),
       );
       return {
-        // With a sealed package the turn gets OpenCode's reviewer shell, under
-        // the policy `prompt-dispatch.ts` sends it with.
+        // With a sealed package the turn gets a reviewer's shell, under the
+        // policy `prompt-dispatch.ts` sends it with.
         prompt:
-          agent === "opencode" && readsReviewPackage(pipeline, "review")
-            ? withOpenCodeReviewerShell(prompt, await this.ctx.executionPolicy(pipeline))
+          (agent === "opencode" || agent === "codex") && readsReviewPackage(pipeline, "review")
+            ? withReviewerShell(agent, prompt, await this.ctx.executionPolicy(pipeline))
             : prompt,
         schema: STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
         images: pipeline.taskSnapshot.images,

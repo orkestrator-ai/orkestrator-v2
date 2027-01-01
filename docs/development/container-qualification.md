@@ -5068,7 +5068,10 @@ lists their titles. In each `busy` phase, every
 `ui-load-busy-N` container runs a load through `docker exec`, and only after
 its `environment-id` label has been checked. The load is `--workers` shell
 spin loops (one CPU each), a workspace file rewritten every second, and an
-optional `--memory-mib` held by Node. The containers keep the budget the
+optional `--memory-mib` held by Node. The load ends by itself after the sum of
+the phase's own deadlines (printed when it starts, about 37 minutes with the
+default options), so a killed probe leaves nothing running for longer. A phase
+that outlasts this limit fails the run. The containers keep the budget the
 backend gave them. `idle` phases measure with the same environments running
 and no load. Each phase records:
 

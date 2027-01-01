@@ -67,6 +67,7 @@ import {
 
 import { ClientOptions } from "./ClientOptions";
 import { FleetUpdatePolicySection } from "./FleetUpdatePolicySection";
+import { LinkRefusedNotice, useLinkRepair, type LinkRepair } from "./MachineLinkRepair";
 import { MachineSettingsDialog } from "./MachineSettingsDialog";
 import { MachineUpdatesDialog } from "./MachineUpdatesDialog";
 import { machineConnectedNow, maintenanceIssues, type MachineEntry } from "./machine-list";
@@ -133,6 +134,7 @@ export function MachinesSettings() {
 
   const refresh = machines.refresh;
   const changed = useCallback(() => void refresh(), [refresh]);
+  const { dialog: repairDialog, ...repair } = useLinkRepair(changed);
   const settingsMachine =
     entries.find((entry) =>
       githubWorker ? entry.node?.nodeId === githubWorker : entry.key === settingsKey,
@@ -451,6 +453,7 @@ export function MachinesSettings() {
                           onUpdates: () => setUpdatesKey(entry.key),
                           onOpenWindow: () => void openWindow(entry),
                           leaf,
+                          repair,
                           selection: {
                             checked: selected.has(entry.key),
                             blocker: updateBlocker(entry, summaries[entry.key]),
@@ -560,9 +563,11 @@ export function MachinesSettings() {
             api={api}
             status={status}
             snapshot={summaries[settingsMachine.key]?.snapshot ?? null}
+            repair={repair}
             onChanged={changed}
           />
         ) : null}
+        {repairDialog}
         {updatesMachine ? (
           <MachineUpdatesDialog
             key={updatesMachine.key}
@@ -594,6 +599,7 @@ interface MachineRowProps {
   onOpenWindow: () => void;
   /** The connected machine is controlled by another, so it is not the command node. */
   leaf: boolean;
+  repair: LinkRepair;
   selection: {
     checked: boolean;
     /** Why it cannot be ticked, or null. */
@@ -727,6 +733,7 @@ function MachineRow({
   onUpdates,
   onOpenWindow,
   leaf,
+  repair,
   selection,
   bulkOutcome,
 
@@ -824,6 +831,9 @@ function MachineRow({
                   ? `Last connected ${lastConnected}`
                   : "Never connected"}
             </p>
+            {entry.node?.connection.linkRefused && entry.connected && !leaf ? (
+              <LinkRefusedNotice node={entry.node} repair={repair} className="mt-1.5 text-xs" />
+            ) : null}
             {updateStatus ? (
               <p
                 role="status"

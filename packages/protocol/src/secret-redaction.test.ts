@@ -112,6 +112,18 @@ describe("redactSecrets", () => {
     }
   });
 
+  test.each([
+    ["password='exampleSecret123' token='exampleToken456'", "password=[redacted] token=[redacted]"],
+    ['password="two words here", then more', "password=[redacted], then more"],
+    ["password='two words here' then more", "password=[redacted] then more"],
+    ["{'api_key': 'exampleSecret123', 'region': 'eu'}", "{'api_key': [redacted], 'region': 'eu'}"],
+    ["password='cut off in the mid\nnext line", "password=[redacted]\nnext line"],
+    ['Authorization: "Bearer abcdef123456"', 'Authorization: "Bearer [redacted]"'],
+    ["token='' password=\"\" done", "token='' password=\"\" done"],
+  ])("takes a quoted value whole, and only that: %s", (input, expected) => {
+    expect(redactSecrets(input)).toBe(expected);
+  });
+
   test("leaves ordinary text and short values alone", () => {
     const message = "MCP server deploy failed to start: exit code 1 (timeout after 30s)";
     expect(redactSecrets(message)).toBe(message);

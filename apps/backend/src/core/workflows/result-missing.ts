@@ -172,6 +172,26 @@ export function workflowUsageLimitContinuationPrompt(input: {
   ].join("\n\n");
 }
 
+/**
+ * The turn that goes on after the provider stopped the last one for a reason
+ * that has passed: the machine has a usable account again, or the service
+ * answers again.
+ */
+export function workflowProviderStopContinuationPrompt(input: {
+  cause: "account" | "service";
+  workLabel: string;
+  resultLabel: string;
+  toolName?: string;
+}): string {
+  const { cause, ...rest } = input;
+  return workflowRestartContinuationPrompt(rest).replace(
+    "Orkestrator restarted while you were working, so",
+    cause === "account"
+      ? "The account this session used was signed out, and this machine has a usable account again. Because of that"
+      : "The model provider could not answer for a moment. Because of that",
+  );
+}
+
 /** Deliberately a shape check, not a parse: the text can be any size. */
 function looksLikeJsonObject(text: string): boolean {
   const trimmed = text

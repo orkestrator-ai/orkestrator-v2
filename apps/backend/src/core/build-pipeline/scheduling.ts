@@ -3,6 +3,7 @@ import {
   isBuildPipeline,
   type BuildPipeline,
 } from "@orkestrator/protocol/build-pipeline";
+import { pipelineAccountWait } from "@orkestrator/protocol/pipeline-provider-recovery";
 import type { PersistedBuildPipeline } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { WorkflowDiscoveryResult } from "../workflows/index.js";
@@ -16,12 +17,18 @@ import type { WorkflowDiscoveryResult } from "../workflows/index.js";
  * | `provision` | `creating-environment`, `starting-environment`, `waiting-for-setup`, or an environment not yet source-linked | Environment creation/start/setup and launch retry. |
  * | `review-fanout` | active with `reviewFanout` | Reviewer panel and consolidation, each with its own structured-output deadline and nested reviewer budget. |
  * | `advance` | any other active phase (`building` … `resolving-conflicts`) | Stage progression, parked dispatch reconciliation, pending interactions, restart requests, structured-result deadlines. |
- * | `terminal-reconciliation` | `complete`/`failed` with a source whose completion comment is neither posted nor failed | Kanban/GitHub completion side effects after the terminal commit. |
+ * | `terminal-reconciliation` | `complete`/`failed` with a source whose completion comment is neither posted nor failed, and no `account-wait` | Kanban/GitHub completion side effects after the terminal commit. |
+ * | `account-wait` | `failed` with a step waiting for a signed-in account (`provider-recovery.ts`) | The step goes on by itself once its machine has another login. Looked at every {@link ACCOUNT_WAIT_INTERVAL_MS}. |
  *
  * `paused` owes nothing until the user resumes (a command that advances it).
  */
 export type BuildPipelineObligation =
-  "result-consumption" | "provision" | "review-fanout" | "advance" | "terminal-reconciliation";
+  | "result-consumption"
+  | "provision"
+  | "review-fanout"
+  | "advance"
+  | "terminal-reconciliation"
+  | "account-wait";
 
 const PROVISIONING_PHASES = new Set([
   "creating-environment",
@@ -29,9 +36,13 @@ const PROVISIONING_PHASES = new Set([
   "waiting-for-setup",
 ]);
 
-/** Terminal side effects still owed after `complete`/`failed` committed. */
+/**
+ * Terminal side effects still owed after `complete`/`failed` committed. A build
+ * that waits for an account has not ended: it owes them when its wait does.
+ */
 export function needsBuildTerminalReconciliation(pipeline: BuildPipeline): boolean {
   if (pipeline.phase !== "complete" && pipeline.phase !== "failed") return false;
+  if (pipelineAccountWait(pipeline)) return false;
   return Boolean(
     pipeline.source &&
     pipeline.completionCommentStatus !== "posted" &&
@@ -52,8 +63,12 @@ export function buildPipelineObligation(snapshot: unknown): BuildPipelineObligat
     }
     return pipeline.reviewFanout ? "review-fanout" : "advance";
   }
-  return needsBuildTerminalReconciliation(pipeline) ? "terminal-reconciliation" : null;
+  if (needsBuildTerminalReconciliation(pipeline)) return "terminal-reconciliation";
+  return pipelineAccountWait(pipeline) ? "account-wait" : null;
 }
+
+/** An account changes at a person's pace; the wait can last days. */
+export const ACCOUNT_WAIT_INTERVAL_MS = 15_000;
 
 /** Admission target: the pipeline's environment once it has one. */
 export function buildPipelineTarget(snapshot: unknown): string | undefined {

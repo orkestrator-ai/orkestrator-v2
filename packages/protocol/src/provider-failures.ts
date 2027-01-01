@@ -152,6 +152,8 @@ const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
   /\binvalid[_ ]api[_ ]key\b/i,
   /\b(?:incorrect|missing|expired|revoked) api key\b/i,
   /\bnot (?:logged|signed) in\b/i,
+  // A build's own words for a refused sign-in (the backend's `provider-stop.ts`).
+  /\baccount is signed out\b/i,
   /\b(?:Claude|Grok Build|Antigravity) isn['’]t signed in\b/i,
   /\bPi has no signed-in model provider\b/i,
   /\bplease (?:run \/login|log ?in again|sign in again)\b/i,

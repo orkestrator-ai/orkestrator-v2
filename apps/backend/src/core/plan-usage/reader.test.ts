@@ -1712,3 +1712,247 @@ describe("limit resets", () => {
     expect(stale.resets).toBeUndefined();
   });
 });
+
+describe("the sign-in verdict of a usage read", () => {
+  const usage = { five_hour: { utilization: 1, resets_at: "2026-09-11T22:00:00.000Z" } };
+  function claudeReader(answer: () => Response | Promise<Response>) {
+    let now = 1_000;
+    const read = createPlanUsageReader({
+      fetchImpl: async () => answer(),
+      now: () => now,
+      credentials: { claude: async () => "token" },
+    });
+    return { read, advance: (ms: number) => (now += ms) };
+  }
+
+  test("only a 2xx or a 401 settles it; anything else keeps the earlier one and its time", async () => {
+    let status = 200;
+    const { read, advance } = claudeReader(() => jsonResponse(usage, status));
+    const context = contextWithGlobal();
+    expect(await read.signInVerdict(context, "claude")).toBeUndefined();
+    await read(context, "claude", { force: true });
+    expect(await read.signInVerdict(context, "claude")).toEqual({ accepted: true, at: 1_000 });
+    for (status of [403, 500]) {
+      advance(1_000);
+      await read(context, "claude", { force: true });
+      expect(await read.signInVerdict(context, "claude")).toEqual({ accepted: true, at: 1_000 });
+    }
+    status = 401;
+    await read(context, "claude", { force: true });
+    expect(await read.signInVerdict(context, "claude")).toEqual({ accepted: false, at: 3_000 });
+  });
+
+  test("windows a session reported and a read without a credential prove nothing", async () => {
+    const read = createPlanUsageReader({
+      fetchImpl: async () => jsonResponse(usage),
+      credentials: { codex: async () => JSON.stringify({ OPENAI_API_KEY: "key" }) },
+    });
+    const context = contextWithGlobal();
+    read.recordSessionWindows("codex", [{ window: "primary", usedPercent: 3 }]);
+    await read(context, "codex");
+    await read(context, "codex", { force: true });
+    expect(await read.signInVerdict(context, "codex")).toBeUndefined();
+  });
+
+  test("a changed account drops it, and a read from before the change cannot bring it back", async () => {
+    const answer = Promise.withResolvers<Response>();
+    const asked = Promise.withResolvers<void>();
+    const { read } = claudeReader(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+    const context = contextWithGlobal();
+    const before = read(context, "claude", { force: true });
+    await asked.promise;
+    read.invalidate("claude");
+    answer.resolve(jsonResponse(usage));
+    await before;
+    expect(await read.signInVerdict(context, "claude")).toBeUndefined();
+  });
+
+  test("Cursor's key is judged by its exchange, not by the short-lived token", async () => {
+    const statuses: Record<string, number> = { exchange: 401, usage: 401 };
+    const read = createPlanUsageReader({
+      fetchImpl: async (input) =>
+        String(input).includes("GetCurrentPeriodUsage")
+          ? jsonResponse({}, statuses.usage)
+          : jsonResponse({ accessToken: tokenExpiringAt(4_000_000_000) }, statuses.exchange),
+      credentials: { cursor: async () => "key" },
+    });
+    const context = contextWithGlobal();
+    await read(context, "cursor", { force: true });
+    expect(await read.signInVerdict(context, "cursor")).toMatchObject({ accepted: false });
+    statuses.exchange = 200;
+    await read(context, "cursor", { force: true });
+    expect(await read.signInVerdict(context, "cursor")).toMatchObject({ accepted: true });
+  });
+
+  test("a read that a newer one overtook still settles it, and never undoes the newer answer", async () => {
+    const answers: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
+    const { read } = claudeReader(() => {
+      const answer = Promise.withResolvers<Response>();
+      answers.push(answer);
+      return answer.promise;
+    });
+    const context = contextWithGlobal();
+    const start = async () => {
+      const reading = read(context, "claude", { force: true });
+      const count = answers.length + 1;
+      while (answers.length < count) await new Promise((resolve) => setTimeout(resolve, 0));
+      return { reading, answer: answers.at(-1)! };
+    };
+    const first = await start();
+    const second = await start();
+    const third = await start();
+    first.answer.resolve(jsonResponse(usage));
+    await first.reading;
+    expect(await read.signInVerdict(context, "claude")).toMatchObject({ accepted: true });
+    third.answer.resolve(jsonResponse(usage, 401));
+    await third.reading;
+    expect(await read.signInVerdict(context, "claude")).toMatchObject({ accepted: false });
+    second.answer.resolve(jsonResponse(usage));
+    await second.reading;
+    expect(await read.signInVerdict(context, "claude")).toMatchObject({ accepted: false });
+  });
+
+  test("a replaced Cursor or OpenCode Zen key, or Codex login, has no verdict until it is asked about", async () => {
+    let credential = "first";
+    const codexAuth = () =>
+      JSON.stringify({ tokens: { access_token: tokenExpiringAt(4_000_000_000, { credential }) } });
+    const read = createPlanUsageReader({
+      fetchImpl: async (input, init) => {
+        const sent = new Headers(init?.headers).get("authorization")!;
+        if (String(input).includes("GetCurrentPeriodUsage")) return jsonResponse({});
+        const first = [
+          "Bearer first",
+          `Bearer ${tokenExpiringAt(4_000_000_000, { credential: "first" })}`,
+        ];
+        return jsonResponse({ accessToken: "opaque" }, first.includes(sent) ? 200 : 401);
+      },
+      credentials: { cursor: async () => credential, codex: async () => codexAuth() },
+    });
+    const contextNow = () => contextWithGlobal({ openCodeZenApiKey: credential });
+    for (const platform of ["cursor", "opencode", "codex"] as const) {
+      credential = "first";
+      await read.checkSignIn(contextNow(), platform);
+      expect(await read.signInVerdict(contextNow(), platform)).toMatchObject({ accepted: true });
+      credential = "second";
+      expect(await read.signInVerdict(contextNow(), platform)).toBeUndefined();
+      await read.checkSignIn(contextNow(), platform);
+      expect(await read.signInVerdict(contextNow(), platform)).toMatchObject({ accepted: false });
+    }
+  });
+
+  test("a Codex token past its expiry says so itself, also after it was accepted", async () => {
+    let now = 1_700_000_000_000;
+    let requests = 0;
+    const tokens: Record<string, string> = { access_token: tokenExpiringAt(1_700_000_060) };
+    const read = createPlanUsageReader({
+      fetchImpl: async () => {
+        requests += 1;
+        return jsonResponse({});
+      },
+      now: () => now,
+      credentials: { codex: async () => JSON.stringify({ tokens }) },
+    });
+    const context = contextWithGlobal();
+    await read.checkSignIn(context, "codex");
+    expect(await read.signInVerdict(context, "codex")).toEqual({ accepted: true, at: now });
+    now += 60_000;
+    const expired = (renewable: boolean) => ({
+      accepted: false,
+      at: now,
+      expiry: { renewable },
+    });
+    expect(await read.signInVerdict(context, "codex")).toEqual(expired(false));
+    tokens.refresh_token = "refresh";
+    expect(await read.signInVerdict(context, "codex")).toEqual(expired(true));
+    await read.checkSignIn(context, "codex");
+    expect(requests).toBe(1);
+  });
+
+  test("a stored Claude login past its expiry says so, and whether it can be renewed", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "ork-plan-usage-"));
+    const accountId = "11111111-2222-4333-8444-555555555555";
+    try {
+      const home = path.join(dir, "agent-accounts", "claude", accountId);
+      await mkdir(home, { recursive: true });
+      const now = 1_700_000_000_000;
+      let requests = 0;
+      const read = createPlanUsageReader({
+        fetchImpl: async () => {
+          requests += 1;
+          return jsonResponse(usage);
+        },
+        now: () => now,
+      });
+      const context = contextWithGlobal(
+        {},
+        {
+          storage: {
+            loadConfig: async () => ({ global: {} }),
+            getDataDir: () => dir,
+            agentAccounts: {
+              loadAgentAccounts: async () => ({
+                version: 1,
+                accounts: [],
+                active: { claude: accountId },
+              }),
+              agentAccountsDirectory: () => path.join(dir, "agent-accounts"),
+            },
+          },
+        },
+      );
+      const store = (login: Record<string, unknown>) =>
+        writeFile(
+          path.join(home, ".credentials.json"),
+          JSON.stringify({ claudeAiOauth: { accessToken: "access", ...login } }),
+        );
+      await store({ expiresAt: now + 3_600_000 });
+      await read.checkSignIn(context, "claude");
+      expect(await read.signInVerdict(context, "claude")).toEqual({ accepted: true, at: now });
+      for (const refreshToken of [undefined, "refresh"]) {
+        await store({ expiresAt: now - 1, refreshToken });
+        expect(await read.signInVerdict(context, "claude")).toEqual({
+          accepted: false,
+          at: now,
+          expiry: { renewable: refreshToken !== undefined },
+        });
+        await read.checkSignIn(context, "claude");
+      }
+      expect(requests).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a token Cursor gave earlier does not vouch for the key; a check exchanges it again", async () => {
+    let now = 1_700_000_000_000;
+    let exchange = 200;
+    const read = createPlanUsageReader({
+      fetchImpl: async (input) =>
+        String(input).includes("GetCurrentPeriodUsage")
+          ? jsonResponse({ planUsage: { autoPercentUsed: 40 } })
+          : jsonResponse({ accessToken: tokenExpiringAt(4_000_000_000) }, exchange),
+      now: () => now,
+      credentials: { cursor: async () => "key" },
+    });
+    const context = contextWithGlobal();
+    await read.checkSignIn(context, "cursor");
+    const accepted = { accepted: true, at: now };
+    expect(await read.signInVerdict(context, "cursor")).toEqual(accepted);
+    now += 11 * 60_000;
+    exchange = 401;
+    // The usage card reads on with the earlier token, which proves nothing about the key.
+    expect((await read(context, "cursor", { force: true })).status).toBe("ok");
+    expect(await read.signInVerdict(context, "cursor")).toEqual(accepted);
+    // An exchange that failed for another reason settles nothing and costs the card nothing.
+    exchange = 500;
+    await read.checkSignIn(context, "cursor");
+    expect((await read(context, "cursor")).status).toBe("ok");
+    expect(await read.signInVerdict(context, "cursor")).toEqual(accepted);
+    exchange = 401;
+    await read.checkSignIn(context, "cursor");
+    expect(await read.signInVerdict(context, "cursor")).toEqual({ accepted: false, at: now });
+  });
+});

@@ -31,6 +31,7 @@ function fakeEvents() {
 const record = (nodeId: string, outcomeId: string): NodeOutcomeRecord => ({
   outcomeId,
   nodeId,
+  requestKey: outcomeId,
   command: "stop_environment",
   recordedAt: "2026-11-06T00:00:00.000Z",
 });

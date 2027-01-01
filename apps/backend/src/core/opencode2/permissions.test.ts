@@ -21,6 +21,7 @@ import {
   readOpenCode2Rules,
   toOpenCode2Rules,
 } from "./permissions.js";
+import { REVIEW_SHELL_POLICY, checkReviewShell } from "./review-shell-plugin.js";
 import type { OpenCode2PermissionRule } from "./types.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 
@@ -196,6 +197,9 @@ describe("turn rules", () => {
 
   test.each(REVIEW_SHELL_READS.map(([command]) => [command]))("a reviewer reads: %s", (command) => {
     expect(decide(reviewer(), command)).toBe("allow");
+    // And as the guard hands it on, with Git hardened.
+    const verdict = checkReviewShell(command, REVIEW_SHELL_POLICY);
+    expect("command" in verdict && decide(reviewer(), verdict.command)).toBe("allow");
   });
 
   test.each(REVIEW_SHELL_DENIED_BY_RULES.map((command) => [command]))(

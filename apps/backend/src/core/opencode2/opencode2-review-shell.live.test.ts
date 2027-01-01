@@ -1,13 +1,26 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PINNED_TOOLCHAIN_VERSIONS } from "@orkestrator/toolchain/manifest";
 import {
   startOpenCode2Fixture,
   type OpenCode2Fixture,
 } from "../../../../../scripts/opencode2-steer-probe.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import { OpenCode2Client } from "./client.js";
+import { FixtureCleanup } from "./fixture-cleanup.test-support.js";
 import { OpenCode2Provider } from "./provider.js";
 import {
   REVIEW_SHELL_DENIED_BY_RULES,
@@ -21,10 +34,12 @@ import { OPENCODE2_FLAGS, writeOpenCode2HostConfig } from "./server.js";
  * How the pinned OpenCode checks a reviewer's combined commands, against the
  * real binary and a scripted local model: each part by itself, the whole
  * command refused when one part is, declarations never checked
- * (`policy-rules.ts`), and the guard that refuses those
+ * (`policy-rules.ts`), and the guard that refuses those and hardens Git
  * (`review-shell-plugin.ts`). One server runs with the configuration a host
- * server is started with, one without the guard. Run with
- * RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to the 2.x binary.
+ * server is started with. The other has an empty plugin under the guard's id:
+ * a reviewer's turn is refused without one, and this shows what the rules do
+ * alone. Run with RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to the
+ * pinned 2.x binary.
  */
 const binary = process.env.OPENCODE2_CLI_PATH?.trim();
 const live = process.env.RUN_LIVE_OPENCODE2 === "1" && !!binary;
@@ -36,10 +51,12 @@ const POLICY = resolveNativeAgentExecutionPolicy(
 );
 
 interface Server {
+  git(...args: string[]): Promise<void>;
   fixture: OpenCode2Fixture;
   provider: OpenCode2Provider;
   client: OpenCode2Client;
 }
+const cleanup = new FixtureCleanup();
 let root: string | undefined;
 let guarded: Server | undefined;
 let rulesOnly: Server | undefined;
@@ -48,6 +65,13 @@ async function startServer(env: Record<string, string>): Promise<Server> {
   const fixture = await startOpenCode2Fixture(binary!, {
     env: { OPENCODE_FLAGS: OPENCODE2_FLAGS, ...env },
   });
+  cleanup.add(() => fixture.stop());
+  // Another version's scanner may differ and still pass: qualify the pin only.
+  if (fixture.version !== PINNED_TOOLCHAIN_VERSIONS.opencode2) {
+    throw new Error(
+      `OPENCODE2_CLI_PATH is ${fixture.version}, not the pinned ${PINNED_TOOLCHAIN_VERSIONS.opencode2}`,
+    );
+  }
   const lines = (letter: string) =>
     Array.from({ length: 500 }, (_, n) => `${letter}${n + 1}\n`).join("");
   const write = (name: string, text: string) => writeFile(path.join(fixture.directory, name), text);
@@ -69,6 +93,8 @@ async function startServer(env: Record<string, string>): Promise<Server> {
   await chmod(path.join(fixture.directory, "evil.sh"), 0o755);
   await mkdir(path.join(fixture.directory, "docs"));
   await write("docs/soft-delete.md", "kept\n");
+  // What an unquoted `-del*` becomes.
+  await write("-delete", "kept\n");
   await mkdir(path.join(fixture.directory, "evil"));
   await write("evil/git", "#!/bin/sh\ntouch MARK\n");
   await chmod(path.join(fixture.directory, "evil/git"), 0o755);
@@ -81,30 +107,30 @@ async function startServer(env: Record<string, string>): Promise<Server> {
     password: fixture.password,
     directory: fixture.directory,
   });
-  return { fixture, client, provider: new OpenCode2Provider(client) };
+  const provider = new OpenCode2Provider(client);
+  cleanup.add(() => provider.dispose());
+  return { fixture, client, provider, git };
 }
 
 beforeAll(async () => {
   if (!live) return;
   root = await mkdtemp(path.join(tmpdir(), "ork-opencode2-review-shell-"));
+  cleanup.add(() => rm(root!, { recursive: true, force: true }));
   const configDir = await writeOpenCode2HostConfig(root, { HOME: root });
-  [guarded, rulesOnly] = await Promise.all([
+  const unguardedDir = path.join(root, "unguarded");
+  const placeholder = path.join(unguardedDir, "plugins", OPENCODE2_REVIEW_SHELL_PLUGIN_ID);
+  await mkdir(placeholder, { recursive: true });
+  await writeFile(
+    path.join(placeholder, "index.ts"),
+    `export default { id: ${JSON.stringify(OPENCODE2_REVIEW_SHELL_PLUGIN_ID)}, async setup() {} };\n`,
+  );
+  [guarded, rulesOnly] = await cleanup.startAll([
     startServer({ OPENCODE_CONFIG_DIR: configDir }),
-    startServer({}),
+    startServer({ OPENCODE_CONFIG_DIR: unguardedDir }),
   ]);
-  await guarded.client.awaitPlugins({
-    timeoutMs: 30_000,
-    pluginId: OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
-  });
 }, 90_000);
 
-afterAll(async () => {
-  for (const server of [guarded, rulesOnly]) {
-    await server?.provider.dispose();
-    await server?.fixture.stop();
-  }
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(() => cleanup.stopAll());
 
 type Outcome = { command: string; ran: boolean; text: string };
 let requests = 0;
@@ -171,7 +197,9 @@ async function repository(server: Server) {
   const directory = server.fixture.directory;
   return {
     files: (await readdir(directory)).sort(),
+    docs: await readdir(path.join(directory, "docs")),
     a: await readFile(path.join(directory, "a.txt"), "utf8"),
+    index: (await readFile(path.join(directory, ".git/index"))).toString("base64"),
     head: await readFile(path.join(directory, ".git/logs/HEAD"), "utf8"),
     tags: await readdir(path.join(directory, ".git/refs/tags")),
   };
@@ -205,9 +233,11 @@ describe("an OpenCode reviewer's shell on the pinned binary", () => {
       const before = await repository(rulesOnly!);
       const outcomes = await runAll(rulesOnly!, REVIEW_SHELL_DENIED_BY_RULES);
       for (const outcome of outcomes) {
-        expect({ command: outcome.command, ran: outcome.ran }).toEqual({
+        // The permission error itself: a call that never reached the shell proves nothing.
+        expect(outcome).toEqual({
           command: outcome.command,
           ran: false,
+          text: expect.stringContaining("Permission denied: shell"),
         });
       }
       expect(await repository(rulesOnly!)).toEqual(before);
@@ -237,13 +267,92 @@ describe("an OpenCode reviewer's shell on the pinned binary", () => {
   );
 
   liveTest(
+    "no part of a refused command runs, not even the reading part in front",
+    async () => {
+      for (const [server, refused] of [
+        [rulesOnly!, ["cat observed; touch MARK"]],
+        [guarded!, ["cat observed; touch MARK", 'cat observed; git diff HEAD~1 --out"put"=MARK']],
+      ] as const) {
+        // A pipe lets its writer go on only once something opens it to read.
+        const pipe = path.join(server.fixture.directory, "observed");
+        const seen = path.join(root!, `seen-${server === guarded ? "guarded" : "rules"}`);
+        expect(await Bun.spawn(["mkfifo", pipe]).exited).toBe(0);
+        const writer = Bun.spawn(["sh", "-c", 'echo read > "$1" && touch "$2"', "sh", pipe, seen]);
+        try {
+          for (const outcome of await runAll(server, refused)) expect(outcome.ran).toBe(false);
+          expect({ seen: existsSync(seen), exit: writer.exitCode }).toEqual({
+            seen: false,
+            exit: null,
+          });
+          // The same read does show when it runs.
+          expect(await run(server, "cat observed; echo done")).toMatchObject({
+            ran: true,
+            text: expect.stringContaining("read\ndone"),
+          });
+          await writer.exited;
+          expect(existsSync(seen)).toBe(true);
+        } finally {
+          writer.kill("SIGKILL");
+          await writer.exited;
+          await rm(pipe, { force: true });
+        }
+      }
+    },
+    120_000,
+  );
+
+  liveTest(
+    "an accepted command runs no program the checkout configures and leaves the index alone",
+    async () => {
+      const { git, fixture } = guarded!;
+      const inRepository = (name: string) => path.join(fixture.directory, name);
+      const log = path.join(root!, "helpers");
+      const helper = path.join(root!, "helper.sh");
+      await writeFile(helper, `#!/bin/sh\necho ran >> '${log}'\n`, { mode: 0o755 });
+      const keys = ["core.fsmonitor", "diff.external", "diff.driver.textconv"];
+      await writeFile(inRepository(".git/info/attributes"), "a.txt diff=driver\n");
+      for (const key of keys) await git("config", key, helper);
+      await utimes(inRepository("a.txt"), 1_000_000_000, 1_000_000_000);
+      const index = async () => ({
+        modified: (await stat(inRepository(".git/index"))).mtimeMs,
+        bytes: (await readFile(inRepository(".git/index"))).toString("base64"),
+      });
+      try {
+        const before = await index();
+        for (const [command, prints] of [
+          ["git status --short; echo ---; git diff", "---"],
+          ["git diff HEAD~1 HEAD -- a.txt | head -n 9", "+a1"],
+          ["git show HEAD:a.txt | sed -n 2p; git log -p -1 | head -n 3", "a2"],
+          ["git blame a.txt | head -n 1", "a1"],
+        ] as const) {
+          expect(await run(guarded!, command)).toEqual({
+            command,
+            ran: true,
+            text: expect.stringContaining(prints),
+          });
+        }
+        expect(existsSync(log)).toBe(false);
+        expect(await index()).toEqual(before);
+        // Plain Git in the same checkout does run them.
+        await git("status", "--short");
+        expect(existsSync(log)).toBe(true);
+      } finally {
+        for (const key of keys) await git("config", "--unset", key);
+        await rm(inRepository(".git/info/attributes"), { force: true });
+      }
+    },
+    120_000,
+  );
+
+  liveTest(
     "the pinned version checks no declaration, which is why the guard exists",
     async () => {
       const outcome = await run(
         rulesOnly!,
         "export GIT_EXTERNAL_DIFF='touch SEEN'; git diff HEAD~1",
       );
-      // Fails when a later version checks declarations: update `policy-rules.ts` then.
+      // Fails when a later version checks declarations: update `policy-rules.ts` then,
+      // and how the guard hands Git its environment (`checkReviewShell`).
       expect(outcome.ran).toBe(true);
       expect(await readdir(rulesOnly!.fixture.directory)).toContain("SEEN");
     },
@@ -255,7 +364,13 @@ describe("an OpenCode reviewer's shell on the pinned binary", () => {
     async () => {
       const policy = { ...POLICY, toolPolicy: { deny: ["bash"] } };
       for (const command of ["git status", "echo x", "sed -n '1p' a.txt"]) {
+        const calls = guarded!.fixture.model.calls;
+        const from = calls.length;
         expect(await run(guarded!, command, { policy })).toMatchObject({ ran: false });
+        // Denied for every command, the shell is not even offered.
+        const offered = calls.slice(from).flatMap((call) => call.tools);
+        expect(offered).toContain("read");
+        expect(offered).not.toContain("shell");
       }
       expect((await run(rulesOnly!, "git status", { policy })).text).not.toContain("review");
     },

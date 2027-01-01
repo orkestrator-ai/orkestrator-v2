@@ -104,6 +104,9 @@ describe("OpenCode translation of graph capabilities", () => {
       "git grep -o needle",
       "rg 'a|b;c&d' src",
       "find . -name a -o -name b",
+      "git log -p --output-indicator-new=+ -3",
+      "git cat-file --batch-check --follow-symlinks",
+      "git cat-file -p HEAD:docs/pre--test.md",
     ]) {
       expect(actionFor(rules, "shell", command)).toBe("allow");
     }

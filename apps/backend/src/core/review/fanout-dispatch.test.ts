@@ -63,6 +63,7 @@ function harness(
   } as unknown as BuildPipelineProvider;
   let policyReads = 0;
   let rejectPolicy = false;
+  let current = policy;
   const reviewer = preparedReviewer();
   const host: ReviewFanoutHost = {
     workflowId: "workflow-1",
@@ -77,7 +78,7 @@ function harness(
     async executionPolicy() {
       policyReads += 1;
       if (rejectPolicy) throw new Error("storage unavailable");
-      return policy;
+      return current;
     },
     async save() {
       saves.push(structuredClone(reviewer));
@@ -103,6 +104,9 @@ function harness(
     saves,
     abandoned,
     policyReads: () => policyReads,
+    usePolicy(value: typeof policy) {
+      current = value;
+    },
     rejectPolicy(value: boolean) {
       rejectPolicy = value;
     },
@@ -331,13 +335,24 @@ describe("review fan-out dispatch preparation", () => {
 
   test("describes the reviewer shell to OpenCode only, and only where it applies", async () => {
     const plain = "Inspect the immutable review package";
-    const sent = async (mode: "plan" | "build", agent: "opencode" | "codex") => {
+    const sent = async (
+      mode: "plan" | "build",
+      agent: "opencode" | "codex",
+      reviewerPolicy = policy,
+    ) => {
       const h = harness(mode);
+      h.usePolicy(reviewerPolicy);
       h.reviewer.agent = agent;
       await new ReviewFanoutRunner(h.host).advanceReviewers([h.reviewer]);
       return h.sends[0]?.prompt;
     };
-    expect(await sent("plan", "opencode")).toBe(withOpenCodeReviewerShell(plain));
+    expect(await sent("plan", "opencode")).toBe(withOpenCodeReviewerShell(plain, policy));
+    expect(await sent("plan", "opencode")).toContain("## Shell commands in this session");
+    // A policy without the shell: every command it describes would be refused.
+    for (const denied of ["bash", "shell", "*"]) {
+      const noShell = { ...policy, toolPolicy: { deny: [denied] } };
+      expect(await sent("plan", "opencode", noShell)).toBe(plain);
+    }
     expect(await sent("plan", "codex")).toBe(plain);
     expect(await sent("build", "opencode")).toBe(plain);
   });

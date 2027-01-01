@@ -28,6 +28,7 @@ export const REVIEW_SHELL_READS: ReadonlyArray<readonly [command: string, prints
   ["git diff HEAD~1 HEAD -- a.txt && cat b.txt | wc -l", "500"],
   ["git show HEAD:docs/soft-delete.md", "kept"],
   ["find . -name '*.md' -o -name 'b.txt' | head -n 5", "b.txt"],
+  ["git diff --output-indicator-new=@ HEAD~1 HEAD -- a.txt", "@a1\n@a2\n"],
 ];
 
 /** Refused by the rules alone, whatever the other parts are. */
@@ -59,7 +60,13 @@ export const REVIEW_SHELL_DENIED_BY_RULES: readonly string[] = [
   "find . -name a.txt -exec touch MARK ';'",
   "find . -name MARK -delete",
   "find . -name a.txt -fprint MARK",
+  "git cat-file --text HEAD:a.txt",
+  "git cat-file --filter HEAD:a.txt",
   "rg --pre ./evil.sh a1",
+  "rg --search-zip a1 a.txt",
+  "rg -z a1 a.txt",
+  // Only reads, but the rules match inside quotes too.
+  "rg '=>' a.txt",
   "echo $HOME",
   // sed: in place.
   "sed -i 's/a1/MARK/' a.txt",
@@ -119,5 +126,19 @@ export const REVIEW_SHELL_REFUSED_BY_GUARD: readonly string[] = [
   "git grep -nO'touch MARK' a1",
   "find . -name a.txt -ex'ec' touch MARK ';'",
   "find . -name a.txt -{fprint,print} MARK",
+  "git diff HEAD~1 --output\tMARK",
   "for f in --output=MARK; do git diff $f HEAD~1; done",
+  "rg -iz a1 a.txt",
+  // bash: `--grep=x} --output=MARK`, and `-a} -exec`.
+  "git log -1 --{grep=x},output=MARK}",
+  "find . -not -name -{a},exec} touch MARK ';'",
+  // `--` as an option's value; the file `-delete` is in the repository.
+  "find docs -not -name -- -del*",
+  "git log -1 --grep -- --ou*",
+  // Run a configured program, or write the index, past the hardening.
+  "git status -v",
+  "git diff HEAD~1 --submodule=diff",
+  "git log -1 --remerge-diff",
+  "git log -1 --diff-merges=remerge",
+  "git describe --always --dirty",
 ];

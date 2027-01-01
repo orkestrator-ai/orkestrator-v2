@@ -1791,23 +1791,43 @@ shell. Two layers decide, and a command needs both:
   `tail`, `grep`, `rg`, `ls`, `find`, `wc`, `stat`, `pwd`, `echo`, and
   `sed -n` printing lines by number.
 - **The reviewer shell guard** (`opencode2/review-shell-plugin.ts`), a plugin of
-  every ordinary OpenCode server, reads the whole command first and can only
-  refuse. It covers what rules cannot see: OpenCode drops declarations and
-  assignments before matching (`export GIT_EXTERNAL_DIFF=prog; git diff` ran
-  `prog`), and a pattern does not see through quotes in an option
+  every ordinary OpenCode server, reads the whole command first. It refuses
+  what rules cannot see: OpenCode drops declarations and assignments before
+  matching (`export GIT_EXTERNAL_DIFF=prog; git diff` ran `prog`), and a pattern
+  does not see through quotes or brace expansion in an option
   (`--out"put"=file`). Its refusal says why, where a denied rule says only
   "Permission denied: shell". It acts only while a session's rules carry
   `OPENCODE_REVIEW_SHELL_MARKER`, so builders and other sessions are untouched.
+  When it cannot read a session's rules, twice in a row, it refuses that command
+  in any session.
+
+The guard also hardens the Git of a command it accepts
+(`REVIEW_SHELL_POLICY`), because a plain `git status` or `git diff` runs the
+fsmonitor, external diff and textconv programs the checkout configures, may
+rewrite the index, and in a partial clone fetches missing objects. It puts an
+`export` of Git settings in front of the command and inserts `--no-ext-diff
+--no-textconv --submodule=short` after the subcommands that render diffs. The
+rules then check that text; they never see the `export`, which OpenCode drops.
+The transcript keeps the command the reviewer wrote. One kind of configured
+program is not reached, as on Claude: a `filter.<driver>.clean` command, which
+Git runs to compare a changed working file.
+
+The rules alone are not a boundary, so a turn gets them only when the server
+lists the guard as active (`OpenCode2TurnGrants.begin`). Otherwise the turn is
+refused before anything is sent, and can be tried again.
 
 Refused on purpose: redirection (`2>/dev/null` too), variables, substitutions
-and loops, because each can turn a reading command into a writing one. `sed`
+and loops, because each can turn a reading command into a writing one. `<`, `>`
+and backticks are refused inside quotes as well, because the rules match raw
+text; the refusal says to write `.` in a search pattern instead. `sed`
 can write files and run programs, and a pattern cannot tell its script from a
 file name, so the rules open only `sed -n 10,20p` without a file and
 `sed -n '10,20p;40,50p' file` with the script in quotes.
 
 `withOpenCodeReviewerShell` (`core/reviewer-shell-instructions.ts`) tells these
 sessions, and no other provider's, which commands run, and to try the plain
-command once before they take Git as refused.
+command once before they take Git as refused. Under a policy that denies the
+shell it adds nothing.
 
 ### Approval modes
 

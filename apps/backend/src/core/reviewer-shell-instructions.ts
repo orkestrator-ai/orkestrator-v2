@@ -8,6 +8,7 @@
  * in `review/`, because the branch runner that dispatches every panel reviewer
  * applies it and `review/` imports the runner.
  */
+import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 
 const READ_SEALED_DIFF =
   "read the diff from the file the package's `diffArtifact.path` names instead, which Orkestrator wrote from the same range and verified before dispatch. If the package has no `diffArtifact`, its limitations say why; review the `changedFiles` it lists and record that you could not read the diff as a limitation.";
@@ -21,7 +22,7 @@ const OPENCODE_GIT_REFUSED_RULE = `- A refused command does not mean that Git is
 export const OPENCODE_REVIEWER_SHELL_RUNS =
   "These run: reading Git commands (`git show`, `git diff`, `git log`, `git grep`, `git blame` and the like), `cat`, `head`, `tail`, `grep`, `rg`, `ls`, `find`, `wc`, `stat`, `pwd`, `echo`, and `sed -n '10,20p;40,50p'` with line numbers in single quotes. Join them with `|`, `;`, `&&` or `||`.";
 export const OPENCODE_REVIEWER_SHELL_REFUSES =
-  "These do not: redirection (`>`, `<`, also `2>/dev/null`), variables and assignments, `$(...)`, loops, any other form of `sed`, and any other program.";
+  "These do not: redirection (`>`, `<`, also `2>/dev/null`), variables and assignments, `$(...)`, loops, any other form of `sed`, and any other program. `<`, `>` and backticks are refused inside quotes too: in a search pattern write `.` in their place, such as `rg '=.' src` for `=>`.";
 
 const OPENCODE_REVIEWER_SHELL_SECTION = `## Shell commands in this session
 
@@ -30,9 +31,40 @@ const OPENCODE_REVIEWER_SHELL_SECTION = `## Shell commands in this session
 - One refused part refuses the whole command. After a refusal, run the plain reading command once by itself before you conclude that Git or the shell is refused.`;
 
 /**
- * A new prompt for a session with OpenCode's reviewer shell. Callers apply it
- * only there; every other provider's reviewer keeps its text.
+ * What a policy makes of the reviewer's shell. Here because the prompt and the
+ * session's rules (`opencode2/policy-rules.ts`) must agree on it.
  */
-export function withOpenCodeReviewerShell(prompt: string): string {
-  return `${prompt.replace(GIT_REFUSED_RULE, () => OPENCODE_GIT_REFUSED_RULE)}\n\n${OPENCODE_REVIEWER_SHELL_SECTION}`;
+export function openCodeReviewShellAction(
+  policy: NativeAgentExecutionPolicy,
+): "allow" | "ask" | "deny" {
+  const denied = new Set(policy.toolPolicy?.deny ?? []);
+  // OpenCode has used both ids for the same capability. A deny under either
+  // spelling is a deny under both, including the coordinator's `shell` rule.
+  if (denied.has("*") || denied.has("bash") || denied.has("shell")) return "deny";
+  const allowed = new Set(policy.toolPolicy?.allow ?? []);
+  if (allowed.has("*") || allowed.has("bash") || allowed.has("shell")) return "allow";
+  return policy.approvals === "auto-approve"
+    ? "allow"
+    : policy.approvals === "deny"
+      ? "deny"
+      : "ask";
+}
+
+/**
+ * A new prompt for a session that runs with OpenCode's reviewer shell under
+ * `policy`; the same prompt when the policy denies it. Callers apply it only to
+ * OpenCode reviewers; every other provider's keeps its text.
+ *
+ * The rule is replaced where it is a line of its own, and the last such line:
+ * a ticket may quote it, and its text comes before the working rules.
+ */
+export function withOpenCodeReviewerShell(
+  prompt: string,
+  policy: NativeAgentExecutionPolicy,
+): string {
+  if (openCodeReviewShellAction(policy) === "deny") return prompt;
+  const lines = prompt.split("\n");
+  const rule = lines.lastIndexOf(GIT_REFUSED_RULE);
+  if (rule >= 0) lines[rule] = OPENCODE_GIT_REFUSED_RULE;
+  return `${lines.join("\n")}\n\n${OPENCODE_REVIEWER_SHELL_SECTION}`;
 }

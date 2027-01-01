@@ -190,10 +190,11 @@ export class BuildPipelineStagePrompts {
         pipelineReviewTestCoverage(pipeline),
       );
       return {
-        // With a sealed package the turn gets OpenCode's reviewer shell.
+        // With a sealed package the turn gets OpenCode's reviewer shell, under
+        // the policy `prompt-dispatch.ts` sends it with.
         prompt:
           agent === "opencode" && readsReviewPackage(pipeline, "review")
-            ? withOpenCodeReviewerShell(prompt)
+            ? withOpenCodeReviewerShell(prompt, await this.ctx.executionPolicy(pipeline))
             : prompt,
         schema: STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
         images: pipeline.taskSnapshot.images,

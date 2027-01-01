@@ -54,6 +54,7 @@ import type {
   ProviderSendOptions,
 } from "../agent-provider-contract.js";
 import { ORKESTRATOR_AGENT_MCP_SERVER_NAME } from "../agent-tools.js";
+import { openCodeReviewShellAction } from "../reviewer-shell-instructions.js";
 
 type PermissionAction = "allow" | "ask" | "deny";
 
@@ -471,9 +472,12 @@ export function openCodePermissionRules(
 // - A pattern is a glob over raw text: `*` is anything, newlines included, a
 //   trailing ` *` is optional, and `\` counts as `/` on both sides. It cannot
 //   see through quotes inside an option (`--out"put"=f`).
+// - What a program reads from the checkout's own configuration is not in the
+//   text at all: `git status` runs the fsmonitor it names.
 //
 // The rules below are therefore the gate for what a part may be, and
-// `review-shell-plugin.ts` refuses what they cannot see.
+// `review-shell-plugin.ts` refuses what they cannot see and hardens Git. A turn
+// gets these rules only where that plugin is active (`turn-grants.ts`).
 // `opencode2-review-shell.live.test.ts` proves both on the real binary.
 
 /** Programs that only read, whatever part of a command they are. */
@@ -573,10 +577,14 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "*\r*",
   // Would print the environment, which can hold a token.
   "echo *$*",
-  "git*--outp*",
+  // Not `--outp*`: `--output-indicator-new` only changes what is printed.
+  ...["--outp", "--outpu", "--output"].flatMap((option) => [`git*${option} *`, `git*${option}=*`]),
   "git*--ext-d*",
   "git*--textc*",
   "git*--filters*",
+  // Short for `--textconv`, and for `--filters` where `--filter` is not an option.
+  "git cat-file* --t*",
+  "git cat-file* --fi*",
   "git*--open-f*",
   "git grep* -O*",
   // Both run gpg.
@@ -584,6 +592,9 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "git*%G*",
   "rg*--pre*",
   "rg*--hostname-bin*",
+  // Starts a decompressor. The guard also refuses it among other flags (`-iz`).
+  "rg*--search-z*",
+  "rg* -z*",
   "find*-delete*",
   "find*-exec*",
   "find*-fls*",
@@ -609,20 +620,6 @@ const OPENCODE_REVIEW_SHELL_PATTERNS: readonly ReviewShellPattern[] = Object.fre
  * `review-shell-plugin.ts` that the session has the reviewer's shell now.
  */
 export const OPENCODE_REVIEW_SHELL_MARKER = "orkestrator_review_shell";
-
-function openCodeReviewShellAction(policy: NativeAgentExecutionPolicy): "allow" | "ask" | "deny" {
-  const denied = new Set(policy.toolPolicy?.deny ?? []);
-  // OpenCode has used both ids for the same capability. A deny under either
-  // spelling is a deny under both, including the coordinator's `shell` rule.
-  if (denied.has("*") || denied.has("bash") || denied.has("shell")) return "deny";
-  const allowed = new Set(policy.toolPolicy?.allow ?? []);
-  if (allowed.has("*") || allowed.has("bash") || allowed.has("shell")) return "allow";
-  return policy.approvals === "auto-approve"
-    ? "allow"
-    : policy.approvals === "deny"
-      ? "deny"
-      : "ask";
-}
 
 /** Reviewers inspect evidence through constrained shell commands. */
 export function openCodeReviewPermissionRules(policy: NativeAgentExecutionPolicy) {

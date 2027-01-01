@@ -38,8 +38,11 @@ blank switch reached tmux: that would show as `send-keys` or a paste.
 - **Fix:** in the tests only. `tmuxCommandsSince` (`tmux-test-harness.ts`) returns
   what was added to the log without the poll loop's exact read-only lines for that
   session (`capture-pane -t <session> -p -J`, `has-session -t <session>` and the two
-  as one sequence), and the test expects nothing else. The test also takes one such
-  read between the two looks at the log, so every run covers the case.
+  as one sequence), and the test expects nothing else. The test also takes each of
+  those three reads between the two looks at the log, through the poll's own
+  `pollSnapshot`, so every run covers the case
+  and a changed poll command fails it at once. The runs recorded below predate the two
+  `has-session` reads: the test then took only the pane read.
 - **Same fault elsewhere:** three more tests compared the whole log and now use the
   helper: `validates fast-mode requests and times out without inventing confirmation`
   in the same file, and `validates planMode strictly without sending input for malformed

@@ -380,9 +380,20 @@ exit 0
           effort: "",
         }),
       ).rejects.toThrow("effort level cannot be empty");
-      // The poll loop can read the pane at any moment; take such a read here so
-      // that every run has one between the two looks at the log.
-      await harnessRuntime().tmux.sessions.get(environment.id, tabId)!.capturePane();
+      // The poll loop can ask for liveness, the pane, or both at any moment; take
+      // each of those reads here, as the loop does, so that every run has all
+      // three forms between the two looks at the log.
+      const { backend, sessionHookPaths } = harnessRuntime().tmux.sessions.get(
+        environment.id,
+        tabId,
+      )!;
+      const pollRead = (liveness: boolean, pane: boolean) =>
+        backend.pollSnapshot(sessionHookPaths, undefined, {
+          tmux: { command: "tmux", session, liveness, pane },
+        });
+      expect(await pollRead(true, false)).toMatchObject({ alive: true });
+      expect(await pollRead(false, true)).toMatchObject({ pane: expect.any(String) });
+      expect(await pollRead(true, true)).toMatchObject({ alive: true, pane: expect.any(String) });
       expect(await fs.readFile(log, "utf8")).not.toBe(beforeRejected);
       expect(await tmuxCommandsSince(log, beforeRejected, session)).toEqual([]);
 

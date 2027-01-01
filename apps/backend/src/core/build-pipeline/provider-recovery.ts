@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import {
   isActiveBuildPhase,
   isBuildPipeline,
+  usesReviewFanout,
   type BuildPipeline,
   type BuildPipelineAgent,
   type PipelineSession,
@@ -59,7 +60,7 @@ import {
   sessionForCurrentPhase,
   sessionPhaseFor,
 } from "./service-helpers.js";
-import { buildPipelineSessionStage, usesReviewFanout } from "./stages.js";
+import { buildPipelineSessionStage } from "./stages.js";
 
 const log = createLogger("build-pipeline");
 

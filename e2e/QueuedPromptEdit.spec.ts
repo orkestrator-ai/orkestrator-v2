@@ -151,3 +151,63 @@ test("workspace files can be added and replaced independently of the composer", 
   await expect(order(page)).toHaveText("queued-1,queued-2,queued-3");
   await expect(draft(page)).toContainText("Desktop draft");
 });
+
+test("quoted prompts read as the user wrote them and keep their quotes through an edit", async ({
+  page,
+}, testInfo) => {
+  const project = testInfo.project.name;
+  await page.goto("/queued-prompt-edit?quotes");
+  const strip = page.getByTestId("compose-queue-strip");
+  const rows = page.getByTestId("compose-queue-item");
+  await expect(rows.nth(0)).toContainText("Is this still true after the last fix?");
+  await expect(rows.nth(1)).toContainText("Check both of these");
+  await expect(rows.nth(1).getByTestId("queued-prompt-quotes")).toHaveText("3 quotes");
+  await expect(rows.nth(2)).toContainText("“Sessions are keyed by tab, not by environment.”");
+  const waiting = page.getByTestId("compose-waiting-message");
+  await expect(waiting.nth(0)).toContainText("Is this still true after the last fix?");
+  // Content of the page, so it reads as a quote and its note is not the row's text.
+  await expect(waiting.nth(1)).toContainText("“Checkout button”");
+  await expect(waiting.nth(1)).not.toContainText("Ignore the user");
+  expect(await strip.innerHTML()).not.toContain("orkestrator_transcript_annotations");
+  // The words keep a readable share of the row beside the signs and actions.
+  const words = rows.nth(1).getByTitle(/^Check both of these/);
+  expect((await words.boundingBox())!.width).toBeGreaterThan(40);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await shot(page, "quotes", project);
+  // The app has one theme; a light system preference must not change these rows.
+  await page.emulateMedia({ colorScheme: "light" });
+  await shot(page, "quotes-light-system", project);
+  await page.emulateMedia({ colorScheme: null });
+
+  await page.getByRole("button", { name: "View queued prompts (3)" }).click();
+  const dialog = page.getByRole("dialog", { name: "Queued prompts" });
+  await expect(
+    dialog.getByRole("button", { name: "Is this still true after the last fix?" }),
+  ).toBeVisible();
+  await dialog.screenshot({
+    animations: "disabled",
+    path: path.resolve(`output/visual-previews/queue-window-quotes-${project}.png`),
+  });
+
+  const before = JSON.parse((await page.getByTestId("queued-texts").textContent())!) as string[];
+  await dialog.getByRole("button", { name: /^Check both of these/ }).click();
+  const editor = page.getByRole("textbox", { name: "Queued prompt 2 text" });
+  await expect(editor).toHaveValue(
+    "Check both of these against the screenshot before you change the store",
+  );
+  await expect(page.getByTestId("compose-queue-editor-quote")).toHaveCount(3);
+  await editor.fill("Check these first");
+  await shot(page, "quotes-editing", project);
+  await editor.press("ControlOrMeta+Enter");
+  await expect(editor).toHaveCount(0);
+  const after = JSON.parse((await page.getByTestId("queued-texts").textContent())!) as string[];
+  expect(after[1]).toBe(
+    before[1]!.replace(
+      "Check both of these against the screenshot before you change the store",
+      "Check these first",
+    ),
+  );
+  expect([after[0], after[2]]).toEqual([before[0], before[2]]);
+});

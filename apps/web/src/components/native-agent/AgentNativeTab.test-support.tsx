@@ -1024,6 +1024,8 @@ export async function installAgentNativeTabFixture() {
           ? item.attachments.map((a) => ({ ...a, name: a.filename }))
           : [],
         mentions: [],
+        // Fields of the saved draft that a test sets itself.
+        ...(item.transferredDraft as Record<string, unknown> | undefined),
       };
       composeDraftRecords.set(draftKey, {
         draftKey,

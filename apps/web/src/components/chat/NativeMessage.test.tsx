@@ -1328,6 +1328,49 @@ describe("NativeMessage task list rendering", () => {
     expect(screen.getByText(/responded in 1m 3s/).className).toContain("whitespace-nowrap");
   });
 
+  test("shows a response that took more than an hour in hours and minutes", () => {
+    renderInAppCommandScope(
+      <NativeMessage
+        message={makeMessage([{ type: "text", content: "Answer" }], {
+          createdAt: "2026-03-21T11:10:20.000Z",
+        })}
+        previousMessage={makeMessage([], {
+          id: "user-long-start",
+          role: "user",
+          createdAt: "2026-03-21T10:00:00.000Z",
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/responded in 1h 10m$/)).toBeTruthy();
+  });
+
+  test.each([
+    [45_400, "45s"],
+    [59_700, "1m 0s"],
+    [305_000, "5m 5s"],
+    [3_599_700, "1h 0m"],
+    [4_200_000, "1h 10m"],
+  ])("shows a tool call running for %p ms as %p", (elapsedMs, expected) => {
+    renderInAppCommandScope(
+      <NativeMessage
+        message={makeMessage([
+          {
+            type: "tool-invocation",
+            content: "bun test",
+            toolName: "bash",
+            toolArgs: { command: "bun test" },
+            toolUseId: "running-tool",
+            toolState: "pending",
+            progress: { content: "Running the suite", elapsedMs },
+          },
+        ])}
+      />,
+    );
+
+    expect(screen.getByText("Running the suite").nextElementSibling?.textContent).toBe(expected);
+  });
+
   test("rounds a positive sub-second response duration up to one second", () => {
     const previousMessage = makeMessage([], {
       id: "user-subsecond-start",

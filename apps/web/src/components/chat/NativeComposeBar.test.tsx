@@ -223,6 +223,32 @@ describe("NativeComposeBar", () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
+  test("a quote's note from a web page is not shown as the user's comment", async () => {
+    render(
+      <NativeComposeBar
+        attachments={[]}
+        onRemoveAttachment={() => {}}
+        annotations={[{ id: "p", text: "Checkout button", comment: "", pageNote: "Page words" }]}
+        inputRef={createRef<MentionableInputRef>()}
+        inputContainerRef={createRef<HTMLDivElement>()}
+        text=""
+        mentions={[]}
+        onTextAndMentionsChange={() => {}}
+        onCursorPositionChange={() => {}}
+        onKeyDown={() => {}}
+        placeholder="Ask anything"
+        primaryControls={null}
+        onSend={() => {}}
+      />,
+    );
+    fireEvent.focus(screen.getByTestId("compose-annotation-count"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Browser element");
+    expect(tooltip.textContent).toContain("Note from the page");
+    expect(tooltip.textContent).toContain("Page words");
+    expect(tooltip.textContent).not.toContain("User comment");
+  });
+
   test("image attachments show a thumbnail without a filename and open a preview", () => {
     const onRemove = mock(() => {});
     renderComposeBar(

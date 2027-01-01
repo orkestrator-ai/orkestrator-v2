@@ -23,10 +23,13 @@ describe("formatAgentDurationMs", () => {
   });
 
   test("carries an hour unit for a task that outlived its turn", () => {
-    // A background task is the child that routinely runs for hours, and the
-    // minute-only formatter would report the second of these as "185m 3s".
-    expect(formatAgentDurationMs(3_600_000)).toBe("1h 0m 0s");
-    expect(formatAgentDurationMs(11_103_000)).toBe("3h 5m 3s");
+    expect(formatAgentDurationMs(3_600_000)).toBe("1h 0m");
+    expect(formatAgentDurationMs(11_103_000)).toBe("3h 5m");
+  });
+
+  test("never reads 60 just below a whole minute or hour", () => {
+    expect(formatAgentDurationMs(59_700)).toBe("1m 0s");
+    expect(formatAgentDurationMs(3_599_700)).toBe("1h 0m");
   });
 });
 
@@ -103,7 +106,7 @@ describe("formatNativeAgentElapsed", () => {
   });
 
   test("carries an hour unit while a long-running task is still ticking", () => {
-    expect(formatNativeAgentElapsed({ status: "active", elapsedMs: 11_103_400 })).toBe("3h 5m 3s");
+    expect(formatNativeAgentElapsed({ status: "active", elapsedMs: 11_103_400 })).toBe("3h 5m");
   });
 
   test("formats a settled runtime with millisecond precision under one second", () => {

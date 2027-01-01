@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { usePromptQueueEdit, type PromptQueueEditApi } from "./usePromptQueueEdit";
 
 const image = { type: "image" as const, path: "/workspace/shot.png", filename: "shot.png" };
@@ -66,6 +67,64 @@ describe("usePromptQueueEdit", () => {
       attachments: [image],
     });
     expect(result.current.session).toBeNull();
+  });
+
+  test("keeps the quotes with an edit, and removing one is a change to save", async () => {
+    const quotes = [
+      { id: "a", text: "First", comment: "Too slow" },
+      { id: "b", text: "Second", comment: "" },
+    ];
+    const api = fakeApi();
+    api.begin.mockImplementation(async () => ({
+      status: "editing" as const,
+      lease: lease("lease-q"),
+      message: { ...stored, text: buildPromptWithTranscriptAnnotations("", quotes) },
+      queue: null,
+    }));
+    const { result } = renderHook(() => usePromptQueueEdit(api));
+    await act(() => result.current.begin("second"));
+    expect(result.current.session).toMatchObject({ text: "", quotes: [{ text: "First" }, {}] });
+    act(() => result.current.setText("And this"));
+    await act(() => result.current.save());
+    expect(api.finish).toHaveBeenLastCalledWith("second", "lease-q", {
+      outcome: "commit",
+      text: buildPromptWithTranscriptAnnotations("And this", quotes),
+      attachments: [image],
+    });
+
+    await act(() => result.current.begin("second"));
+    act(() => result.current.removeQuote(result.current.session!.quotes[0]!.id));
+    await act(() => result.current.save());
+    expect(api.finish).toHaveBeenLastCalledWith("second", "lease-q", {
+      outcome: "commit",
+      text: buildPromptWithTranscriptAnnotations("", quotes.slice(1)),
+      attachments: [image],
+    });
+  });
+
+  test("Use mine after a conflict still sends the quotes", async () => {
+    const quotes = [{ id: "a", text: "First", comment: "Too slow" }];
+    const api = fakeApi();
+    api.begin.mockImplementationOnce(async () => ({
+      status: "editing" as const,
+      lease: lease("lease-q"),
+      message: { id: "second", text: buildPromptWithTranscriptAnnotations("Old", quotes) } as never,
+      queue: null,
+    }));
+    api.finish.mockImplementationOnce(async () => ({
+      status: "conflict",
+      reason: "changed",
+      queue: null,
+    }));
+    const { result } = renderHook(() => usePromptQueueEdit(api));
+    await act(() => result.current.begin("second"));
+    act(() => result.current.setText("Mine"));
+    await act(() => result.current.save());
+    await act(() => result.current.overwrite());
+    expect(api.finish.mock.lastCall?.[2]).toMatchObject({
+      outcome: "commit",
+      text: expect.stringContaining(buildPromptWithTranscriptAnnotations("", quotes)),
+    });
   });
 
   test("saving an unchanged edit releases it instead of rewriting the prompt", async () => {

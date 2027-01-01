@@ -39,3 +39,8 @@ test("shows nothing before the first second or when not running", () => {
   rerender(<LiveElapsed startedAt={Date.now() - 10_000} running={false} />);
   expect(container.textContent).toBe("");
 });
+
+test("shows a turn past an hour in hours and minutes", () => {
+  render(<LiveElapsed startedAt={Date.now() - 70 * 60_000} />);
+  expect(screen.getByText("1h 10m")).toBeTruthy();
+});

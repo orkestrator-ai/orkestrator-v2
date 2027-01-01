@@ -964,7 +964,11 @@ audit starts after that startup window has loaded and painted. It withdraws
 failed tools from the live activation and leaves version repair to the next
 launch. A failed or cancelled audit leaves full verification due.
 The backend's `host` `path.discovered` line carries `loginShellMs`, how long
-its login shell took. Stage names and numbers only: never a path, token or
+its login shell took. With `startup=false` it is a later discovery that found
+new directories: a Docker probe that finds no `docker` has the login shell asked
+for its `PATH` again (`refreshPathForMissingTool` in `fix-path.ts`): after 45
+seconds, then after twice as long each time up to an hour, and at once when the
+user presses "Check again". Stage names and numbers only: never a path, token or
 command line.
 
 `bun apps/desktop/scripts/measure-launch.ts --profile <name> --runs 5

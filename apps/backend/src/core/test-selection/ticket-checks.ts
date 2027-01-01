@@ -461,7 +461,7 @@ const VALUE_OPTIONS =
 const CHECK_TOOLS =
   /^(?:\.\/node_modules\/\.bin\/|\.\/)?(?:tsc|vue-tsc|svelte-check|eslint|oxlint|oxfmt|biome|prettier|dprint|stylelint|markdownlint(?:-cli2)?|ruff|black|isort|flake8|pylint|mypy|pyright|ty|gofmt|goimports|golangci-lint|staticcheck|rustfmt|ktlint|detekt|rubocop|standardrb|credo|phpstan|php-cs-fixer|shellcheck|shfmt|hadolint|actionlint|yamllint|codespell|cspell|clang-format|clang-tidy|swiftlint|swiftformat|tflint|vale|git\s+diff\s+(?:.*\s)?--check|go\s+(?:vet|fmt)|cargo\s+(?:fmt|clippy|check)|deno\s+(?:fmt|lint|check)|dart\s+(?:format|analyze)|flutter\s+analyze|mix\s+(?:format|credo|dialyzer)|terraform\s+(?:fmt|validate))(?=\s|$)/;
 const CHECK_SCRIPTS =
-  /^(?:lint|format|fmt|typecheck|type-check|types|check-types|check-format|prettier|eslint|tsc|typescript|mypy|ruff)$/;
+  /^(?:lint|format|fmt|typecheck|type-check|types|check-types|check-format|guards?|prettier|eslint|tsc|typescript|mypy|ruff)$/;
 
 function isCheckPart(part: string, wrappers: readonly string[]): boolean {
   let text = unwrapped(part.trim().replace(ENVIRONMENT, ""), wrappers);
@@ -494,8 +494,8 @@ export function buildTicketChecks(
 }
 
 /**
- * Whether a command only formats, lints or type checks, so it tests no
- * behaviour. `wrappers` are those the project's rules declare.
+ * Whether a command only formats, lints, type checks or runs the project's own
+ * guards, so it tests no behaviour. `wrappers` are those the project's rules declare.
  */
 export function isCheckCommand(command: string, wrappers: readonly string[] = []): boolean {
   const parts = command.split(/&&|;|\n/).filter((part) => part.trim());

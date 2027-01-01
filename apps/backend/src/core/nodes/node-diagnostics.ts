@@ -22,7 +22,7 @@ import {
 import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
 import { portableWorker } from "../portable-worker.js";
-import { readNodeLog, scrubDiagnostic } from "./node-log.js";
+import { readNodeLog, redactIdentity, scrubDiagnostic } from "./node-log.js";
 import { composeNodeSetup } from "./node-setup-facts.js";
 import { portableDiagnostics } from "./portable-diagnostics.js";
 
@@ -429,7 +429,7 @@ const DETAILS_TIMEOUT_MS = 12_000;
 
 const unreadable = () => new Error("The node could not provide diagnostics.");
 
-/** The parts that need the link proof: the log, the failures, the disk and Docker. */
+/** The parts that always need the link proof: the log, the failures, the disk and Docker. */
 async function readDetails(
   options: NodeDiagnosticsOptions,
   context: CommandContext,
@@ -483,11 +483,11 @@ async function readDetails(
 }
 
 /**
- * This machine's diagnostics. Logs, failures and the other details are for an
- * attached command node that proves its link, or for this machine's own
- * coordinator. How Orkestrator is set up is not: it says what Settings shows
- * to the same caller, so with `setup` a caller without the proof still gets
- * that part, and the answer names what it withholds.
+ * This machine's diagnostics. Logs, failures, the busiest processes and the
+ * other details are for an attached command node that proves its link, or for
+ * this machine's own coordinator. How Orkestrator is set up and what the
+ * machine can run are not: so with `setup` or `machine` a caller without the
+ * proof still gets those parts, and the answer names what it withholds.
  */
 export async function readNodeDiagnostics(
   options: NodeDiagnosticsOptions,
@@ -498,26 +498,48 @@ export async function readNodeDiagnostics(
   const { diagnosticsLink: link, ownDiagnostics: own } = invocation ?? {};
   const admits = () => Boolean(own || (link && context.nodes?.admitsDiagnostics(link)));
   const redactGateway = admits() ? (own ?? link)?.redactGateway : undefined;
-  if (!redactGateway && !options.setup)
+  const condition = options.machine ? context.machineCondition : undefined;
+  if (!redactGateway && !options.setup && !condition)
     throw new DiagnosticsRefusedError(
       "node-diagnostics-link",
       "Diagnostics require an attached command node.",
     );
   const select = selectLogs(options);
-  const details = redactGateway
-    ? runWithTimeout(() => readDetails(options, context, select, redactGateway), {
-        timeoutMs: detailsTimeoutMs,
-      }).catch(() => undefined)
-    : Promise.resolve(undefined);
-  const [collected, setup] = await Promise.all([
-    details,
+  const only = Boolean(condition && options.machineOnly);
+  const timeLimit = { timeoutMs: detailsTimeoutMs };
+  const [collected, listed, setup, machine] = await Promise.all([
+    redactGateway && !only
+      ? runWithTimeout(() => readDetails(options, context, select, redactGateway), timeLimit).catch(
+          () => undefined,
+        )
+      : undefined,
+    redactGateway && condition && !only
+      ? runWithTimeout(() => condition.processes(), timeLimit).catch(() => null)
+      : undefined,
     options.setup ? (context.readSetup?.() ?? composeNodeSetup({ signIns: {} })) : undefined,
+    condition &&
+      runWithTimeout(() => condition.read(options.lookFor), timeLimit).catch(() => undefined),
   ]);
   // The link may have been dropped or replaced during either read, so this is
   // asked last, with nothing awaited between it and the answer.
   const admitted = admits();
   const read = admitted ? collected : undefined;
-  if (!read && !setup) throw unreadable();
+  if (!read && !setup && !machine) throw unreadable();
+  const label = (text: string) =>
+    redactIdentity(scrubDiagnostic(redactGateway ? redactGateway(text) : text)).slice(0, 128);
+  const processes =
+    admitted && listed !== undefined
+      ? (listed?.map((entry) => ({
+          ...entry,
+          name: label(entry.name),
+          belongsTo: entry.belongsTo.map((owner) => ({
+            ...owner,
+            id: owner.id && label(owner.id),
+            name: owner.name && label(owner.name),
+          })),
+        })) ?? null)
+      : undefined;
+  const dataDisk = machine?.disks.find(({ holds }) => holds.includes("data"));
   return {
     capturedAt: new Date().toISOString(),
     version: scrubDiagnostic(APP_VERSION).slice(0, 128),
@@ -525,15 +547,24 @@ export async function readNodeDiagnostics(
     uptimeSeconds: Math.floor(process.uptime()),
     freeMemoryBytes: freemem(),
     ...(read ?? {
-      freeDiskBytes: null,
+      freeDiskBytes: dataDisk?.freeBytes ?? null,
       logs: [],
       truncated: false,
       failures: [],
       withheld: {
-        reason: admitted ? "unreadable" : "link",
-        parts: ["logs", "failures", "free disk", ...(portableWorker() ? ["worker status"] : [])],
+        reason: only ? "not-asked" : admitted ? "unreadable" : "link",
+        parts: [
+          "logs",
+          "failures",
+          ...(dataDisk ? [] : ["free disk"]),
+          // With the proof their own null says that they could not be read.
+          ...(condition && processes === undefined ? ["busiest processes"] : []),
+          ...(portableWorker() ? ["worker status"] : []),
+        ],
       },
     }),
     ...(setup ? { setup } : {}),
+    ...(machine ? { machine } : {}),
+    ...(processes === undefined ? {} : { processes }),
   };
 }

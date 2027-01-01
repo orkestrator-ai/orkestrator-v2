@@ -11,6 +11,7 @@ import {
   MULTI_REVIEW_AUTO_PR_EXISTS_MESSAGE,
 } from "../review/index.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 type Dependencies = Pick<RegistryDependencies, "commands">;
 
@@ -21,7 +22,7 @@ async function publishableWorker(
 ): Promise<Environment> {
   const environment = await context.storage.getEnvironment(input.environmentId);
   if (!environment || environment.projectId !== input.projectId)
-    throw new Error("Environment not found in this project");
+    throw new Error(missingEnvironmentMessage(input.environmentId));
   if (isProjectHomeEnvironment(environment))
     throw new Error("Coordinator credential cannot act on the project checkout");
   if (environment.deletionRequestedAt || environment.lifecycleOperation === "deleting")

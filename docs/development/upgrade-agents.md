@@ -253,7 +253,9 @@ At application startup:
    the Codex bridge. `apps/backend/src/core/tmux/` also uses the managed Claude
    binary for local tmux sessions.
 
-The managed toolchain is downloaded on first startup; agent executables are not
+The managed toolchain is downloaded on first startup, and the tool of a provider
+enabled later by the running backend
+([When tools are downloaded](../architecture/host-updates.md#when-tools-are-downloaded)); agent executables are not
 currently embedded in the Electron package. The root `package` script downloads
 only Bun, and `build.extraResources` includes only `binaries/bun` from the
 `binaries/` directory.

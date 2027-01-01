@@ -5,8 +5,10 @@ import {
   countChangeTests,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  isUnrepairedCheck,
   requiresChangeTests,
   suitePassedWhole,
+  unrepairedChecks,
   unsettledChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -44,10 +46,11 @@ export function unsettledReason(state: ChangeTestState | undefined): string | un
 /**
  * Failures Verify cannot pass over: every one that is neither on the target
  * branch already nor recorded as a gap, or, in a build from before checks were
- * required, those tied to the change by its own code.
+ * required, those tied to the change by its own code. A check no Fix is left for
+ * holds the merge and not the build.
  */
 export function blockingFailureReason(state: ChangeTestState): string | undefined {
-  const blocking = blockingChangeTestFailures(state);
+  const blocking = blockingChangeTestFailures(state).filter((item) => !isUnrepairedCheck(item));
   if (requiresChangeTests(state)) {
     return blocking.length > 0
       ? `${blocking.length} listed ${blocking.length === 1 ? "entry" : "entries"} failed, and nothing shows that the change is not the cause: ${nameItems(blocking)}.`
@@ -65,6 +68,8 @@ export interface TestResultSummary {
   counts: ReturnType<typeof countChangeTests>;
   commit?: string;
   failed: string[];
+  /** Checks the change still makes fail, with no Fix left: the pull request is not ready. */
+  stillFailing?: string[];
   /** Fails without the change too, on the target branch. */
   alreadyBroken: string[];
   /** The evidence says the change did not cause it: it passed on a retry, or reaches no changed code. */
@@ -118,8 +123,9 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     counts,
     ...(state.headRef ? { commit: state.headRef } : {}),
     failed: list(
-      failed,
-      (item) => `${where(item)} [${item.verdict ?? "undetermined"}] ${item.detail ?? ""}`,
+      failed.filter((item) => !isUnrepairedCheck(item)),
+      (item) =>
+        `${where(item)} [${item.verdict ?? "undetermined"}] ${item.detail ?? ""}${item.causeTried ? ` Tried to find the cause: ${item.causeTried}` : ""}`,
     ),
     alreadyBroken: list(
       state.items.filter((item) => isPreExistingChangeTestFailure(item) && item.alreadyBroken),
@@ -147,6 +153,10 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const unrepaired = unrepairedChecks(state);
+  if (unrepaired.length > 0) {
+    summary.stillFailing = list(unrepaired, (item) => `${where(item)} ${item.detail ?? ""}`);
+  }
   const split = state.items.filter(
     (item) => item.status === "passed" && !suitePassedWhole(state, item),
   );

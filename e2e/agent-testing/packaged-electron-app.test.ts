@@ -102,6 +102,7 @@ describe("packaged Electron app launch", () => {
       ORKESTRATOR_RUNTIME_PROFILE_FILE: "/tmp/run/profile.json",
       ORKESTRATOR_CONTROL_MCP_PORT: "0",
       ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+      ORKESTRATOR_AUTOMATIC_TOOL_INSTALL: "off",
     });
   });
 

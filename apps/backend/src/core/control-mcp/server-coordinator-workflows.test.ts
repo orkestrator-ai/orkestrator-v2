@@ -282,15 +282,14 @@ describe("Orkestrator control MCP server", () => {
       scope: { projectId: "project-1", coordinatorId: "coordinator-1", conversationId: "side-1" },
       input: { environmentId: "env-1", paths: ["src"] },
     });
-    // Bounds are refused before the backend is asked.
+    // A limit above the maximum reaches the backend as the maximum.
+    await server.callCoordinatorTool(side, "get_worker_changes", {
+      environmentId: "env-1",
+      maxDiffBytes: 10 * 1024 * 1024,
+    });
     expect(
-      (
-        await server.callCoordinatorTool(side, "get_worker_changes", {
-          environmentId: "env-1",
-          maxDiffBytes: 10 * 1024 * 1024,
-        })
-      ).isError,
-    ).toBe(true);
+      invocations.findLast((entry) => entry.command === "get_coordinator_worker_changes")?.args,
+    ).toMatchObject({ input: { environmentId: "env-1", maxDiffBytes: 256 * 1024 } });
     expect(
       (
         await server.callCoordinatorTool(side, "get_worker_changes", {

@@ -316,10 +316,12 @@ namespace and changes nothing in the Mac's network configuration (qualified
 On the host network, a review validation run (`ORKESTRATOR_REVIEW_VALIDATION=1`)
 gives each suite its own port: the task passes `--free-port
 ORKESTRATOR_E2E_PORT` and `--free-port ORKESTRATOR_PUBLIC_E2E_PORT`, and the
-wrapper sets each unset variable to a port the kernel just handed out and
-prints `[loopback-network] review validation: NAME=PORT for this run`. If another
-process takes a chosen port before the server binds, an explicit collision on
-that port retries the command with fresh ports (at most three attempts). A
+wrapper sets each unset variable to a port from `freeLoopbackPort`
+(`@orkestrator/protocol/testing/ports`) and prints
+`[loopback-network] review validation: NAME=PORT for this run`. That port is
+outside the range the system gives to other programs, and no other run gets it
+while this one lasts. If another process still takes a chosen port before the
+server binds, an explicit collision on that port retries the command with fresh ports (at most three attempts). A
 collision is Vite's or Node's "in use" message, Playwright's "is already
 used" for a `webServer` it may not reuse, or the fixture ownership check's
 "in use" message if a listener takes the port during the build. Caller-set

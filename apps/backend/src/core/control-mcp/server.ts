@@ -51,6 +51,7 @@ import {
   type InProcessToolResult,
 } from "../mcp-in-process.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 const log = createLogger("control-mcp");
 
@@ -759,7 +760,12 @@ export class ControlMcpServer {
             !isRecord(environment) ||
             environment.projectId !== (target?.projectId ?? coordinatorScope.projectId)
           ) {
-            throw new Error("Coordinator credential cannot access that environment");
+            throw new Error(
+              missingEnvironmentMessage(
+                args.environmentId,
+                target ? { nodeId: target.nodeId, name: target.nodeName } : undefined,
+              ),
+            );
           }
           // The project home runs writable sessions in the checkout the
           // coordinator may only read. Delegating to it would bypass that

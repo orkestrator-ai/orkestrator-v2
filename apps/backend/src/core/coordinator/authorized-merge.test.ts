@@ -820,8 +820,14 @@ test("a merge that needs tests first says they run by themselves, and a refusal 
   try {
     const testing = withPipeline({ kind: "testing", reason: "The tests are running." });
     await expect(testing.merge()).rejects.toThrow(
-      "Not merged yet: The tests are running. The affected tests run by themselves, so do not retry. You are woken when they end; merge it then.",
+      "Not merged yet: The tests are running. Nothing needs to be done now: the affected tests run by themselves, so do not retry. You are woken when they end; merge it then.",
     );
+    // Tests that wait for room start by themselves too, so it is no refusal.
+    const held = withPipeline(HELD);
+    await expect(held.merge()).rejects.toThrow(
+      "Not merged yet: The machine is full. Nothing needs to be done now: the affected tests run by themselves, so do not retry. You are woken when they end; merge it then.",
+    );
+    expect(held.writes).toEqual([]);
     const failed = withPipeline({ kind: "refused", reason: "A test fails each time." });
     await expect(failed.merge()).rejects.toThrow("does not merge by itself: A test fails");
     expect([...testing.writes, ...failed.writes]).toEqual([]);
@@ -1406,6 +1412,6 @@ test("tests on another machine keep the request and follow the pull request ther
   expect(f.followed).toMatchObject([{ environmentId: "env-9", nodeId: "bk_worker" }]);
   const held = onAnotherMachine(HELD);
   held.config.authorizedMerge = "on-request";
-  await expect(held.merge()).rejects.toThrow("you are woken when it can merge");
+  await expect(held.merge()).rejects.toThrow("merge it then without asking again");
   expect(held.conversation.requestedMerges).toMatchObject([{ waiting: true }]);
 });

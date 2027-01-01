@@ -70,6 +70,7 @@
           "packages/protocol/src/review-workflow.ts",
           "packages/protocol/src/scheduled-jobs.ts",
           "packages/protocol/src/terminal-websocket.ts",
+          "packages/protocol/src/testing/ports.ts",
           "packages/protocol/src/web-annotations.ts"
         ]
       }

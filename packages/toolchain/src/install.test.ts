@@ -114,6 +114,20 @@ describe("resolveToolchainSelection", () => {
   });
 });
 
+test("a running backend's own list of platforms stands in for the file's", async () => {
+  const selection = {
+    dataDir: await dataDir({ global: { enabledAgentPlatforms: ["claude"] } }),
+    platforms: ["codex", "cursor"] as const,
+  };
+  expect(await resolveToolchainSelection(selection)).toEqual({
+    tools: ["codex", "gh"],
+    source: "config",
+  });
+  const { ensure, calls } = fakeEnsure();
+  await installPinnedToolchains({ ...selection, ensure });
+  expect(calls[0]!.artifacts?.map((artifact) => artifact.name).sort()).toEqual(["codex", "gh"]);
+});
+
 test("keeps a running backend's tools beside the enabled platforms'", async () => {
   const directory = await dataDir({ global: { enabledAgentPlatforms: ["claude"] } });
   expect(await resolveToolchainSelection({ dataDir: directory, keep: ["codex", "gh"] })).toEqual({

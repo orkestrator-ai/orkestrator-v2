@@ -188,14 +188,34 @@ to everything it runs, on every machine it controls.
   [agent-accounts.md](agent-accounts.md#automatic-switching).
 - Machine-specific settings never travel: credentials and API keys, paths
   (including the default projects folder a copied project is cloned into),
-  installed or enabled platforms, container budgets, network policy,
-  previews, MCP servers and logs.
+  installed tools, container budgets, network policy, previews, MCP servers
+  and logs.
 - One exception, made only when the user asks: Use it here in a command
   node's Linear tab copies a connected leaf's Linear key to the command node
   once, over the node link (`copy_linear_connection_from_node`). Otherwise the
   window sends the key to each machine itself, and only board links and
   disconnects (by key fingerprint) sync; see
   [tickets.md](tickets.md#linear).
+- **Enabled agent platforms are each machine's own, and a leaf takes over newly
+  enabled ones.** The command node sends its list beside the preferences
+  (`enabledAgentPlatforms` in `sync_controller_settings`). The leaf enables what
+  was added since the last list it received, in its own config
+  (`ConfigRepository.enableAgentPlatforms`), and then downloads the tool itself
+  ([host-updates.md](host-updates.md#when-tools-are-downloaded)).
+  - A machine that was just added, or attached again after a detach, takes over
+    the whole list. One that was offline gets the difference when it connects.
+  - The leaf remembers the list (`controller-settings.json`), so a platform the
+    user disables on that machine stays disabled there until it is disabled and
+    enabled again on the command node.
+  - Disabling a platform on the command node disables nothing on its leaves, and
+    a platform that was taken over stays enabled after a detach.
+  - For a leaf attached before lists were sent, the first list is only
+    remembered: updating Orkestrator enables nothing by itself.
+  - With several command nodes attached, a platform newly enabled on any of them
+    is enabled. It does not change which one the leaf follows.
+  - If the leaf cannot save it, the preferences still apply and the next send
+    (a settings change or a new connection) tries again. An older node on either
+    side ignores the list.
 
 ## Node registry (on the command node)
 
@@ -1004,9 +1024,12 @@ The command node routes the read through `invoke_on_node`. The internal
 | `filter` | Case-insensitive substring of the redacted line, up to 128 characters |
 | `regex` | Default false. True allows literals, anchors `^` and `$`, dot, `.*` and alternatives separated by a vertical bar. Groups, character classes and other repetitions are refused. |
 | `setup` | Default false. True adds [how Orkestrator is set up](#how-orkestrator-is-set-up-on-a-machine). The coordinator's tool always asks for it |
+| `machine` | Default false. True adds [what the machine can run and what keeps it busy](#what-a-machine-can-run-and-what-keeps-it-busy). The coordinator's tool always asks for it |
+| `lookFor` | With `machine`: up to 32 further programs and libraries to look for, by name. None is ever run |
+| `machineOnly` | With `machine`: reads no log, no failure and no process. Used when a build starts |
 | `omitHeartbeats` | Default false. True leaves bridge heartbeat lines (`[bridge-diagnostics] heartbeat`) out of `logs` and counts them in `heartbeatsOmitted`. The coordinator's tool asks for it unless it is called with `heartbeats: true` |
 
-Settings sends neither of the last two, and a leaf that predates them ignores
+Settings sends none of the last five, and a leaf that predates them ignores
 them.
 
 A heartbeat is about 1 KB and one is written per turn and minute while bridge
@@ -1067,7 +1090,7 @@ because it can hold paths or secrets. Any other failure says only that the
 reason is unknown.
 
 A refusal of the logs alone does not fail the coordinator's read. The answer
-then holds the setup part, leaves `logs` and `failures` out (an empty list
+then holds the setup and machine parts, leaves `logs` and `failures` out (an empty list
 would read as a quiet machine), and lists each absent part with its reason in
 `missing`. The read as a whole fails only when the machine cannot be reached,
 does not answer in time, rejects the token or refuses the filters.
@@ -1141,6 +1164,100 @@ enabled stay unknown, and a stored sign-in is `not-checked`. GitHub is
 `gh` is missing, its login cannot be read or a saved access token is used. Both
 reads share the 20 seconds, and the second gets at most eight of them.
 
+### What a machine can run and what keeps it busy
+
+`machine` and `processes` in the answer come from
+`apps/backend/src/core/machine-condition/`. Everything there only reads: it
+stops no process, starts no graphical program and runs nothing that a caller or
+a project named. `null` and `unknown` mean that it was not found out, never
+zero or missing.
+
+| Field | Meaning |
+| --- | --- |
+| `machine.canRun` | One entry each for Git, Docker, Docker's buildx and compose, a display, the libraries Electron, Chromium, Firefox and WebKit need, and on macOS the Xcode command-line tools and Xcode's first-launch setup, then every name in `lookFor`. `state` is `present`, `missing` or `unknown`. `missing` names the libraries that were not found |
+| `machine.disks` | The volume with Orkestrator's data and the one with new environments, one entry when they are the same: size, free space, and for 5 minutes and 1 hour `busyPercent` (how much of the time the disk had work) and `writeMs` (how long a write took on average) |
+| `machine.pauses` | For the same windows, the longest time the backend could do nothing else (`longestPauseMs`) and its longest write to its own database (`longestWriteMs`, null when nothing was written) |
+| `processes` | Up to ten, by processor use over one second: program name, pid, start time, `coresUsed` (1 is one whole core), memory and `belongsTo` |
+
+**Who gets it.** What the machine can run, its disks and its pauses need no
+[link proof](#storage-and-access). The processes do, as the logs do: without it
+they are not even read, and `missing` names them.
+
+**What it can run.** Docker counts as present only when it answers, so a stopped
+one is missing, with a note. A display counts only when something answers on its
+socket. Libraries come from the loader's own list (`ldconfig -p`) for the
+machine's processor. A system without that list, such as one that uses musl, is
+unknown. Each engine's list holds the names that the common distributions agree
+on, so a present entry is a strong hint and not a proof. A Mac needs no further
+libraries. There `xcode-select -p` is asked first: without the command-line
+tools `/usr/bin/git` and `xcodebuild` are stand-ins that open an installer, so
+they are not run. A present answer is used again for ten minutes and any other
+for one. Every caller waits at most five seconds for an entry, and a probe that
+hangs is not started a second time.
+
+A project names further programs and libraries under `machine` in
+[its rules file](test-step.md#what-a-machine-must-have). The coordinator's tool
+passes those names on as `lookFor`. A name is looked up in `PATH`, in the usual
+tool folders and in the loader's list, and anything but a plain file name is
+refused. One read looks up at most 32 names, and `projectNeedsProblem` says how
+many more there are. Reading the rules file gets three seconds of the read's own
+limit. When that is not enough, the machine is asked without the names and
+`projectNeedsProblem` says so.
+
+**Disks.** Linux counts in `/proc/diskstats`. The whole disk is measured, because
+another partition keeps it just as busy. macOS reports how long writes took but
+not how long a disk was busy, and not which of several disks holds a volume: its
+`busyPercent` is always null, and `writeMs` is null on a Mac with more than one
+disk. An idle disk and a mounted disk image count as disks too. Volumes without a
+device of their own, such as a network share, have no activity. Of a reading that
+began before a window only the part inside it counts, and time in which a disk
+reported nothing is not counted as idle. A folder that cannot be found out leaves
+its own volume unknown. The counters are read once a minute by the [load
+job](recurring-work.md) (B29) and kept in memory, so after a restart
+`coveredSeconds` is small.
+
+**Processes.** The name is the program's file name. Arguments, folders and
+environment variables are read only to tell whom a process belongs to, and are
+never in the answer, and neither is a user name. Where the program cannot be told
+from its arguments the name is `process`. A process that was already running but
+is missing from the first of the two listings is left out, because its use over
+that second is not known. macOS does not list the kernel's own work among the
+processes, so there the list can add up to less than the machine's load.
+Each `belongsTo` entry has a `kind`: `environment`, `test-profile`, or
+`orkestrator` for what the backend runs for itself. Its `state` is:
+
+| State | Meaning |
+| --- | --- |
+| `exists` | This Orkestrator has the environment, or the profile's folder is there |
+| `gone` | It was deleted, and the process is left over. Only the id is given |
+| `not-recorded` | Its worktree is there, or its container is another Orkestrator's, but this one does not know it |
+
+The owner is found from the recorded server processes, the container, the working
+folder, the program's own folder and `ORKESTRATOR_ENVIRONMENT_ID`, of the process
+and of what started it. Only when none of these says anything do paths in its
+arguments count, and only for an environment or a profile that is there: what
+such a path names otherwise is not repeated. An id from a variable or a container's
+label counts only in the form Orkestrator gives its ids. Each container is looked
+up once a read. On macOS the variable is not read, so a left-over process that
+changed its folder and lost its parent has no owner there. A list is used again
+for 15 seconds.
+
+**When a build starts.** `start_build_pipeline` compares what the ticket's checks
+need with the chosen machine (`control-mcp/build-machine-needs.ts`) and adds
+`checksNeed` to its answer: what is `missing` and what is `unknown`, each with the
+check that needs it. The needs come from the project's rules and from the program
+each command starts, such as `docker buildx`, `playwright` or `cargo`. A tool's name
+in a path, an argument or a line that is no command counts only through a project's
+rule. So a missing entry is a strong hint that a check will fail, not a proof. This
+is done after the start, within six seconds. It never refuses, delays or fails one.
+A build in a container is not compared, because a container has its own programs.
+What counts is where the build runs: one that reuses an environment has that
+environment's type, whatever the call asked for.
+
+**Older machines.** A leaf from before this part ignores the arguments, and
+`missing` says that the machine did not send it. At a build's start its needs are
+`unknown`.
+
 ### Storage and access
 
 Every backend writes enabled structured entries to
@@ -1169,10 +1286,11 @@ output. Pattern matching cannot identify an arbitrary unlabelled string as a
 secret.
 
 A regular gateway client, cookie session, workspace grant or relay cannot
-read the logs, failures, free disk space or worker status directly. A client
-with the gateway token that asks for `setup` gets that part, which it could
-read from the Settings commands too, and `withheld` names what it did not get
-and why. Grants and the relay do not reach the command at all. A machine's own
+read the logs, failures, busiest processes or worker status directly. A client
+with the gateway token that asks for `setup` or `machine` gets that part, free
+disk space included with `machine`, and `withheld` names what it did not get
+and why. It could read the setup part from the Settings commands too; the
+machine part holds no path, account name or environment. Grants and the relay do not reach the command at all. A machine's own
 coordinator needs no proof: the backend marks its in-process call
 (`CommandInvocation.ownDiagnostics`), which no request can set. The node link sends a proof on
 authenticated attachment, this read, [remote shell](remote-access.md)

@@ -7,6 +7,7 @@ import type { CommandContext } from "./context.js";
 import { ProjectGitService } from "../project-git-service.js";
 import { CoordinatorService } from "../coordinator/service.js";
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { runCommand } from "../shell.js";
 import {
   COORDINATOR_REQUEST_ID_REUSED_ERROR,
@@ -1032,18 +1033,20 @@ describe("coordinator command registry", () => {
       environmentType: "local",
     });
     await storage.addEnvironment(foreign);
-    await expect(
-      commands.get("send_coordinator_agent_mail")!(
-        {
-          ...scope,
-          requestId: "foreign-mail",
-          toEnvironmentId: foreign.id,
-          toTabId: "tab-1",
-          body: "Cross the boundary",
-        },
-        context,
-      ),
-    ).rejects.toThrow("must stay within their project");
+    // Another project's environment and one that is gone get the same answer.
+    for (const toEnvironmentId of [foreign.id, "deleted-environment"])
+      await expect(
+        commands.get("send_coordinator_agent_mail")!(
+          {
+            ...scope,
+            requestId: `mail-${toEnvironmentId}`,
+            toEnvironmentId,
+            toTabId: "tab-1",
+            body: "Cross the boundary",
+          },
+          context,
+        ),
+      ).rejects.toThrow(missingEnvironmentMessage(toEnvironmentId));
   });
 
   test("opens delegations only for scheduled mail; a follow-up joins the open one", async () => {

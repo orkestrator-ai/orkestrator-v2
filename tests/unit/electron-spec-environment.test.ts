@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseSync, visitorKeys, type Node } from "oxc-parser";
 
 import {
+  AUTOMATIC_TOOL_INSTALL_ENV,
   HOST_REACHABILITY_CHECK_ENV,
   electronSpecEnvironment,
 } from "../../e2e/agent-testing/electron-spec-environment";
@@ -66,21 +67,38 @@ function launchOptions(source: string): { line: number; text: string }[] {
 }
 
 describe("electronSpecEnvironment", () => {
-  test("turns the boot probe off and ignores the runner's own value", () => {
+  test("turns the boot probe and the tool downloads off and ignores the runner's own values", () => {
     const env = electronSpecEnvironment({
       PATH: "/bin",
       UNSET: undefined,
       [HOST_REACHABILITY_CHECK_ENV]: "on",
+      [AUTOMATIC_TOOL_INSTALL_ENV]: "on",
     });
-    expect(env).toEqual({ PATH: "/bin", [HOST_REACHABILITY_CHECK_ENV]: "off" });
+    expect(env).toEqual({
+      PATH: "/bin",
+      [HOST_REACHABILITY_CHECK_ENV]: "off",
+      [AUTOMATIC_TOOL_INSTALL_ENV]: "off",
+    });
+    // The name and value the backend obeys (its `index-automatic-tool-install.test.ts`).
+    expect(env.ORKESTRATOR_AUTOMATIC_TOOL_INSTALL).toBe("off");
   });
 
   test("keeps a value the spec passes, applies overrides and removes undefined ones", () => {
     const env = electronSpecEnvironment(
       { PATH: "/bin", ELECTRON_RUN_AS_NODE: "1" },
-      { ELECTRON_RUN_AS_NODE: undefined, ELECTRON_DEV: "1", [HOST_REACHABILITY_CHECK_ENV]: "on" },
+      {
+        ELECTRON_RUN_AS_NODE: undefined,
+        ELECTRON_DEV: "1",
+        [HOST_REACHABILITY_CHECK_ENV]: "on",
+        [AUTOMATIC_TOOL_INSTALL_ENV]: "on",
+      },
     );
-    expect(env).toEqual({ PATH: "/bin", ELECTRON_DEV: "1", [HOST_REACHABILITY_CHECK_ENV]: "on" });
+    expect(env).toEqual({
+      PATH: "/bin",
+      ELECTRON_DEV: "1",
+      [HOST_REACHABILITY_CHECK_ENV]: "on",
+      [AUTOMATIC_TOOL_INSTALL_ENV]: "on",
+    });
   });
 
   test("drops the parent app's environment from the runner but keeps a spec's override", () => {
@@ -100,6 +118,7 @@ describe("electronSpecEnvironment", () => {
       NODE_ENV: "development",
       ORKESTRATOR_AGENT_TEST_HEADLESS: "1",
       [HOST_REACHABILITY_CHECK_ENV]: "off",
+      [AUTOMATIC_TOOL_INSTALL_ENV]: "off",
     });
   });
 
@@ -109,6 +128,7 @@ describe("electronSpecEnvironment", () => {
       { home: "/h", profilePath: "/p" },
     );
     expect(env[HOST_REACHABILITY_CHECK_ENV]).toBe("off");
+    expect(env[AUTOMATIC_TOOL_INSTALL_ENV]).toBe("off");
   });
 
   test("uses the transport stack's fixture profile in place of an inherited profile", () => {

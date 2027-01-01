@@ -17,6 +17,7 @@ import { coordinatorRoleCapabilities } from "../control-mcp/tools.js";
 import { NodeCoordination } from "../nodes/node-coordination.js";
 import { EnvironmentMutationFence } from "../environments/replacement-fence.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { runCommand } from "../shell.js";
 import { StorageService, createEnvironment, createProject } from "../storage/service.js";
 
@@ -311,7 +312,7 @@ describe("fork_coordinator_worker", () => {
     const stranger = createEnvironment(other.id, { name: "stranger", environmentType: "local" });
     await storage.addEnvironment(stranger);
     await expect(fork({ requestId: "other", environmentId: stranger.id })).rejects.toThrow(
-      "not found in this project",
+      missingEnvironmentMessage(stranger.id),
     );
     expect(started).toEqual([]);
   });

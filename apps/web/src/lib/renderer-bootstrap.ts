@@ -12,6 +12,25 @@ function sourceFile(filename: string | undefined): string | undefined {
   return filename?.split(/[?#]/, 1)[0]?.split("/").pop() || undefined;
 }
 
+/**
+ * The browser's whole message when a size change is delivered one frame late.
+ * Current Chromium, WebKit and Firefox use the first text; older Chromium (114
+ * for one) uses the second.
+ */
+const RESIZE_OBSERVER_NOTICES: ReadonlySet<string> = new Set([
+  "ResizeObserver loop completed with undelivered notifications.",
+  "ResizeObserver loop limit exceeded",
+]);
+
+/**
+ * Whether a window error is that notice and not a failure. Exact texts only,
+ * and only when nothing was thrown: the browser sends the notice without an
+ * error object, so any other error that mentions `ResizeObserver` is kept.
+ */
+function isResizeObserverNotice(event: ErrorEvent): boolean {
+  return event.error == null && RESIZE_OBSERVER_NOTICES.has(event.message);
+}
+
 interface RendererModule {
   startRenderer(options?: { reportStartupError?: () => void }): Promise<void>;
 }
@@ -53,6 +72,7 @@ export async function bootstrapRenderer({
   // The error ring is separate from the startup markers: it never writes to the
   // console and never uses the `desktop.startup` area.
   target.addEventListener("error", (event) => {
+    if (isResizeObserverNotice(event)) return;
     reportStartupError();
     recordRendererFailure(event.error ?? event.message, "window");
     log.error("error.unhandled", {

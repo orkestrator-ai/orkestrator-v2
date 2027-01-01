@@ -42,7 +42,7 @@ export interface RerunFailuresOnMergeBaseOptions {
   now?: () => number;
 }
 
-const CHECKOUT_SCRIPT = `
+export const CHECKOUT_SCRIPT = `
   git -c core.hooksPath=/dev/null worktree add --detach --quiet "$1" "$2" &&
     git -C "$1" rev-parse --verify 'HEAD^{commit}'
 `;
@@ -60,7 +60,7 @@ const TEST_SCRIPT = `
   if [ -f bunfig.toml ] && [ ! -L bunfig.toml ]; then config=./bunfig.toml; fi
   exec "$ORKESTRATOR_BASELINE_BUN" test "./$file" --config="$config" --parallel=1 "$@" 2>&1
 `;
-const CLEANUP_SCRIPT = `
+export const CLEANUP_SCRIPT = `
   set -o pipefail
   git -c core.hooksPath=/dev/null worktree remove --force "$1" >/dev/null 2>&1 || true
   git worktree list --porcelain -z |
@@ -193,6 +193,9 @@ function diagnosticFor(result: MergeBaseRerunResult): string {
   if (!result.quiescent && result.quiescent !== undefined) return "process termination unconfirmed";
   if (result.timedOut) return "timed out";
   if (result.truncated) return "output limit exceeded";
+  if (result.leftovers) return "left processes running";
+  if (result.signal && /^SIG[A-Z0-9]{1,12}$/.test(result.signal))
+    return `ended by ${result.signal}`;
   const text = `${result.stderr ?? ""}\n${result.output}`;
   for (const [pattern, message] of [
     [/command not found|ENOENT/i, "required executable or file missing"],

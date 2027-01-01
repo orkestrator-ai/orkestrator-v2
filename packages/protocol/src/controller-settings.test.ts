@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { BackendId } from "./federation";
 import {
   MAX_INHERITED_SETTINGS_BYTES,
+  handedDownAgentPlatforms,
+  newlyEnabledAgentPlatforms,
   parseControllerSettingsStore,
   parseInheritedGlobalSettings,
+  pickHandedDownSettings,
 } from "./controller-settings";
 
 describe("controller settings snapshots", () => {
@@ -59,5 +62,55 @@ describe("controller settings snapshots", () => {
       }),
     ).toEqual({ version: 1, entries: [valid] });
     expect(parseControllerSettingsStore([])).toEqual({ version: 1, entries: [] });
+  });
+});
+
+describe("agent platforms a command node hands down", () => {
+  test("travel beside the preferences and are never one of them", () => {
+    const sent = pickHandedDownSettings({
+      terminalScrollback: 5_000,
+      enabledAgentPlatforms: ["grok", "claude"],
+      githubToken: "drop",
+    });
+    expect(sent).toEqual({ terminalScrollback: 5_000, enabledAgentPlatforms: ["grok", "claude"] });
+    // What a leaf lays over its own settings, on this release and on older ones.
+    expect(parseInheritedGlobalSettings(sent)).toEqual({ terminalScrollback: 5_000 });
+    expect(handedDownAgentPlatforms(sent)?.toSorted()).toEqual(["claude", "grok"]);
+  });
+
+  test("a list that was not sent differs from an empty one; unknown platforms are dropped", () => {
+    expect(handedDownAgentPlatforms({ terminalScrollback: 5_000 })).toBeUndefined();
+    expect(handedDownAgentPlatforms({ enabledAgentPlatforms: "claude" })).toBeUndefined();
+    expect(handedDownAgentPlatforms(null)).toBeUndefined();
+    expect(handedDownAgentPlatforms({ enabledAgentPlatforms: [] })).toEqual([]);
+    expect(handedDownAgentPlatforms({ enabledAgentPlatforms: ["claude", "later", 1] })).toEqual([
+      "claude",
+    ]);
+  });
+
+  test("only what was enabled since the last list is new", () => {
+    // Just attached: nothing was sent before.
+    expect(newlyEnabledAgentPlatforms(undefined, ["claude", "codex"])).toEqual(["claude", "codex"]);
+    expect(
+      newlyEnabledAgentPlatforms({ enabledAgentPlatforms: ["claude"] }, ["claude", "codex"]),
+    ).toEqual(["codex"]);
+    expect(newlyEnabledAgentPlatforms({ enabledAgentPlatforms: ["claude", "codex"] }, [])).toEqual(
+      [],
+    );
+    // Attached before lists were sent: nothing is known to be new.
+    expect(newlyEnabledAgentPlatforms({}, ["claude", "codex"])).toEqual([]);
+  });
+
+  test("the remembered list is read back, and a malformed one is left out", () => {
+    const entry = {
+      controllerId: "bk_command" as BackendId,
+      changedAt: "2026-10-22T00:00:00.000Z",
+      settings: {},
+    };
+    const read = (enabledAgentPlatforms: unknown) =>
+      parseControllerSettingsStore({ entries: [{ ...entry, enabledAgentPlatforms }] }).entries;
+    expect(read(["claude"])).toEqual([{ ...entry, enabledAgentPlatforms: ["claude"] }]);
+    expect(read([])).toEqual([{ ...entry, enabledAgentPlatforms: [] }]);
+    expect(read("claude")).toEqual([entry]);
   });
 });

@@ -675,6 +675,34 @@ export const getProjectSetupRequirementsCommand = defineCommand({
   critical: [],
 });
 
+const ProjectMachineNeedsSchema = Schema.Struct({
+  /** Programs and libraries the project's work needs, by name. */
+  needs: Schema.Array(Schema.String),
+  /** What a check needs when its text holds one of `when`. */
+  checks: Schema.Array(
+    Schema.Struct({ when: Schema.Array(Schema.String), needs: Schema.Array(Schema.String) }),
+  ),
+  /** Why the project's own names were not read. */
+  problem: Schema.NullOr(Schema.String),
+});
+export type ProjectMachineNeeds = typeof ProjectMachineNeedsSchema.Type;
+
+/**
+ * What the project's rules file says a machine must have (`machine` in
+ * `.orkestrator-change-tests.json`), read from the default branch of this
+ * machine's checkout without fetching. Names only, to look for; none is run.
+ */
+export const getProjectMachineNeedsCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_project_machine_needs",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ projectId: Schema.String }),
+  result: ProjectMachineNeedsSchema,
+  critical: [],
+});
+
 /**
  * The key this backend process gives its clients for the list cache they keep
  * on their own disk (plan item 2005, PL-1): 32 random bytes, base64url, made
@@ -768,5 +796,6 @@ export const PROJECTS_COMMANDS = [
   mergeProjectAgentsMdPrCommand,
   useHttpsGitRemoteCommand,
   getProjectSetupRequirementsCommand,
+  getProjectMachineNeedsCommand,
   getListCacheKeyCommand,
 ] as const;

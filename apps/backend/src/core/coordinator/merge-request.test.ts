@@ -135,6 +135,7 @@ function world() {
     targets: new Map<string, Awaited<ReturnType<ReadMergeTarget>> | Error>(),
     conversation,
     reads: [] as string[],
+    follows: [] as Record<string, unknown>[],
   };
   const storage = {
     getProject: async () => ({ gitUrl: "git@github.com:acme/repo.git" }),
@@ -145,6 +146,7 @@ function world() {
     coordinators: {
       mergeActivity: new MergeRequestActivity(),
       getCoordinatorWorkspace: async () => ({ id: "coord", conversations: [conversation] }),
+      listCoordinatorWorkflowAssociations: async () => state.follows,
     },
   } as unknown as MergeRequestStorage;
   for (const number of [7, 8, 9])
@@ -371,6 +373,35 @@ test("every later turn hears which requests wait and how to end one", async () =
   expect(answer!.requests).toEqual([]);
   expect(answer!.note).toContain("wait for tests: PR #8.");
   expect(answer!.note).toContain("cancel-merge");
+});
+
+test("a wake is promised only for a request whose pull request is followed here", async () => {
+  const w = world();
+  w.conversation.requestedMerges = [waiting(7), waiting(8)];
+  const follow = (number: number, extra: Record<string, unknown> = {}) => ({
+    kind: "pull-request",
+    coordinatorId: "coord",
+    conversationId: "main",
+    pullRequest: { source: "create-pr", prUrl: pull(number, "Acme/Repo") },
+    ...extra,
+  });
+  const note = async (...follows: Record<string, unknown>[]) => {
+    w.state.follows = follows;
+    return (await w.ask("Anything", { mayGrant: false }))!.note;
+  };
+  const some = await note(follow(7));
+  expect(some).toContain("Nothing needs to be done now for PR #7: you are woken");
+  expect(some).toContain("You are not woken for PR #8: call github_write kind merge again");
+  expect(await note(follow(7), follow(8))).not.toContain("not woken");
+  // None of these wakes this conversation for #8.
+  for (const other of [
+    follow(8, { terminalNotifiedAt: "2026-12-30T10:00:00.000Z" }),
+    follow(8, { coordinatorId: "another" }),
+    follow(8, { conversationId: "side" }),
+    follow(8, { pullRequest: { source: "create-pr" } }),
+    follow(8, { kind: "environment" }),
+  ])
+    expect(await note(follow(7), other)).toContain("not woken for PR #8");
 });
 
 test("a new turn keeps what waits, ends the rest and never extends a wait by itself", () => {

@@ -50,6 +50,7 @@ function gapReason(item: ChangeTestItem): string {
   } else {
     if (item.status === "failed" && !/^Ran no tests\b/.test(detail)) {
       parts.push("It failed, and the cause is unclear.");
+      if (item.causeTried) parts.push(sentence(item.causeTried));
     } else if (item.status !== "failed") parts.push("It gave no result.");
     if (detail) parts.push(detail);
     if (item.fixAsked) parts.push("One Fix did not settle it.");
@@ -63,6 +64,14 @@ function gapReason(item: ChangeTestItem): string {
   return text.length <= CHANGE_TEST_LIMITS.note
     ? text
     : `${text.slice(0, CHANGE_TEST_LIMITS.note - 1)}…`;
+}
+
+/**
+ * Lets the build go on with checks the change still makes fail. No Fix is left for
+ * them, and the pull request opens, but it is not ready.
+ */
+export function goOnUnrepaired(items: readonly ChangeTestItem[]): void {
+  for (const item of items) item.unrepaired = true;
 }
 
 export function recordGap(item: ChangeTestItem): void {

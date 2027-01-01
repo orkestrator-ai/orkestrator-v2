@@ -311,6 +311,12 @@ export interface MachineLoadSamplerOptions extends Partial<OsDescriptionDependen
   timers?: RecurringTimerFactory;
   diagnostics?: RecurringDiagnosticsRegistry | null;
   onError?: (error: unknown) => void;
+  /**
+   * Read with every sample and once at start: the disk counters
+   * (`machine-condition/disks.ts`), so that they need no timer of their own.
+   * It settles by itself and never throws.
+   */
+  alsoSample?: () => Promise<void>;
 }
 
 export class MachineLoadSampler {
@@ -349,6 +355,7 @@ export class MachineLoadSampler {
     const cpus = this.cpus();
     this.baseline = { at: this.now(), times: cpuTimes(cpus), cores: cpus.length };
     void this.resolveOsName();
+    void this.options.alsoSample?.();
     this.jobs = new BackendActivityJobs(
       [
         {
@@ -360,7 +367,10 @@ export class MachineLoadSampler {
           fixedRate: true,
           run: async () => {
             this.metrics.requested("machine-load-sample");
-            await this.metrics.observe("machine-load-sample", () => this.sample());
+            await this.metrics.observe("machine-load-sample", async () => {
+              await this.sample();
+              await this.options.alsoSample?.();
+            });
           },
           onError: (error) => {
             if (this.options.onError) this.options.onError(error);

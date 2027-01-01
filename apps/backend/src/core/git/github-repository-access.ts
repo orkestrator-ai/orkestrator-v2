@@ -861,19 +861,127 @@ export function graphQlChangesState(query: string): boolean {
   }
 }
 
+const REST_PATH_RULE =
+  "path must be a REST path on api.github.com starting with /, such as /repos/owner/name/releases.";
+
+/** Whether a path holds `..`, as written or encoded: a URL resolves both. */
+function climbs(path: string): boolean {
+  return /(?:\.|%2e){2}/i.test(path);
+}
+
 function boundedPayload(status: number, data: unknown): Json {
   const text = JSON.stringify(data) ?? "null";
   if (text.length <= L.apiChars) return { status, data, truncated: false };
   return { status, text: text.slice(0, L.apiChars), truncated: true };
 }
 
+const COMPARE_PATH = /^\/repos\/([^/]+)\/([^/]+)\/compare\/(.+)$/i;
+const COMPARE_FORMAT = "/repos/owner/name/compare/base...head";
+
+function comparePathError(reason: string): GitHubApiError {
+  return new GitHubApiError(`${reason} Use ${COMPARE_FORMAT}, with three dots.`, {
+    code: "validation",
+  });
+}
+
+/**
+ * One side of a comparison: a commit, tag or branch of the repository. Git
+ * allows no `..` in a name and no part that starts with a dot, so a side can
+ * never climb out of the compare path.
+ */
+function compareSide(value: string, repository: GitHubRepositoryRef): string {
+  const [first, ...rest] = value.split(":");
+  // GitHub also takes `owner:branch`, which names a fork when the owner is another.
+  if (rest.length > 1 || (rest.length === 1 && !sameName(first!, repository.owner)))
+    throw comparePathError("A comparison covers branches, tags and commits of one repository.");
+  const name = rest[0] ?? first!;
+  if (
+    !name ||
+    name.length > 255 ||
+    /[\s\u0000-\u001f\u007f\\]|\.\.|\.$/.test(name) ||
+    name.split("/").some((part) => !part || part.startsWith("."))
+  )
+    throw comparePathError("That is not a branch, tag or commit name.");
+  return encodePathSegment(value);
+}
+
+const sameName = (left: string, right: string): boolean =>
+  left.toLowerCase() === right.toLowerCase();
+
+/**
+ * The path of a comparison in one of the project's `own` repositories, rebuilt
+ * from its checked parts, or null when `path` is no comparison. Its `...` is
+ * the one place where a path may hold consecutive dots.
+ */
+function comparePath(path: string, own: readonly GitHubRepositoryRef[]): string | null {
+  const [pathname = "", ...query] = path.split("?");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const match = COMPARE_PATH.exec(decoded);
+  if (!match) return null;
+  const [, owner, name, range] = match;
+  const repository = own.find((ref) => sameName(ref.owner, owner!) && sameName(ref.name, name!));
+  if (!repository)
+    throw new GitHubApiError(
+      own.length > 0
+        ? `Only the project's own repository can be compared: ${own.map(gitHubRepositoryName).join(", ")}.`
+        : "Only the project's own repository can be compared, and this project has none on GitHub.",
+      { code: "validation" },
+    );
+  const sides = range!.split("...");
+  if (sides.length !== 2) throw comparePathError("A comparison names two commits or branches.");
+  const [base, head] = sides.map((side) => compareSide(side, repository));
+  const search = query.length > 0 ? `?${query.join("?")}` : "";
+  return `${repoPath(repository)}/compare/${base}...${head}${search}`;
+}
+
+/** What a comparison says without its patches, for one too large to return whole. */
+function compactComparison(data: Json): Json {
+  const commitOf = (value: unknown) => {
+    const commit = isRecord(value) ? value : {};
+    const detail = isRecord(commit.commit) ? commit.commit : {};
+    const author = isRecord(detail.author) ? detail.author : {};
+    return {
+      sha: stringValue(commit.sha),
+      message: clip(stringValue(detail.message).split("\n")[0] ?? "", 200),
+      author: login(commit.author) ?? optionalString(author.name) ?? null,
+      date: optionalString(author.date) ?? null,
+    };
+  };
+  return {
+    html_url: stringValue(data.html_url),
+    status: stringValue(data.status),
+    ahead_by: numberValue(data.ahead_by),
+    behind_by: numberValue(data.behind_by),
+    total_commits: numberValue(data.total_commits),
+    base_commit: commitOf(data.base_commit),
+    merge_base_commit: commitOf(data.merge_base_commit),
+    commits: records(data.commits).map(commitOf),
+    files: records(data.files).map((file) => ({
+      filename: stringValue(file.filename),
+      ...(file.previous_filename ? { previous_filename: stringValue(file.previous_filename) } : {}),
+      status: stringValue(file.status),
+      additions: numberValue(file.additions),
+      deletions: numberValue(file.deletions),
+    })),
+    left_out:
+      "Patches and commit details, because the whole comparison is too long. Compare fewer commits to read them.",
+  };
+}
+
 /**
  * A REST `GET` on api.github.com, or an executable GraphQL query document.
+ * `own` are the project's repositories, the only ones it compares commits of.
  */
 export async function readGitHubApi(
   token: string,
   args: { path?: string; graphql?: string; variables?: Record<string, unknown> },
   fetchImpl: GitHubFetch = fetch,
+  own: readonly GitHubRepositoryRef[] = [],
 ): Promise<Json> {
   const path = args.path?.trim();
   const graphql = args.graphql?.trim();
@@ -887,14 +995,27 @@ export async function readGitHubApi(
       !path.startsWith("/") ||
       path.startsWith("//") ||
       path.length > 2_000 ||
-      /\s|\.\.|[\u0000-\u001f]/.test(path) ||
+      /\s|[\u0000-\u001f]/.test(path) ||
       path.split("?")[0] === "/graphql"
     ) {
-      throw new GitHubApiError(
-        "path must be a REST path on api.github.com starting with /, such as /repos/owner/name/releases.",
-        { code: "validation" },
-      );
+      throw new GitHubApiError(REST_PATH_RULE, { code: "validation" });
     }
+    const comparison = comparePath(path, own);
+    if (comparison) {
+      const { data, response } = await githubRequest<unknown>(
+        token,
+        comparison,
+        "compare the commits",
+        { method: "GET", redirect: "manual" },
+        fetchImpl,
+        // Patches make it long; what does not fit an answer is left out below.
+        { maxResponseBytes: DETAIL_PAGE_BYTES, jsonOnly: true },
+      );
+      const whole = boundedPayload(response.status, data);
+      if (!whole.truncated || !isRecord(data)) return whole;
+      return { ...boundedPayload(response.status, compactComparison(data)), truncated: true };
+    }
+    if (climbs(path)) throw new GitHubApiError(REST_PATH_RULE, { code: "validation" });
     const { data, response } = await githubRequest<unknown>(
       token,
       path,

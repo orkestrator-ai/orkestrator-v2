@@ -448,6 +448,8 @@ test("precise repository resource profiles admit lightweight checks with spare h
     const done = await completed(root, run);
     expect(done.results[0]!.status).toBe("passed");
     expect(done.plan).toEqual(run.plan);
+    // What it really held, which the plan does not say. A repeat of it holds the same.
+    expect(done.results[0]!.resources).toEqual([]);
   } finally {
     scheduler.release(blocker);
     scheduler.close();
@@ -734,6 +736,7 @@ describe("repository-declared on-demand suites", () => {
       status: "passed",
     });
     expect(await output(root, full!)).toBe("fallback");
+    expect(full).not.toHaveProperty("resources");
     expect(full!.limitation).toBe(
       "Ran printf fallback in its place: .orkestrator-test-scheduler.json runs printf full only when the change touches scripts/test-tiers.ts, and this change does not",
     );

@@ -227,12 +227,12 @@ export class BuildPipelineInteractions {
     const resolutionSnapshot = await provider.interactions.listPendingInteractions(
       session.sdkSessionId,
     );
-    const requestStillLive = resolutionSnapshot.requests.some(
+    const liveRequest = resolutionSnapshot.requests.find(
       (request) => request.id === pending!.interactionId,
     );
     let outcome: AgentInteractionOutcome;
     const resolvedAt = Date.now();
-    if (!requestStillLive) {
+    if (!liveRequest) {
       // The crash boundary may be immediately after the provider accepted the
       // response. A full authoritative snapshot proving absence is sufficient
       // reconciliation; never re-dispatch an ambiguous response.
@@ -246,7 +246,8 @@ export class BuildPipelineInteractions {
           interactionId: pending.interactionId,
           sessionId: session.sdkSessionId,
           action: pending.action === "decline-and-continue" ? "decline" : "deny",
-          resolvedAt,
+          // The bridge stamped the request, and its clock may run ahead of ours.
+          resolvedAt: Math.max(resolvedAt, liveRequest.createdAt),
         },
       );
       let terminal = applied.result === "applied";

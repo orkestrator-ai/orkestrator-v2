@@ -1,48 +1,48 @@
 import { describe, test, expect } from "bun:test";
-import { formatElapsed, formatElapsedWithHours } from "./format-elapsed";
+import { formatElapsed, formatElapsedTenths } from "./format-elapsed";
 
 describe("formatElapsed", () => {
-  test("formats 0 seconds", () => {
-    expect(formatElapsed(0)).toBe("0s");
+  test.each([
+    [0, "0s"],
+    [1, "1s"],
+    [59, "59s"],
+    [60, "1m 0s"],
+    [125, "2m 5s"],
+    [3_599, "59m 59s"],
+    [3_600, "1h 0m"],
+    [3_661, "1h 1m"],
+    [4_200, "1h 10m"],
+    // The minutes are complete ones: 33 seconds do not add another.
+    [1_043 * 60 + 33, "17h 23m"],
+    [90_061, "25h 1m"],
+  ])("formats %p seconds as %p", (seconds, expected) => {
+    expect(formatElapsed(seconds)).toBe(expected);
   });
 
-  test("formats seconds under a minute", () => {
-    expect(formatElapsed(1)).toBe("1s");
-    expect(formatElapsed(30)).toBe("30s");
-    expect(formatElapsed(59)).toBe("59s");
-  });
-
-  test("formats exactly 60 seconds as 1m 0s", () => {
-    expect(formatElapsed(60)).toBe("1m 0s");
-  });
-
-  test("formats minutes and seconds", () => {
-    expect(formatElapsed(90)).toBe("1m 30s");
-    expect(formatElapsed(125)).toBe("2m 5s");
-  });
-
-  test("formats large values", () => {
-    expect(formatElapsed(3661)).toBe("61m 1s");
+  test.each([
+    [59.4, "59s"],
+    [59.5, "1m 0s"],
+    [119.7, "2m 0s"],
+    [3_599.6, "1h 0m"],
+    [7_199.5, "2h 0m"],
+  ])("rounds %p before splitting, so no unit reads 60", (seconds, expected) => {
+    expect(formatElapsed(seconds)).toBe(expected);
   });
 });
 
-describe("formatElapsedWithHours", () => {
-  test("matches the minute-only formatter below an hour", () => {
-    expect(formatElapsedWithHours(0)).toBe("0s");
-    expect(formatElapsedWithHours(59)).toBe("59s");
-    expect(formatElapsedWithHours(125)).toBe("2m 5s");
-    expect(formatElapsedWithHours(3599)).toBe("59m 59s");
-  });
-
-  test("carries an hour unit from exactly one hour", () => {
-    expect(formatElapsedWithHours(3600)).toBe("1h 0m 0s");
-    expect(formatElapsedWithHours(3661)).toBe("1h 1m 1s");
-  });
-
-  test("keeps a task that outlived its turn readable", () => {
-    // The whole point of the second formatter: `formatElapsed` reports this as
-    // "185m 3s", which the reader has to divide before it means anything.
-    expect(formatElapsedWithHours(11_103)).toBe("3h 5m 3s");
-    expect(formatElapsedWithHours(90_061)).toBe("25h 1m 1s");
+describe("formatElapsedTenths", () => {
+  test.each([
+    [0, "0.0s"],
+    [300, "0.3s"],
+    [46_200, "46.2s"],
+    [59_900, "59.9s"],
+    [59_960, "1m 0s"],
+    [60_000, "1m 0s"],
+    [781_500, "13m 2s"],
+    [3_599_700, "1h 0m"],
+    [3_969_300, "1h 6m"],
+    [3_971_100, "1h 6m"],
+  ])("formats %p ms as %p", (ms, expected) => {
+    expect(formatElapsedTenths(ms)).toBe(expected);
   });
 });

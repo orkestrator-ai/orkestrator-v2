@@ -1343,7 +1343,7 @@ main().catch(() => { stop("Validation worker failed"); process.exitCode = 1; });
 // comes separately from the parent, so even a syntactically valid edit or
 // truncation cannot reach the embedded program. Never print parser errors:
 // they can include the request. The plan itself is capped at 24,000 bytes.
-const MAX_LAUNCH_BYTES = 1024 * 1024;
+export const MAX_LAUNCH_BYTES = 1024 * 1024;
 const VALIDATION_LAUNCHER = String.raw`
 async function launch() {
   const bytes = Buffer.allocUnsafe(${MAX_LAUNCH_BYTES});

@@ -28,15 +28,19 @@ import {
   type ReviewValidationControlAction,
   validationControlRequest,
 } from "./validation-worker.js";
+import { nearLimitWorker } from "./validation-worker-test-support.js";
 
 const image = process.env.ORKESTRATOR_TEST_DOCKER_IMAGE;
 const dockerAvailable =
   Boolean(image) && spawnSync("docker", ["version"], { stdio: "ignore" }).status === 0;
 
-const LARGE_WORKER = `
+const largeWorker = (run: ReviewValidationRun) =>
+  nearLimitWorker(
+    { root: "/workspace", run, action: "start" },
+    `
   require("node:fs").appendFileSync(input.root + "/.orkestrator/launches", "1");
-  /*${"x".repeat(128 * 1024)}*/
-  ${REVIEW_VALIDATION_WORKER}`;
+  ${REVIEW_VALIDATION_WORKER}`,
+  );
 
 function inContainer(containerId: string, script: string) {
   const run = spawnSync("docker", ["exec", containerId, "sh", "-c", script], {
@@ -177,9 +181,10 @@ describe.skipIf(!dockerAvailable)("review validation over docker exec -i", () =>
         }),
       ),
     );
-    expect((await control(run, "start", { worker: LARGE_WORKER })).plan).toEqual(run.plan);
+    const worker = largeWorker(run);
+    expect((await control(run, "start", { worker })).plan).toEqual(run.plan);
     // A repeated start reconnects to the claimed run and launches nothing.
-    expect((await control(run, "start", { worker: LARGE_WORKER })).id).toBe(run.id);
+    expect((await control(run, "start", { worker })).id).toBe(run.id);
     const done = await until(run, (next) => next.status === "completed");
     expect(done.results.map((result) => result.status)).toEqual(Array(4).fill("passed"));
     expect(inContainer(containerId, "cat /workspace/.orkestrator/steps").stdout).toBe(
@@ -193,7 +198,7 @@ describe.skipIf(!dockerAvailable)("review validation over docker exec -i", () =>
       command("first", "sleep 60", { timeoutMs: 60_000 }),
       command("second", "sleep 59", { timeoutMs: 60_000 }),
     ]);
-    await control(run, "start", { worker: LARGE_WORKER });
+    await control(run, "start", { worker: largeWorker(run) });
     await until(run, (next) => next.results[0]?.status === "running");
     const stopped = await control(run, "stop-command", { resultId: "first" });
     expect(stopped.results[0]?.status).toBe("incomplete");

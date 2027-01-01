@@ -59,7 +59,7 @@ import { ModelRestartDialog, MultiReviewRestartDialog } from "./MultiReviewResta
 import { usePipelineCodeRewind } from "@/components/build-pipeline/PipelineCodeRewindDialog";
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import { useScrollOffsetAcrossHide } from "@/hooks/useScrollOffsetAcrossHide";
-import { formatElapsedWithHours } from "@/lib/format-elapsed";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { formatTokenCount } from "@/lib/context-usage";
 import { cn } from "@/lib/utils";
 import { formatRuntimeParts, runtimeParts, type RuntimeParts } from "@/lib/review/runtime-summary";
@@ -472,7 +472,7 @@ function MultiReviewElapsed({
   return (
     <span data-testid="multi-review-elapsed">
       {" · "}
-      <span className="font-mono tabular-nums">{formatElapsedWithHours(elapsedSeconds)}</span>
+      <span className="font-mono tabular-nums">{formatElapsed(elapsedSeconds)}</span>
     </span>
   );
 }

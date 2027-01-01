@@ -2,6 +2,7 @@ import { createRef, useLayoutEffect, useState } from "react";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { NativeComposeBar } from "./NativeComposeBar";
 import { QueuedPromptStack } from "./QueuedPromptStack";
 import type { MentionableInputRef } from "./MentionableInput";
@@ -480,6 +481,61 @@ describe("QueuedPromptStack without a queue manager", () => {
     expect(
       screen.getByRole("button", { name: /^Steer queued prompt/ }).getAttribute("aria-label"),
     ).toBe("Steer queued prompt 1 of 3: Compare against this");
+  });
+});
+
+describe("QueuedPromptStack quotes", () => {
+  afterEach(() => cleanup());
+
+  test("queued and waiting rows read as the user wrote them and count the quotes", () => {
+    const quotes = [{ id: "a", text: "The cache is never cleared", comment: "Is this true?" }];
+    const commented = buildPromptWithTranscriptAnnotations("", quotes);
+    render(
+      <QueuedPromptStack
+        queue={{
+          length: 2,
+          items: [
+            { id: "q1", text: commented, onSteer: () => {} },
+            { id: "q2", text: buildPromptWithTranscriptAnnotations("Check the store", quotes) },
+          ],
+          waiting: [
+            { id: "w1", text: commented, note: "Waiting", onInterrupt: () => {} },
+            {
+              id: "w2",
+              text: buildPromptWithTranscriptAnnotations("", [{ ...quotes[0]!, comment: "" }]),
+              note: "Waiting",
+            },
+          ],
+        }}
+        onExit={() => {}}
+      />,
+    );
+    const strip = screen.getByTestId("compose-queue-strip");
+    expect(strip.outerHTML).not.toContain("orkestrator_transcript_annotations");
+    expect(strip.outerHTML).not.toContain("userComment");
+    expect(screen.getAllByTitle("Is this true?")).toHaveLength(2);
+    expect(screen.getByTitle("Check the store").textContent).toBe("Check the store");
+    // The row's own text, and the tooltip of its sign.
+    expect(screen.getAllByTitle("“The cache is never cleared”")).toHaveLength(2);
+    expect(screen.getAllByTestId("queued-prompt-quotes").map((sign) => sign.textContent)).toEqual([
+      "1 quote",
+      "1 quote",
+      "1 quote",
+      "1 quote",
+    ]);
+    expect(
+      screen.getAllByRole("img", {
+        name: /^1 quote: “The cache is never cleared”\s+Your comment: Is this true\?$/,
+      }),
+    ).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "Steer queued prompt 1 of 2: Is this true?" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Interrupt and send waiting message 1 of 2: Is this true?",
+      }),
+    ).toBeTruthy();
   });
 });
 

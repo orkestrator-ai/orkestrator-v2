@@ -1,0 +1,33 @@
+
+Running 5 tests using 1 worker
+
+  ✘  1 a.spec.ts:3:3 › in order › a 1 (3ms)
+  -  2 a.spec.ts:4:3 › in order › a 2
+  ✓  3 b.spec.ts:2:1 › b 1 (0ms)
+  -  4 b.spec.ts:3:6 › b 2
+  ✓  5 c.spec.ts:2:1 › c 1 (0ms)
+
+
+  1) a.spec.ts:3:3 › in order › a 1 ────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | test.describe.serial("in order", () => {
+    > 3 |   test("a 1", () => { expect(1).toBe(2); });
+        |                                 ^
+      4 |   test("a 2", () => {});
+      5 | });
+      6 |
+        at /work/shelf/a.spec.ts:3:33
+
+    Error Context: test-results/a-in-order-a-1/error-context.md
+
+  1 failed
+    a.spec.ts:3:3 › in order › a 1 ─────────────────────────────────────────────────────────────────
+  1 skipped
+  1 did not run
+  2 passed (438ms)

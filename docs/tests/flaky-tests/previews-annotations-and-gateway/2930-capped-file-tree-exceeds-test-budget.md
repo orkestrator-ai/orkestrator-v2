@@ -1,7 +1,7 @@
 # Capped file-tree browser journey runs at its 120 s test budget
 
 - **ID:** 2930
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-02
 - **Test:** `capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
 - **File:** `e2e/agent-testing/browser-gateway.spec.ts:751`
@@ -290,3 +290,44 @@ assertion, in the phone layout after the final reload.
 - **Not known:** why the list stayed empty. The causes above concern
   `build/.turbo` and the projects drawer, not this folder. The trace again
   exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
+## Second recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `f6c3deff8`, branch `webkit-scroll-jump-4208da2ad5c4-r1` at
+`293e8348c`, which changes only the transcript scroll controller and its helpers,
+two component browser specs with a helper, and documents. The Test step of a build
+ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
+50, 36 and 12 cases passed and this one failed, at the same last assertion
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`) with the same message.
+
+- **Seen in the failure snapshot:** the same state as above. `build` and `.turbo`
+  were expanded with `fresh.o` and `inactive.o` listed, and `src` was expanded
+  with an empty list, no error and no loading text. The open tab was a terminal
+  and no transcript was on the page.
+- **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
+  imports the changed scroll modules, and the earlier recurrence shows the same
+  state without them.
+- **Not known at the time:** why the list stayed empty; the next section has the
+  cause. The trace again exceeded the 64 MiB sanitizer limit, which
+  the run also reported as an error outside any test. The case was not rerun alone.
+
+## Recurrence and resolution (2026-12-31), `src` open but out of view
+
+- **Answers both recurrences above:** same assertion, same layout, and their bases
+  `9459fc71d` and `f6c3deff8` contain the change named below.
+- **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
+  alone: after the last reload, at phone width, `cap-source.ts` was not visible
+  within 30 s. This was a steady failure, not a flake.
+- **Root cause:** in the test. Since `71df45594` (#3129) the file tree draws only
+  the rows near the view. After the reload `build` (5,000 rows) and `src` are
+  still open. The test's `expandFolder("src")` saw an open folder and did
+  nothing, so `src` stayed far below the view and its contents were not drawn.
+- **Fix:** `expandFolder` in `e2e/agent-testing/browser-gateway.spec.ts` focuses
+  the folder before it checks whether it is open. Focus scrolls to the folder, as
+  a person would. No app code, assertion or time limit changed.
+- **Reproduced:** yes, on one isolated profile with one worker. The old helper
+  failed at that wait and the new one passed. With the new helper and an app
+  temporarily changed not to draw the contents of `src` at phone width, the case
+  still failed at the same wait.
+- **Stress:** `mise run test:logged -- --name repeat3 -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts -g "capped file tree" --workers=1 --repeat-each=3`
+  passed 3 of 3 in 95 s (load average 44 to 62).

@@ -1,0 +1,4 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/build/shelf/4cc0e3c1e04275a9/out/shelf-4cc0e3c1e04275a9)
+     Running tests/a.rs (target/debug/build/shelf/445fff8dde5e7ece/out/a-445fff8dde5e7ece)
+     Running tests/b.rs (target/debug/build/shelf/ec709c547cea1f6e/out/b-ec709c547cea1f6e)

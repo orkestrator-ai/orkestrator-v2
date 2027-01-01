@@ -167,6 +167,45 @@ test("validation run and queue times share columns across mixed rows", async ({ 
   expect(alignment.queuedRights).toEqual([alignment.queuedRights[0]]);
 });
 
+test("long times read in minutes or hours and fit their columns", async ({ page }, testInfo) => {
+  await page.goto("/review-validation-output?long-times");
+  const table = page.getByRole("table", { name: "Validation commands" });
+  await expect(table).toBeVisible();
+  await page.screenshot({
+    path: `output/visual-previews/validation-long-times-${testInfo.project.name}.png`,
+  });
+
+  await expect(
+    page.getByText("Discovery and snapshot: 1m 1s. Validation: 1h 6m. Packaging: 0.2s."),
+  ).toBeVisible();
+  await expect(table.locator("[data-slot='validation-elapsed']")).toHaveText([
+    "1h 6m",
+    "13m 2s",
+    "1m 0s",
+    "1h 0m",
+    "0.9s",
+    "17h 23m",
+  ]);
+  await expect(table.locator("[data-slot='validation-queued']")).toHaveText([
+    "13m 2s",
+    "17h 23m",
+    "",
+    "",
+    "",
+    "1.2s",
+  ]);
+  const lines = await table
+    .locator("[data-slot='validation-elapsed'], [data-slot='validation-queued']")
+    .evaluateAll((cells) =>
+      cells.map((cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+      }),
+    );
+  expect(Math.max(...lines)).toBe(1);
+});
+
 test("limited rows keep their column alignment and visible separation", async ({ page }) => {
   await page.goto("/review-validation-output");
 

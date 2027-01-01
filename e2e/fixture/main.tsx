@@ -1825,9 +1825,28 @@ const reviewValidationOutputRun: ReviewValidationRun = {
   ],
 };
 
+/** `?long-times`: a run of more than an hour, with commands just below and above whole units. */
+const longTimesValidationRun: ReviewValidationRun = {
+  ...reviewValidationOutputRun,
+  completedAt: "2026-09-08T21:06:11.100Z",
+  discoveryDurationMs: 61_000,
+  results: [
+    validationResult("test", "mise run test", 3_969_300, 781_500),
+    validationResult("cargo", longValidationCommand, 781_500, 62_613_000),
+    validationResult("typecheck", "mise run typecheck", 59_970),
+    validationResult("lint", "mise run lintfix", 3_599_700),
+    validationResult("format", "mise run formatcheck", 900),
+    validationResult("build", "mise run buildworld", 62_613_000, 1_200),
+  ],
+};
+
 function ReviewValidationOutputFixture() {
   const [visible, setVisible] = useState(true);
-  const [run, setRun] = useState(reviewValidationOutputRun);
+  const [run, setRun] = useState(() =>
+    new URLSearchParams(window.location.search).has("long-times")
+      ? longTimesValidationRun
+      : reviewValidationOutputRun,
+  );
   const runRequest = useRef<((snapshot: ReviewValidationRun) => void) | null>(null);
   return (
     <main className="min-h-screen bg-background p-4 text-foreground">

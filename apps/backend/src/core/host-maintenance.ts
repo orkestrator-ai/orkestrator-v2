@@ -372,7 +372,9 @@ export class HostMaintenanceService {
   /**
    * Settles work the previous process left in progress. Installing restarts
    * this backend; update settlement waits for markReady. Dependency tasks the restart cut
-   * short fail and can be started again.
+   * short fail and can be started again, and a finished repair that asked for a
+   * restart has now had it: a tool it lists that is missing later is missing
+   * for another reason, and must be offered for install.
    *
    * A host that never chose an update channel is pinned to the one its first
    * release came from, so a beta install that updates to a stable release
@@ -397,6 +399,14 @@ export class HostMaintenanceService {
           error: "The backend restarted before this finished; start it again",
           updatedAt: at,
           completedAt: at,
+        };
+        changed = true;
+      }
+      const repair = document.tasks["toolchain-repair"];
+      if (repair?.result?.restartRequired === true) {
+        document.tasks["toolchain-repair"] = {
+          ...repair,
+          result: { ...repair.result, restartRequired: false },
         };
         changed = true;
       }

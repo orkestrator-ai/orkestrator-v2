@@ -6,6 +6,7 @@ import {
 } from "@orkestrator/protocol/terminal-agent-launch";
 import { readClaudeDefaultModel } from "../claude-default-model.js";
 import { resolveManagedBinary } from "./agent-support.js";
+import { withMissingToolNotice } from "./terminal-tool-missing.js";
 import {
   resolveOpenCode2TerminalCommand,
   containerOpenCodeTerminalCommand,
@@ -623,7 +624,10 @@ export function registerTerminalCommands(
         if (isDefaultModelClaudeLaunch(terminalData)) {
           return terminalEnvironmentId(context, config)
             .then((environmentId) => readClaudeDefaultModel(context.storage, environmentId))
-            .then((model) => (model ? withClaudeLaunchModel(terminalData, model) : terminalData));
+            .then((model) => (model ? withClaudeLaunchModel(terminalData, model) : terminalData))
+            .then((line) =>
+              config.kind === "local" ? withMissingToolNotice(context, line) : line,
+            );
         }
         // A container's OpenCode tab runs its image's 2.x TUI (opencode2/container-terminal-launch.ts).
         if (config.kind === "container") {
@@ -633,7 +637,8 @@ export function registerTerminalCommands(
         // the shared interactive shell keep the user's defaults.
         const openCodeLaunch =
           config.kind === "local" ? parseTerminalOpenCodeLaunchCommand(terminalData) : null;
-        if (config.kind !== "local" || !openCodeLaunch) return terminalData;
+        if (config.kind !== "local") return terminalData;
+        if (!openCodeLaunch) return withMissingToolNotice(context, terminalData);
         // The managed OpenCode TUI with the host server's storage (opencode2/terminal-launch.ts).
         return resolveOpenCode2TerminalCommand(
           {

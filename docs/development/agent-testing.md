@@ -1230,8 +1230,8 @@ rather than running whatever version the host has on PATH. OpenCode, Cursor,
 Grok and Antigravity resolve **only** through the managed toolchain everywhere,
 by design (`opencode` on PATH is often 1.x, and `cursor` on PATH is the desktop
 editor). A profile without them
-reports `Cursor Agent is enabled but not installed yet` when a session is
-created, which reads like a broken install rather than a missing selection.
+reports `Grok Build is not installed on the machine this runs on` when a session
+is created, which reads like a broken install rather than a missing selection.
 A terminal tab is a shell, not a backend launch: a command typed there still
 resolves through the shell's PATH, with the managed directories first.
 

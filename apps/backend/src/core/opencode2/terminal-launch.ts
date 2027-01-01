@@ -23,6 +23,7 @@
  *   are unset, and a user `OPENCODE_CONFIG` reaches OpenCode only as its
  *   mirror.
  */
+import { missingAgentToolMessage } from "@orkestrator/protocol/agent-tools";
 import { openCode2TerminalInlineConfigScript } from "./user-config.js";
 import { quoteShell } from "../commands/agent-support.js";
 import { OPENCODE2_DISABLE_FILEWATCHER, OPENCODE2_FLAGS, openCode2HostPaths } from "./server.js";
@@ -111,9 +112,7 @@ export async function resolveOpenCode2TerminalCommand(
   }
   const cliPath = context.resolveCliPath();
   if (!cliPath) {
-    return openCode2TerminalUnavailableCommand(
-      "OpenCode is not installed yet. Restart Orkestrator to finish downloading it.",
-    );
+    return openCode2TerminalUnavailableCommand(missingAgentToolMessage("opencode"));
   }
   const env = context.env ?? process.env;
   const dataDir = context.storage.getDataDir();

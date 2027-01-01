@@ -10,11 +10,8 @@ import {
 } from "@orkestrator/protocol/host-maintenance";
 import type { CommandContext } from "../commands/index.js";
 import { HostMaintenanceError, type HostMaintenanceService } from "../host-maintenance.js";
-import {
-  startGhUpdate,
-  startImageUpdate,
-  startToolchainRepair,
-} from "../host-maintenance-tasks.js";
+import { startGhUpdate, startImageUpdate } from "../host-maintenance-tasks.js";
+import { repairHostToolchain } from "../host-toolchain-repair.js";
 import { PublicActionError } from "./errors.js";
 import { invalid, onlyActionKeys, optionalString } from "./input.js";
 import { registerReconciler, type ReconcileFunction } from "./reconciler.js";
@@ -256,7 +253,7 @@ function taskHandler<I>(
 const hostToolchainRepair = taskHandler(
   "host.toolchain.repair",
   () => ({}),
-  (context) => startToolchainRepair(context),
+  (context) => repairHostToolchain(context),
 );
 const hostImageUpdate = taskHandler(
   "host.image.update",

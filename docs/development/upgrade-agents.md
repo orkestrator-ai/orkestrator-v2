@@ -333,9 +333,10 @@ every backend-only host, then restart the service.
 - **It is idempotent and self-repairing.** Verified installs are reused (a repeat
   run takes about two seconds), and a binary that no longer matches its digest is
   fetched again.
-- **A running backend does not notice.** The default is chosen at startup, and
-  bridges already launched keep the executable they resolved, so restart after
-  installing.
+- **A running backend does not notice.** The default is chosen at startup, so
+  restart after installing. The repair a backend runs itself (**Install** or
+  **Repair agent tools** in Settings, `host.toolchain.repair`) needs no restart
+  ([host-updates.md](../architecture/host-updates.md#when-a-new-set-of-tools-takes-effect)).
 - **A service runs it for you.** A backend installed with `orkestrator service
   install` runs it before every start of a release, and its self-update runs the
   new release's installer before it restarts. Any other backend-only host does

@@ -37,7 +37,9 @@ export function currentToolchainBinDir(dataDir: string): string {
  * set it verified, so that is preferred once it exists. Before that, and for a
  * directory someone filled by hand, the plain `toolchains/bin` is what was always
  * searched. The choice is made at startup: a backend that was already running
- * when a new set was installed keeps the executables it resolved until restarted.
+ * when something else installed a new set keeps its own until restarted. Only
+ * the repair it runs itself moves it to the new set while it runs
+ * (`docs/architecture/host-updates.md`).
  *
  * The desktop app provisions the same data directory but hands its backend the
  * set directory directly and never writes `current`. A headless backend started

@@ -1010,9 +1010,12 @@ export function TerminalContainer({
           });
           // Register the environment so a later pane-layout announcement
           // can apply. finishHydration without a snapshot does not.
-          // Skip when a local record already exists: rewriting it would
+          // A record made by a tab opened during the read keeps its tabs and
+          // takes the container id, without which the backend refuses to save
+          // them. Skip a record that already has the id: rewriting it would
           // retrigger setup-session binding for a tab this renderer seeded.
-          if (!paneStore.environments.has(environmentId)) {
+          const localRecord = paneStore.environments.get(environmentId);
+          if (!localRecord || localRecord.containerId !== latestContainerId) {
             paneStore.initialize(latestContainerId, environmentId);
           }
           paneStore.finishHydration(environmentId);

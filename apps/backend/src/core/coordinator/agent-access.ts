@@ -117,7 +117,7 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
   },
   {
     id: "all-projects",
-    label: "read every visible project's status and everything waiting on the user",
+    label: "read every visible project's status and what waits on the user",
     brief: "read every visible project's status and what waits on the user",
     capability: "home-projects",
   },

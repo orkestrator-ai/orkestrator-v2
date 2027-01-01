@@ -71,6 +71,10 @@ import {
   buildOpenCode2GitHubEnvironmentPluginSource,
 } from "./container-server.js";
 import {
+  OPENCODE2_REVIEW_SHELL_PLUGIN_ID,
+  buildOpenCode2ReviewShellPluginSource,
+} from "./review-shell-plugin.js";
+import {
   OPENCODE2_CREDENTIAL_PLUGIN_ID,
   OPENCODE2_DISABLE_FILEWATCHER,
   OPENCODE2_FLAGS,
@@ -103,6 +107,7 @@ export function openCode2LaunchPlugins(): ReadonlyArray<{ id: string; source: st
       }),
     },
     { id: OPENCODE2_GITHUB_ENV_PLUGIN_ID, source: buildOpenCode2GitHubEnvironmentPluginSource() },
+    { id: OPENCODE2_REVIEW_SHELL_PLUGIN_ID, source: buildOpenCode2ReviewShellPluginSource() },
   ];
 }
 

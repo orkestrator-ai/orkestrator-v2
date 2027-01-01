@@ -2720,6 +2720,12 @@ To bump it:
      (`GET /api/experimental/job`, experimental upstream, `Job.Info`) and
      `DELETE /api/shell/{id}`, which a stop uses; then
      `opencode2-shell-timeout.live.test.ts`.
+   - How a shell command is split and checked (`shell/scan.ts`,
+     `shell/parse.ts`, `shell/permissions.ts`): a reviewer's rules and guard
+     (`opencode2/policy-rules.ts`, `review-shell-plugin.ts`) rely on it, and the
+     guard hands Git its settings in an `export` the check must go on dropping;
+     then `opencode2-review-shell.live.test.ts`, which refuses a binary that is
+     not the pin.
 
 At 2.3.0 (re-checked 2026-11-17, Linux x64, all without a login): the live
 set passed (52 tests in 20 files, the new `opencode2-subagents.live.test.ts`

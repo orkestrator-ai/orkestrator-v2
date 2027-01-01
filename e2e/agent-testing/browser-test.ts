@@ -71,10 +71,15 @@ export function moduleStatusFailure(status: number): string | undefined {
   return status === 200 || status === 304 ? undefined : `HTTP ${status}`;
 }
 
+/** A module load that went wrong: Chromium's error text, or the HTTP status it was answered with. */
+export interface ModuleLoadFailure {
+  url: string;
+  reason: string;
+}
+
 /**
  * How one page load went for a case that loads its modules through Chromium.
- * `failures` holds what went wrong with each module load (Chromium's error
- * text, or the HTTP status a load answered with). A load that lost modules
+ * `failures` holds the {@link ModuleLoadFailure.reason} of each lost module. A load that lost modules
  * only to host network changes says nothing about the gateway and is worth
  * loading again; anything else is a real failure.
  */
@@ -217,18 +222,36 @@ export const DIRECT_LOAD_NAVIGATION_MS = 30_000;
 export const DIRECT_LOAD_TIMEOUT_MS =
   150_000 + DIRECT_LOAD_ATTEMPTS * (2 * 3 * DIRECT_LOAD_NAVIGATION_MS + DIRECT_LOAD_WAIT_MS);
 
+const NAMED_MODULE_FAILURES = 10;
+
+/** Names the modules a network change does not explain, by path: a query adds only a version. */
+function describeModuleFailures(failures: readonly ModuleLoadFailure[]): string {
+  const named = [
+    ...new Set(
+      failures
+        .filter(({ reason }) => reason !== NETWORK_CHANGED)
+        .map(({ url, reason }) => `${new URL(url).pathname} (${reason})`),
+    ),
+  ];
+  const more = named.length - NAMED_MODULE_FAILURES;
+  return named.slice(0, NAMED_MODULE_FAILURES).join(", ") + (more > 0 ? ` and ${more} more` : "");
+}
+
 /** Keep exhausted churn distinct from real module failures and runner timeouts. */
 export async function runDirectLoads(
-  load: () => Promise<{ failures: string[]; rendered: boolean }>,
+  load: () => Promise<{ failures: ModuleLoadFailure[]; rendered: boolean }>,
 ): Promise<void> {
   for (let attempt = 1; attempt <= DIRECT_LOAD_ATTEMPTS; attempt += 1) {
     const { failures, rendered } = await load();
-    const outcome = directLoadOutcome(failures, rendered);
+    const outcome = directLoadOutcome(
+      failures.map(({ reason }) => reason),
+      rendered,
+    );
     if (outcome === "loaded") return;
     if (outcome !== "network-changed")
       throw new Error(
         failures.length
-          ? `module loads failed: ${[...new Set(failures)].join(", ")}`
+          ? `module loads failed: ${describeModuleFailures(failures)}`
           : "the renderer did not load, and no module load failed",
       );
   }

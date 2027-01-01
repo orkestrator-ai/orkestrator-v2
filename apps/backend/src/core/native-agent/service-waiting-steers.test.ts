@@ -26,8 +26,9 @@ const item = {
   text: "Use bun instead",
   model: "model-a",
   mode: "build",
+  fromPerson: true,
 };
-const tail = { id: "tail", text: "Next task" };
+const tail = { id: "tail", text: "Next task", fromPerson: true };
 
 async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 5_000;
@@ -224,6 +225,20 @@ describe("a steer the agent has not read yet", () => {
       // The caller replays its request: the queue already has it.
       expect(await steer()).toMatchObject({ outcome: "applied", deliveredAs: "queued" });
       expect(steers).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a steer the public CLI sent returns as an automated message", async () => {
+    await fixture(async ({ service, storage, identity, queueKey, answer }) => {
+      await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "From a script", automated: true },
+      });
+      answer("absent");
+      await until(async () => Boolean((await storage.getPromptQueue(queueKey))?.messages.length));
+      const [returned] = (await storage.getPromptQueue(queueKey))!.messages;
+      expect(returned).toMatchObject({ text: "From a script", preserveSessionMode: true });
+      expect(returned).not.toHaveProperty("fromPerson");
     });
   });
 

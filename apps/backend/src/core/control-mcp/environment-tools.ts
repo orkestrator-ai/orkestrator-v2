@@ -7,7 +7,9 @@ import { COORDINATOR_WORKER_PROMPT_FORMAT_RULE } from "@orkestrator/protocol/coo
 import {
   interactionModePreventsPlanMode,
   taskPlanModeProblem,
+  turnPreventsPlanMode,
 } from "@orkestrator/protocol/environment-interaction";
+import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { Schema } from "effect";
 import { describe, int, str, toolInput, withDefault } from "../tool-schema.js";
@@ -663,11 +665,6 @@ export function registerPromptTool(
       const interactionMode = isRecord(environment) ? environment.interactionMode : undefined;
       const problem = taskPlanModeProblem(interactionMode, conversationMode);
       if (problem) throw new Error(problem);
-      // Without a mode the prompt would take the one saved in the tab, where a
-      // person may have chosen Plan for their own prompts. This one is not theirs.
-      const mode =
-        conversationMode ??
-        (interactionModePreventsPlanMode(interactionMode) ? "build" : undefined);
       if (coordinatorScope) {
         await invoke(
           target
@@ -685,6 +682,14 @@ export function registerPromptTool(
       const layout = await inv<unknown>("get_pane_layout", { environmentId });
       const native = nativeTab(layout, tabId);
       if (!native) throw new Error(`Native agent tab not found: ${tabId}`);
+      // Without a mode the prompt would take the one saved in the tab, where a
+      // person may have chosen Plan for their own prompts. This one is not theirs.
+      // An agent without a mode of its own (OpenCode's profiles) keeps the tab's.
+      const buildsByDefault =
+        interactionModePreventsPlanMode(interactionMode) ||
+        (turnPreventsPlanMode({ interactionMode, byPerson: false }) &&
+          nativeAgentCapabilities(native.agent).composer.mode);
+      const mode = conversationMode ?? (buildsByDefault ? "build" : undefined);
       // From a turn the user did not start, the worker is told so, as mail is.
       const framed =
         coordinatorScope && (await coordinatorScopeTurnOrigin(invoke, coordinatorScope)) === "mail"

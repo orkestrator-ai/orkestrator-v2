@@ -1457,6 +1457,12 @@ export type NativeAgentSessionAction =
        */
       turnRequestId?: string;
       /**
+       * No person typed it: the public CLI or a schedule sent it. The turn a
+       * missed steer becomes is then guarded like any other automated turn, and
+       * the turn it joins does not become the user's. Absent: a person's.
+       */
+      automated?: true;
+      /**
        * The provider run the caller saw (`turn.runId` of the projection it
        * showed). When a different run is running, the steer missed its turn
        * and `onMissedTurn` applies, so a steer written for a turn that has

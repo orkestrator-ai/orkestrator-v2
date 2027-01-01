@@ -236,6 +236,8 @@ async function withBench(
     tabs?: string[];
     platform?: Platform;
     mode?: "plan" | "build";
+    /** What the stopped turn's record says about who sent it. */
+    turn?: { preventPlanMode?: boolean; userInteraction?: boolean };
     environment?: Record<string, unknown>;
   } = {},
 ): Promise<void> {
@@ -276,6 +278,7 @@ async function withBench(
         async () => ({
           dispatched: true,
           mode: options.mode ?? "plan",
+          ...options.turn,
         }),
       );
     }
@@ -595,6 +598,25 @@ describe("a request that is not the resume's own", () => {
       expect(bench.delivered).toEqual([RESEND]);
     });
   });
+});
+
+test.each([
+  ["an automated turn keeps its guard", { preventPlanMode: true }, { preventPlanMode: true }],
+  ["a person's turn stays theirs", { userInteraction: true }, { queuedByPerson: true }],
+] as const)("after the reset, %s", async (_name, turn, expected) => {
+  await withBench(
+    async (bench) => {
+      await bench.schedule();
+      await bench.at(DUE);
+      expect(bench.attempts).toHaveLength(1);
+      const { preventPlanMode, queuedByPerson } = bench.attempts[0]!;
+      expect({
+        ...(preventPlanMode === undefined ? {} : { preventPlanMode }),
+        ...(queuedByPerson === undefined ? {} : { queuedByPerson }),
+      }).toEqual(expected);
+    },
+    { mode: "build", turn },
+  );
 });
 
 describe("a steer the agent had not read when the limit stopped its turn", () => {

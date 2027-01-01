@@ -162,3 +162,37 @@ test("a person's Plan prompt parks its plan; a guarded Build prompt before or af
   await settled();
   expect(await plans()).toEqual([]);
 });
+
+test("a guarded prompt without a mode builds in a tab whose agent switched itself to plan", async () => {
+  const { base, headers } = shared;
+  await shared.agentEnv({});
+  const { id } = (await nativeFetch(`${base}/session/create`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({}),
+  }).then((r) => r.json())) as { id: string };
+  shared.track(id);
+  const get = <T>(path: string) =>
+    nativeFetch(`${base}/session/${id}${path}`, { headers }).then((r) => r.json()) as Promise<T>;
+  const mode = async () =>
+    (await get<{ composer: { selectedModeId?: string } }>("")).composer.selectedModeId;
+  const run = async (body: Record<string, unknown>) => {
+    const response = await nativeFetch(`${base}/session/${id}/prompt`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(202);
+    await waitFor(
+      () => get<{ status: string }>("/status"),
+      (state) => state.status === "idle",
+    );
+  };
+
+  await run({ prompt: "PLANSWITCH" });
+  expect(await mode()).toBe("plan");
+
+  await run({ prompt: "PLANEXIT", preventPlanMode: true });
+  expect(await mode()).toBe("build");
+  expect((await get<{ interactions: unknown[] }>("/interactions")).interactions).toEqual([]);
+});

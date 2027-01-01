@@ -13,6 +13,7 @@ import { agentMailSenderLabel } from "@/lib/chat/client-only-messages";
 import { deliverNowNotice, formatAgentMailTime, useAgentMailScope } from "./agent-mail-ui";
 import {
   AGENT_MAIL_HOURLY_LIMIT_REASON,
+  AGENT_MAIL_PLAN_MODE_REASON,
   agentMailAwaitingAgent,
   agentMailReleaseRefusal,
   isAgentMailBudgetHeld,
@@ -238,6 +239,8 @@ export function AgentMailBanner({
     text = "Message too large for mid-turn delivery · delivers in full when the turn ends";
   else if (pending?.placementReason === "steer-refused")
     text = "Couldn't deliver into the running turn · delivers when the turn ends";
+  else if (pending?.placementReason === AGENT_MAIL_PLAN_MODE_REASON)
+    text = "Delivery waits while this tab is in Plan mode";
   else if (delegationHeld) text = "Worker report waiting · delivers when the worker turn ends";
   else if (awaitingAgent.length > 0)
     text = `${awaitingAgent.length} message${awaitingAgent.length === 1 ? "" : "s"} in inbox · ${agentAvailable ? "waiting for an agent" : "enable a qualified agent in Settings"}`;

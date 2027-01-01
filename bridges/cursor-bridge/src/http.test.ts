@@ -621,7 +621,12 @@ describe("prompt dispatch", () => {
       // The next automated turn is guarded again.
       expect(await prompt({ mode: "build", preventPlanMode: true })).toBe("agent");
       expect(attached.slice(2)).toEqual([{ how: "resume", disallowedTools: ["switchMode"] }]);
-      expect(agent.sends).toHaveLength(4);
+
+      // Naming no mode, it is still a Build turn, whatever the tab was left in.
+      expect(await prompt({ mode: "plan" })).toBe("plan");
+      expect(await prompt({ preventPlanMode: true })).toBe("agent");
+      expect(state.preventPlanMode).toBe(true);
+      expect(agent.sends).toHaveLength(6);
     } finally {
       restoreAttach();
       restore();

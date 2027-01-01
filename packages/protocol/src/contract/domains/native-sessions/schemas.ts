@@ -482,6 +482,8 @@ export const SignInResendSchema = openRecord({
   reasoningEffort: optionalString,
   mode: Schema.optional(ConversationModeSchema),
   preventPlanMode: optionalBoolean,
+  /** A person sent the refused prompt, so its resend is theirs too. */
+  userInteraction: optionalBoolean,
   fastMode: optionalBoolean,
   subAgent: optionalString,
   includeLocalSettings: optionalBoolean,
@@ -514,6 +516,8 @@ export const PendingSteerSchema = openRecord({
    * mail, queue and pipeline steers, which must still reach the agent.
    */
   origin: Schema.optional(Schema.Literal("user")),
+  /** With `origin: "user"`: the public CLI or a schedule sent it, not a person. */
+  automated: Schema.optional(Schema.Literal(true)),
   state: Schema.Literals(["prepared", "unknown"]),
   /** Source reservation survives until delivery or definitive non-delivery. */
   sourceQueue: Schema.optional(Schema.Literal(true)),
@@ -557,6 +561,7 @@ export const WaitingSteerSchema = openRecord({
   interrupt: Schema.optional(Schema.Literal(true)),
   /** As on the pending record. Absent for a queued message and for mail. */
   origin: Schema.optional(Schema.Literal("user")),
+  automated: Schema.optional(Schema.Literal(true)),
   onMissedTurn: Schema.optional(Schema.Literals(["refuse", "new-turn"])),
   /**
    * The provider proved the agent never read it. It is kept until every steer

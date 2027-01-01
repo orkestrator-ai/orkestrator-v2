@@ -62,7 +62,7 @@ import {
   sendReviewedPrompt,
   type ReviewedSource,
 } from "./reviewed-prompt.js";
-import { steeredByPerson } from "./storage/index.js";
+import { steeredByPerson, steerSentByPerson } from "./storage/index.js";
 import { optionalText, requireProjectWorker, surfaceRecord } from "./worker-surface-runs.js";
 
 /**
@@ -288,7 +288,7 @@ function tabTarget(
     session: NonNullable<Awaited<ReturnType<typeof stored>>>,
   ): Promise<boolean> => {
     if (session.lastDispatchedTurn?.userInteraction) return true;
-    if (session.pendingSteer?.origin === "user") return true;
+    if (session.pendingSteer && steerSentByPerson(session.pendingSteer)) return true;
     if (!session.pendingSteer?.sourceQueue) return false;
     const queue = await context.storage.getPromptQueue(`${agent}\0${identity.logicalSessionKey}`);
     return steeredByPerson(queue?.inFlight?.message);

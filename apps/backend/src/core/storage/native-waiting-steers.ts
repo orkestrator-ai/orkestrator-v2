@@ -56,6 +56,7 @@ function waitingSteer(
     ...(pending.turnRequestId ? { turnRequestId: pending.turnRequestId } : {}),
     ...(pending.interrupt ? { interrupt: true } : {}),
     ...(pending.origin ? { origin: pending.origin } : {}),
+    ...(pending.automated ? { automated: true } : {}),
     ...(pending.onMissedTurn ? { onMissedTurn: pending.onMissedTurn } : {}),
     ...(queueMessage === undefined ? {} : { queueMessage }),
     createdAt: pending.createdAt,
@@ -182,10 +183,16 @@ export function parkedWaitingSteer(
     ...(steer.onMissedTurn ? { onMissedTurn: steer.onMissedTurn } : {}),
     ...(steer.interrupt ? { interrupt: true } : {}),
     ...(steer.origin ? { origin: steer.origin } : { sourceQueue: true }),
+    ...(steer.automated ? { automated: true } : {}),
     accepted: true,
     state: "unknown",
     createdAt: steer.createdAt,
   };
+}
+
+/** Whether a person typed this steer, rather than the public CLI, a schedule or mail. */
+export function steerSentByPerson(steer: { origin?: "user"; automated?: true }): boolean {
+  return steer.origin === "user" && steer.automated !== true;
 }
 
 /** Whether a queued message being steered is one a person sent. */
@@ -205,6 +212,6 @@ export function waitingSteerQueueItem(steer: PersistedNativeAgentWaitingSteer): 
     text: steer.text,
     command: { kind: "literal" },
     preserveSessionMode: true,
-    ...(steer.origin === "user" ? { fromPerson: true } : {}),
+    ...(steerSentByPerson(steer) ? { fromPerson: true } : {}),
   };
 }

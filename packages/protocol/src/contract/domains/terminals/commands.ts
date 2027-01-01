@@ -197,6 +197,9 @@ export const launchTerminalJobCommand = defineCommand({
     fastMode: optionalUnknown,
     activateTab: optionalUnknown,
     isReviewTab: optionalUnknown,
+    // For `claude-tmux`: the tab's Claude may not enter plan mode by itself,
+    // now or after a restart. Other tab types carry it in `data`.
+    preventPlanMode: Schema.optionalKey(Schema.Boolean),
   }),
   result: Schema.Struct({
     jobId: Schema.String,

@@ -450,12 +450,14 @@ describe("NativeAgentService", () => {
             prompt: "Explore alternatives",
             requestId: "user-1",
             mode: "build",
+            userInteraction: true,
           }),
         ).resolves.toMatchObject({ outcome: "accepted" });
         expect(stub.send.mock.calls.at(-1)?.[2]).not.toHaveProperty("preventPlanMode");
         expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
           requestId: "user-1",
           mode: "build",
+          userInteraction: true,
         });
       },
     );

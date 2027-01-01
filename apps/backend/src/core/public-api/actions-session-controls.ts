@@ -229,6 +229,8 @@ const sessionSteer: MutationActionHandler<TargetInput & { text: string }> = {
             // item instead of sending the text again. One bound to a run
             // (`--expect-run`) asked for that run only: it is refused instead.
             turnRequestId: operation.operationId,
+            // Counts as automated whoever runs the CLI, as a prompt sent here does.
+            automated: true,
             ...(input.expectedOperationId ? { onMissedTurn: "refuse" } : {}),
           },
         });

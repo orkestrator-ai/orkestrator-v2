@@ -123,7 +123,11 @@ export {
   type PromptQueueReservation,
   type PromptQueueRetryExpectation,
 } from "./prompts.js";
-export { steeredByPerson, type WaitingSteerEvidence } from "./native-waiting-steers.js";
+export {
+  steeredByPerson,
+  steerSentByPerson,
+  type WaitingSteerEvidence,
+} from "./native-waiting-steers.js";
 export { RETIRED_REVIEW_ENVIRONMENT_GONE, type RetirementSchedule } from "./retired-features.js";
 export type { StorageService } from "./service.js";
 export type {

@@ -9,6 +9,7 @@ import {
   invoke,
   waitForContainerOperationToSettle,
 } from "./container-wiring-support";
+import { watchRecoveryCopyReads } from "./recovery-copy-reads";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
@@ -188,10 +189,14 @@ test("Docker fixture rebuild keeps running while another environment is open and
   // refused by an operation this one started.
   await waitForContainerOperationToSettle(containerId, 4 * 60_000);
 
-  // A reload rehydrates the same state from the backend.
+  // A reload rehydrates the same state from the backend. A failure here also
+  // says what the page's reads returned (flake case 0953).
+  const copyReads = watchRecoveryCopyReads(page, testInfo);
   await loadAppWithDevRetry(page, testInfo, () => page.reload({ waitUntil: "domcontentloaded" }));
   await openContainerSection(page);
-  await expect(page.getByText("Before a rebuild").first()).toBeVisible({ timeout: 15_000 });
+  await copyReads.explain(containerId, () =>
+    expect(page.getByText("Before a rebuild").first()).toBeVisible({ timeout: 15_000 }),
+  );
   await page.keyboard.press("Escape");
 
   // Reviewed cleanup never offers the live environment's resources.

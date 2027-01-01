@@ -8,6 +8,7 @@ import {
   ALLOW_MISSING_PROTOCOL_BINARY_ENV,
   BACKEND_WORKERS_ENV,
   buildConcurrentGroups,
+  buildRunGroups,
   createTestLogDirectory,
   BROWSER_SUITE_TIMEOUT_MS,
   DEFAULT_TEST_GROUP_TIMEOUT_MS,
@@ -1622,6 +1623,15 @@ describe("scripts/test-all.ts", () => {
     for (const entry of invocations.filter((candidate) => candidate.name !== "ios")) {
       expect(entry.timeoutMs).toBeUndefined();
     }
+  });
+
+  test("gives every group of the slow tier 90 minutes, and no other tier's", () => {
+    const limits = (tier: "default" | "slow" | "all") =>
+      buildRunGroups(true, 18, false, undefined, tier).map((group) => group.timeoutMs);
+    expect(limits("slow").length).toBeGreaterThan(0);
+    expect(new Set(limits("slow"))).toEqual(new Set([90 * 60 * 1_000]));
+    expect(new Set(limits("default"))).toEqual(new Set([undefined]));
+    expect(new Set(limits("all"))).toEqual(new Set([undefined]));
   });
 
   test("gives only the full browser suite 90 minutes when it is logged", () => {

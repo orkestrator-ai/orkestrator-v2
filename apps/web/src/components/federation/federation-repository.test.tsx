@@ -277,7 +277,7 @@ test("a repository heading summarizes machines and environments and lists every 
   ).toBe("teal");
   expect(within(heading).getByText("acme/").classList).toContain("text-muted-foreground");
   expect(within(heading).getByText("app").classList).toContain("text-foreground");
-  expect(within(heading).getByText("2 machines · 2 environments")).toBeTruthy();
+  expect(within(heading).getByText("2 machines · 2/2 environments")).toBeTruthy();
   expect(
     screen.getByRole("button", { name: "New environment in acme/app" }).getAttribute("title"),
   ).toBe("New environment on Machine A");
@@ -598,5 +598,5 @@ test("a repository with one visible environment uses singular summary labels and
     );
   });
   const heading = screen.getByRole("button", { name: "Open acme/app on Machine A" });
-  expect(within(heading).getByText("1 machine · 1 environment")).toBeTruthy();
+  expect(within(heading).getByText("1 machine · 1/1 environment")).toBeTruthy();
 });

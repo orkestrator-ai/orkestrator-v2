@@ -270,7 +270,7 @@ describe("HierarchicalSidebar", () => {
       await waitFor(() => expect(tile.getAttribute("data-machine-color")).toBe("violet"));
       // No machine sections or per-project headings under the repository.
       expect(screen.queryByTestId("machine-section-header") === null).toBe(true);
-      expect(within(list).getByText("1 machine")).toBeTruthy();
+      expect(within(heading).getByText("1 machine")).toBeTruthy();
       fireEvent.contextMenu(heading);
       expect(screen.queryByText("Add to Folder") === null).toBe(true);
       expect(screen.getByText("Repository settings")).toBeTruthy();
@@ -320,7 +320,7 @@ describe("HierarchicalSidebar", () => {
       );
       const list = await screen.findByTestId("federated-repository-list");
       // Both bound checkouts contribute, but count as only one machine.
-      expect(await within(list).findByText("2 machines · 3 environments")).toBeTruthy();
+      expect(await within(list).findByText("2 machines · 0/3 environments")).toBeTruthy();
       expect(within(list).queryByText(/This computer · /) === null).toBe(true);
       expect(within(list).getByRole("button", { name: /^First worker, on / })).toBeTruthy();
       expect(within(list).getByRole("button", { name: /^Second worker, on / })).toBeTruthy();
@@ -709,13 +709,13 @@ describe("HierarchicalSidebar", () => {
     const view = renderInAppCommandScope(<HierarchicalSidebar />);
     const home = screen.getByRole("button", { name: "Orkestrator" });
     // The project's environment list has not been read: more may follow.
-    expect(within(home).getByText("1 machine · 1+ environments")).toBeTruthy();
+    expect(within(home).getByText("1 machine · 0/1+ environments")).toBeTruthy();
     act(() =>
       appCommandStore(environmentStore).setState({
         authoritativeProjectIds: new Set([project.id]),
       }),
     );
-    expect(within(home).getByText("1 machine · 1 environment")).toBeTruthy();
+    expect(within(home).getByText("1 machine · 0/1 environment")).toBeTruthy();
     expect(screen.getByTestId("sidebar-list-content").className).toBe("pb-2");
 
     projectsValue = [];
@@ -763,7 +763,7 @@ describe("HierarchicalSidebar", () => {
 
     renderInAppCommandScope(<HierarchicalSidebar />);
 
-    expect(screen.getByLabelText("3 environments")).toBeTruthy();
+    expect(screen.getByText("0 of 3 environments active")).toBeTruthy();
     expect(screen.getByLabelText("1 waiting environment")).toBeTruthy();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "Create environment" }));
@@ -2851,7 +2851,7 @@ describe("HierarchicalSidebar", () => {
     });
     const view = renderInAppCommandScope(<HierarchicalSidebar />);
     expect(screen.queryByText("project-home") === null).toBe(true);
-    const projectButton = screen.getByRole("button", { name: /Project One 1/ });
+    const projectButton = screen.getByRole("button", { name: "Project One" });
     expect(projectButton.getAttribute("aria-current")).toBe("page");
     fireEvent.click(projectButton);
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("coordinator");
@@ -2859,7 +2859,7 @@ describe("HierarchicalSidebar", () => {
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("home");
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("home");
     act(() => useUIChromeStore.getState().setEnvironmentSortMode("activity"));
-    expect(screen.getByLabelText("1 environment")).toBeTruthy();
+    expect(screen.getByText("0 of 1 environment active")).toBeTruthy();
     expect(screen.getByLabelText("1 waiting environment")).toBeTruthy();
     const activityHome = screen.getByRole("button", { name: "Project One home needs attention" });
     expect(within(activityHome).getByText("Project One home — needs attention")).toBeTruthy();
@@ -2902,7 +2902,7 @@ describe("HierarchicalSidebar", () => {
     fireEvent.change(await screen.findByRole("combobox"), { target: { value: "project-home" } });
     expect(screen.queryByRole("option") === null).toBe(true);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Project One 1" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Project One" }));
     fireEvent.click(screen.getByText("Delete project"));
     await screen.findByText(/includes the project home/);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));

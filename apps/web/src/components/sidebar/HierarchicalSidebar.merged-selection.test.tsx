@@ -179,21 +179,21 @@ test("local project order responds to inactive-environment interactions and igno
   renderList(projects, [first, second], {}, [], undefined, false);
   const order = () =>
     screen
-      .getAllByRole("button", { name: /^Project p[12] 1$/ })
+      .getAllByRole("button", { name: /^Project p[12]$/ })
       .map((heading) => heading.textContent);
-  await waitFor(() => expect(order()).toEqual(["Project p21", "Project p11"]));
+  await waitFor(() => expect(order()).toEqual(["Project p20/1", "Project p10/1"]));
   act(() => appCommandStore(uiStore).getState().selectProjectAndEnvironment("p2", "b1"));
   act(() =>
     environments.setEnvironments([{ ...first, lastActivityAt: "2026-01-03T00:00:00Z" }, second]),
   );
-  expect(order()).toEqual(["Project p21", "Project p11"]);
+  expect(order()).toEqual(["Project p20/1", "Project p10/1"]);
   act(() =>
     environments.setEnvironments([
       { ...first, lastUserInteractionAt: "2026-01-04T00:00:00Z" },
       second,
     ]),
   );
-  expect(order()).toEqual(["Project p11", "Project p21"]);
+  expect(order()).toEqual(["Project p10/1", "Project p20/1"]);
   expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("b1");
 });
 

@@ -20,6 +20,7 @@ import { CodeRewindPreviewSchema } from "../pipelines/schemas.js";
 import { multiReviewDomain } from "./domain.js";
 import {
   ChangeTestScanSchema,
+  EnvironmentTestListsSchema,
   GetMultiReviewWorkflowResultSchema,
   ListMultiReviewWorkflowsResultSchema,
   MultiReviewReviewerHistoryPageSchema,
@@ -180,6 +181,26 @@ export const scanChangeTestsCommand = defineCommand({
     quotes: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   result: ChangeTestScanSchema,
+  critical: [],
+});
+
+/**
+ * Lists the tests of files that were stopped partway, and says what is installed
+ * (`core/test-selection/list-tests.ts`). It loads the test files with the project's own
+ * runner and runs none of their tests. A supervisor calls it in-process; no client does.
+ */
+export const listChangeTestsCommand = defineCommand({
+  domain: multiReviewDomain,
+  name: "list_change_tests",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    /** Each runs in its folder, from the workspace's root. */
+    commands: Schema.Array(Schema.Struct({ command: Schema.String, cwd: Schema.String })),
+  }),
+  result: EnvironmentTestListsSchema,
   critical: [],
 });
 
@@ -455,6 +476,7 @@ export const MULTI_REVIEW_COMMANDS = [
   getReviewValidationOutputCommand,
   getReviewValidationTestsCommand,
   scanChangeTestsCommand,
+  listChangeTestsCommand,
   getMultiReviewWorkflowCommand,
   listMultiReviewWorkflowsCommand,
   getMultiReviewReviewerTranscriptCommand,

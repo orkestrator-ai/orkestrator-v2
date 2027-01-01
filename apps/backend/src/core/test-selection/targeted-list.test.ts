@@ -850,7 +850,7 @@ describe("running Python files", () => {
     })!.plan.commands;
     expect(planned.map(({ command, cwd }) => ({ command, cwd }))).toEqual([
       { command: "lint", cwd: "." },
-      { command: "uv run pytest tests/test_a.py tests/test_b.py", cwd: "svc" },
+      { command: "uv run pytest -v tests/test_a.py tests/test_b.py", cwd: "svc" },
     ]);
   });
 
@@ -870,7 +870,7 @@ describe("running Python files", () => {
     })!.plan.commands;
     expect(planned.map(({ command }) => command)).toEqual([
       "lint",
-      "uv run pytest tests/test_a.py",
+      "uv run pytest -v tests/test_a.py",
       "npm test -- src/a.test.ts",
     ]);
     expect(filesCommandFits("make test FILES='{files}'", files[0])).toBe(true);

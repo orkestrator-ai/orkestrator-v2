@@ -1,0 +1,10 @@
+
+b.test.ts:
+(pass) b 4 [5.29ms]
+(pass) b 5 [6.19ms]
+(pass) b 6 [5.38ms]
+
+ 3 pass
+ 3 filtered out
+ 0 fail
+Ran 3 tests across 1 file. [18.00ms]

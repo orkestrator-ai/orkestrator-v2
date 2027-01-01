@@ -1,0 +1,5 @@
+test_1 (tests.test_outer.Outer.test_1) ... ok
+test_2 (tests.test_outer.Outer.test_2) ... test_1 (tests.test_c.Tc.test_1) ... ok
+test_2 (tests.test_c.Tc.test_2) ... ok
+test_3 (tests.test_c.Tc.test_3) ... ok
+test_1 (tests.test_slow.Slow.test_1) ... 

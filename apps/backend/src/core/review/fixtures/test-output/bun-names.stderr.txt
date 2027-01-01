@@ -1,0 +1,12 @@
+
+names.test.ts:
+(pass) prices (net) > in $ & € > rounds 1.5 > 1
+(pass) prices (net) > adds 1
+(pass) prices (net) > adds 2
+(skip) prices (net) > is left out
+(pass) says "a|b" [x]*
+
+ 4 pass
+ 1 skip
+ 0 fail
+Ran 5 tests across 1 file. [1.00ms]

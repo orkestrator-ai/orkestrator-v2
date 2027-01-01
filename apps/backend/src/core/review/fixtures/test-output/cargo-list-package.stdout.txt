@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/build/shelf/092ea0a0c6d23bc5/out/shelf-092ea0a0c6d23bc5)
+tests::panics: test
+tests::unit: test
+
+2 tests, 0 benchmarks
+     Running tests/b.rs (target/debug/build/shelf/e90f0039247902e8/out/b-e90f0039247902e8)
+t_1: test
+t_2: test
+t_3: test
+t_4: test
+t_5: test
+t_6: test
+
+6 tests, 0 benchmarks
+   Doc-tests shelf
+src/lib.rs - one (line 1): test
+
+1 test, 0 benchmarks

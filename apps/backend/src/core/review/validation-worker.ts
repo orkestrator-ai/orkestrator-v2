@@ -165,7 +165,9 @@ const endSilent = (record, directory) => {
  * command once the worker is gone or marked, and the command does not start
  * when that happened while the login scripts ran. `kill -0` also finds a worker
  * that has ended but was not collected, so its state is read as well: from
- * Linux's own record, and from `ps` where there is none, as on macOS.
+ * Linux's own record, and from `ps` where there is none, as on macOS. The
+ * watchdog is disowned, because it is a background job of the command's own
+ * shell: a command that ends in a bare `wait` waited for it until its time limit.
  */
 export const COMMAND_GUARD =
   '__orkestrator_abandoned() { [ ! -e "$2" ] || return 0; kill -0 "$1" 2>/dev/null || return 0; ' +
@@ -173,7 +175,8 @@ export const COMMAND_GUARD =
   'case "$stat" in *") Z "*|*") X "*) return 0;; esac; ' +
   'else case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*|X*) return 0;; esac; fi; return 1; }; ' +
   '( until __orkestrator_abandoned "$2" "$4"; do sleep 1; done; kill -KILL -- -$$ ) ' +
-  "</dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; ";
+  "</dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; " +
+  'disown "$__orkestrator_validation_watchdog" 2>/dev/null || true; ';
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a

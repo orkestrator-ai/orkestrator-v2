@@ -94,7 +94,7 @@ export function seedBuildPipeline(snapshot: Record<string, unknown>): string {
 }
 
 /** `environmentChangeResourceKey` in `@orkestrator/protocol/change-resources`. */
-function environmentChangeKey(environmentId: string): string {
+export function environmentChangeKey(environmentId: string): string {
   return `environment-net/environment/${encodeURIComponent(environmentId)}/live`;
 }
 

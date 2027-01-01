@@ -162,8 +162,8 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "projectHomeMessage",
     "askedBecause",
   ],
-  list_node_action_requests: ["pendingOnly"],
-  resolve_node_action_request: ["requestId", "decision", "approval"],
+  list_node_action_requests: ["pendingOnly", "requestId"],
+  resolve_node_action_request: ["requestId", "decision", "approval", "detach"],
   stat_node_file: ["scope", "path"],
   read_node_file: ["scope", "path", "offset", "length"],
   begin_node_file_write: [

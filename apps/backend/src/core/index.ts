@@ -292,6 +292,7 @@ import { APP_VERSION, BUILD_COMMIT, DOCKER_IMAGE } from "./constants.js";
 import { type BackendProfile } from "@orkestrator/protocol/backend-profile";
 import { HostMaintenanceService } from "./host-maintenance.js";
 import { readImageStatus, readRestartImpact, readToolStatus } from "./host-maintenance-readers.js";
+import { readNodeSetup } from "./node-setup.js";
 import { applyGhChannel, fetchReleasePins } from "./host-maintenance-tasks.js";
 import {
   ControlMcpServer,
@@ -648,6 +649,8 @@ export class OrkestratorBackend {
      * backend wraps it in its typed, checked `BackendEmit`.
      */
     emit: BackendEventSink;
+    /** How this process was started, for the setup part of its diagnostics. */
+    runsAs?: CommandContext["runsAs"];
     /** What applies remote update requests on this host (default: nothing). */
     hostUpdater?: import("@orkestrator/protocol/host-maintenance").HostUpdaterKind;
     /** The standalone launcher's record of a release it rolled back. */
@@ -891,9 +894,11 @@ export class OrkestratorBackend {
       new ControlMcpServer(
         options.dataDir,
         (command, args, invokeOptions) =>
-          invokeOptions?.signal
-            ? this.invoke(command, args, { signal: invokeOptions.signal })
-            : this.invoke(command, args),
+          command === "get_node_diagnostics"
+            ? this.readOwnDiagnostics(args, invokeOptions?.signal)
+            : invokeOptions?.signal
+              ? this.invoke(command, args, { signal: invokeOptions.signal })
+              : this.invoke(command, args),
         {
           // Fixed for the installed app's default data directory; ephemeral for
           // tests, agent-test backends and every other data directory.
@@ -1027,6 +1032,7 @@ export class OrkestratorBackend {
       environmentLifecycleTasks: this.environmentLifecycleTasks,
       runtime: this.runtime,
       hostMaintenance: this.hostMaintenance,
+      runsAs: options.runsAs,
     } as CommandContext;
     context.notifyAgentTurnCompleted = async (environmentId: string) => {
       const handler = this.commands.get("pr_monitor_agent_turn_completed");
@@ -1049,6 +1055,7 @@ export class OrkestratorBackend {
     // Never under `bun test`: a reply run would use this machine's real agent login.
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
     context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
+    context.readSetup = () => readNodeSetup(context);
     this.hostMaintenance.setReaders({
       impact: () => readRestartImpact(context),
       tools: () => readToolStatus(context, this.hostMaintenance.ghChannel()),
@@ -4054,6 +4061,24 @@ export class OrkestratorBackend {
     // Coded (plan item 1005), with the legacy text, so older clients still match it.
     if (!handler) throw unknownCommand(command, invocation?.domain);
     return (await handler(args, this.context, invocation)) as T;
+  }
+
+  /**
+   * This machine's diagnostics for its own coordinator. No other machine is
+   * involved, so there is no link to prove; the gateway's token is removed
+   * from the answer as it is for a linked command node.
+   */
+  private async readOwnDiagnostics<T>(
+    args: Record<string, unknown> | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    const { token } = await this.selfAccessSource();
+    return this.invoke("get_node_diagnostics", args, {
+      ...(signal ? { signal } : {}),
+      ownDiagnostics: {
+        redactGateway: (text) => (token ? text.replaceAll(token, "[redacted]") : text),
+      },
+    });
   }
 
   private startLogPolicy(): void {

@@ -180,10 +180,11 @@ describe("turn rules", () => {
 
   /**
    * A command's parts as 2.6.6 checks them: split at unquoted `|`, `;`, `&` and
-   * newlines, without declarations and assignments. The live test proves it.
+   * newlines, without declarations and assignments; the `&` of `2>&1` does not
+   * split. The live test proves it.
    */
   function parts(command: string): string[] {
-    return [...command.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^|;&\n'"\\])+/gs)]
+    return [...command.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|>&|[^|;&\n'"\\])+/gs)]
       .map(([part]) => part.trim())
       .filter((part) => part && !/^(?:export|declare)\s|^\w+=\S*$/.test(part));
   }
@@ -243,7 +244,7 @@ describe("turn rules", () => {
   });
 
   test("an oversized rule set is refused, not truncated", () => {
-    const huge = Array.from({ length: 600 }, (_, n) => ({
+    const huge = Array.from({ length: MAX_OPENCODE2_SESSION_RULES + 1 }, (_, n) => ({
       action: `t${n}`,
       resource: "*",
       effect: "deny" as const,

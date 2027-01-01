@@ -273,6 +273,54 @@ records any failure itself. Those guards live in memory, so after a restart
 they are clear and recovery finishes the delete. A recorded
 `cleanupAfterMergeError` still waits for a manual retry.
 
+### Following a deletion on another machine
+
+The link to another machine gives up on a command after 60 seconds, and a
+delete may take half an hour. The deletion goes on there. So whoever sent it
+asks that machine for the record (`get_environment`, a read) every five seconds
+until the deletion has ended, and never sends it again. `followDeletion`
+(`@orkestrator/protocol/environment-deletion-follow`) holds the rules:
+
+| The machine answers | Meaning |
+| --- | --- |
+| No record of this ID | Deleted |
+| A recorded failure | Failed, with that reason. The failure a retry started from (`failedDeletionMark`, read before sending) does not count. When it could not be read then, a failure in the first answer may be that old one, and counts only after the two minutes below |
+| A tombstone without a failure | Still deleting, at the step it reports |
+| The record without a tombstone | The deletion may still wait in the machine's queue. After two minutes without other work on the environment (a container stop or rebuild included), it was not carried out |
+| Nothing | The connection is lost. It is asked again until it answers |
+
+Only the ID counts: an environment made later can carry the same name. After
+60 minutes, longer than the [step deadlines](#deletion-order) together, the outcome is unknown, and the
+reason says whether the machine could not be reached or was still deleting. A
+restart of the node that asks does not start the 60 minutes again (`followUntil`
+on the saved row). Past the limit it still asks for one minute, because the
+connection to the machine is not there at once after a start.
+
+- **Approved requests** (`executeDeletion` and `executeDeletions` in
+  `nodes/environment-deletions.ts`): the node that holds the request follows
+  the deletion, so a closed window does not matter. `waiting` on the saved row
+  says how far it is, and a restart goes on from it. A deletion on that node
+  itself has no such limit on its answer; its record is read beside the command,
+  only to show the step
+  ([command-nodes.md](command-nodes.md#projects-on-leaf-nodes)).
+- **The sidebar** (`components/federation/delete-federated-environment.ts` in
+  `apps/web`, for one row and for a selection): the window follows it, and a
+  message for each environment says so and then what became of it. While the
+  record shows no delete, the machine's receipt of the request
+  (`list_environment_work`) tells whether it is still queued or was refused. A
+  closed window ends the message, not the deletion: the row shows a failure, or
+  goes. However many rows are followed, each machine is asked one thing at a
+  time and the window has at most two such reads open
+  ([budget](remote-gateway.md#browser-connection-capacity)). A machine from
+  before receipts deletes a selection one by one, and each row whose answer was
+  lost is followed by its record alone. A failure is reported at once, whatever
+  the other rows still wait for.
+
+Both withdraw the machine's "Outcome unknown" notice while they follow. An
+approved request records it again when the outcome stays unknown. A machine
+older than these fields is judged by what it does report, so one that records
+no reason for a failed delete ends as unknown.
+
 ### Watches and the event loop
 
 Bun shares FSEvents streams across directory watches in a process. Earlier

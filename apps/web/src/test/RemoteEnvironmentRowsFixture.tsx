@@ -144,6 +144,7 @@ function install() {
                   outcomes.push({
                     outcomeId: "unknown",
                     nodeId,
+                    requestKey: "unknown",
                     command: "arrange_environment",
                     recordedAt: "t",
                   });

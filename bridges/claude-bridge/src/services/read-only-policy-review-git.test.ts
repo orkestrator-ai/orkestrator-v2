@@ -134,7 +134,7 @@ describe("a reviewer's Git reads", () => {
     expect(isReadOnlyShellCommand("ls || rm x", sandboxed).reason).toContain(
       "`rm` is not available",
     );
-    expect(isReadOnlyShellCommand("cat a |& wc", sandboxed).reason).toContain("background `&`");
+    expect(isReadOnlyShellCommand("cat a |& wc", sandboxed).reason).toContain("the pipe `|&`");
   });
 
   test("without the sandbox, a reviewer's Git runs hardened against configured helpers", async () => {

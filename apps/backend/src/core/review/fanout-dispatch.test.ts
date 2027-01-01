@@ -13,7 +13,10 @@ import {
   ProviderDispatchPreparationError,
   ProviderUnavailableError,
 } from "../build-pipeline/provider.js";
-import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
+import {
+  withCodexReviewerShell,
+  withOpenCodeReviewerShell,
+} from "../reviewer-shell-instructions.js";
 import { ReviewFanoutRunner, type ReviewFanoutHost } from "./fanout.js";
 
 const policy = resolveNativeAgentExecutionPolicy(
@@ -333,7 +336,7 @@ describe("review fan-out dispatch preparation", () => {
     });
   });
 
-  test("describes the reviewer shell to OpenCode only, and only where it applies", async () => {
+  test("describes the reviewer shell to OpenCode and to Codex in a container, where it applies", async () => {
     const plain = "Inspect the immutable review package";
     const sent = async (
       mode: "plan" | "build",
@@ -354,6 +357,11 @@ describe("review fan-out dispatch preparation", () => {
       expect(await sent("plan", "opencode", noShell)).toBe(plain);
     }
     expect(await sent("plan", "codex")).toBe(plain);
+    // In a container Codex's Git reads are declined, so its prompt says what runs.
+    const container = { ...policy, sandbox: "container" as const };
+    expect(await sent("plan", "codex", container)).toBe(withCodexReviewerShell(plain, container));
+    expect(await sent("plan", "codex", container)).toContain("## Shell commands in this session");
+    expect(await sent("build", "codex", container)).toBe(plain);
     expect(await sent("build", "opencode")).toBe(plain);
   });
 

@@ -90,6 +90,7 @@ export {
   normalizeGeneratedReviewPackage,
   parseReviewPackageReference,
   reviewPackageFileContents,
+  reviewPackageDiffPathsChanged,
   reviewPackageReference,
 } from "./package.js";
 export { INSTALLED_PACKAGES_FILE, isLockFile, isPackageManifest } from "./package-install.js";

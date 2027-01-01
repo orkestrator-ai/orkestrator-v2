@@ -161,7 +161,7 @@ export function readToolRefused(
 /**
  * Whether a vetted command names a denied path. `command` is the words that
  * run (`read-only-shell-syntax.ts` has already decoded any quoting and refused
- * globs and substitution), or a plain command split on whitespace; an option
+ * substitution, and a file pattern is already the names it matched), or a plain command split on whitespace; an option
  * can carry its value attached (`--file=x`, `-fx`). Without a sandbox behind
  * it (`traversal`), a command rooted above the denied directory is refused too.
  */
@@ -187,7 +187,7 @@ export function shellCommandRefused(
         ? "--files0-from"
         : program === "file"
           ? "--files-from"
-          : ["cksum", "md5sum", "sha1sum", "sha256sum"].includes(program ?? "")
+          : ["cksum", "md5sum", "sha1sum", "sha256sum", "shasum"].includes(program ?? "")
             ? "--check"
             : undefined;
     if (

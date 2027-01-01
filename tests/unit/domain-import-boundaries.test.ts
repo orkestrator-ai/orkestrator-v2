@@ -203,4 +203,12 @@ describe("backend domain import boundaries", () => {
       [],
     );
   });
+
+  test("the protocol's nodes contract is not the backend's nodes domain", () => {
+    lintImports(
+      "apps/backend/src/core/boundary-probe.ts",
+      ["@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds", "./nodes/node-link.js"],
+      [2],
+    );
+  });
 });

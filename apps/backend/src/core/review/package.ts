@@ -76,6 +76,26 @@ export function reviewPackageFileContents(reviewPackage: ReviewPackage): Buffer 
   return contents;
 }
 
+/** Exact paths of the package's sealed diff and its parts; empty when it has none. */
+export function reviewPackageDiffPaths(
+  reviewPackage: Pick<ReviewPackage, "diffArtifact" | "diffChunks">,
+): string[] {
+  return reviewPackage.diffArtifact
+    ? [reviewPackage.diffArtifact.path, ...(reviewPackage.diffChunks ?? []).map(({ path }) => path)]
+    : [];
+}
+
+/** Whether `reference` names other diff files than the package does. */
+export function reviewPackageDiffPathsChanged(
+  reference: ReviewPackageReference,
+  reviewPackage: ReviewPackage,
+): boolean {
+  return (
+    reference.diffPaths !== undefined &&
+    reference.diffPaths.join("\n") !== reviewPackageDiffPaths(reviewPackage).join("\n")
+  );
+}
+
 export function reviewPackageReference(
   reviewPackage: ReviewPackage,
   contents: Buffer,
@@ -96,6 +116,7 @@ export function reviewPackageReference(
     ...(reviewPackage.diffChunks?.length
       ? { diffChunkCount: reviewPackage.diffChunks.length }
       : {}),
+    ...(reviewPackage.diffArtifact ? { diffPaths: reviewPackageDiffPaths(reviewPackage) } : {}),
     limitations: [...reviewPackage.limitations],
     ...(reviewPackage.failureTriage
       ? { failureSummary: summarizeValidationFailureTriage(reviewPackage.failureTriage) }

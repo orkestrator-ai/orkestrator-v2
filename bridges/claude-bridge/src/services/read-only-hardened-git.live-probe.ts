@@ -74,6 +74,13 @@ const SCENARIOS: Scenario[] = [
       'B=HEAD~1\ngit rev-parse --verify HEAD && git diff "$B..HEAD" -- a.txt | grep -n "^+two\\|^-one"',
     hook: true,
   },
+  // The hook replaces a file pattern with the names it matches, and writes the
+  // redirection itself.
+  {
+    name: "hardened-pattern",
+    command: "git diff HEAD~1..HEAD -- *.txt 2> /dev/null | head -40",
+    hook: true,
+  },
   { name: "unhooked-control", command: "git diff HEAD~1..HEAD", hook: false },
 ];
 

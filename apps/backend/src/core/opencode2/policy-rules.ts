@@ -472,6 +472,8 @@ export function openCodePermissionRules(
 // - A pattern is a glob over raw text: `*` is anything, newlines included, a
 //   trailing ` *` is optional, and `\` counts as `/` on both sides. It cannot
 //   see through quotes inside an option (`--out"put"=f`).
+// - A redirection is part of the text it follows: `cat a 2>&1 | head` is
+//   `cat a 2>&1` and `head`.
 // - What a program reads from the checkout's own configuration is not in the
 //   text at all: `git status` runs the fsmonitor it names.
 //
@@ -494,7 +496,31 @@ export const OPENCODE_REVIEW_PROGRAMS = Object.freeze([
   "find",
   // Prints its arguments: the separator between two files of one command.
   "echo",
+  // No option of these writes a file, starts a program or reaches the network.
+  "cmp",
+  "cut",
+  "fold",
+  "nl",
+  "paste",
+  "shasum",
+  "true",
+  "uname",
+  "uptime",
+  // Not its `--sync`.
+  "df",
+  // Not its `-o`, `-T` or `--compress-program`. What does not fit in memory
+  // goes to the system's temporary folder, never to a path the command names.
+  "sort",
+  // Not a program file or module, nor the environment.
+  "jq",
 ]);
+
+/**
+ * `command -v name` prints where a program is; without `-v` it runs one. Here
+ * with the `uniq` forms below rather than in the list, whose programs take any
+ * argument not denied later.
+ */
+const OPENCODE_REVIEW_COMMAND_LOOKUP = "command -v";
 
 /** Git subcommands that only read. */
 export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
@@ -504,7 +530,11 @@ export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
   "show",
   "blame",
   "cat-file",
+  "check-attr",
+  "check-ignore",
   "describe",
+  // Not its `signature` fields, which run gpg.
+  "for-each-ref",
   "grep",
   "ls-files",
   "ls-tree",
@@ -515,6 +545,8 @@ export const OPENCODE_REVIEW_GIT_COMMANDS = Object.freeze([
   "shortlog",
   "show-ref",
   "whatchanged",
+  // Prints the version, as if it were a subcommand.
+  "--version",
 ]);
 
 /**
@@ -526,6 +558,13 @@ const SED_COMMAND_LETTERS = [..."abcdDeFgGhHilnNqQrRstTvwWxyz"];
 type ReviewShellPattern = readonly [pattern: string, effect: "allow" | "deny"];
 
 /**
+ * The ends of a command that sends output away: to `/dev/null` (with or without
+ * a `2` in front), or stderr to where stdout goes. The guard writes each in
+ * this spelling, last in its command.
+ */
+const OPENCODE_REVIEW_REDIRECTIONS = Object.freeze([">/dev/null", "2>&1"]);
+
+/**
  * `sed -n` that prints lines by number. A glob cannot tell a script from a
  * file name, so only two forms are open:
  *
@@ -535,13 +574,17 @@ type ReviewShellPattern = readonly [pattern: string, effect: "allow" | "deny"];
  *   where the letters between the quotes are the script's.
  *
  * An unquoted script with a file, `-e`, `-f`, a quoted file name and any option
- * after the script stay refused.
+ * after the script stay refused. The guard quotes a script before these see it.
  */
 const OPENCODE_REVIEW_SED_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
   ["sed -n *p", "allow"],
   ...SED_COMMAND_LETTERS.map((letter) => [`sed -n *${letter}*`, "deny"] as const),
   ...["'", '"'].flatMap((quote): ReviewShellPattern[] => [
     [`sed -n ${quote}*p${quote} *`, "allow"],
+    [`sed -n ${quote}*>*`, "deny"],
+    ...OPENCODE_REVIEW_REDIRECTIONS.map(
+      (redirection) => [`sed -n ${quote}*p${quote} *${redirection}`, "allow"] as const,
+    ),
     ...SED_COMMAND_LETTERS.map(
       (letter) => [`sed -n ${quote}*${letter}*${quote}*`, "deny"] as const,
     ),
@@ -569,7 +612,8 @@ const OPENCODE_REVIEW_SED_PATTERNS: readonly ReviewShellPattern[] = Object.freez
  */
 const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "*<*",
-  "*>*",
+  // One redirection at most, so the end of the text is all of it.
+  "*>*>*",
   "*`*",
   "*$(*",
   "*${*",
@@ -590,6 +634,7 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   // Both run gpg.
   "git*--show-sig*",
   "git*%G*",
+  "git for-each-ref*signature*",
   "rg*--pre*",
   "rg*--hostname-bin*",
   // Starts a decompressor. The guard also refuses it among other flags (`-iz`).
@@ -600,17 +645,60 @@ const OPENCODE_REVIEW_SHELL_DENY_PATTERNS = Object.freeze([
   "find*-fls*",
   "find*-fprint*",
   "find*-ok*",
+  // Not `--si`, which only changes the units.
+  "df*--sy*",
+  "sort* -o*",
+  "sort*--o*",
+  "sort* -T*",
+  "sort*--t*",
+  "sort*--co*",
+  // Reads file names from a file.
+  "sort*--files0*",
+  // A program from a file or module could print the environment unseen.
+  "jq* -f*",
+  "jq*--from-f*",
+  "jq* -L*",
+  "jq*--library*",
+  "jq*--run-t*",
+  "jq env *",
+  "jq * env *",
+  "jq*$ENV*",
+]);
+
+/**
+ * `uniq in out` writes `out`. A glob cannot count words in general, so only
+ * `uniq`, `uniq <option or file>` and `uniq <option> <file>` are open, and no
+ * redirection.
+ */
+const OPENCODE_REVIEW_UNIQ_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
+  ["uniq *", "allow"],
+  ["uniq * ?*", "deny"],
+  ["uniq -* ?*", "allow"],
+  ["uniq -* * ?*", "deny"],
+  // A lone `-` is the input, so this word is the output.
+  ["uniq - ?*", "deny"],
+  ["uniq*\t*", "deny"],
+  ["uniq*{*", "deny"],
+  ["uniq*>*", "deny"],
+]);
+
+const OPENCODE_REVIEW_COMMANDS = Object.freeze([
+  ...OPENCODE_REVIEW_PROGRAMS,
+  OPENCODE_REVIEW_COMMAND_LOOKUP,
+  ...OPENCODE_REVIEW_GIT_COMMANDS.map((command) => `git ${command}`),
 ]);
 
 /** In order; the last pattern that matches a part decides it. */
 const OPENCODE_REVIEW_SHELL_PATTERNS: readonly ReviewShellPattern[] = Object.freeze([
-  ...[
-    ...OPENCODE_REVIEW_PROGRAMS,
-    ...OPENCODE_REVIEW_GIT_COMMANDS.map((command) => `git ${command}`),
-  ].flatMap((command): ReviewShellPattern[] => [
-    [command, "allow"],
-    [`${command} *`, "allow"],
-  ]),
+  // Also the command without arguments: a trailing ` *` is optional.
+  ...OPENCODE_REVIEW_COMMANDS.map((command) => [`${command} *`, "allow"] as const),
+  ["*>*", "deny"],
+  ...OPENCODE_REVIEW_COMMANDS.flatMap((command) =>
+    OPENCODE_REVIEW_REDIRECTIONS.map(
+      (redirection) => [`${command} *${redirection}`, "allow"] as const,
+    ),
+  ),
+  ...OPENCODE_REVIEW_UNIQ_PATTERNS,
   ...OPENCODE_REVIEW_SED_PATTERNS,
   ...OPENCODE_REVIEW_SHELL_DENY_PATTERNS.map((pattern) => [pattern, "deny"] as const),
 ]);

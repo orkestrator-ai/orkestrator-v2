@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:6e7da84da39e98795246eb2a5fdfde72b72402ea4cb322901ac0014edd38b6eb",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "pendingOnly": {},
+        "requestId": {}
+      },
+      "type": "object"
+    }
+  }
+}

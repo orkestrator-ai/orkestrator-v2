@@ -28,6 +28,7 @@ import type {
 import { estimateOrderedEventBytes, isJsonObject } from "./app-server-runtime-base.js";
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
+import { codexReadOnlyDeclineDetail } from "./codex-read-only-exec-rules.js";
 import {
   CODEX_READ_ONLY_APPROVAL_REFUSAL,
   CODEX_READ_ONLY_MCP_APPROVAL_REFUSAL,
@@ -78,7 +79,11 @@ export class CodexRuntimeApprovals {
         ? CODEX_READ_ONLY_MCP_APPROVAL_REFUSAL
         : undefined;
     }
-    return CODEX_READ_ONLY_APPROVAL_REFUSAL;
+    const command = (target.params as { command?: unknown } | null | undefined)?.command;
+    const detail = typeof command === "string" ? codexReadOnlyDeclineDetail(command) : undefined;
+    return detail
+      ? `${CODEX_READ_ONLY_APPROVAL_REFUSAL} ${detail}`
+      : CODEX_READ_ONLY_APPROVAL_REFUSAL;
   }
 
   /**

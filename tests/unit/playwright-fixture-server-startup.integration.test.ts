@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -59,6 +68,39 @@ async function run(command: string[], env = process.env) {
     runner.exited,
   ]);
   return { output: `${stdout}\n${stderr}`, exitCode };
+}
+
+/**
+ * Runs the mobile shell CI job's own build step as a job does. `locked` tells
+ * whether Vite put its lock against a second build in this build's own cache
+ * directory, which the script removes when it ends.
+ */
+async function runBuildStep(job: string) {
+  const runnerTemp = path.join(job, "runner temp");
+  mkdirSync(runnerTemp, { recursive: true });
+  const outputs = path.join(job, "github-output");
+  writeFileSync(outputs, "previous=step\n");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    RUNNER_TEMP: runnerTemp,
+    GITHUB_OUTPUT: outputs,
+    NODE_ENV: "production",
+  };
+  delete env[FIXTURE_OUT_DIR_ENV];
+  let ended = false;
+  const build = run(["bash", "scripts/build-component-fixture.sh"], env).finally(() => {
+    ended = true;
+  });
+  let locked = false;
+  while (!ended && !locked) {
+    locked = readdirSync(runnerTemp).some(
+      (name) =>
+        name.startsWith("component-fixture-cache.") &&
+        existsSync(path.join(runnerTemp, name, "lock")),
+    );
+    await Bun.sleep(20);
+  }
+  return { ...(await build), locked, runnerTemp, outputs };
 }
 
 const specMarker = "FIXTURE_STARTUP_SPEC_RAN";
@@ -176,24 +218,22 @@ describe.skipIf(process.platform === "win32")("component fixture startup", () =>
   }, 120_000);
 
   // The mobile shell CI job's own build step (scripts/build-component-fixture.sh),
-  // run as the job runs it, then previewed in prebuilt mode by the real config.
+  // run twice at once in this checkout, then previewed in prebuilt mode by the
+  // real config.
   test.skipIf(process.platform === "darwin")(
-    "the CI build step's real fixture build passes the preview's digest check",
+    "two CI build steps run at once and a real build passes the preview's digest check",
     async () => {
       const root = tempRoot();
-      const runnerTemp = path.join(root, "runner temp");
-      mkdirSync(runnerTemp);
-      const outputs = path.join(root, "github-output");
-      writeFileSync(outputs, "previous=step\n");
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        RUNNER_TEMP: runnerTemp,
-        GITHUB_OUTPUT: outputs,
-        NODE_ENV: "production",
-      };
-      delete env[FIXTURE_OUT_DIR_ENV];
-      const build = await run(["bash", "scripts/build-component-fixture.sh"], env);
-      expect(build.exitCode, build.output).toBe(0);
+      const builds = await Promise.all(
+        ["job", "other job"].map((job) => runBuildStep(path.join(root, job))),
+      );
+      for (const build of builds) {
+        expect(build.exitCode, build.output).toBe(0);
+        // Two builds can start so close together that Vite misses a lock they
+        // share, so a passing pair alone does not show that they have their own.
+        expect(build.locked, build.output).toBe(true);
+      }
+      const { runnerTemp, outputs } = builds[0]!;
       const published = Object.fromEntries(
         readFileSync(outputs, "utf8")
           .trim()
@@ -235,28 +275,31 @@ describe.skipIf(process.platform === "win32")("component fixture startup", () =>
     180_000,
   );
 
-  test("dev mode refuses to reuse a Vite preview that serves the SPA fallback", async () => {
+  test("dev mode refuses to reuse one of two Vite previews that serve the SPA fallback", async () => {
     const root = tempRoot();
     const dist = path.join(root, "dist");
     mkdirSync(dist);
     writeFileSync(path.join(dist, "index.html"), "<!doctype html><title>Static fixture</title>");
     const port = await freeLoopbackPort();
-    // Playwright starts a real preview first. The actual dev webServer then
-    // sees an occupied URL and takes the reuse path.
+    // Playwright starts its servers in order. The second preview starts beside
+    // the first, as in another run of this file, and Vite refuses it unless
+    // each has its own cache directory, where Vite keeps its lock. The actual
+    // dev webServer then sees an occupied URL and takes the reuse path.
+    const preview = (previewPort: number) => `{
+        ...actual.webServer,
+        command: "bunx vite preview --config vite.fixture.config.ts --host 127.0.0.1 --port ${previewPort} --strictPort",
+        url: "http://127.0.0.1:${previewPort}",
+        env: {
+          ${FIXTURE_OUT_DIR_ENV}: ${JSON.stringify(dist)},
+          ORKESTRATOR_VITE_CACHE_DIR: ${JSON.stringify(path.join(root, `vite-cache-${previewPort}`))},
+        },
+        reuseExistingServer: false,
+      }`;
     const result = await runPlaywright({
       root,
       port,
       mode: "dev",
-      webServer: `[{
-        ...actual.webServer,
-        command: "bunx vite preview --config vite.fixture.config.ts --host 127.0.0.1 --port ${port} --strictPort",
-        env: {
-          ${FIXTURE_OUT_DIR_ENV}: ${JSON.stringify(dist)},
-          // Vite's lock lives here, so another run of this file cannot refuse it.
-          ORKESTRATOR_VITE_CACHE_DIR: ${JSON.stringify(path.join(root, "vite-cache"))},
-        },
-        reuseExistingServer: false,
-      }, actual.webServer]`,
+      webServer: `[${preview(port)}, ${preview(await freeLoopbackPort())}, actual.webServer]`,
     });
     expect(result.exitCode, result.output).toBe(1);
     expect(result.output).toContain("Expected the fixture dev server for this checkout.");

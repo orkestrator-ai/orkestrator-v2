@@ -51,7 +51,8 @@ it was an HTTP server.
   refused a second build or preview of the same project. That was not about ports, and
   separate checkouts were not affected. Since then each run gives Vite a cache
   directory of its own (`ORKESTRATOR_VITE_CACHE_DIR`), where Vite keeps that lock, so
-  whole copies of the file can run at once.
+  whole copies of the file can run at once. Those two tests now start two builds and two
+  previews side by side to check it.
 - **Not tested:** macOS itself, and a host whose administrator has widened the system's port
   range to start below 32768. There the system can hand out these ports too. macOS
   lets a port be bound beside a listener on every address; `ports.test.ts` acts that

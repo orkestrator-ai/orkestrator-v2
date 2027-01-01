@@ -156,14 +156,37 @@ export function spawnParentBoundCommand(
   ]);
 }
 
+/**
+ * Whether `command` is an executable file in one of `PATH`'s directories now.
+ *
+ * Looked up in this process rather than by running `which`: that reports a
+ * host where nothing can be started (no temporary directory for the capture, a
+ * spawn that fails, a lookup that times out under load, no `which` at all) as
+ * a missing program, and its caller then tells the user to install something
+ * they have.
+ */
 export async function commandExists(command: string): Promise<boolean> {
-  const lookupCommand = process.platform === "win32" ? "where" : "which";
-  try {
-    await runCommand(lookupCommand, [command], { timeoutMs: 5_000 });
-    return true;
-  } catch {
-    return false;
+  if (process.platform === "win32") {
+    try {
+      await runCommand("where", [command], { timeoutMs: 5_000 });
+      return true;
+    } catch {
+      return false;
+    }
   }
+  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!directory) continue;
+    const candidate = path.join(directory, command);
+    try {
+      // A directory passes the access check too, and cannot be run.
+      if (!(await fs.stat(candidate)).isFile()) continue;
+      await fs.access(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      // Not here; keep looking.
+    }
+  }
+  return false;
 }
 
 export function homePath(...segments: string[]): string {

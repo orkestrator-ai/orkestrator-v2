@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -342,5 +350,30 @@ describe("outlivingProcessEnv", () => {
       TMPDIR: "/tmp",
       HOME: "/h",
     });
+  });
+
+  test("every agent-testing spec that restarts a profile uses it", () => {
+    // The restarted `dev:test` outlives the runner. Inside the runner's private
+    // directory its backend could start no command once that was removed, and
+    // reported Docker as not installed.
+    const directory = path.join(import.meta.dir, "../../e2e/agent-testing");
+    const restarts = readdirSync(directory)
+      .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+      .map((name) => ({ name, source: readFileSync(path.join(directory, name), "utf8") }))
+      .filter(
+        ({ source }) =>
+          /detached: true/.test(source) &&
+          /\bspawn\([^;]*?(?:"dev:test"|devTestRestartArgs|dev-test\.ts)/.test(source),
+      );
+    expect(restarts.map(({ name }) => name)).toContain("fleet-ticket-sync-live.spec.ts");
+    expect(
+      restarts
+        .filter(
+          ({ source }) =>
+            !source.includes("...outlivingProcessEnv()") &&
+            !source.includes("env: outlivingProcessEnv()"),
+        )
+        .map(({ name }) => name),
+    ).toEqual([]);
   });
 });

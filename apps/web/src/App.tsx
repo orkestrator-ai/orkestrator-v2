@@ -214,7 +214,8 @@ function dockerUnavailableMessage(reason: DockerUnavailableReason | null): {
   if (reason === "not-installed") {
     return {
       title: "Docker is not installed",
-      description: "Install Docker, then restart Orkestrator to use container environments.",
+      description:
+        "Install Docker to use container environments. You do not need to restart Orkestrator.",
     };
   }
   if (reason === "timed-out") {

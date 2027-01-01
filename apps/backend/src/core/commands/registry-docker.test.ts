@@ -2,6 +2,9 @@ import { registrarFrom } from "./registry-contracts.js";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { LogFields } from "@orkestrator/protocol/logger";
 import { describe, expect, mock, test } from "bun:test";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   initialContainerHostReachability,
   type ContainerHostReachability,
@@ -23,6 +26,61 @@ describe("Docker availability classification", () => {
     ).resolves.toEqual({ available: false, reason: "not-installed" });
     expect(logWarning).toHaveBeenCalledWith({ reason: "not-installed", commandExists: false });
   });
+
+  test("looks again after refreshing PATH before reporting Docker missing", async () => {
+    let onPath = false;
+    const logWarning = mock((_diagnostic: LogFields) => undefined);
+    const refreshPath = mock(async () => {
+      onPath = true;
+    });
+    const dependencies = {
+      commandExists: async () => onPath,
+      refreshPath,
+      runCommand: async () => ({ stdout: "", stderr: "" }),
+      logWarning,
+    };
+    await expect(checkDockerAvailability(dependencies)).resolves.toEqual({
+      available: true,
+      reason: null,
+    });
+    expect(logWarning).not.toHaveBeenCalled();
+    // A Docker that is found costs no login shell.
+    await checkDockerAvailability(dependencies);
+    expect(refreshPath).toHaveBeenCalledTimes(1);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "does not call an installed Docker missing when no command can be started",
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-docker-probe-"));
+      const previous = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
+      const logWarning = mock((_diagnostic: LogFields) => undefined);
+      try {
+        await fs.writeFile(path.join(root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        process.env.PATH = [root, previous.PATH].join(path.delimiter);
+        // A restarted backend whose launcher's private temporary directory was
+        // removed: command output has nowhere to go, so every command fails.
+        process.env.TMPDIR = path.join(root, "removed");
+        await expect(checkDockerAvailability({ logWarning })).resolves.toEqual({
+          available: false,
+          reason: "unknown",
+        });
+        expect(logWarning.mock.calls[0]?.[0]).toMatchObject({ commandExists: true });
+
+        await fs.mkdir(process.env.TMPDIR);
+        await expect(checkDockerAvailability({ logWarning })).resolves.toEqual({
+          available: true,
+          reason: null,
+        });
+      } finally {
+        for (const [name, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("uses structured timeout metadata instead of error text", async () => {
     const logWarning = mock((_diagnostic: LogFields) => undefined);

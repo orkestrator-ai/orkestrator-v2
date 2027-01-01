@@ -2346,7 +2346,7 @@ describe("App Docker availability", () => {
 
       await deferredConfirmation.releaseNext();
       expect(await screen.findByText("Docker is not installed")).toBeTruthy();
-      expect(screen.getByText(/Install Docker, then restart Orkestrator/i)).toBeTruthy();
+      expect(screen.getByText(/Install Docker to use container environments/i)).toBeTruthy();
       expect(mockCheckDocker).toHaveBeenCalledTimes(2);
     } finally {
       deferredConfirmation.restore();

@@ -104,27 +104,15 @@ function loginShellPath(
   });
 }
 
-/**
- * Repair process.env.PATH so that child processes spawned by the backend can
- * find CLI tools when the app is launched as a packaged GUI app (where the
- * inherited PATH is just /usr/bin:/bin:/usr/sbin:/sbin).
- *
- * Resolves once PATH is final; it never rejects. The backend starts this
- * first and awaits it just before the first step that can spawn a child that
- * looks a program up on PATH (`main.ts`), so the login shell runs alongside
- * the startup steps before that one. No-op on Windows, where GUI apps inherit
- * the full system PATH.
- */
-export async function fixPath(
-  options: {
-    /** Tests replace the login-shell deadline; the backend uses the default. */
-    loginShellTimeoutMs?: number;
-    signal?: AbortSignal;
-    spawnForTests?: SpawnLoginShell;
-  } = {},
-): Promise<void> {
-  if (process.platform === "win32") return;
+interface PathDiscoveryOptions {
+  /** Tests replace the login-shell deadline; the backend uses the default. */
+  loginShellTimeoutMs?: number;
+  signal?: AbortSignal;
+  spawnForTests?: SpawnLoginShell;
+}
 
+/** Merges the login shell's PATH into this process's; whether the shell answered. */
+async function discoverPath(options: PathDiscoveryOptions, startup: boolean): Promise<boolean> {
   const separator = path.delimiter;
   const loginShellStartedAt = performance.now();
   const loginPath = await loginShellPath(
@@ -147,18 +135,84 @@ export async function fixPath(
     }
   }
 
+  const changed = merged.join(separator) !== process.env.PATH;
   process.env.PATH = merged.join(separator);
-  // Content-free startup evidence: paths themselves can contain usernames or
-  // private directory names, but the source/count metadata is enough to tell
-  // whether an updater relaunch lost the login-shell environment.
-  log.info("path.discovered", {
-    version: process.env.ORKESTRATOR_VERSION?.trim() || "unknown",
-    platform: process.platform,
-    shellSet: Boolean(process.env.SHELL?.trim()),
-    loginShellPathResolved: loginPath !== null,
-    loginShellMs,
-    inheritedPathEntries: existing.length,
-    loginShellPathEntries: fromShell.length,
-    mergedPathEntries: merged.length,
+  // Content-free evidence: paths themselves can contain usernames or private
+  // directory names, but the source/count metadata is enough to tell whether an
+  // updater relaunch lost the login-shell environment. A repeat that found
+  // nothing new is not worth a line.
+  if (startup || changed) {
+    log.info("path.discovered", {
+      version: process.env.ORKESTRATOR_VERSION?.trim() || "unknown",
+      platform: process.platform,
+      startup,
+      shellSet: Boolean(process.env.SHELL?.trim()),
+      loginShellPathResolved: loginPath !== null,
+      loginShellMs,
+      inheritedPathEntries: existing.length,
+      loginShellPathEntries: fromShell.length,
+      mergedPathEntries: merged.length,
+    });
+  }
+  return loginPath !== null;
+}
+
+/**
+ * How long the login shell's answer stands before a missing tool has it asked
+ * again. Below the window's 60-second Docker poll, so each poll that misses
+ * asks once, and a burst of probes does not.
+ */
+export const PATH_REDISCOVERY_INTERVAL_MS = 45_000;
+
+/**
+ * The startup discovery's options, once it has run. PATH belongs to the
+ * process, and so does this. `null` in a process that never ran `fixPath`
+ * (unit tests, fixtures), where nothing may start a login shell.
+ */
+let discovery: PathDiscoveryOptions | null = null;
+/** When the login shell was last asked; `null` while it never answered at startup. */
+let lastAskedAt: number | null = null;
+let rediscovering: Promise<void> | null = null;
+
+/**
+ * Repair process.env.PATH so that child processes spawned by the backend can
+ * find CLI tools when the app is launched as a packaged GUI app (where the
+ * inherited PATH is just /usr/bin:/bin:/usr/sbin:/sbin).
+ *
+ * Resolves once PATH is final for startup; it never rejects. The backend starts
+ * this first and awaits it just before the first step that can spawn a child
+ * that looks a program up on PATH (`main.ts`), so the login shell runs alongside
+ * the startup steps before that one. No-op on Windows, where GUI apps inherit
+ * the full system PATH.
+ */
+export async function fixPath(options: PathDiscoveryOptions = {}): Promise<void> {
+  if (process.platform === "win32") return;
+  const answered = await discoverPath(options, true);
+  discovery = options;
+  lastAskedAt = answered ? performance.now() : null;
+}
+
+/**
+ * Asks the login shell for its PATH again because a tool was not found on the
+ * current one. Without it, a tool whose directory the profile names only since
+ * startup, or whose profile missed the startup deadline on a busy machine,
+ * stays missing until the backend restarts.
+ *
+ * At most once per `PATH_REDISCOVERY_INTERVAL_MS`, except that a startup
+ * discovery the shell did not answer is repeated at once. Concurrent callers
+ * share one run. It never rejects, and the backend's stop aborts it through the
+ * signal `fixPath` was given.
+ */
+export async function refreshPathForMissingTool(
+  now: () => number = () => performance.now(),
+): Promise<void> {
+  const options = discovery;
+  if (!options || options.signal?.aborted) return;
+  if (rediscovering) return rediscovering;
+  if (lastAskedAt !== null && now() - lastAskedAt < PATH_REDISCOVERY_INTERVAL_MS) return;
+  rediscovering = discoverPath(options, false).then(() => {
+    lastAskedAt = now();
+    rediscovering = null;
   });
+  return rediscovering;
 }

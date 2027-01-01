@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { discoverSessionSshAgentSockets } from "../ssh-agent-socket.js";
-import { fixPath } from "./fix-path.js";
+import { fixPath, PATH_REDISCOVERY_INTERVAL_MS, refreshPathForMissingTool } from "./fix-path.js";
 
 const originalPath = process.env.PATH;
 const originalShell = process.env.SHELL;
@@ -196,5 +196,102 @@ printf '%s\n' '${socket}'
     const entries = process.env.PATH?.split(path.delimiter) ?? [];
     expect(entries[0]).toBe("/opt/inherited");
     expect(entries).not.toContain("/opt/partial");
+  });
+
+  /** A login shell that prints what `answer` holds now, and how often it ran. */
+  async function editableShell(answer: string) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-fix-path-"));
+    tempDirectories.push(root);
+    const answerFile = path.join(root, "answer");
+    const runs = path.join(root, "runs");
+    await fs.writeFile(answerFile, answer);
+    await fs.writeFile(runs, "");
+    process.env.SHELL = await fakeShell(`echo run >>'${runs}'; /bin/cat '${answerFile}'`);
+    process.env.PATH = ["/usr/bin", "/bin"].join(path.delimiter);
+    return {
+      answer: (value: string) => fs.writeFile(answerFile, value),
+      runs: async () => (await fs.readFile(runs, "utf8")).split("\n").filter(Boolean).length,
+    };
+  }
+  const pathEntries = () => process.env.PATH?.split(path.delimiter) ?? [];
+  const afterInterval = () => performance.now() + PATH_REDISCOVERY_INTERVAL_MS + 1;
+
+  unixTest("a missing tool has the login shell asked again, once per interval", async () => {
+    const shell = await editableShell("/opt/before");
+    const restore = silenceInfo();
+    try {
+      await fixPath({ loginShellTimeoutMs: 50_000 });
+      await shell.answer("/opt/installed-later");
+
+      await refreshPathForMissingTool();
+      expect(await shell.runs()).toBe(1);
+      expect(pathEntries()).not.toContain("/opt/installed-later");
+
+      await Promise.all([
+        refreshPathForMissingTool(afterInterval),
+        refreshPathForMissingTool(afterInterval),
+      ]);
+      expect(await shell.runs()).toBe(2);
+      // What the shell no longer names is kept: something may still use it.
+      expect(pathEntries()).toEqual(
+        expect.arrayContaining(["/opt/installed-later", "/opt/before", "/usr/bin"]),
+      );
+    } finally {
+      const lines = restore();
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toContain("startup=false");
+    }
+  });
+
+  unixTest("asking again without anything new keeps PATH and logs nothing", async () => {
+    await editableShell("/opt/before");
+    const restore = silenceInfo();
+    try {
+      await fixPath({ loginShellTimeoutMs: 50_000 });
+      const before = process.env.PATH;
+      await refreshPathForMissingTool(afterInterval);
+      expect(process.env.PATH).toBe(before);
+    } finally {
+      expect(restore()).toHaveLength(1);
+    }
+  });
+
+  unixTest("a login shell that missed the startup deadline is asked again at once", async () => {
+    const restore = silenceInfo();
+    try {
+      let spawned = 0;
+      process.env.SHELL = await fakeShell("printf '%s' /opt/slow-profile");
+      process.env.PATH = "/usr/bin";
+      await fixPath({
+        loginShellTimeoutMs: 50_000,
+        spawnForTests: (...args) => {
+          spawned += 1;
+          if (spawned === 1) throw new Error("no answer at startup");
+          return spawn(...args);
+        },
+      });
+      expect(pathEntries()).not.toContain("/opt/slow-profile");
+      await refreshPathForMissingTool();
+      expect(pathEntries()[0]).toBe("/opt/slow-profile");
+      // That answer stands for the interval like any other.
+      await refreshPathForMissingTool();
+      expect(spawned).toBe(2);
+    } finally {
+      restore();
+    }
+  });
+
+  unixTest("a stopping backend starts no login shell", async () => {
+    const shell = await editableShell("/opt/before");
+    const abort = new AbortController();
+    const restore = silenceInfo();
+    try {
+      await fixPath({ loginShellTimeoutMs: 50_000, signal: abort.signal });
+      abort.abort();
+      await refreshPathForMissingTool(afterInterval);
+      expect(await shell.runs()).toBe(1);
+    } finally {
+      restore();
+    }
   });
 });

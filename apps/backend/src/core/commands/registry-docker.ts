@@ -85,6 +85,7 @@ import type {
   DockerAvailability,
   DockerUnavailableReason,
 } from "@orkestrator/protocol/docker-availability";
+import { refreshPathForMissingTool } from "../fix-path.js";
 import { CommandFailedError, commandExists, runCommand } from "../shell.js";
 import { stopRuntimeContainer } from "../egress-gateway.js";
 import {
@@ -151,6 +152,7 @@ export function dockerUnavailableReason(error: unknown): DockerUnavailableReason
 export async function checkDockerAvailability(
   dependencies: {
     commandExists?: (command: string) => Promise<boolean>;
+    refreshPath?: () => Promise<void>;
     runCommand?: typeof runCommand;
     logWarning?: DockerAvailabilityReporter;
   } = {},
@@ -158,7 +160,14 @@ export async function checkDockerAvailability(
   const hasCommand = dependencies.commandExists ?? commandExists;
   const run = dependencies.runCommand ?? runCommand;
   const logWarning = dependencies.logWarning ?? reportDockerAvailability;
-  if (!(await hasCommand("docker"))) {
+  let found = await hasCommand("docker");
+  if (!found) {
+    // Docker may have been installed, or its directory added to the login
+    // shell's PATH, since this process read it.
+    await (dependencies.refreshPath ?? refreshPathForMissingTool)();
+    found = await hasCommand("docker");
+  }
+  if (!found) {
     logDockerAvailabilityWarning(logWarning, { reason: "not-installed", commandExists: false });
     return { available: false, reason: "not-installed" };
   }

@@ -375,7 +375,8 @@
         "e2e/agent-testing/browser-test.test.ts",
         "e2e/agent-testing/invoke-request.test.ts",
         "e2e/agent-testing/terminal-visible-text.test.ts",
-        "tests/unit/electron-spec-environment.test.ts"
+        "tests/unit/electron-spec-environment.test.ts",
+        "tests/unit/private-tmpdir.test.ts"
       ],
       "reason": "It searches the specs that need a running app"
     },

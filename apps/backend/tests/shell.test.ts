@@ -444,6 +444,28 @@ describe("commandExists", () => {
   test("resolves false for a missing binary", async () => {
     expect(await commandExists("orkestrator-no-such-binary-xyz")).toBe(false);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "takes only an executable file, and sees one that appears later",
+    async () => {
+      const dir = await createTempDir("ork-command-exists-");
+      const previous = process.env.PATH;
+      // Nothing else on PATH: the lookup itself needs no program.
+      process.env.PATH = dir;
+      try {
+        await fs.mkdir(path.join(dir, "a-directory"));
+        await fs.writeFile(path.join(dir, "not-executable"), "", { mode: 0o644 });
+        expect(await commandExists("a-directory")).toBe(false);
+        expect(await commandExists("not-executable")).toBe(false);
+        expect(await commandExists("installed-later")).toBe(false);
+        await fs.writeFile(path.join(dir, "installed-later"), "#!/bin/sh\n", { mode: 0o755 });
+        expect(await commandExists("installed-later")).toBe(true);
+      } finally {
+        if (previous === undefined) delete process.env.PATH;
+        else process.env.PATH = previous;
+      }
+    },
+  );
 });
 
 describe("pathExists", () => {

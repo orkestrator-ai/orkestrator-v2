@@ -196,6 +196,7 @@ function parseNativeUserContent(
         content: reference.selectedText,
         reference: reference.reference,
         ...(reference.userComment ? { comment: reference.userComment } : {}),
+        ...(reference.source ? { source: reference.source } : {}),
       })),
     ],
   };

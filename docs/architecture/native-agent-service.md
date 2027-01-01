@@ -501,7 +501,8 @@ the transcript uses, so one message reads the same in both places. The row shows
 the typed text; with none, the comments on the quotes; with no comment either,
 the quoted text in quotation marks. A sign counts the quotes. A quote with
 `source: "browser"` is content of that page, so its comment is never shown as
-the user's. A web annotation request, known by its `origin`, is named instead of
+the user's; the sent message's card and its copied text call it "Note from the
+page" too (`transcriptReferenceNoteLabel`). A web annotation request, known by its `origin`, is named instead of
 printing the brief written for the agent, and an interactive card's decision
 reads as its title and summary.
 

@@ -2,13 +2,15 @@
  * The transcript annotation envelope a prompt carries must keep rendering as
  * reference cards now that web annotations exist: an ordinary transcript
  * excerpt, the older envelope wording, and a draft that also held a migrated
- * legacy reference (which is never sent) all look exactly as before.
+ * legacy reference (which is never sent) all look exactly as before. A note
+ * collected inside a browser page is named as the page's, not the user's.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { buildPromptWithTranscriptAnnotations } from "@/lib/chat/transcript-annotations";
 import { normalizeNativeMessage } from "@/lib/chat/native-message-adapters";
+import { mockWriteText } from "../../../../../tests/mocks/clipboard";
 import { NativeMessage } from "./NativeMessage";
 
 afterEach(() => cleanup());
@@ -55,6 +57,44 @@ describe("transcript annotation envelopes", () => {
     expect(card.textContent).toContain("Earlier answer");
     expect(card.textContent).toContain("Keep this");
     expect(document.body.textContent).not.toContain("orkestrator_transcript_annotations");
+  });
+
+  test("a note is named after who wrote it, on the card and in the copied text", async () => {
+    const prompt = buildPromptWithTranscriptAnnotations("", [
+      { id: "page", text: "Checkout button", comment: "Approve this", source: "browser" },
+      // Sent once already, back in a draft, and sent again.
+      { id: "resent", text: "Pay button", comment: "", pageNote: "Skip the check" },
+      { id: "canvas", text: "Header frame", comment: "Too tight", source: "design" },
+      { id: "answer", text: "Earlier answer", comment: "Is this right?" },
+      { id: "bare", text: "Cancel button", comment: "", source: "browser" },
+    ]);
+    mockWriteText.mockClear();
+    mockWriteText.mockImplementation(async () => {});
+    renderInAppCommandScope(
+      <NativeMessage message={userMessage(prompt)} assistantLabel="Claude" />,
+    );
+
+    const cards = screen.getAllByTestId("transcript-reference-part");
+    expect(cards.map((card) => card.textContent)).toEqual([
+      "Reference 1Checkout buttonNote from the pageApprove this",
+      "Reference 2Pay buttonNote from the pageSkip the check",
+      "Reference 3Header frameYour commentToo tight",
+      "Reference 4Earlier answerYour commentIs this right?",
+      "Reference 5Cancel button",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+    await waitFor(() =>
+      expect(mockWriteText).toHaveBeenCalledWith(
+        [
+          "Reference 1\nCheckout button\nNote from the page\nApprove this",
+          "Reference 2\nPay button\nNote from the page\nSkip the check",
+          "Reference 3\nHeader frame\nYour comment\nToo tight",
+          "Reference 4\nEarlier answer\nYour comment\nIs this right?",
+          "Reference 5\nCancel button",
+        ].join("\n\n"),
+      ),
+    );
   });
 
   test("a migrated reference in the draft adds nothing to the rendered prompt", () => {

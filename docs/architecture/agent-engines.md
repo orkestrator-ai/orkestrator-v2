@@ -1790,6 +1790,8 @@ the current folder, so the next attempt is not a guess.
 | `cmp`, `cut`, `fold`, `nl`, `paste`, `shasum`, `true`, `uname`, `uptime` | runs | runs | No option writes a file or starts a program. |
 | `df` | runs | runs | Not `--sync`, which flushes every file system. |
 | `rg` | runs | runs | Not `--pre`, `--hostname-bin`, `-z` or `--search-zip`, which start another program. |
+| `diff` | runs | refused | Not `-l` or `--paginate`, which start `pr`. |
+| `file` | runs | refused | Not `-C`, which writes a compiled magic file, nor `-z`, `-Z` or `--uncompress`, which can start a decompressor. |
 | `printf` | text conversions only | refused | Only a format with `%s`, `%b`, `%c` or `%q`. `-v` sets a variable such as `PATH`, and bash runs a command written in its array subscript. zsh does the same for a number (`%d`, a `*` width). |
 | `sort` | runs | runs | Not `-o`, `-T` or `--compress-program` (nor `--files0-from` on OpenCode). A large input spills to the system's temporary folder, never to a path the command names. |
 | `uniq` | runs | one option and one file at most | A second file is written to, also after a lone `-`, which is the input. |

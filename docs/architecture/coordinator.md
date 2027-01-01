@@ -2098,7 +2098,9 @@ whenever a thread starts or resumes. It allows `basename`, `cat`, `cmp`,
 `&&` or `;` inside `bash -lc`. A prefix rule lets any arguments follow, so
 only programs none of whose options writes a file or runs another program are
 listed: `rg` (`--pre`), `sed`, `find`, `awk`, `sort`, `xargs`, `env` and
-`git diff`/`show`/`log` (`--output=<file>`) are not. A command with a
+`git diff`/`show`/`log` (`--output=<file>`) are not. The one exception is
+`diff -l`, which starts the system's `pr` by its fixed path; `pr` only lays out
+the text it is given, and a prefix rule cannot refuse the flag. A command with a
 redirection, a subshell, a variable or an unquoted file pattern is not split into
 plain commands, matches no rule and asks, so one pattern loses the whole command.
 The thread's developer instructions name the allowed commands and these limits,

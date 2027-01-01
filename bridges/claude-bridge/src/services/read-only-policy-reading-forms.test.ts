@@ -32,7 +32,7 @@ beforeAll(() => {
   for (const name of ["-o", "--output=x", "-delete", "in.txt"]) {
     writeFileSync(join(checkout, "options", name), "fixture\n");
   }
-  // `-z` makes `rg` start a decompressor for the file beside it.
+  // `-z` makes `rg` and `file` start a decompressor for the file beside it.
   mkdirSync(join(checkout, "zipped"));
   for (const name of ["-z", "a.gz"]) writeFileSync(join(checkout, "zipped", name), "fixture\n");
   writeFileSync(join(root, "data", "secret"), "fixture\n");
@@ -82,6 +82,7 @@ describe("file patterns and brace lists", () => {
       "cd options && find *",
       "cd options && git diff *",
       "cd zipped && rg needle *",
+      "cd zipped && file *",
       // `uniq` would write to the second file it is given.
       "uniq *.ts",
     ]);
@@ -90,6 +91,7 @@ describe("file patterns and brace lists", () => {
       "sort options/*",
       "cd options && cat in*",
       "cd zipped && rg needle ./*",
+      "cd zipped && file ./*",
       "rg needle zipped/*",
     ]);
   });
@@ -189,6 +191,9 @@ describe("the added programs", () => {
       "jq -r .name include/a.json import/b.json",
       "jq -rn --arg env x --indent 2 '.[$x]'",
       "rg -tzig needle src",
+      "file -b a.gz",
+      "diff -u a.ts b.ts",
+      "diff -r -xlib src options",
       "rg -g '*.gz' --files",
       "printf 'plain text\\n'",
       "printf '%s: %-10s|%.3s %% %b\\n' a b c d",
@@ -219,6 +224,13 @@ describe("the added programs", () => {
       "rg -z needle a.gz",
       "rg -iz needle a.gz",
       "rg --search-zip needle a.gz",
+      "file -z a.gz",
+      "file -bZ a.gz",
+      "file --uncompress a.gz",
+      "file --uncompress-n a.gz",
+      "diff -l a.ts b.ts",
+      "diff -ul a.ts b.ts",
+      "diff --pag a.ts b.ts",
       // `-v` runs the subscript's command, or changes what later commands run.
       "printf -v 'a[$(touch x)]' x",
       "printf -v PATH /tmp/x; git log",

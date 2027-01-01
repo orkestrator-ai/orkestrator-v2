@@ -21,7 +21,9 @@
  * writes a file or runs another program. That leaves out `rg` (`--pre`),
  * `sed` (`w`, `-i`), `find` (`-exec`, `-delete`), `awk` (`system`), `sort`
  * (`-o`), `xargs` and `env`, and Git's `diff`, `show` and `log`
- * (`--output=<file>`). A reviewer reads a diff from its review package with
+ * (`--output=<file>`). The one exception is `diff -l`, which a prefix rule
+ * cannot refuse: it starts the system's `pr` by its fixed path, which only lays
+ * out the text it is given. A reviewer reads a diff from its review package with
  * `cat` instead. A command with a redirection, a subshell, a variable or an
  * unquoted file pattern is not split into plain commands by Codex, so it
  * matches no rule and is declined as a whole.

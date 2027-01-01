@@ -188,9 +188,12 @@ const MUTATING_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["date", new Set(["-s", "--set"])],
   // Flushes every filesystem's pending writes.
   ["df", new Set(["--sync"])],
+  // Pipes the output through `pr`; its `-l` is in `MUTATING_CLUSTERS`.
+  ["diff", new Set(["--paginate"])],
   ["fd", new Set(["-x", "-X", "--exec", "--exec-batch"])],
-  // `-C` compiles a magic file into `<name>.mgc` beside it.
-  ["file", new Set(["-C", "--compile"])],
+  // `-C` compiles a magic file into `<name>.mgc` beside it. `-z` and `-Z` start
+  // a decompressor wherever `file` is built without its own sandbox.
+  ["file", new Set(["-C", "--compile", "-z", "--uncompress", "-Z", "--uncompress-noreport"])],
   [
     "find",
     new Set([
@@ -217,10 +220,13 @@ const MUTATING_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 
 /**
  * One-letter flags of the same kind, for a program whose other one-letter
- * options often carry a value (`-tzig`, `-g'*.gz'`): the flag alone, or after
+ * options often carry a value (`-tzig`, `-g'*.gz'`, `-xlib`): the flag alone, or after
  * flags that take none.
  */
-const MUTATING_CLUSTERS: ReadonlyMap<string, RegExp> = new Map([["rg", /^-[^-ABCEMTdefgjmrt]*z/]]);
+const MUTATING_CLUSTERS: ReadonlyMap<string, RegExp> = new Map([
+  ["diff", /^-[^-CDFILSUWXx]*l/],
+  ["rg", /^-[^-ABCEMTdefgjmrt]*z/],
+]);
 
 /**
  * Programs that write a positional argument rather than a flagged one.
@@ -886,6 +892,7 @@ const PROGRAM_FORMS: ReadonlyMap<string, string> = new Map([
   ["command", "This works: `command -v <program>`, which prints where a program is."],
   ["date", "`date +%F` prints a date."],
   ["df", "`df -h` works."],
+  ["diff", "`diff -u a b` works without it."],
   ["fd", "`fd -e ts` prints the files it finds; give them to another command yourself."],
   ["file", "`file <path>` works."],
   [

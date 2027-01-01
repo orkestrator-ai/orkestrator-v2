@@ -3108,7 +3108,9 @@ that in the review window, whatever the setting is, Off included
 ([below](#saving-decisions-to-agentsmd)).
 
 **What makes the PR good to merge** is the Require checks to pass setting of the
-machine its environment is on ([merge decisions](merge-decisions.md)). On,
+machine its environment is on ([merge decisions](merge-decisions.md)). An
+environment that never recorded the PR is
+[found by its branch](merge-decisions.md#a-pull-request-nobody-recorded). On,
 GitHub's checks have to pass, and the tool waits up to 45 seconds after the last one
 finished, because a job that depends on it may not be listed yet. One call takes at
 most 50 seconds for this; after that it says that nothing merged and to ask again

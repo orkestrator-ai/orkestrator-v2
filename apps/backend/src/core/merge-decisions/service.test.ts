@@ -1004,6 +1004,36 @@ describe("a target branch that moved", () => {
       expect(shown).not.toContain(secret);
   });
 
+  test("Git works on the pull request's branch, whatever branch is recorded", async () => {
+    for (const ownCommit of [true, false]) {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.environment.branch = "old";
+      harness.headBranch = "feature";
+      if (ownCommit) relevant();
+      affected();
+      expect(await harness.decide(ownCommit ? sha("a") : sha("b"))).toMatchObject({
+        kind: "testing",
+      });
+      expect(harness.check).toMatchObject({ headBranch: "feature", updateTarget: ownCommit });
+      expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+      expect([...harness.usedBranches]).toEqual(["feature"]);
+      // Auto-merge asks without naming the branch: the check knows it.
+      harness.headBranch = undefined;
+      harness.usedBranches.clear();
+      await harness.decide(harness.check!.headSha);
+      expect(harness.usedBranches.has("old")).toBe(false);
+      expect(harness.environment.branch).toBe("old");
+    }
+    harness.service.stop();
+    harness = new MergeHarness();
+    relevant();
+    harness.headBranch = "feature";
+    await harness.decide();
+    // The record names it already.
+    expect(harness.check).not.toHaveProperty("headBranch");
+  });
+
   test("a branch that was reset to before that merge is decided anew", async () => {
     relevant();
     await harness.decide();

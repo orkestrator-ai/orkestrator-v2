@@ -194,6 +194,12 @@ export const getEnvironmentSnapshotsCommand = defineCommand({
      * today's, so an older renderer still gets the prompt.
      */
     omitSettledInitialPrompt: Schema.optionalKey(Schema.Boolean),
+    /**
+     * With `includePrMonitorHealth`: rows carry `checkoutBranch`, which reads
+     * every checkout of the project. Older nodes ignore it, so a row without
+     * the field says nothing about its checkout.
+     */
+    includeCheckoutBranch: Schema.optionalKey(Schema.Boolean),
   }),
   result: EnvironmentSnapshotsResultSchema,
   critical: [],

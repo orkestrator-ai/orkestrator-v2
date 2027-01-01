@@ -3,6 +3,7 @@ import {
   gitHubCli,
   gitHubCliEnv,
   type GitHubCliSelection,
+  classifyPrDetectionFailure,
   gitHubCredentialSource,
   latestCheckAt,
   parsePrViewerPermission,
@@ -34,9 +35,11 @@ import {
   validatePrDetectionBranch,
 } from "./review.js";
 import { dockerExec } from "./container-exec.js";
+import { mapWithConcurrency } from "./files.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import type { PrDetectionResult } from "./review.js";
 import {
+  isProjectHomeEnvironment,
   readCheckoutBranch,
   reconcileProjectHomeEnvironment,
   type ProjectHomeCheckoutReads,
@@ -537,6 +540,38 @@ async function terminalBranchListing(
   });
 }
 
+/**
+ * A container's branch discovery asked with the host's `gh`, after its own
+ * failed: a container may have no GitHub sign-in, or still hold one that the
+ * host has renewed since. Null when the host cannot answer either, or when
+ * GitHub refused the container for its rate limit, which is waited out.
+ */
+async function hostBranchListing(
+  target: PrMonitorTarget,
+  request: PrMonitorDetectionRequest,
+  options: { storage?: StorageService; gitHubCli?: GitHubCliSelection },
+  failure: unknown,
+): Promise<string | null> {
+  const { storage } = options;
+  if (!storage || request.knownPrUrl) return null;
+  if (classifyPrDetectionFailure(failure).kind === "rate-limited") return null;
+  try {
+    const environment = await storage.getEnvironment(target.environmentId);
+    const project = environment && (await storage.getProject(environment.projectId));
+    const remote = project ? parseGitHubRepositoryRemote(project.gitUrl) : null;
+    if (!remote?.ok) return null;
+    const { owner, name } = remote.repository;
+    const { stdout } = await runCommand(
+      gitHubCli(options.gitHubCli),
+      [...request.args, "--repo", `github.com/${owner}/${name}`],
+      { timeoutMs: PR_DETECTION_TIMEOUT_MS, env: await gitHubCliEnv(storage) },
+    );
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
 export function parsePrMonitorDetectionResponse(
   request: PrMonitorDetectionRequest,
   stdout: string,
@@ -604,6 +639,43 @@ export async function resolvePrDetectionBranch(target: PrMonitorTarget): Promise
   }
   const liveBranch = stdout?.trim();
   return liveBranch ? validatePrDetectionBranch(liveBranch) : fallback;
+}
+
+/** Checkouts read at once; a container's is a `docker exec`. */
+const CHECKOUT_READS = 8;
+
+/**
+ * The branch each environment's checkout is on, or the recorded one while it
+ * cannot be read. One that is being deleted and a project home are left out:
+ * neither is a pull request's environment by its branch.
+ */
+export async function readCheckoutBranches(
+  environments: readonly PrMonitorEnvironment[],
+): Promise<Map<string, string>> {
+  const branches = new Map<string, string>();
+  const readable = environments.filter(
+    (environment) => !environmentIsDeleting(environment) && !isProjectHomeEnvironment(environment),
+  );
+  await mapWithConcurrency(readable, CHECKOUT_READS, async (environment) => {
+    const target = environmentToPrMonitorTarget(environment);
+    const live = target.ready ? await resolvePrDetectionBranch(target).catch(() => null) : null;
+    branches.set(environment.id, live ?? environment.branch);
+  });
+  return branches;
+}
+
+/** The commit an environment's checkout is at, or null while it cannot be read. */
+export async function readCheckoutHead(target: PrMonitorTarget): Promise<string | null> {
+  const read =
+    target.kind === "local"
+      ? target.worktreePath &&
+        runCommand("git", ["-C", target.worktreePath, "rev-parse", "--verify", "HEAD"], {
+          timeoutMs: 10_000,
+        }).then((result) => result.stdout)
+      : target.containerId &&
+        dockerExec(target.containerId, "git -C /workspace rev-parse --verify HEAD", 10_000);
+  const head = await Promise.resolve(read || null).catch(() => null);
+  return head?.trim() || null;
 }
 
 /** Budget for one PR lookup at the `gh` boundary; the rollup has its own 10 s. */
@@ -812,7 +884,11 @@ export async function detectEnvironmentPullRequest(
         containerId,
         withContainerRuntimeCredential(request.shellCommand),
         PR_DETECTION_TIMEOUT_MS,
-      );
+      ).catch(async (error: unknown) => {
+        const listing = await hostBranchListing(target, request, options, error);
+        if (listing === null) throw error;
+        return listing;
+      });
   const parsed = parseMonitorDetection(request, output);
   if (!parsed) return null;
   const detection = await withViewerPermission(parsed, target, options.viewerPermissions, (args) =>
@@ -879,7 +955,27 @@ export function environmentIsDeleting(
   return !!environment.deletionRequestedAt || environment.lifecycleOperation === "deleting";
 }
 
-export function environmentToPrMonitorTarget(environment: Environment): PrMonitorTarget {
+/** What a target is made from: a stored record, or the client form of one. */
+type PrMonitorEnvironment = Pick<
+  Environment,
+  | "id"
+  | "branch"
+  | "environmentType"
+  | "worktreePath"
+  | "containerId"
+  | "status"
+  | "deletionRequestedAt"
+  | "lifecycleOperation"
+  | "prUrl"
+  | "prBaseBranch"
+  | "prState"
+  | "hasMergeConflicts"
+  | "prMergeability"
+  | "projectHome"
+  | "autoMerge"
+>;
+
+export function environmentToPrMonitorTarget(environment: PrMonitorEnvironment): PrMonitorTarget {
   const kind =
     environment.environmentType === "local" ? ("local" as const) : ("container" as const);
   return {

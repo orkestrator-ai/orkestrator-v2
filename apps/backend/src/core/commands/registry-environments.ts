@@ -155,6 +155,7 @@ import { forkEnvironmentRecord } from "./environment-fork.js";
 import { conditionalSnapshot } from "./terminal.js";
 import type { CommandContext } from "./context.js";
 import { cleanupLogStorage, getLogStorageStats } from "../log-storage.js";
+import { readCheckoutBranches } from "./pr-monitor.js";
 import { ensureProjectHomeEnvironment, readCheckoutBranch } from "../project-home-environment.js";
 import { resolveProjectGitRoot } from "../project-git-service.js";
 import { validateWorktreeLocation } from "../worktrees/index.js";
@@ -287,6 +288,8 @@ export function registerEnvironmentCommands(
     // A machine-level fact, stamped on each row so a command node needs no
     // extra read; absent while unknown.
     const dockerAvailable = await runtime.dockerAvailability.forSummary();
+    const checkouts =
+      args.includeCheckoutBranch === true ? await readCheckoutBranches(environments) : null;
     const rows = environments.map((environment) => {
       const prRef = recordedGitHubPullRequestRef(environment.prUrl);
       return {
@@ -298,6 +301,9 @@ export function registerEnvironmentCommands(
         ...(buildEnvironmentIds.has(environment.id) ? { buildPipeline: true as const } : {}),
         ...(activeBuildEnvironmentIds.has(environment.id) ? { buildActive: true as const } : {}),
         ...mail.get(environment.id),
+        ...(checkouts?.has(environment.id)
+          ? { checkoutBranch: checkouts.get(environment.id) }
+          : {}),
       };
     });
     return conditionalSnapshot(rows, args.knownDigest);

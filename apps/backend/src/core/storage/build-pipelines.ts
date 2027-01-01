@@ -665,6 +665,39 @@ export class BuildPipelinesRepository {
   }
 
   /**
+   * The environments whose newest build pipeline stopped in its pull request
+   * step, where nothing but a person or another agent still opens one. A
+   * cancelled build and one that only pushes want none. Read in place, without
+   * copying a record.
+   */
+  async environmentsAwaitingPullRequest(): Promise<Set<string>> {
+    const newest = new Map<string, BuildPipeline>();
+    for (const record of Object.values(await this.loadBuildPipelines())) {
+      if (!record.environmentId || !isRecord(record.snapshot)) continue;
+      const snapshot = record.snapshot as unknown as BuildPipeline;
+      const known = newest.get(record.environmentId);
+      if (!known || (snapshot.createdAt ?? "") >= (known.createdAt ?? ""))
+        newest.set(record.environmentId, snapshot);
+    }
+    const awaiting = new Set<string>();
+    for (const [environmentId, pipeline] of newest) {
+      const stoppedIn =
+        pipeline.phase === "failed"
+          ? pipeline.failureContext?.phase
+          : pipeline.phase === "paused"
+            ? pipeline.pausedFromPhase
+            : undefined;
+      if (
+        stoppedIn === "creating-pr" &&
+        pipeline.delivery?.policy !== "push-no-pr" &&
+        !isCancelledBuildPipeline(pipeline)
+      )
+        awaiting.add(environmentId);
+    }
+    return awaiting;
+  }
+
+  /**
    * The Kanban tickets whose column an unfinished build holds
    * (`build-pipeline/ticket-hold.ts`). Read in place, without copying a record:
    * the Kanban store asks on every status change it did not get from a build.

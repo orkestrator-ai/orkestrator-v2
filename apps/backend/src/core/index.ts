@@ -2635,6 +2635,9 @@ export class OrkestratorBackend {
         this.activityJobs?.wake("pending-renames");
       }
       if (change.resource === "prompt-queue") this.activityJobs?.wake("tmux-queues");
+      // Its pull request step may have stopped, or may run again.
+      if (change.resource === "build-pipeline")
+        void this.runtime.prMonitor.buildPipelinesChanged(this.context);
       // Leaves follow this node's settings.
       if (change.resource === "config") this.nodes.syncSettingsToLeaves();
     });
@@ -3671,6 +3674,8 @@ export class OrkestratorBackend {
         })
         .then(() => this.prAutoMerge.resume()),
     ]);
+    // Builds that stopped without a pull request are watched with no window open.
+    void this.runtime.prMonitor.buildPipelinesChanged(this.context);
     // Agent shell commands waiting on the user (sign-in links, codes, ENTER).
     this.agentHumanPrompts.start();
     // What is left with the user, on each record; a failed pass retries itself.

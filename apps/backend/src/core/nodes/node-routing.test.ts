@@ -60,6 +60,7 @@ test("controller worker surfaces are node-link only, never workspace-grant acces
     "open_controller_browser",
     "edit_controller_worker_tab",
     "restart_controller_build_pipeline_step",
+    "resume_controller_multi_review",
   ]) {
     expect(isNodeRoutingExcludedCommand(command)).toBe(false);
     expect(grantAdmits(command)).toBe(false);

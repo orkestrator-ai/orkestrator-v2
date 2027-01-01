@@ -8,7 +8,7 @@ import {
   COORDINATOR_WORKFLOW_STATUS_WAKE,
 } from "@orkestrator/protocol/coordinator";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
-import { reviewLensSchema, selectedLens } from "./tool-support.js";
+import { nodeIdField, reviewLensSchema, selectedLens, toolResult } from "./tool-support.js";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import type { MultiReviewActionResult } from "@orkestrator/protocol/multi-review";
 
@@ -297,6 +297,48 @@ export function registerControlReviewActions(
       },
     );
   }
+
+  server.registerTool(
+    "resume_multi_review",
+    {
+      title: "Resume a paused Multi Review",
+      description:
+        "Resume a paused Multi Review in this project from the step it paused in; finished work is kept. Any other state is refused, with what to do instead.",
+      inputSchema: toolInput(
+        strictObject({
+          workflowId: str({ trim: true, min: 1, max: 200 }),
+          userAsked: Schema.optionalKey(
+            describe(
+              Schema.Boolean,
+              "For a review the user paused: true only when their message in this turn asks to resume it.",
+            ),
+          ),
+          nodeId: nodeIdField,
+        }),
+      ),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) => {
+      const resumed = await invoke<{ followed: boolean }>("resume_coordinator_multi_review", {
+        scope,
+        input,
+      });
+      return toolResult({
+        ...resumed,
+        ...(resumed.followed
+          ? await workflowStatusWakeResult(invoke)
+          : {
+              nextStep:
+                "The review goes on, but following it could not be saved, so no status update about it may arrive. Read it with get_multi_review.",
+            }),
+      });
+    },
+  );
 
   server.registerTool(
     "custom_address_multi_review",

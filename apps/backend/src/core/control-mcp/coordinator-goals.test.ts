@@ -152,12 +152,7 @@ function resultText(result: { content?: Array<{ text?: string }> }): string {
   return result.content?.map((part) => part.text ?? "").join("") ?? "";
 }
 
-const GOAL_TOOLS = [
-  "clear_worker_goal",
-  "get_worker_goal",
-  "pause_worker_goal",
-  "set_worker_goal",
-] as const;
+const GOAL_TOOLS = ["get_worker_goal", "pause_worker_goal", "set_worker_goal"] as const;
 
 describe("what a coordinator is offered", () => {
   test("the main coordinator has the tools and a side agent does not", async () => {
@@ -240,7 +235,7 @@ describe("ownership", () => {
       ["set_worker_goal", setArgs(persons)],
       ["get_worker_goal", target(persons)],
       ["pause_worker_goal", target(persons)],
-      ["clear_worker_goal", target(persons)],
+      ["pause_worker_goal", { ...target(persons), clear: true }],
     ] as const) {
       const result = await call(tool, args);
       expect(result.isError).toBe(true);
@@ -254,7 +249,7 @@ describe("ownership", () => {
       { busy: false },
     );
     await service.goals.settled();
-    await call("clear_worker_goal", target(persons));
+    await call("pause_worker_goal", { ...target(persons), clear: true });
     expect((await stored(persons)).goal?.objective).toBe("Theirs");
   });
 
@@ -357,7 +352,7 @@ describe("setting a goal", () => {
     expect(replay.structuredContent).toMatchObject({ replayed: true, goal: { goalId } });
     expect((await stored(owned)).session?.goalHistory ?? []).toEqual([]);
 
-    await call("clear_worker_goal", target(owned));
+    await call("pause_worker_goal", { ...target(owned), clear: true });
     const afterClear = await call("set_worker_goal", setArgs(owned));
     expect(afterClear.structuredContent).toMatchObject({ replayed: true });
     expect((await stored(owned)).goal).toBeUndefined();
@@ -498,13 +493,17 @@ describe("pausing and clearing", () => {
 
   test("clear removes the goal, and a tab with no goal stays that way", async () => {
     const { call, setArgs, target, owned, stored, service } = await fixture();
-    expect((await call("clear_worker_goal", target(owned))).structuredContent).toMatchObject({
+    expect(
+      (await call("pause_worker_goal", { ...target(owned), clear: true })).structuredContent,
+    ).toMatchObject({
       cleared: false,
     });
     await call("set_worker_goal", setArgs(owned));
     await service.goals.settled();
     const goalId = (await stored(owned)).goal!.goalId;
-    expect((await call("clear_worker_goal", target(owned))).structuredContent).toMatchObject({
+    expect(
+      (await call("pause_worker_goal", { ...target(owned), clear: true })).structuredContent,
+    ).toMatchObject({
       cleared: true,
       goalId,
     });

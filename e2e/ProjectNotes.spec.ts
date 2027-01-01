@@ -1,9 +1,14 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import path from "node:path";
+import { WARNING_TEXT_COLOR, renderedContrast } from "./rendered-contrast";
 
 /**
  * The project's Notes tab: line length, scrolling and wrapping, which need real
  * layout, and the ways of saving, discarding and finding text that depend on it.
  */
+
+/** `PROJECT_NOTES_SCREENSHOT_DIR` saves the History dialog for review. */
+const screenshotDir = process.env.PROJECT_NOTES_SCREENSHOT_DIR;
 
 const LAST_LINE = "This is the last line of the notes.";
 
@@ -304,4 +309,24 @@ test("an earlier version wraps in History", async ({ page }) => {
   const text = page.getByLabel("Notes text");
   await expect(text).toContainText("An earlier version");
   await expectNoSidewaysScroll(page, text);
+});
+
+test("a version that was set aside is marked in the warning colour", async ({ page }, testInfo) => {
+  await open(page, "?undecided=1");
+  await page.getByRole("button", { name: "Compare" }).click();
+  await expect(page.getByLabel("Notes text")).toContainText("An earlier version");
+  const mark = page.getByRole("dialog", { name: "Notes history" }).getByText("Set aside: choose");
+  await expect(mark).toBeVisible();
+  if (screenshotDir) {
+    const viewport = testInfo.project.name.split("-")[0];
+    await page.screenshot({ path: path.join(screenshotDir, `notes-set-aside-${viewport}.png`) });
+  }
+  await expect(mark).toHaveCSS("color", WARNING_TEXT_COLOR);
+  const entry = page.getByRole("button", { name: /Set aside: choose/ });
+  // The dialog opens on this version, so its entry is the selected one; then the other state.
+  await expect(entry).toHaveAttribute("aria-pressed", "true");
+  expect(await renderedContrast(entry, mark)).toBeGreaterThanOrEqual(4.5);
+  await page.getByRole("button", { name: /^Current notes/ }).click();
+  await expect(entry).toHaveAttribute("aria-pressed", "false");
+  expect(await renderedContrast(entry, mark)).toBeGreaterThanOrEqual(4.5);
 });

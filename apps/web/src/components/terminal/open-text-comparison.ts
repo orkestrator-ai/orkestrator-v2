@@ -49,7 +49,7 @@ export function openTextComparison(
     path === undefined
       ? undefined
       : monaco.Uri.from({
-          scheme: "text-comparison",
+          scheme: "file-comparison",
           authority: String(opened),
           path: `/${side}/${path}`,
         });

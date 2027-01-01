@@ -2521,6 +2521,28 @@ describe("pane layout persistence", () => {
     },
   );
 
+  test("saves a tab opened before the layout read began when nothing is stored", async () => {
+    // The read waits for a starting environment, and a file can be opened before it.
+    const node = storedLayoutBackend(null);
+    const stop = startPaneLayoutPersistence({
+      timers: clock,
+      hydrateDependencies: async () => undefined,
+    });
+    try {
+      const store = appCommandStore(paneLayoutStore).getState();
+      store.initialize("container-1", "env-1");
+      openFile("opened-first");
+      store.beginHydration("env-1");
+      store.finishHydration("env-1");
+      await waitForTimers();
+      expect(node.tabIds()).toEqual(["opened-first"]);
+      expect(node.applyIntent).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      node.applyIntent.mockRestore();
+    }
+  });
+
   test("does not save again after a reset and a restore that added nothing", async () => {
     const restored = leafLayout(["default"], "default");
     const node = storedLayoutBackend(createPersistedPaneLayoutInput(restored));

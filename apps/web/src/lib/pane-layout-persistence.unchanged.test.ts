@@ -151,8 +151,12 @@ describe("pane layout persistence with unchanged environments", () => {
       store.addTab("default", { id: "restored", type: "plain" }, "env-1");
       store.beginHydration("env-1");
       // Hydration finishing without changing the environment object must still
-      // be seen as the transition it is.
-      store.finishHydration("env-1");
+      // be seen as the transition it is. The snapshot is passed because this
+      // layout is the stored one: without it the read found nothing stored, and
+      // the tab is a local one that has to be saved.
+      const snapshot = appCommandStore(paneLayoutStore).getState().environments.get("env-1");
+      store.finishHydration("env-1", snapshot);
+      expect(appCommandStore(paneLayoutStore).getState().environments.get("env-1")).toBe(snapshot);
       await waitForTimers();
       expect(save).not.toHaveBeenCalled();
 

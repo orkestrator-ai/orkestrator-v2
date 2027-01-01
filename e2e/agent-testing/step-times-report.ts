@@ -1,10 +1,11 @@
 import path from "node:path";
 import type { TestCase, TestResult, TestStep } from "@playwright/test/reporter";
 
+/** The fields of a step this report reads, at every depth. */
 type Step = Pick<
   TestStep,
-  "title" | "category" | "startTime" | "duration" | "location" | "steps" | "error"
->;
+  "title" | "category" | "startTime" | "duration" | "location" | "error"
+> & { steps: readonly Step[] };
 type Result = Pick<TestResult, "status" | "startTime" | "duration"> & { steps: readonly Step[] };
 
 const LONGEST_STEPS = 5;

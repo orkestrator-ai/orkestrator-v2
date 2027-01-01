@@ -86,7 +86,10 @@ export const nodeSetupSchema = Schema.Struct({
       waitingAgents: Schema.Number,
       unknownAgents: Schema.Number,
       activePipelines: Schema.Number,
-      terminals: Schema.Number,
+      /** Shells on the machine itself; they end with the backend. */
+      hostShellsEnded: Schema.Number,
+      /** Shells in containers; they keep running, only their tab's connection ends. */
+      containerShellsDetached: Schema.Number,
       hostServers: Schema.Number,
     }),
   ),

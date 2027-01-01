@@ -206,6 +206,7 @@ function imageOf(image: HostImageStatus | null | undefined): NodeSetup["image"] 
 
 export function composeNodeSetup(facts: NodeSetupFacts): NodeSetup {
   const { run, maintenance, impact } = facts;
+  const detachedShells = Math.min(impact?.containerTerminals ?? 0, impact?.terminals ?? 0);
   const unit = run?.unit ?? null;
   const platforms = facts.enabled ?? AGENT_PLATFORMS;
   const github = facts.github?.signIn ?? UNKNOWN_SIGN_IN;
@@ -249,7 +250,8 @@ export function composeNodeSetup(facts: NodeSetupFacts): NodeSetup {
           waitingAgents: impact.waitingAgents,
           unknownAgents: impact.unknownAgents ?? 0,
           activePipelines: impact.activePipelines,
-          terminals: impact.terminals,
+          hostShellsEnded: impact.terminals - detachedShells,
+          containerShellsDetached: detachedShells,
           hostServers: impact.hostServers,
         }
       : null,

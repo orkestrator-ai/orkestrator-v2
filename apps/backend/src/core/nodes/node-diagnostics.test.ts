@@ -451,6 +451,40 @@ test("without the link's proof, a setup read answers that part and names the res
   });
 });
 
+test("a link dropped while the setup part is still being read withholds the rest", async () => {
+  const { file, context, leaf } = await fixture();
+  await writeFile(file, `${stamp} private line\n`);
+  const details = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const setup = composeNodeSetup({ signIns: {} });
+  context.readSetup = async () => {
+    await held.promise;
+    return setup;
+  };
+  Object.assign(context.storage, {
+    readEnvironmentsSnapshot: async () => {
+      details.resolve();
+      return [];
+    },
+  });
+  const reading = readNodeDiagnostics({ setup: true }, context, invoke);
+  await details.promise;
+  // Long enough for the log scan to finish, so only the setup part is pending.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await leaf.service.detachController(controllerId);
+  held.resolve();
+  const answer = await reading;
+  expect(answer).toMatchObject({
+    setup,
+    logs: [],
+    failures: [],
+    freeDiskBytes: null,
+    withheld: { reason: "link", parts: ["logs", "failures", "free disk"] },
+  });
+  expect(answer.portable).toBeUndefined();
+  expect(JSON.stringify(answer)).not.toContain("private line");
+});
+
 test("logs that hang or fail cost only themselves when the setup part was asked for", async () => {
   const { context } = await fixture();
   context.readSetup = async () => composeNodeSetup({ signIns: {} });

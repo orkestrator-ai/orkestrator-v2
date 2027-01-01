@@ -4838,7 +4838,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:5a909254ef8dcf01ab41a94fc130eabe073ece1ac0fe6d82b877b34d175cefd0",
-      "resultDigest": "sha256:8f4e733c261acc61cd92a2926748f259e617cefecfcce2c11c5fdcc07455db73"
+      "resultDigest": "sha256:159cd5a80968b2d3e1017099a509996d87a87d1f589e2c77ce65da2febd023ff"
     },
     "get_node_project_coordinator": {
       "domain": "node-mail",

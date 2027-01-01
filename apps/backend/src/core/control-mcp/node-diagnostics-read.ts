@@ -11,7 +11,7 @@ import { Schema } from "effect";
 
 import { runWithTimeout, WorkTimeoutError } from "../abortable-timing.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
-import { isInvalidNodeResponse } from "../nodes/index.js";
+import { isInvalidNodeResponse, redactIdentity } from "../nodes/index.js";
 import { readOlderNodeSetup } from "./node-setup-read.js";
 
 /** A machine stops its own slowest part after 12 seconds and answers with the rest. */
@@ -91,9 +91,25 @@ function failure(reason: Reason, timeoutMs: number): Error & { diagnosticsReason
   });
 }
 
+/** Every free text of a snapshot without addresses and account names. */
+function withoutIdentity(snapshot: NodeDiagnostics): NodeDiagnostics {
+  return {
+    ...snapshot,
+    logs: snapshot.logs.map(redactIdentity),
+    failures: snapshot.failures.map((failure) => ({
+      ...failure,
+      name: redactIdentity(failure.name),
+      step: redactIdentity(failure.step),
+      message: redactIdentity(failure.message),
+      output: failure.output.map(redactIdentity),
+    })),
+  };
+}
+
 /**
- * One machine's diagnostics, cut to their limits, or an error that names why
- * there are none. `null` reads this machine itself, in process.
+ * One machine's diagnostics, without addresses and account names and cut to
+ * their limits, or an error that names why there are none. `null` reads this
+ * machine itself, in process.
  */
 export async function readNodeDiagnosticsFrom(
   invoke: ControlMcpInvoker,
@@ -117,7 +133,9 @@ export async function readNodeDiagnosticsFrom(
   });
   if (routed?.outcome !== "ok") throw failure("connection-lost", timeoutMs);
   try {
-    return clipNodeDiagnostics(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(routed.result));
+    return clipNodeDiagnostics(
+      withoutIdentity(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(routed.result)),
+    );
   } catch {
     throw failure("bad-answer", timeoutMs);
   }
@@ -136,7 +154,9 @@ const ONLY_DIAGNOSTICS: ReadonlySet<Reason> = new Set<Reason>([
 const OLDER_VERSION =
   "that machine runs an older Orkestrator version. Update it to get the rest; setup.unknown lists what is missing.";
 
-export type MachineDiagnostics = Partial<Omit<NodeDiagnostics, "withheld">> & {
+export type MachineDiagnostics = Partial<Omit<NodeDiagnostics, "withheld" | "failures">> & {
+  /** Without `output`: what a setup command printed is for Settings, not for an agent. */
+  failures?: Array<Omit<NodeDiagnostics["failures"][number], "output">>;
   /** What the answer leaves out, and why. */
   missing?: Array<{ part: string; why: string }>;
 };
@@ -146,6 +166,10 @@ function withoutHeartbeats(snapshot: NodeDiagnostics): NodeDiagnostics {
   if (snapshot.heartbeatsOmitted !== undefined) return snapshot;
   const logs = snapshot.logs.filter((line) => !isHeartbeatLine(line));
   return { ...snapshot, logs, heartbeatsOmitted: snapshot.logs.length - logs.length };
+}
+
+function withoutOutput({ failures, ...rest }: Omit<NodeDiagnostics, "withheld">) {
+  return { ...rest, failures: failures.map(({ output: _, ...failure }) => failure) };
 }
 
 /**
@@ -178,7 +202,8 @@ export async function readMachineDiagnostics(
     if (nodeId === null || !ONLY_DIAGNOSTICS.has(refusal.diagnosticsReason!)) throw error;
   }
   if (snapshot?.setup || nodeId === null) {
-    const { withheld, ...answer } = snapshot!;
+    const { withheld, ...read } = snapshot!;
+    const answer = withoutOutput(read);
     if (!withheld) return answer;
     const { logs: _, truncated: __, failures: ___, heartbeatsOmitted: ____, ...rest } = answer;
     const reason = Object.hasOwn(REASONS, withheld.reason)
@@ -189,12 +214,17 @@ export async function readMachineDiagnostics(
   const startedAt = snapshot
     ? new Date(Date.parse(snapshot.capturedAt) - snapshot.uptimeSeconds * 1000)
     : null;
-  const setup = await readOlderNodeSetup(
-    invoke,
-    nodeId,
-    startedAt && Number.isFinite(startedAt.getTime()) ? startedAt.toISOString() : null,
-    Math.min(OLDER_SETUP_MS, Math.max(timeoutMs / 4, timeoutMs - (Date.now() - started))),
-  );
+  // Both reads share one deadline: what the first one left is all there is.
+  const remainingMs = timeoutMs - (Date.now() - started);
+  const setup =
+    remainingMs > 0
+      ? await readOlderNodeSetup(
+          invoke,
+          nodeId,
+          startedAt && Number.isFinite(startedAt.getTime()) ? startedAt.toISOString() : null,
+          Math.min(OLDER_SETUP_MS, remainingMs),
+        )
+      : undefined;
   if (!snapshot) {
     if (!setup) throw refusal;
     const reason = why(refusal!.diagnosticsReason!, timeoutMs);
@@ -210,7 +240,7 @@ export async function readMachineDiagnostics(
     };
   }
   return {
-    ...snapshot,
+    ...withoutOutput(snapshot),
     ...(setup ? { setup } : {}),
     missing: [{ part: setup ? "some of setup" : "setup", why: OLDER_VERSION }],
   };

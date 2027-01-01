@@ -82,19 +82,22 @@ export class LeafModeError extends Error {
   }
 }
 
+/** Refuses work on another node while this one is in leaf mode. */
+function assertNotLeaf(status: NodeStatus): NodeStatus {
+  if (status.mode === "leaf") {
+    throw new LeafModeError(status.controllers.map((entry) => entry.displayName).join(", "));
+  }
+  return status;
+}
+
 /**
  * Resolves the nodes a coordinator acts on: its own node's status, its
  * project's repository identity, one node's copy of the project with a routed
  * invoker, and the conversation's mailbox where that node's reports go.
  */
 export function createNodeTargets(invoke: ControlMcpInvoker, scope: NodeToolScope) {
-  const status = async (): Promise<NodeStatus> => {
-    const value = await invoke<NodeStatus>("get_node_status");
-    if (value.mode === "leaf") {
-      throw new LeafModeError(value.controllers.map((entry) => entry.displayName).join(", "));
-    }
-    return value;
-  };
+  const status = async (): Promise<NodeStatus> =>
+    assertNotLeaf(await invoke<NodeStatus>("get_node_status"));
 
   const ownRepository = async (): Promise<string | undefined> => {
     const projects = await invoke<unknown>("get_projects");
@@ -359,10 +362,10 @@ export function registerNodeTools(
       annotations: READ,
     },
     async ({ nodeId, lines, since, filter, regex, heartbeats }) => {
-      // Its own machine is no cross-node work, so a leaf's coordinator may read it too.
-      const self =
-        nodeId === undefined ? await invoke<NodeStatus>("get_node_status") : await status();
+      const self = await invoke<NodeStatus>("get_node_status");
       const own = nodeId === undefined || nodeId === self.nodeId;
+      // Its own machine is no cross-node work, so a leaf's coordinator may read it too.
+      if (!own) assertNotLeaf(self);
       const snapshot = await readMachineDiagnostics(
         invoke,
         own ? null : nodeId,

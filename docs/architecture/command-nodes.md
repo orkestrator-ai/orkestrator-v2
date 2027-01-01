@@ -1041,6 +1041,12 @@ answer over them, marks it and keeps the newest lines and failures
 (`clipNodeDiagnostics`), and Settings refuses it. Either stops reading an
 answer over 1 MiB.
 
+The coordinator's tool also leaves out each failure's output lines, which only
+Settings shows, and replaces e-mail addresses with `[address]` and a home
+folder's path up to the account name with `[home]` (`redactIdentity`) in the
+logs and failures. It does so for its own machine and for every other one,
+whatever its version.
+
 When the coordinator's read fails, or one part of it does,
 `control-mcp/node-diagnostics-read.ts` names one of these reasons:
 
@@ -1089,7 +1095,7 @@ machine.
 | `github` | `credential`: `gh` for the GitHub CLI's login, `token` for the saved one. Its `tool` and `signIn` |
 | `tasks` | The running or last tool repair, image update and `gh` update, and the running or last Orkestrator update, newest first. `needsRestart` marks a repair that only a restart puts to use |
 | `image` | The container image: `ready`, `outdated`, `incompatible`, `missing` or `no-docker`, and how many environments run an older one |
-| `restartInterrupts` | What a restart would end: agents at work or waiting, pipelines, terminals, host servers |
+| `restartInterrupts` | What a restart would end: agents at work or waiting, pipelines, shells on the machine (`hostShellsEnded`), host servers. `containerShellsDetached` counts shells in containers: they keep running and only their tab's connection ends |
 | `unknown` | Every part that could not be read |
 
 A `tool` is `managed` (Orkestrator's own copy, with its version), `path` (a
@@ -1102,15 +1108,22 @@ A stored token alone is `not-checked`.
 
 | Sign-in | How it is checked |
 | --- | --- |
-| Claude, Codex, Cursor | The provider's free usage endpoint, as the plan usage card reads it. A 2xx is `working`, a 401 is `expired`, and anything else settles nothing (`signInVerdict` in `plan-usage/reader.ts`) |
+| Claude, Codex, Cursor | The provider's free usage endpoint, as the plan usage card reads it. A 2xx is `working`, a 401 is `expired`, and anything else settles nothing (`checkSignIn` and `signInVerdict` in `plan-usage/reader.ts`). For Cursor only the exchange of the stored key counts, so each check makes a new one |
 | OpenCode | The same, for the OpenCode Zen key only; the answer says so |
 | Grok, Pi, Antigravity, an API key for Codex, a Claude login from the environment | No free check exists, so a stored one is `not-checked` |
 | GitHub | `gh api rate_limit` with the stored credential (`git/github-sign-in-check.ts`) |
 
 An accepted check is used again for ten minutes and a refusal for 30 seconds.
+The answer belongs to the credential it was given for, named by a digest: a
+replaced login or key is checked itself, also when it was changed outside
+Orkestrator. Reads at the same time share one check.
 `checkedAt` says when it was made. No model request is ever made, and a
 provider that answered 429 is not asked again before its wait is over. An
 isolated test profile does not check GitHub.
+
+A stored Claude or Codex access token that is past its own expiry is never
+sent. It is `expired` when no refresh token is stored with it. With one it is
+`not-checked`, with a note that the next agent run renews it.
 
 Each part has a six-second limit, and the log scan twelve. One that hangs or
 fails is `null` or `unknown` and is named in `unknown`; the rest is answered.
@@ -1122,7 +1135,10 @@ names and paths are not in the answer.
 the read. The command node then asks it what Settings asks,
 `get_host_maintenance`, `get_agent_sign_in_status` and `get_github_cli_status`
 (`control-mcp/node-setup-read.ts`). The service's name and which providers are
-enabled stay unknown, and a stored sign-in is `not-checked`.
+enabled stay unknown, and a stored sign-in is `not-checked`. GitHub is
+`unknown` when that machine reports no login: its version says the same when
+`gh` is missing, its login cannot be read or a saved access token is used. Both
+reads share the 20 seconds, and the second gets at most eight of them.
 
 ### Storage and access
 
@@ -1165,7 +1181,8 @@ changes also require a signature by a controller key the leaf's user
 HMAC of the command node's own
 gateway token for that leaf, so it is the same after a restart of either
 machine. The leaf stores its digest with the controller's attachment on the
-first attach and checks it before and after collecting data. A later attach
+first attach and checks it before collecting data and again when everything,
+the setup part included, has been read. A later attach
 under the same controller ID with a different proof does not replace it, so
 another client holding the leaf's gateway bearer cannot take over or lock out
 the binding. The gateway token is known only once the gateway has bound, which

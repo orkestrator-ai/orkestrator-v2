@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator";
@@ -12,6 +12,8 @@ import {
   NodeOutcomeUnknownError,
   NodeUnavailableError,
 } from "../nodes/index.js";
+import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { readMachineDiagnostics } from "./node-diagnostics-read.js";
 import { NODE_TOOL_CAPABILITIES, registerNodeTools } from "./nodes.js";
 import { coordinatorNodeContext } from "../nodes/node-context.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
@@ -265,7 +267,11 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       status: { ...commandStatus, mode: "leaf" },
       diagnostics: { ...snapshot, setup },
     });
-    expect(await leaf.call("get_node_diagnostics", { lines: 5 })).toMatchObject({ setup });
+    const omitted = await leaf.call("get_node_diagnostics", { lines: 5 });
+    expect(omitted).toMatchObject({ nodeId: "bk_self", setup });
+    expect(await leaf.call("get_node_diagnostics", { nodeId: "bk_self", lines: 5 })).toEqual(
+      omitted,
+    );
     await expect(leaf.call("get_node_diagnostics", { nodeId: "bk_leaf" })).rejects.toThrow(
       "leaf mode",
     );
@@ -329,12 +335,112 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       expect(answer.setup.tasks).toMatchObject([{ error: "The disk is full." }]);
       expect(answer.setup.image.state).toBe("no-docker");
       // Stored there, and nothing in an older version ever checked it.
-      expect(answer.setup.github.signIn.state).toBe("not-checked");
+      expect(answer.setup.github.signIn).toMatchObject({
+        state: "not-checked",
+        note: expect.stringContaining("gh's own login only"),
+      });
       const grok = answer.setup.providers!.find((entry) => entry.platform === "grok")!;
       expect(grok).toMatchObject({ tool: { state: "missing" }, signIn: { state: "not-checked" } });
       expect(answer.setup.unknown).toContain("which providers are enabled");
       expect(answer.missing.map((entry) => entry.part)).toContain("logs");
       expect(JSON.stringify(answer)).not.toMatch(/someone|example\.com|"working"/);
+    }
+  });
+
+  test("an older machine without a gh login it can see is not called signed out of GitHub", async () => {
+    const diagnosticsError = Object.assign(new Error("no"), { code: "node-diagnostics-link" });
+    const setupWith = async (status: unknown) => {
+      const { call } = harness({
+        diagnosticsError,
+        older: { ...olderAnswers, get_github_cli_status: status },
+      });
+      const answer = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+      return (answer as { setup: NodeSetup }).setup;
+    };
+    // gh is missing there, or its login could not be read: both look like no login.
+    for (const installed of [false, true]) {
+      const older = await setupWith({ installed, authenticated: false });
+      expect(older.github.signIn).toEqual({
+        state: "unknown",
+        checkedAt: null,
+        note: expect.stringContaining("a saved access token is used instead"),
+      });
+      expect(older.unknown).toContain("github sign-in");
+    }
+    // A version that asked github.com itself says so, about gh's login.
+    const checkedAt = "2026-12-18T00:00:00.000Z";
+    const refused = await setupWith({
+      installed: true,
+      authenticated: false,
+      signIn: { state: "expired", checkedAt },
+    });
+    expect(refused.github.signIn).toMatchObject({ state: "expired", checkedAt });
+  });
+
+  test("the commands for an older machine get only what is left of the deadline", async () => {
+    const read = async (firstAnswerMs: number) => {
+      const routed: string[] = [];
+      let now = Date.now();
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+      const invoke = (async (_command: string, args: { command: string }) => {
+        routed.push(args.command);
+        if (args.command !== "get_node_diagnostics") return new Promise<never>(() => undefined);
+        now += firstAnswerMs;
+        return { outcome: "ok", result: snapshot };
+      }) as unknown as ControlMcpInvoker;
+      const started = performance.now();
+      try {
+        const answer = await readMachineDiagnostics(invoke, "bk_leaf", {}, 20_000);
+        return { answer, routed, tookMs: performance.now() - started };
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    const late = await read(19_900);
+    expect(late.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }] });
+    expect(late.routed).toContain("get_host_maintenance");
+    // A quarter of the whole deadline, five seconds, would be far over this.
+    expect(late.tookMs).toBeLessThan(3_000);
+    const spent = await read(20_000);
+    expect(spent.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }] });
+    expect(spent.routed).toEqual(["get_node_diagnostics"]);
+  });
+
+  test("no answer names a person or repeats what a setup command printed, on any route", async () => {
+    const at = snapshot.capturedAt;
+    const diagnostics = {
+      ...snapshot,
+      logs: [
+        `${at} warn [backend] cannot write /home/someone/projects/a.txt for someone@example.org`,
+        `${at} warn [backend] cwd="C:\\Users\\someone\\x" url=file:///Users/someone/y opencode@1.2.3`,
+      ],
+      failures: [
+        {
+          environmentId: "e1",
+          name: "box",
+          at,
+          step: "setup",
+          exitCode: 1,
+          message: "ENOENT: /Users/someone/app, ask someone@example.org",
+          output: ["printed by the setup command"],
+        },
+      ],
+    };
+    for (const [nodeId, options] of [
+      ["bk_self", { diagnostics: { ...diagnostics, setup } }],
+      ["bk_leaf", { diagnostics: { ...diagnostics, setup } }],
+      ["bk_leaf", { diagnostics, older: olderAnswers }],
+    ] as const) {
+      const answer = await harness(options).call("get_node_diagnostics", { nodeId });
+      expect(JSON.stringify(answer)).not.toMatch(/someone|example\.org|printed by/);
+      expect(answer).toMatchObject({
+        logs: [
+          `${at} warn [backend] cannot write [home]/projects/a.txt for [address]`,
+          expect.stringContaining("file://[home]/y opencode@1.2.3"),
+        ],
+        failures: [{ step: "setup", exitCode: 1, message: "ENOENT: [home]/app, ask [address]" }],
+      });
+      expect((answer as { failures: object[] }).failures[0]).not.toHaveProperty("output");
     }
   });
 
@@ -380,14 +486,13 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
     });
     const cut = (await call("get_node_diagnostics", { nodeId: "bk_leaf" })) as {
       logs: string[];
-      failures: Array<{ message: string; output: string[] }>;
+      failures: Array<{ message: string }>;
     };
     expect(cut).toMatchObject({ truncated: true, failuresTruncated: true });
     expect(Buffer.byteLength(cut.logs.join("\n"))).toBeLessThanOrEqual(64 * 1024);
     expect(cut.logs.at(-1)).toStartWith("399 ");
     expect(cut.failures).toHaveLength(10);
     expect(cut.failures[0]!.message).toHaveLength(512);
-    expect(cut.failures[0]!.output).toEqual(["o1", "o2", "o3", "o4", "o5", "o6"]);
   });
 
   test("a failed read names its reason and none of the peer's own words", async () => {

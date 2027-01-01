@@ -10,6 +10,7 @@ import { Schema } from "effect";
 import type { CommandContext } from "./commands/context.js";
 import { BackendRuntime } from "./backend-runtime.js";
 import { readNodeSetup, type NodeSetupSources } from "./node-setup.js";
+import { createPlanUsageReader, type PlanUsageReader } from "./plan-usage/index.js";
 import { leavePortableWorker } from "./portable-worker-test-support.js";
 
 const NOW = Date.parse("2026-12-18T12:00:00.000Z");
@@ -22,7 +23,7 @@ beforeEach(() => {
 });
 afterEach(() => restorePortableWorker());
 
-type Verdict = { accepted: boolean; at: number };
+type Verdict = { accepted: boolean; at: number; expiry?: { renewable: boolean } };
 
 function fixture(
   options: {
@@ -31,6 +32,8 @@ function fixture(
     /** What one new read of a provider's usage endpoint settles. */
     answers?: Record<string, Verdict>;
     known?: Record<string, Verdict>;
+    /** The real reader instead of the stand-in above. */
+    reader?: PlanUsageReader;
     github?: "accepted" | "rejected" | "unverified";
     global?: Record<string, unknown>;
     runsAs?: CommandContext["runsAs"];
@@ -43,20 +46,19 @@ function fixture(
   const gitHubTokens: string[] = [];
   const verdicts = new Map(Object.entries(options.known ?? {}));
   const runtime = new BackendRuntime({ emit: () => undefined });
-  const readPlanUsage = Object.assign(
-    async (_context: CommandContext, platform: string) => {
+  const readPlanUsage = {
+    signInVerdict: async (_context: CommandContext, platform: string) => verdicts.get(platform),
+    checkSignIn: async (_context: CommandContext, platform: string) => {
       reads.push(platform);
       const answer = options.answers?.[platform];
       if (answer) verdicts.set(platform, answer);
-      return { platform, status: "ok", windows: [], fetchedAt: AT };
     },
-    { signInVerdict: (platform: string) => verdicts.get(platform) },
-  );
+  };
   const context = {
     runsAs: "runsAs" in options ? options.runsAs : "service",
     runtimeFlavor: options.flavor ?? "production",
     runtime: Object.assign(Object.create(runtime) as object, {
-      accounts: { readPlanUsage },
+      accounts: { readPlanUsage: options.reader ?? readPlanUsage },
       gitHubSignIn: {
         check: async (token: string) => {
           gitHubTokens.push(token);
@@ -109,6 +111,7 @@ function fixture(
       unknownAgents: 0,
       activePipelines: 1,
       terminals: 3,
+      containerTerminals: 2,
       hostServers: 4,
       measuredAt: AT,
     }),
@@ -229,6 +232,71 @@ describe("providers", () => {
     expect(reads).toEqual([]);
   });
 
+  test("a login past its own expiry says so, without asking the provider", async () => {
+    const expired = (renewable: boolean) => ({
+      accepted: false,
+      at: NOW,
+      expiry: { renewable },
+    });
+    const lapsed = fixture({ known: { claude: expired(false) } });
+    expect(await lapsed.signInOf("claude")).toEqual({ state: "expired", checkedAt: AT });
+    const renewable = fixture({ known: { claude: expired(true) } });
+    expect(await renewable.signInOf("claude")).toEqual({
+      state: "not-checked",
+      checkedAt: null,
+      note: expect.stringContaining("access token has expired. The next agent run renews it"),
+    });
+    // Claude's login without a refresh token counts as no login once it expired.
+    const out = fixture({ states: { claude: "signed-out" }, known: { claude: expired(false) } });
+    expect(await out.signInOf("claude")).toEqual({ state: "expired", checkedAt: AT });
+    expect([...lapsed.reads, ...renewable.reads, ...out.reads]).toEqual([]);
+  });
+
+  test("two reads at once share one provider request and its answer", async () => {
+    const answers: Array<(response: Response) => void> = [];
+    const asked = Promise.withResolvers<void>();
+    const reader = createPlanUsageReader({
+      now: () => NOW,
+      credentials: { claude: async () => "token" },
+      fetchImpl: () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+          asked.resolve();
+        }),
+    });
+    const { signInOf } = fixture({ reader });
+    const both = Promise.all([signInOf("claude"), signInOf("claude")]);
+    await asked.promise;
+    // Time for a second request, if the other read were to make its own.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answers).toHaveLength(1);
+    answers[0]!(Response.json({ five_hour: { utilization: 1 } }));
+    const working = { state: "working", checkedAt: AT };
+    expect(await both).toEqual([working, working]);
+  });
+
+  test("a replaced login is checked itself, not vouched for by the one before", async () => {
+    let token = "first";
+    const asked: string[] = [];
+    const reader = createPlanUsageReader({
+      now: () => NOW,
+      credentials: { claude: async () => token },
+      fetchImpl: async (_url, init) => {
+        const sent = (init?.headers as Record<string, string>).Authorization!;
+        asked.push(sent);
+        return sent === "Bearer first"
+          ? Response.json({ five_hour: { utilization: 1 } })
+          : new Response(null, { status: 401 });
+      },
+    });
+    const { signInOf } = fixture({ reader });
+    expect((await signInOf("claude")).state).toBe("working");
+    expect((await signInOf("claude")).state).toBe("working");
+    token = "second";
+    expect((await signInOf("claude")).state).toBe("expired");
+    expect(asked).toEqual(["Bearer first", "Bearer second"]);
+  });
+
   test("a login from the environment is not vouched for by the stored one", async () => {
     const env = { ANTHROPIC_API_KEY: "sk-ant-fixture" };
     const host = fixture({ known: { claude: { accepted: true, at: NOW } } });
@@ -331,7 +399,16 @@ describe("tasks, image and restart", () => {
       olderThanBackend: true,
       outdatedEnvironments: 1,
     });
-    expect(setup.restartInterrupts).toMatchObject({ workingAgents: 2, activePipelines: 1 });
+    // Of three terminals, the two in containers only lose their connection.
+    expect(setup.restartInterrupts).toEqual({
+      workingAgents: 2,
+      waitingAgents: 1,
+      unknownAgents: 0,
+      activePipelines: 1,
+      hostShellsEnded: 1,
+      containerShellsDetached: 2,
+      hostServers: 4,
+    });
     expect((await fixture().read({ image: async () => null })).image.state).toBe("no-docker");
   });
 });

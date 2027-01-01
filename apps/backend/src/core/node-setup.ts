@@ -24,6 +24,8 @@ const ACCEPTED_MS = 10 * 60_000;
 const REFUSED_MS = 30_000;
 
 const NO_FREE_CHECK = "It is stored here, and no check without a model request settled it.";
+const RENEWABLE =
+  "Its access token has expired. The next agent run renews it; if that fails, a new sign-in is needed.";
 const ENVIRONMENT_LOGIN = "It comes from this machine's environment, which is not checked.";
 const ZEN_KEY_ONLY = "This is about the OpenCode Zen key only, not other model providers.";
 
@@ -77,9 +79,10 @@ function readRun(context: CommandContext, from: NodeSetupSources): NodeSetupFact
 }
 
 /**
- * Whether the provider takes the stored sign-in, from its free usage endpoint:
- * the answer of a recent read, or else one new read. Undefined when nothing
- * settled it. It never makes a model request.
+ * Whether the provider takes the sign-in stored now: its own expiry, a recent
+ * answer of the provider's free usage endpoint to this same credential, or
+ * else one new read. Undefined when nothing settled it. It never makes a model
+ * request.
  */
 async function providerVerdict(
   context: CommandContext,
@@ -87,14 +90,14 @@ async function providerVerdict(
   from: NodeSetupSources,
 ) {
   const read = context.runtime.accounts.readPlanUsage;
-  const recent = () => {
-    const verdict = read.signInVerdict(platform);
+  const recent = async () => {
+    const verdict = await read.signInVerdict(context, platform);
     const limit = verdict?.accepted ? ACCEPTED_MS : REFUSED_MS;
     return verdict && from.now() - verdict.at <= limit ? verdict : undefined;
   };
-  const known = recent();
+  const known = await recent();
   if (known) return known;
-  await read(context, platform, { force: true });
+  await read.checkSignIn(context, platform);
   return recent();
 }
 
@@ -107,7 +110,11 @@ async function readProviderSignIn(
   const at = new Date(from.now()).toISOString();
   if (state === "needs-auth" || state === "expired") return signIn("expired", at);
   if (state === "signed-out") {
-    const expired = platform === "cursor" && (await from.cursorLoginExpired(context));
+    // A login without a refresh token counts as signed out once it expires.
+    const expired =
+      platform === "cursor"
+        ? await from.cursorLoginExpired(context)
+        : (await context.runtime.accounts.readPlanUsage.signInVerdict(context, platform))?.expiry;
     return signIn(expired ? "expired" : "signed-out", at);
   }
   if (
@@ -123,6 +130,7 @@ async function readProviderSignIn(
       ? signIn("not-checked", null, NO_FREE_CHECK)
       : signIn("unknown", null, "No stored sign-in was found. A key may be set elsewhere.");
   }
+  if (verdict.expiry?.renewable) return signIn("not-checked", null, RENEWABLE);
   return signIn(
     verdict.accepted ? "working" : "expired",
     new Date(verdict.at).toISOString(),

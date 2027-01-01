@@ -12,6 +12,10 @@ import { runWithTimeout } from "../abortable-timing.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { composeNodeSetup, signIn, type NodeSetupFacts } from "../nodes/index.js";
 
+/** What `get_github_cli_status` cannot tell apart when it reports no login. */
+const GH_LOGIN_UNCLEAR =
+  "gh's own login was not found. That machine's version says the same when gh is missing, when its login cannot be read, and when a saved access token is used instead.";
+const GH_LOGIN_ONLY = "This is about gh's own login only, not a saved access token.";
 const NOT_CHECKED_THERE = "That machine's Orkestrator version does not check it.";
 
 function oldSignIn(value: unknown): NodeSetupSignIn | undefined {
@@ -36,12 +40,13 @@ function oldGitHub(value: unknown): NodeSetupFacts["github"] {
   if (typeof status?.authenticated !== "boolean") return undefined;
   const at = typeof status.signIn?.checkedAt === "string" ? status.signIn.checkedAt : null;
   // Only a machine that asked github.com itself can say so.
-  if (at && status.signIn?.state === "working") return { signIn: signIn("working", at) };
-  if (at && status.signIn?.state === "expired") return { signIn: signIn("expired", at) };
+  const answered = status.signIn?.state;
+  if (at && (answered === "working" || answered === "expired"))
+    return { signIn: signIn(answered, at, GH_LOGIN_ONLY) };
   return {
     signIn: status.authenticated
-      ? signIn("not-checked", null, NOT_CHECKED_THERE)
-      : signIn("signed-out", new Date().toISOString()),
+      ? signIn("not-checked", null, `${NOT_CHECKED_THERE} ${GH_LOGIN_ONLY}`)
+      : signIn("unknown", null, GH_LOGIN_UNCLEAR),
   };
 }
 

@@ -507,16 +507,16 @@ export async function readNodeDiagnostics(
   const details = redactGateway
     ? runWithTimeout(() => readDetails(options, context, select, redactGateway), {
         timeoutMs: detailsTimeoutMs,
-      }).then(
-        // The link may have been dropped or replaced during the read.
-        (read) => (admits() ? read : undefined),
-        () => undefined,
-      )
+      }).catch(() => undefined)
     : Promise.resolve(undefined);
-  const [read, setup] = await Promise.all([
+  const [collected, setup] = await Promise.all([
     details,
     options.setup ? (context.readSetup?.() ?? composeNodeSetup({ signIns: {} })) : undefined,
   ]);
+  // The link may have been dropped or replaced during either read, so this is
+  // asked last, with nothing awaited between it and the answer.
+  const admitted = admits();
+  const read = admitted ? collected : undefined;
   if (!read && !setup) throw unreadable();
   return {
     capturedAt: new Date().toISOString(),
@@ -530,7 +530,7 @@ export async function readNodeDiagnostics(
       truncated: false,
       failures: [],
       withheld: {
-        reason: admits() ? "unreadable" : "link",
+        reason: admitted ? "unreadable" : "link",
         parts: ["logs", "failures", "free disk", ...(portableWorker() ? ["worker status"] : [])],
       },
     }),

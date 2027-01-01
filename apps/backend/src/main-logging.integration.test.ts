@@ -31,7 +31,10 @@ describe("backend entrypoint logging", () => {
         import { mock } from "bun:test";
         import { createLogger } from "@orkestrator/protocol/logger";
         const boundary = new Error("logging startup boundary");
-        mock.module("./core/fix-path.ts", () => ({ fixPath: async () => {} }));
+        mock.module("./core/fix-path.ts", () => ({
+          fixPath: async () => {},
+          refreshPathForMissingTool: async () => {},
+        }));
         mock.module("./ssh-agent-socket.ts", () => ({
           configureSshAgentSocketEnvironment() {
             if (process.env.ORKESTRATOR_DESKTOP_SUPERVISED !== undefined) {

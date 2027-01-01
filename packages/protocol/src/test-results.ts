@@ -385,7 +385,7 @@ function tally(
 ): void {
   // Neither a pass nor something still open, whatever its status.
   if (item.gap) return;
-  if (item.kind !== "check" && isPreExistingChangeTestFailure(item)) results.preExisting++;
+  if (isPreExistingChangeTestFailure(item)) results.preExisting++;
   switch (item.status) {
     case "passed":
     case "failed":

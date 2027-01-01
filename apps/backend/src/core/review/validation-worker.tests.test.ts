@@ -293,6 +293,66 @@ test("the registered reader joins a real non-root package and recovers from dama
   ).rejects.toThrow("Review validation returned invalid test results");
 });
 
+test("the registered reader says why a check without named tests failed, and of no other", async () => {
+  const { root, run, git } = await fixture([
+    command("lint", "echo 'added.ts:1:7: error: unused variable'; exit 1"),
+    command("other", "echo 'added.ts:1:7: error: another one'; exit 1"),
+  ]);
+  git("update-ref", "refs/remotes/origin/main", run.plan.headRef);
+  await writeFile(path.join(root, "added.ts"), "const unused = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "the change");
+  run.plan.headRef = git("rev-parse", "HEAD");
+  const done = await completed(root, run);
+  const workflows: unknown[] = [];
+  const context = {
+    storage: {
+      getEnvironment: async () => ({
+        id: "env",
+        projectId: "project",
+        status: "running",
+        environmentType: "local",
+        worktreePath: root,
+      }),
+      getProject: async () => undefined,
+      listMultiReviewWorkflows: async () => workflows,
+      listBuildPipelinesForEnvironment: async () => [],
+      listAllBuildPipelines: async () => [],
+    },
+    appRoot: root,
+    resourceRoot: root,
+    runtime: new BackendRuntime({ emit: () => undefined }),
+  } as unknown as CommandContext;
+  const commands = createCommandRegistry();
+  const reference = await commands.get("seal_change_test_run")!(
+    {
+      environmentId: "env",
+      run: done,
+      checkIds: ["lint"],
+      round: 1,
+      targetBranch: "main",
+      additionalLimitations: [],
+    },
+    context,
+  );
+  workflows.push({ snapshot: { testing: { resultPackage: reference } } });
+  const read = async (resultId: string) =>
+    (await commands.get("get_review_validation_tests")!(
+      { environmentId: "env", runId: run.id, resultId },
+      context,
+    )) as ReviewValidationTestReport;
+  const check = {
+    cause: "change" as const,
+    tried: "Its error names `added.ts`, which this change added.",
+    error: "added.ts:1:7: error: unused variable",
+  };
+  // Neither command saved a list of tests, and only one of them is a check.
+  const directory = path.join(root, ".orkestrator", "review-artifacts", run.id);
+  expect(existsSync(path.join(directory, "validation-01.tests.json"))).toBe(false);
+  expect(await read("lint")).toMatchObject({ status: "failed", tests: [], check });
+  expect((await read("other")).check).toBeUndefined();
+});
+
 test("a slow evidence collector leaves command status, heartbeat, timeout and cancellation responsive", async () => {
   const { root, run } = await fixture([
     command("fast", "echo fast"),

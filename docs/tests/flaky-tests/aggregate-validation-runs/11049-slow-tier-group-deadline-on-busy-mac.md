@@ -30,12 +30,28 @@ new limit has not been seen yet.
 - The first was killed by the test's own limit of 20 s on `log-writer-test.sh`: its
   exit code was `null` and it had printed no failure. This is not the split write of
   [9916](../environments-and-containers/9916-log-writer-marker-data-split-printf.md).
-- The second got no output where `partial output` was expected. A command stopped
-  before it had printed would give that; it was not investigated.
-- Neither was reproduced, and neither test changed.
+- The second got no output where `partial output` was expected. It is fixed, see
+  below.
+- The first was not reproduced, and its test did not change.
 
 The portable worker checks and the long transcript fixture also failed. They are
 recorded in
 [10506](../environments-and-containers/10506-portable-worker-interruptions-timeout.md),
 [10602](../environments-and-containers/10602-portable-worker-endless-output.md) and
 [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+
+## The stopped command: recurrence and fix (2027-01-01)
+
+`stopping one command keeps its partial output and lets the rest of the run finish`
+failed again on base `75e0ded0d` in a pipeline's Test step: `mise run test:files` on
+eleven backend files, `--parallel=4`, macOS arm64 with 18 cores, 1,567 ms. Only this
+part of the case is settled. The group deadline and the log writer stay open.
+
+- **Root cause:** the test. The worker reports a command as `running` before its
+  shell has started. The test waited for that state and stopped the command at once,
+  so on a busy machine nothing had been printed yet.
+- **Fix:** the test waits until the worker has also seen output (`lastOutputAt`), as
+  the test of a stopped cooperative command in the same file does.
+- **Reproduced:** yes. With `sleep 1` before the command's `printf`, the old test
+  failed after 1,628 ms with the recorded message, and the new one passed.
+- **Stress:** none run.

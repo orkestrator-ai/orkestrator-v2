@@ -3,6 +3,7 @@ import {
   blockingChangeTestFailures,
   handOverTests,
   isChangeTestState,
+  needsChangeTestPass,
   newChangeTestState,
   unsettledChangeTests,
 } from "@orkestrator/protocol/change-tests";
@@ -559,6 +560,59 @@ describe("recording a run", () => {
           : undefined,
     );
     expect(entry(state, "all")).toMatchObject({ status: "failed", verdict: "undetermined" });
+  });
+
+  test.each(["unclear", "target"] as const)(
+    "a guard whose own test the change broke needs a pass, though its check is %s",
+    (cause) => {
+      const scan = scanOf({}, files);
+      const state = checkTestList({
+        state: handed(list(files), "build", newChangeTestState("required")),
+        scan,
+      }).state;
+      runAll(
+        state,
+        scan,
+        (command) => (command === "lint" ? { status: "failed", exitCode: 1 } : {}),
+        (command) =>
+          command === "lint"
+            ? report(
+                { "tests/guard.test.ts": "failed" },
+                {
+                  unattributed: true,
+                  check: { cause, tried: "It was repeated.", error: "src/a.ts:1: bad" },
+                },
+              )
+            : undefined,
+      );
+      const guard = entry(state, "lint");
+      expect(guard).toMatchObject({ status: "failed", verdict: "related" });
+      expect(guard.detail).toContain("tests/guard.test.ts case");
+      expect(needsChangeTestPass(guard)).toBe(true);
+    },
+  );
+
+  test("a guard the change broke twice names its error and its failing test", () => {
+    const scan = scanOf({}, files);
+    const state = checkTestList({
+      state: handed(list(files), "build", newChangeTestState("required")),
+      scan,
+    }).state;
+    runAll(
+      state,
+      scan,
+      (command) => (command === "lint" ? { status: "failed", exitCode: 1 } : {}),
+      (command) =>
+        command === "lint"
+          ? report(
+              { "tests/guard.test.ts": "failed" },
+              { check: { cause: "change", tried: "It passes there.", error: "src/a.ts:1: bad" } },
+            )
+          : undefined,
+    );
+    expect(entry(state, "lint").detail).toBe(
+      "Exit code 1. It passes there. The error: src/a.ts:1: bad. Failed: tests/guard.test.ts case.",
+    );
   });
 
   test("a full suite without a result runs again as one, without its files beside it", () => {

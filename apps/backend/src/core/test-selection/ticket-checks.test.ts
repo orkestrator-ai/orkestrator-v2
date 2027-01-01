@@ -191,6 +191,7 @@ describe("a command that only checks", () => {
     "cargo clippy -- -D warnings",
     "git diff --check origin/main",
     "yarn lint",
+    "mise run guards",
   ])("%s", (command) => {
     expect(isCheckCommand(command)).toBe(true);
   });

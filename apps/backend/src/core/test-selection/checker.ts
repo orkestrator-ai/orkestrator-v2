@@ -133,6 +133,8 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
     runId: _run,
     commandId: _command,
     gap: _gap,
+    causeTried: _tried,
+    unrepaired: _unrepaired,
     machineProblem: _machine,
     failedFiles: _files,
     continued: _continued,

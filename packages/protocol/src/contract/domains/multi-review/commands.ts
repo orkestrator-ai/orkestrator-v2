@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { defineCommand, type ArgsSchema } from "../../command.js";
 import { NullableProjectionSchema, ToolDetailsSchema } from "../native-sessions/schemas.js";
 import { CodeRewindPreviewSchema } from "../pipelines/schemas.js";
+import { ReviewPackageReferenceSchema } from "../pull-requests/schemas.js";
 import { multiReviewDomain } from "./domain.js";
 import {
   ChangeTestScanSchema,
@@ -201,6 +202,31 @@ export const listChangeTestsCommand = defineCommand({
     commands: Schema.Array(Schema.Struct({ command: Schema.String, cwd: Schema.String })),
   }),
   result: EnvironmentTestListsSchema,
+  critical: [],
+});
+
+/**
+ * Seals the evidence of a finished run of a change's test list, and says why its
+ * failed checks failed (`core/commands/seal-change-tests.ts`). For that it may run a
+ * failed check again, so its caller is the supervisor that holds the run's record,
+ * in-process, and no client.
+ */
+export const sealChangeTestRunCommand = defineCommand({
+  domain: multiReviewDomain,
+  name: "seal_change_test_run",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    run: checked,
+    /** The run's commands that are format, lint, type and guard checks. */
+    checkIds: Schema.Array(Schema.String),
+    round: Schema.Finite,
+    targetBranch: Schema.String,
+    additionalLimitations: Schema.Array(Schema.String),
+  }),
+  result: ReviewPackageReferenceSchema,
   critical: [],
 });
 
@@ -477,6 +503,7 @@ export const MULTI_REVIEW_COMMANDS = [
   getReviewValidationTestsCommand,
   scanChangeTestsCommand,
   listChangeTestsCommand,
+  sealChangeTestRunCommand,
   getMultiReviewWorkflowCommand,
   listMultiReviewWorkflowsCommand,
   getMultiReviewReviewerTranscriptCommand,

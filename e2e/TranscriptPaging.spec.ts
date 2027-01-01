@@ -1,6 +1,12 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { expectPlaceHeld, holdPosition } from "./transcript-hold";
+import { scrollQuiet } from "./scroll-quiet";
+import { slowEveryFrame, waitForFrames } from "./slow-frames";
 import { scrollDiagnostics, startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
+
+// What animates the layout around a held row. The probe is given these so that it
+// can also sample slow WebKit frames, whose samples are all late (flake 10774).
+const layoutAnimations = ".tool-group-fold-content, .tool-group-head-enter";
 
 // Finish the fixture's React lifetime before Playwright closes its context.
 // This stops view-owned polling, observers and scroll restoration while the
@@ -114,13 +120,18 @@ test("reviewer: a grown tool group stays expanded when its transcript tab is reo
 });
 
 for (const view of ["native", "reviewer"]) {
-  for (const [mixed, bounded] of [
-    [false, false],
-    [true, false],
+  for (const [mixed, bounded, slowFrames] of [
+    [false, false, false],
+    [true, false, false],
     // A view whose own byte bound cut it pages from the cursor it names (0232).
-    ...(view === "native" ? [[true, true]] : []),
+    ...(view === "native"
+      ? [
+          [true, true, false],
+          [true, true, true],
+        ]
+      : []),
   ]) {
-    test(`${view}: ${mixed ? "paging before prose" : "a same-minute page growing row zero"}${bounded ? " in a byte-bounded view" : ""} holds the original tool position`, async ({
+    test(`${view}: ${mixed ? "paging before prose" : "a same-minute page growing row zero"}${bounded ? " in a byte-bounded view" : ""} holds the original tool position${slowFrames ? " in slow frames" : ""}`, async ({
       page,
     }) => {
       const query = new URLSearchParams();
@@ -197,7 +208,8 @@ for (const view of ["native", "reviewer"]) {
         expect(before.index).toBe(mixed ? "1" : "0");
         // Sample the held tool through the whole transition, not only once it
         // settles: a visible jump followed by recovery is a failure.
-        await startAnchorProbe(list, "call-40");
+        if (slowFrames) await slowEveryFrame(page);
+        await startAnchorProbe(list, "call-40", slowFrames ? layoutAnimations : undefined);
         await load.click();
         await expect(load).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Loading…", exact: true })).toHaveCount(0);
@@ -208,7 +220,8 @@ for (const view of ["native", "reviewer"]) {
           })
           .toBeLessThan(3);
         // Let late measurement and the restoration's own frames finish.
-        await page.waitForTimeout(800);
+        if (slowFrames) await waitForFrames(page, 40);
+        else await page.waitForTimeout(800);
         const probe = await stopAnchorProbe(list);
         expect(probe.count).toBeGreaterThan(10);
         expect(probe.missing).toBe(0);
@@ -271,8 +284,16 @@ for (const view of ["native", "reviewer"]) {
     await expect(input).toBeVisible();
     await input.fill("Reached stop 3.");
     await expect(page.getByText(/^1 of 1$/)).toBeVisible();
-    const row = list.locator('[data-chat-message-key^="row-3"]').first();
+    // By its whole sentence: `row-3` also begins the keys of rows 30 to 39, which
+    // are on screen until find has moved the list (flake 10971).
+    const row = list
+      .locator("[data-chat-message-index]")
+      .filter({ hasText: "Reached stop 3." })
+      .first();
     await expect(row).toBeVisible();
+    // Read where find comes to rest. On the way the list takes the row out and
+    // puts it back within one frame, and a read in between finds no list.
+    await scrollQuiet(list);
     const placed = await row.evaluate((element) => {
       const scroller = element.closest<HTMLElement>("[data-transcript-scroller]")!;
       const box = element.getBoundingClientRect();
@@ -828,72 +849,80 @@ test("coarse-pointer targets keep the composer gap and preserve transcript row h
 // the full live window after paint. That snapshot prepends rows above the
 // preview; a reader who scrolled away from the bottom meanwhile keeps the
 // same row at the same offset when it lands.
-test("native: widening the first window holds a reader who scrolled up", async ({ page }) => {
-  await page.goto("/transcript-paging?short=1&first=1");
-  const list = page.locator("[data-transcript-scroller]");
-  const fixture = () =>
-    page.evaluate(() => {
-      const target = window as unknown as {
-        pagingFixtureFirstReads: () => number;
-        pagingFixtureFullReadPending: () => boolean;
-        pagingFixtureRowIds: () => string[];
-      };
-      return {
-        firstReads: target.pagingFixtureFirstReads(),
-        fullPending: target.pagingFixtureFullReadPending(),
-        rows: target.pagingFixtureRowIds(),
-      };
+for (const slowFrames of [false, true]) {
+  test(`native: widening the first window holds a reader who scrolled up${slowFrames ? " in slow frames" : ""}`, async ({
+    page,
+  }) => {
+    await page.goto("/transcript-paging?short=1&first=1");
+    const list = page.locator("[data-transcript-scroller]");
+    const fixture = () =>
+      page.evaluate(() => {
+        const target = window as unknown as {
+          pagingFixtureFirstReads: () => number;
+          pagingFixtureFullReadPending: () => boolean;
+          pagingFixtureRowIds: () => string[];
+        };
+        return {
+          firstReads: target.pagingFixtureFirstReads(),
+          fullPending: target.pagingFixtureFullReadPending(),
+          rows: target.pagingFixtureRowIds(),
+        };
+      });
+    await expect(list.getByText("Later message 19", { exact: true })).toBeVisible();
+    // The preview painted and its widening read is held.
+    await expect.poll(async () => (await fixture()).fullPending).toBe(true);
+    // StrictMode mounts the tab twice, so more than one cold read asks for it.
+    expect((await fixture()).firstReads).toBeGreaterThanOrEqual(1);
+    expect((await fixture()).rows).toEqual(Array.from({ length: 12 }, (_, i) => `after-${i + 8}`));
+    expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
+
+    await list.hover();
+    await page.mouse.wheel(0, -240);
+    await expect
+      .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+      .toBeGreaterThan(100);
+    // Let the wheel settle, then hold the first preview row whose top is on screen.
+    await page.waitForTimeout(400);
+    const held = await list.evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      return Array.from(
+        el.querySelectorAll<HTMLElement>("[data-transcript-part-id^='after-part-']"),
+      )
+        .find((part) => part.getBoundingClientRect().top - top >= 0)
+        ?.getAttribute("data-transcript-part-id");
     });
-  await expect(list.getByText("Later message 19", { exact: true })).toBeVisible();
-  // The preview painted and its widening read is held.
-  await expect.poll(async () => (await fixture()).fullPending).toBe(true);
-  // StrictMode mounts the tab twice, so more than one cold read asks for it.
-  expect((await fixture()).firstReads).toBeGreaterThanOrEqual(1);
-  expect((await fixture()).rows).toEqual(Array.from({ length: 12 }, (_, i) => `after-${i + 8}`));
-  expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
+    expect(held).toBeDefined();
+    const offsetOf = () =>
+      list.evaluate((el, id) => {
+        const part = el.querySelector<HTMLElement>(`[data-transcript-part-id="${id}"]`);
+        return part ? part.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+      }, held!);
+    const before = await offsetOf();
+    expect(before).not.toBeNull();
+    if (slowFrames) await slowEveryFrame(page);
+    await startAnchorProbe(list, held!, slowFrames ? layoutAnimations : undefined);
 
-  await list.hover();
-  await page.mouse.wheel(0, -240);
-  await expect
-    .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
-    .toBeGreaterThan(100);
-  // Let the wheel settle, then hold the first preview row whose top is on screen.
-  await page.waitForTimeout(400);
-  const held = await list.evaluate((el) => {
-    const top = el.getBoundingClientRect().top;
-    return Array.from(el.querySelectorAll<HTMLElement>("[data-transcript-part-id^='after-part-']"))
-      .find((part) => part.getBoundingClientRect().top - top >= 0)
-      ?.getAttribute("data-transcript-part-id");
+    await page.evaluate(() =>
+      (
+        window as unknown as { releasePagingFixtureFullRead: () => void }
+      ).releasePagingFixtureFullRead(),
+    );
+    await expect.poll(async () => (await fixture()).rows.length).toBe(23);
+    // Let late measurement and any restoration frames finish.
+    if (slowFrames) await waitForFrames(page, 40);
+    else await page.waitForTimeout(800);
+    const probe = await stopAnchorProbe(list);
+    expect(probe.count).toBeGreaterThan(10);
+    expect(probe.missing).toBe(0);
+    expect(probe.maxError).toBeLessThanOrEqual(2);
+    const after = await offsetOf();
+    expect(Math.abs(after! - before!)).toBeLessThan(3);
+    // The full snapshot really did land above the reader, once per row.
+    const rows = (await fixture()).rows;
+    expect(rows.slice(0, 3)).toEqual(["row-58", "row-59", "answer"]);
+    expect(new Set(rows).size).toBe(rows.length);
   });
-  expect(held).toBeDefined();
-  const offsetOf = () =>
-    list.evaluate((el, id) => {
-      const part = el.querySelector<HTMLElement>(`[data-transcript-part-id="${id}"]`);
-      return part ? part.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
-    }, held!);
-  const before = await offsetOf();
-  expect(before).not.toBeNull();
-  await startAnchorProbe(list, held!);
-
-  await page.evaluate(() =>
-    (
-      window as unknown as { releasePagingFixtureFullRead: () => void }
-    ).releasePagingFixtureFullRead(),
-  );
-  await expect.poll(async () => (await fixture()).rows.length).toBe(23);
-  // Let late measurement and any restoration frames finish.
-  await page.waitForTimeout(800);
-  const probe = await stopAnchorProbe(list);
-  expect(probe.count).toBeGreaterThan(10);
-  expect(probe.missing).toBe(0);
-  expect(probe.maxError).toBeLessThanOrEqual(2);
-  const after = await offsetOf();
-  expect(Math.abs(after! - before!)).toBeLessThan(3);
-  // The full snapshot really did land above the reader, once per row.
-  const rows = (await fixture()).rows;
-  expect(rows.slice(0, 3)).toEqual(["row-58", "row-59", "answer"]);
-  expect(new Set(rows).size).toBe(rows.length);
-});
+}
 
 test("native: a reader following the first window still follows once it widens", async ({
   page,

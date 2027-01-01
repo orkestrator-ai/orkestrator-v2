@@ -127,10 +127,12 @@ export function useNativeQueuedPromptEditing(
         length={input.messages.length}
         text={session.text}
         attachments={session.attachments}
+        quotes={session.quotes}
         conflict={index < 0 ? "missing" : session.conflict}
         busy={session.busy}
         onTextChange={controller.setText}
         onRemoveAttachment={controller.removeAttachment}
+        onRemoveQuote={controller.removeQuote}
         filePicker={
           picker && {
             search: picker.search,

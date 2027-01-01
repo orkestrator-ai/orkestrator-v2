@@ -1,0 +1,14 @@
+
+x.test.ts:
+(pass) x 1 [0.02ms]
+
+c.test.ts:
+(pass) c 1 [50.44ms]
+(pass) c 2 [50.30ms]
+(pass) c 3 [50.29ms]
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [153.00ms]
+(pass) x 2 [154.56ms]

@@ -291,7 +291,27 @@ assertion, in the phone layout after the final reload.
   `build/.turbo` and the projects drawer, not this folder. The trace again
   exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
 
-## Second recurrence on 2026-12-31
+## Second recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `f6c3deff8`, branch `webkit-scroll-jump-4208da2ad5c4-r1` at
+`293e8348c`, which changes only the transcript scroll controller and its helpers,
+two component browser specs with a helper, and documents. The Test step of a build
+ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
+50, 36 and 12 cases passed and this one failed, at the same last assertion
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`) with the same message.
+
+- **Seen in the failure snapshot:** the same state as above. `build` and `.turbo`
+  were expanded with `fresh.o` and `inactive.o` listed, and `src` was expanded
+  with an empty list, no error and no loading text. The open tab was a terminal
+  and no transcript was on the page.
+- **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
+  imports the changed scroll modules, and the earlier recurrence shows the same
+  state without them.
+- **Not known at the time:** why the list stayed empty; the last section has the
+  cause. The trace again exceeded the 64 MiB sanitizer limit, which
+  the run also reported as an error outside any test. The case was not rerun alone.
+
+## Third recurrence on 2026-12-31
 
 Linux, base `a28917561`, branch `test-process-cleanup-da2de7ceb3c5-r1` at
 `19da061c7`, which changes only tests outside `e2e/`, their helpers, a Docker
@@ -311,9 +331,9 @@ the fixes above and to reopen the case.
   the shard beside it showed host CPU at 96 to 99% earlier in the run.
 - **Not known:** why those reads failed. The case was not rerun alone.
 
-## Third recurrence on 2026-12-31
+## Fourth recurrence on 2026-12-31
 
-Linux, the host and branch of the second, at `24846cacc`, which merges `main` at
+Linux, the host and branch of the third, at `24846cacc`, which merges `main` at
 `6dfe89849` and still changes no file-tree, renderer, gateway or `e2e/` code.
 
 - **Observed:** the Test step ran `mise run test:agent:browser:isolated` once
@@ -322,14 +342,14 @@ Linux, the host and branch of the second, at `24846cacc`, which merges `main` at
   This time the shard finished (50 passed, 9 skipped, this case failed). The
   trace exceeded the sanitizer's 64 MiB limit.
 - **Evidence:** the page snapshot shows `src` expanded with an empty list, and
-  `fresh.o` and `inactive.o` listed, as in both earlier runs of this date. A page
-  of the shard beside it showed host CPU at 98%. Three runs on two branches
+  `fresh.o` and `inactive.o` listed, as in the earlier runs of this date. A page
+  of the shard beside it showed host CPU at 98%. Four runs on three branches
   have now stopped at this one step, so it looks like one cause of its own rather
   than load hitting a random step.
 - **Not known:** why the list of `src` stays empty after the reload. The case was
   not rerun alone.
 
-## Fourth and fifth recurrence on 2026-12-31
+## Fifth and sixth recurrence on 2026-12-31
 
 Linux, the same host and branch, at `5ab8a5cd8` and `5c7782f5a`. Of the files
 this case loads, the branch still changes none.
@@ -340,7 +360,7 @@ this case loads, the branch still changes none.
 - **Evidence (`5c7782f5a`):** the page snapshot again shows `src` expanded with an
   empty list. The screenshot shows `Loading folder…` on both `build` and
   `.turbo`, above rows that were already listed, so folder reads had not
-  been answered by then. In the second recurrence the same two folders showed
+  been answered by then. In the third recurrence the same two folders showed
   `Could not load folder.`
 - **Not known:** why those reads are slow or fail after the last reload. The case was
   not rerun alone.
@@ -349,8 +369,8 @@ this case loads, the branch still changes none.
 
 - **Answers the recurrences of this date above:** same assertion, same layout, and
   every base contains the change named below and not the fix. It does not explain
-  the failed or unanswered reads of `build` and `.turbo` seen in the second and
-  fifth; the wait for `cap-source.ts` fails without them.
+  the failed or unanswered reads of `build` and `.turbo` seen in the third and
+  sixth; the wait for `cap-source.ts` fails without them.
 - **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
   alone: after the last reload, at phone width, `cap-source.ts` was not visible
   within 30 s. This was a steady failure, not a flake.

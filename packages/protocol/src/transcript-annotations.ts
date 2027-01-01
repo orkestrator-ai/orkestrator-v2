@@ -24,6 +24,14 @@ export interface TranscriptAnnotation {
    * thread: sending one chat must not consume other drafts' copies of it.
    */
   migratedTo?: string;
+  /**
+   * Set on a quote of a browser page that was already sent with a queued prompt
+   * and came back to a draft: the note collected in that page, or "". It is sent
+   * again as the page's own content (`source: "browser"`). `source` is left out
+   * so no web annotation migration claims it, and `comment` stays empty because
+   * that field is the user's.
+   */
+  pageNote?: string;
 }
 
 export interface PromptTranscriptReference {
@@ -73,7 +81,10 @@ export function isTranscriptAnnotation(value: unknown): value is TranscriptAnnot
     (annotation.migratedTo === undefined ||
       (typeof annotation.migratedTo === "string" &&
         annotation.migratedTo.length > 0 &&
-        annotation.migratedTo.length <= 200))
+        annotation.migratedTo.length <= 200)) &&
+    (annotation.pageNote === undefined ||
+      (typeof annotation.pageNote === "string" &&
+        annotation.pageNote.length <= MAX_TRANSCRIPT_ANNOTATION_COMMENT_LENGTH))
   );
 }
 
@@ -109,10 +120,14 @@ export function buildPromptWithTranscriptAnnotations(
     .map((annotation, index) => ({
       reference: index + 1,
       selectedText: annotation.text,
-      userComment: normalizeTranscriptAnnotationComment(annotation.comment).trim() || null,
-      ...(annotation.source === "browser" || annotation.source === "design"
-        ? { source: annotation.source }
-        : {}),
+      userComment:
+        normalizeTranscriptAnnotationComment(annotation.pageNote ?? annotation.comment).trim() ||
+        null,
+      ...(annotation.pageNote !== undefined
+        ? { source: "browser" as const }
+        : annotation.source === "browser" || annotation.source === "design"
+          ? { source: annotation.source }
+          : {}),
     }));
   if (validAnnotations.length === 0) return prompt;
 
@@ -224,4 +239,21 @@ export function parsePromptTranscriptReferences(prompt: string): {
  */
 export function stripTranscriptAnnotations(prompt: string): string {
   return parsePromptTranscriptReferences(prompt).cleanPrompt;
+}
+
+/**
+ * The annotations a prompt's parsed references came from, so an edited prompt
+ * can be sent with the same quotes: building the envelope again from them
+ * (`buildPromptWithTranscriptAnnotations`) writes the same references back.
+ */
+export function transcriptAnnotationsFromReferences(
+  references: readonly PromptTranscriptReference[],
+  idPrefix: string,
+): TranscriptAnnotation[] {
+  return references.map((reference, index) => ({
+    id: `${idPrefix}-${index + 1}`,
+    text: reference.selectedText,
+    comment: reference.userComment ?? "",
+    ...(reference.source ? { source: reference.source } : {}),
+  }));
 }

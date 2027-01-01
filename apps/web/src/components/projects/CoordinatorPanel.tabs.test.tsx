@@ -632,21 +632,29 @@ describe("CoordinatorPanel tab strip", () => {
   const opening = "A new main conversation opens, where you choose its agent.";
   const homeWork = (where: string) =>
     `Work already given to projects carries on, but its updates will not reach ${where}. To find out how that work stands, ask the new conversation to check with each project.`;
-  for (const { owner, projectId, close, change, keep } of [
+  for (const { owner, projectId, closeLabel, close, change, keep, closed } of [
     {
       owner: "a project's coordinator",
       projectId: "project-1",
+      closeLabel:
+        "Close Coordinator. The next message for the Coordinator starts a new one with the default agent.",
       close:
         "Coordinator will close. The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it. To choose the agent yourself, use Change agent instead.",
       change: `Coordinator will close. ${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`,
       keep: `You can continue this conversation as a side agent. It keeps its history and can no longer launch workers. ${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`,
+      closed:
+        "No Coordinator is open. Mail for the Coordinator will start one with the default agent.",
     },
     {
+      // No message starts home's next main, so nothing may promise that one does.
       owner: "Orkestrator's home",
       projectId: ORKESTRATOR_WORKSPACE_ID,
-      close: `Coordinator will close. Your next message to Orkestrator starts a new main conversation with the default agent. ${homeWork("the new conversation")} To choose the agent yourself, use Change agent instead.`,
+      closeLabel:
+        "Close Coordinator. Start Coordinator opens a new one, where you choose its agent.",
+      close: `Coordinator will close. To carry on, choose Start Coordinator. It opens a new main conversation, where you choose its agent. ${homeWork("the new conversation")}`,
       change: `Coordinator will close. ${opening} ${homeWork("the new conversation")}`,
       keep: `You can continue this conversation as a side agent. It keeps its history and can no longer give work to projects. ${opening} ${homeWork("the new conversation or this one")}`,
+      closed: "No Coordinator is open. Start one and choose its agent to carry on.",
     },
   ]) {
     test(`replacing the main of ${owner} says what happens to its delegated work`, async () => {
@@ -657,7 +665,7 @@ describe("CoordinatorPanel tab strip", () => {
         return document.getElementById(dialog.getAttribute("aria-describedby")!)!.textContent;
       };
 
-      fireEvent.click(await screen.findByRole("button", { name: /^Close Coordinator\./ }));
+      fireEvent.click(await screen.findByRole("button", { name: closeLabel }));
       expect(await description()).toBe(close);
       fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
       await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
@@ -670,6 +678,19 @@ describe("CoordinatorPanel tab strip", () => {
       expect(await description()).toBe(keep);
       expect(closeConversation).not.toHaveBeenCalled();
       expect(convert).not.toHaveBeenCalled();
+    });
+
+    test(`with no conversation open, ${owner} says how the next main starts`, async () => {
+      ensuredSnapshot = withWorkspace({
+        projectId,
+        conversations: [],
+        selectedConversationId: null,
+      });
+      renderInAppCommandScope(<CoordinatorPanel projectId={projectId} />);
+      const notice = await screen.findByText(closed);
+      expect(
+        within(notice.parentElement!).getByRole("button", { name: "Start Coordinator" }),
+      ).toBeTruthy();
     });
   }
 

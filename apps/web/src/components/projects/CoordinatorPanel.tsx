@@ -594,6 +594,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                     <CoordinatorConversationTab
                       key={id}
                       conversation={item}
+                      home={projectId === ORKESTRATOR_WORKSPACE_ID}
                       pane={pane}
                       layout={layout}
                       paneFocused={paneFocused}
@@ -781,7 +782,8 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
  * open delegations move to the next main. Updates on work Orkestrator's home
  * delegated do not: they go only to the conversation that asked, and not even
  * there once it is a side agent (docs/architecture/agent-messaging.md,
- * "Delegated work in Orkestrator").
+ * "Delegated work in Orkestrator"). Nor does a message start home's next main:
+ * home takes no mail but those updates, so the user starts it.
  */
 function mainCloseDescription({
   home,
@@ -800,13 +802,13 @@ function mainCloseDescription({
     ? `You can continue this conversation as a side agent. It keeps its history and can no longer ${home ? "give work to projects" : "launch workers"}.`
     : `${title} will close.`;
   const opening = `${closing} A new main conversation opens, where you choose its agent.`;
-  const chooseAgent = hasAgent ? " To choose the agent yourself, use Change agent instead." : "";
   if (home) {
     const work = `Work already given to projects carries on, but its updates will not reach the new conversation${keepAsSide ? " or this one" : ""}. To find out how that work stands, ask the new conversation to check with each project.`;
     return changeAgent
       ? `${opening} ${work}`
-      : `${closing} Your next message to Orkestrator starts a new main conversation with the default agent. ${work}${chooseAgent}`;
+      : `${closing} To carry on, choose Start Coordinator. It opens a new main conversation, where you choose its agent. ${work}`;
   }
+  const chooseAgent = hasAgent ? " To choose the agent yourself, use Change agent instead." : "";
   return changeAgent
     ? `${opening} Open delegations move to the new main. A report that arrives before you choose starts it with the default agent.`
     : `${closing} The next message to the Coordinator starts a new main conversation with the default agent, and open delegations move to it.${chooseAgent}`;

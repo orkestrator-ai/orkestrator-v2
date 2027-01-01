@@ -417,8 +417,8 @@ screenshots off, and pass through the artifact sanitizer.
 
 ## Baseline
 
-Taken on 2026-12-07 on `beelink2` (Linux x64, Intel Core Ultra 9 285H, 16
-threads, 62 GiB; kernel 7.2.15), headless Chromium 159.0.8154.6, the
+Taken on 2026-12-07 on Linux host B (x64, 16 cores, Intel Core Ultra
+9 285H, 16 threads, 62 GiB; kernel 7.2.15), headless Chromium 159.0.8154.6, the
 `dev:test` Vite renderer at 1440×900. Both reports used a clean checkout of
 `4cff61e64`, with same-frame result confirmation and opacity-aware visibility.
 The application code measured is `main` at `8c206a56f`. Figures are milliseconds

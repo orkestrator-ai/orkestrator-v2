@@ -24,7 +24,7 @@ The streams in that test are the child processes' pipes in
 reads `producer.stdout` with both a `data` listener and `pipe`. The same error
 in the backend would be an uncaught exception during a container rebuild.
 
-Not reproduced on beelink2 (16 CPUs). Under
+Not reproduced on Linux host B (16 CPUs). Under
 `scripts/test-under-contention.ts --burners 4` the test did not finish within
 the 200 s given to it, three times, so those runs say nothing. Uncontended,
 `bun test tests/unit/migrate-copy-drain-window.test.ts --rerun-each=25` passed

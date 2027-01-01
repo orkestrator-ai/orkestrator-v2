@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import {
   resolveRuntimeProfile,
@@ -17,7 +17,7 @@ import {
 import { boundedCommandRunner } from "./profile-cleanup.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
-import { AGENT_TEST_OWNER_ENV, checkoutIsGone, profileOwner } from "./profile-ownership.js";
+import { AGENT_TEST_OWNER_ENV, profileOwner } from "./profile-ownership.js";
 import { resetProfile, stopProfile } from "./lifecycle.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
@@ -616,7 +616,7 @@ export interface IsolatedBrowserOptions {
   startupTimeoutMs?: number;
   testTimeoutMs?: number;
   cleanupTimeoutMs?: number;
-  /** Stops and resets one profile when the checkout its tasks run from is gone. */
+  /** Stops and resets one profile when the checkout no longer has the tasks that do it. */
   cleanWithoutCheckout?: (profile: string, timeoutMs: number) => Promise<boolean>;
   /** Pause between `dev:status` probes while a profile starts; defaults to 250 ms. */
   statusPollMs?: number;
@@ -782,15 +782,21 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       signal,
       stopsItself: task === "dev:test",
     });
+  /**
+   * Whether `dev:stop` and `dev:reset` can run. Not `checkoutIsGone`: that asks for
+   * proof before it gives up a profile, but these are this run's own to remove, also
+   * while a deletion has taken only `mise.toml` so far.
+   */
+  const hasTasks = () => existsSync(path.join(root, "mise.toml"));
   /** Stops and resets one profile, also when its checkout is deleted meanwhile. */
   const cleanProfile = async (name: string): Promise<boolean> => {
-    if (!checkoutIsGone(root)) {
+    if (hasTasks()) {
       const stopped = await launchTask("dev:stop", [], cleanupTimeout, false, undefined, name).done;
       const reset = await launchTask("dev:reset", [], cleanupTimeout, false, undefined, name).done;
       if (stopped.code === 0 && reset.code === 0) return true;
-      if (!checkoutIsGone(root)) return false;
+      if (hasTasks()) return false;
     }
-    console.log(`The checkout is gone; cleaning ${name} without it`);
+    console.log(`The checkout has no tasks any more; cleaning ${name} without them`);
     return (options.cleanWithoutCheckout ?? cleanWithoutCheckout)(name, cleanupTimeout).catch(
       (error: unknown) => {
         console.error(error instanceof Error ? error.message : error);

@@ -106,7 +106,7 @@ describe("PATH fallback for agent binaries", () => {
       // A managed or PATH `opencode` is an OpenCode 1.x, never run.
       const legacyOnly = await contextWith(["opencode"], flavor);
       expect(() => resolveAgentBinary(legacyOnly, "opencode")).toThrow(
-        "OpenCode is not installed yet",
+        "OpenCode is not installed on the machine this runs on",
       );
     }
   });

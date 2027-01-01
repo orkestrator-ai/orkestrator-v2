@@ -59,7 +59,7 @@ implementation was changed.
   --base dc90609bfd46ee0302d3c1a2841e0faa99482c64 --registry-ref origin/main` answered "open. Record the
   failure as a recurrence". The branch changes only documentation; the
   pinned CLI is 2.1.319 (Agent SDK 0.3.319), unchanged since 2026-11-06.
-- **Host:** arktech-mini, macOS 27.2 arm64, 18 logical cores, Bun 1.4.4,
+- **Host:** Mac A, macOS 27.2 arm64, 18 logical cores, Bun 1.4.4,
   other worktrees active. Load averages were about 14 / 12 / 9 straight
   after the failing run.
 

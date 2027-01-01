@@ -73,4 +73,4 @@
   logged from `cleanupDatabase`. The unchanged owner, whose directory no other
   process can reach, passes.
 - **Stress:** `mise run test:logged -- --name registry-coverage-0633-stress -- bun scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-coverage.test.ts --rerun-each=10`
-  passed (exit 0, 21.1 s) on omarchy-hp, base `922113751`.
+  passed (exit 0, 21.1 s) on Linux host C (x64, 12 cores), base `922113751`.

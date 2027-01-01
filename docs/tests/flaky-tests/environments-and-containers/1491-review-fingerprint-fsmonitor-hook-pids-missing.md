@@ -5,7 +5,7 @@
 - **Test:** `stops a blocked git and its descendant at its budget (bun)` (since 2026-11-15; first observed as `timeout reaps a blocking fsmonitor hook and descendants before fallback (node)`)
 - **Date observed:** 2026-10-31; reopened 2026-11-15
 - **Original command:** `mise run test`
-- **Worker configuration:** backend workspace `bun test` at 4x parallel, on mbp3 with other workers running at the same time
+- **Worker configuration:** backend workspace `bun test` at 4x parallel, on Mac B (MacBook Pro, Apple M5 Max, 18 cores) with other workers running at the same time
 - **Failure:** `ENOENT` opening `.git/hook-pids` in the test's temporary repository (duration: 2.35 s)
 - **Suite counts:** backend 11778 total, 11673 passed, 103 skipped, 2 failed
 - **Isolated rerun:** `bun test --preload ../../tests/setup-node.ts ./src/core/review-worktree-fingerprint.test.ts` from `apps/backend`, three times → passed each time (15 pass, 0 fail)
@@ -40,7 +40,7 @@
   missing after the probe's budget fired.
 - **Test:** `stops a blocked git and its descendant at its budget (bun)`,
   `apps/backend/src/core/review-worktree-fingerprint.test.ts:273`.
-- **Observed on:** mbp3 (macOS, arm64), branch
+- **Observed on:** Mac B (macOS, arm64), branch
   `electron-window-request-adbadd631072-r1` (to-do 6303), base `30b38f696`.
   The branch changes only desktop native dialogs, an Electron spec and docs;
   it does not touch this test or the review fingerprint.

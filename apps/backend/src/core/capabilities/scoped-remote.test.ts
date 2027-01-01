@@ -50,15 +50,15 @@ const exists = (file: string) =>
   );
 
 /** A repository on the leaf with a tracked agent skill, and a linked worktree of it. */
-async function leafWorktree(gram: CapabilityNode): Promise<{ main: string; worktree: string }> {
-  const main = path.join(gram.dir, "repo");
+async function leafWorktree(glen: CapabilityNode): Promise<{ main: string; worktree: string }> {
+  const main = path.join(glen.dir, "repo");
   await fs.mkdir(path.join(main, ".claude", "skills", "tracked-skill"), { recursive: true });
   await fs.writeFile(path.join(main, ".claude", "skills", "tracked-skill", "SKILL.md"), "Ours.\n");
   await fs.writeFile(path.join(main, "README.md"), "Repo.\n");
   await git(main, "init", "-q", "-b", "main");
   await git(main, "-c", "user.email=t@example.com", "-c", "user.name=T", "add", ".");
   await git(main, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
-  const worktree = path.join(gram.dir, "worktree");
+  const worktree = path.join(glen.dir, "worktree");
   await git(main, "worktree", "add", "-q", "-b", "feature", worktree);
   return { main, worktree };
 }
@@ -67,11 +67,11 @@ async function leafWorktree(gram: CapabilityNode): Promise<{ main: string; workt
 async function fleet() {
   const network = new TestNodeNetwork();
   const desktop = await addCapabilityNode(network, "desktop", { forceRegistration: true });
-  const gram = await addCapabilityNode(network, "gram");
-  await desktop.node.service.addNode({ routes: [route(gram)], token: gram.node.token });
+  const glen = await addCapabilityNode(network, "glen");
+  await desktop.node.service.addNode({ routes: [route(glen)], token: glen.node.token });
   await settle(40);
-  const { main, worktree } = await leafWorktree(gram);
-  gram.environments = [
+  const { main, worktree } = await leafWorktree(glen);
+  glen.environments = [
     {
       id: "env-g",
       name: "feature",
@@ -81,11 +81,11 @@ async function fleet() {
     },
   ];
   // The command node knows the environment from its read model: no path.
-  desktop.remoteEnvironments.set(gram.id, [
+  desktop.remoteEnvironments.set(glen.id, [
     { id: "env-g", name: "feature", projectId: "proj-g", environmentType: "local" },
   ]);
   const toolkit = await desktop.cap.setSetup({ setup: { name: "Project tools" } });
-  return { desktop, gram, main, worktree, toolkit };
+  return { desktop, glen, main, worktree, toolkit };
 }
 
 async function addToSetup(
@@ -118,7 +118,7 @@ async function reconcile(command: CapabilityNode): Promise<void> {
 
 describe("project setups in a worktree on another machine", () => {
   test("are written by that machine into its own worktree, kept out of Git, and removed with the last reference", async () => {
-    const { desktop, gram, main, worktree, toolkit } = await fleet();
+    const { desktop, glen, main, worktree, toolkit } = await fleet();
     const review = await addToSetup(
       desktop,
       { kind: "skill", name: "review", content: "Review carefully." },
@@ -145,7 +145,7 @@ describe("project setups in a worktree on another machine", () => {
       await fs.readFile(path.join(worktree, ".claude", "commands", "deploy.md"), "utf8"),
     ).toContain("Deploy.");
     // Neither machine's shared homes received the project's toolkit.
-    expect(await exists(path.join(gram.home, ".claude", "skills", "review"))).toBe(false);
+    expect(await exists(path.join(glen.home, ".claude", "skills", "review"))).toBe(false);
     expect(await exists(path.join(desktop.home, ".claude", "skills", "review"))).toBe(false);
 
     // The tracked file is untouched and reported on the command node.
@@ -159,19 +159,19 @@ describe("project setups in a worktree on another machine", () => {
     const scoped = Object.values(state.receipts).filter(
       (receipt) => receipt.environmentId === "env-g",
     );
-    expect(scoped.every((receipt) => receipt.nodeId === gram.id)).toBe(true);
+    expect(scoped.every((receipt) => receipt.nodeId === glen.id)).toBe(true);
     expect(scoped.find((receipt) => receipt.status === "failed")?.reason ?? "").toContain(
       "tracked in this repository",
     );
     const claudeCopy = scoped.find(
       (receipt) => receipt.packageId === review && receipt.locationId === "project-claude-skills",
     );
-    expect(claudeCopy?.id).toStartWith(`${gram.id}|env:env-g|project-claude-skills|`);
+    expect(claudeCopy?.id).toStartWith(`${glen.id}|env:env-g|project-claude-skills|`);
     expect(claudeCopy?.status).toBe("installed-next-session");
     // The leaf's executor recorded the same key; its own store holds no receipts.
-    const applied = (await gram.storage.capabilities.loadCapabilityExecutorState()).applied;
+    const applied = (await glen.storage.capabilities.loadCapabilityExecutorState()).applied;
     expect(applied[claudeCopy!.id]?.digest).toBe(claudeCopy!.digest);
-    expect(Object.keys((await gram.storage.capabilities.loadCapabilityState()).receipts)).toEqual(
+    expect(Object.keys((await glen.storage.capabilities.loadCapabilityState()).receipts)).toEqual(
       [],
     );
     // The "Where available" row names the worktree.
@@ -190,9 +190,9 @@ describe("project setups in a worktree on another machine", () => {
     expect(exclude).toContain("/.claude/commands/deploy.md");
 
     // A second pass writes nothing.
-    const calls = gram.environmentApplyCalls.length;
+    const calls = glen.environmentApplyCalls.length;
     await reconcile(desktop);
-    expect(gram.environmentApplyCalls.length).toBe(calls);
+    expect(glen.environmentApplyCalls.length).toBe(calls);
 
     // Removed when no reference remains; the exclude block goes with it.
     await desktop.cap.assignSetup({ scope: "project", scopeId: "proj-g", setupIds: [] });
@@ -217,7 +217,7 @@ describe("project setups in a worktree on another machine", () => {
   });
 
   test("a busy remote worktree keeps its current revision", async () => {
-    const { desktop, gram, worktree, toolkit } = await fleet();
+    const { desktop, glen, worktree, toolkit } = await fleet();
     await addToSetup(
       desktop,
       { kind: "skill", name: "review", content: "Original.", managedId: "test-held-review" },
@@ -226,7 +226,7 @@ describe("project setups in a worktree on another machine", () => {
     await desktop.cap.assignSetup({ scope: "project", scopeId: "proj-g", setupIds: [toolkit.id] });
     await reconcile(desktop);
     const skill = path.join(worktree, ".claude/skills/review/SKILL.md");
-    gram.busyWorktrees = new Set(["env-g"]);
+    glen.busyWorktrees = new Set(["env-g"]);
     await addToSetup(
       desktop,
       { kind: "skill", name: "review", content: "Latest.", managedId: "test-held-review" },
@@ -234,13 +234,13 @@ describe("project setups in a worktree on another machine", () => {
     );
     await reconcile(desktop);
     expect(await fs.readFile(skill, "utf8")).toContain("Original.");
-    gram.busyWorktrees = new Set();
+    glen.busyWorktrees = new Set();
     await reconcile(desktop);
     expect(await fs.readFile(skill, "utf8")).toContain("Latest.");
   });
 
   test("local changes are kept, and a lost answer is observed before anything is sent again", async () => {
-    const { desktop, gram, worktree, toolkit } = await fleet();
+    const { desktop, glen, worktree, toolkit } = await fleet();
     await addToSetup(desktop, { kind: "skill", name: "docs", content: "Write docs." }, toolkit.id);
     await desktop.cap.assignSetup({
       scope: "environment",
@@ -254,11 +254,11 @@ describe("project setups in a worktree on another machine", () => {
     expect(await fs.readFile(skill, "utf8")).toBe("Edited on the leaf.");
     const drift = await desktop.cap.listDrift({});
     expect(drift.drift.find((entry) => entry.locationId === "project-claude-skills")?.nodeId).toBe(
-      gram.id,
+      glen.id,
     );
 
     // The leaf writes the next copy but its answer is lost.
-    gram.loseNextEnvironmentAnswer = true;
+    glen.loseNextEnvironmentAnswer = true;
     const lint = await addToSetup(
       desktop,
       { kind: "skill", name: "lint", content: "Lint it." },
@@ -275,24 +275,24 @@ describe("project setups in a worktree on another machine", () => {
     expect(pending?.status).toBe("outcome-unknown");
 
     // The next pass reads the bytes back and confirms them without sending the write again.
-    const calls = gram.environmentApplyCalls.length;
+    const calls = glen.environmentApplyCalls.length;
     await reconcile(desktop);
     state = await desktop.storage.capabilities.loadCapabilityState();
     const confirmed = state.receipts[pending!.id];
     expect(confirmed?.outcomeUnknown).toBeUndefined();
     expect(confirmed?.status).toBe("installed-next-session");
     expect(confirmed?.digest).toBe(
-      (await gram.storage.capabilities.loadCapabilityExecutorState()).applied[pending!.id]?.digest,
+      (await glen.storage.capabilities.loadCapabilityExecutorState()).applied[pending!.id]?.digest,
     );
     expect(
-      gram.environmentApplyCalls.slice(calls).some((call) => call.keys.includes(pending!.id)),
+      glen.environmentApplyCalls.slice(calls).some((call) => call.keys.includes(pending!.id)),
     ).toBe(false);
     // The local change is still kept.
     expect(await fs.readFile(skill, "utf8")).toBe("Edited on the leaf.");
   });
 
   test("the machine resolves the environment itself and refuses anything outside it", async () => {
-    const { desktop, gram, worktree, toolkit } = await fleet();
+    const { desktop, glen, worktree, toolkit } = await fleet();
     await addToSetup(desktop, { kind: "skill", name: "docs", content: "Write docs." }, toolkit.id);
     await desktop.cap.assignSetup({
       scope: "project",
@@ -319,30 +319,30 @@ describe("project setups in a worktree on another machine", () => {
     });
     // A key of another environment, or a machine-wide location, is refused.
     await expect(
-      gram.cap.executorApplyEnvironmentPlan(
-        plan("env-g", `${gram.id}|env:env-other|project-claude-skills|x`, "project-claude-skills"),
+      glen.cap.executorApplyEnvironmentPlan(
+        plan("env-g", `${glen.id}|env:env-other|project-claude-skills|x`, "project-claude-skills"),
       ),
     ).rejects.toThrow("does not belong to this environment");
     await expect(
-      gram.cap.executorApplyEnvironmentPlan(
-        plan("env-g", `${gram.id}|env:env-g|claude-user-skills|x`, "claude-user-skills"),
+      glen.cap.executorApplyEnvironmentPlan(
+        plan("env-g", `${glen.id}|env:env-g|claude-user-skills|x`, "claude-user-skills"),
       ),
     ).rejects.toThrow("location is not valid");
     // An environment this machine does not have is not written.
     expect(
-      await gram.cap.executorApplyEnvironmentPlan(
-        plan("env-x", `${gram.id}|env:env-x|project-claude-skills|x`, "project-claude-skills"),
+      await glen.cap.executorApplyEnvironmentPlan(
+        plan("env-x", `${glen.id}|env:env-x|project-claude-skills|x`, "project-claude-skills"),
       ),
     ).toEqual({ found: false, results: [] });
     // A stale controller is refused.
-    await gram.cap.executorObserve({ controllerId: "bk_newer", epoch: epoch + 5 });
+    await glen.cap.executorObserve({ controllerId: "bk_newer", epoch: epoch + 5 });
     await expect(
-      gram.cap.executorObserveEnvironments({ controllerId: desktop.id, epoch, environments: [] }),
+      glen.cap.executorObserveEnvironments({ controllerId: desktop.id, epoch, environments: [] }),
     ).rejects.toThrow("newer command node");
   });
 
   test("an environment the machine no longer has releases its receipts", async () => {
-    const { desktop, gram, toolkit } = await fleet();
+    const { desktop, glen, toolkit } = await fleet();
     await addToSetup(desktop, { kind: "skill", name: "docs", content: "Write docs." }, toolkit.id);
     await desktop.cap.assignSetup({
       scope: "project",
@@ -359,8 +359,8 @@ describe("project setups in a worktree on another machine", () => {
     await desktop.cap.scoped.runAll();
     expect((await receipts()).length).toBeGreaterThan(0);
 
-    gram.environments = [];
-    desktop.remoteEnvironments.set(gram.id, []);
+    glen.environments = [];
+    desktop.remoteEnvironments.set(glen.id, []);
     await reconcile(desktop);
     expect(await receipts()).toEqual([]);
   });
@@ -368,7 +368,7 @@ describe("project setups in a worktree on another machine", () => {
 
 describe("a launch in a worktree on a leaf", () => {
   test("a required project copy is verified from the leaf's report, and a local edit blocks the next launch", async () => {
-    const { desktop, gram, worktree, toolkit } = await fleet();
+    const { desktop, glen, worktree, toolkit } = await fleet();
     const inspection = await desktop.cap.authorPackage({
       kind: "skill",
       name: "docs",
@@ -396,7 +396,7 @@ describe("a launch in a worktree on a leaf", () => {
     const skill = path.join(worktree, ".claude", "skills", "docs", "SKILL.md");
     expect(await exists(skill)).toBe(true);
     // Nothing machine-wide: only the worktree's copy can satisfy it.
-    expect(await exists(path.join(gram.home, ".claude", "skills", "docs"))).toBe(false);
+    expect(await exists(path.join(glen.home, ".claude", "skills", "docs"))).toBe(false);
 
     const launch = {
       environmentId: "env-g",
@@ -404,11 +404,11 @@ describe("a launch in a worktree on a leaf", () => {
       provider: "claude" as const,
       sessionKey: "s1",
     };
-    const effective = await gram.cap.preflightSession(launch);
+    const effective = await glen.cap.preflightSession(launch);
     expect(effective?.launchBlockers).toEqual([]);
     const recorded = Object.values(
       (await desktop.storage.capabilities.loadCapabilityState()).launches,
-    ).find((row) => row.sessionKey === "s1" && row.target.nodeId === gram.id);
+    ).find((row) => row.sessionKey === "s1" && row.target.nodeId === glen.id);
     expect(recorded?.deliveries).toEqual([
       expect.objectContaining({
         packageId: inspection.packageId,
@@ -417,7 +417,7 @@ describe("a launch in a worktree on a leaf", () => {
     ]);
 
     const componentId = recorded!.deliveries![0]!.componentId;
-    const target = { nodeId: gram.id, environmentId: "env-g", sessionId: "s1", provider: "claude" };
+    const target = { nodeId: glen.id, environmentId: "env-g", sessionId: "s1", provider: "claude" };
     const checked = await desktop.cap.verify({
       target,
       componentIds: [componentId],
@@ -436,14 +436,14 @@ describe("a launch in a worktree on a leaf", () => {
     );
 
     await fs.writeFile(skill, "Edited on the leaf.");
-    await expect(gram.cap.preflightSession({ ...launch, sessionKey: "s2" })).rejects.toThrow(
+    await expect(glen.cap.preflightSession({ ...launch, sessionKey: "s2" })).rejects.toThrow(
       "cannot have",
     );
   });
 });
 
 test("a leaf stages required project and graph-only skills into the isolated branch and retires its excludes", async () => {
-  const { desktop, gram, toolkit, worktree, main } = await fleet();
+  const { desktop, glen, toolkit, worktree, main } = await fleet();
   await addSkill(desktop, "project-only", "Project skill.", {
     setupId: toolkit.id,
     required: true,
@@ -473,15 +473,15 @@ test("a leaf stages required project and graph-only skills into the isolated bra
     relativeWorktree,
     sessionKey: "branch-session",
   };
-  await expect(gram.cap.preflightSession(launch)).resolves.toBeTruthy();
+  await expect(glen.cap.preflightSession(launch)).resolves.toBeTruthy();
   const exclude = path.join(main, ".git/info/exclude");
   expect(await fs.readFile(exclude, "utf8")).toContain("/.pi/skills/graph-only/");
   expect(await git(branch, "status", "--porcelain", "--untracked-files=all")).toBe("");
   const receipts = Object.values(
-    (await gram.storage.capabilities.loadCapabilityState()).launches,
+    (await glen.storage.capabilities.loadCapabilityState()).launches,
   ).find((entry) => entry.sessionKey === launch.sessionKey)?.deliveries;
   expect(receipts).toHaveLength(2);
-  const environment = { ...gram.environments[0] } as unknown as Environment;
+  const environment = { ...glen.environments[0] } as unknown as Environment;
   const worktrees = new GraphBranchWorktrees({
     storage: { getEnvironment: async () => environment },
     fence: new EnvironmentMutationFence(),

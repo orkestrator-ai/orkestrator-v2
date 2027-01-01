@@ -24,7 +24,7 @@ test("registers every nodes command with its definition", () => {
 const view = {
   nodeId: "bk_a",
   enabled: true,
-  displayName: "Mini",
+  displayName: "Mill",
   hasCredential: true,
   routes: [],
   connection: { state: "connected", epoch: 1 },
@@ -53,7 +53,7 @@ test.each([
   ],
   [
     "add_node",
-    { routes: [{ id: "r1" }], routeOrder: ["r1"], token: "t", displayName: "Mini" },
+    { routes: [{ id: "r1" }], routeOrder: ["r1"], token: "t", displayName: "Mill" },
     "addNode",
     view,
   ],
@@ -77,9 +77,9 @@ test.each([
   ],
   [
     "probe_node_host_key",
-    { destination: "user@mini", sshPort: 2222 },
+    { destination: "user@mill", sshPort: 2222 },
     "probeHostKey",
-    { probeId: "p", destination: "user@mini", fingerprints: [] },
+    { probeId: "p", destination: "user@mill", fingerprints: [] },
   ],
 ])("%s hands its service every key it declares", async (name, args, method, answer) => {
   const [input] = await received(

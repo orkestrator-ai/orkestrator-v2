@@ -249,10 +249,10 @@ describe("NativeMessage peer mail", () => {
             resourceId: "account-auto-switch:claude",
           },
           trust: "same-project",
-          subject: "Claude Code moved to b@example.com on mini",
-          body: "Automatic account switching moved Claude Code on mini from a@example.com to b@example.com.",
+          subject: "Claude Code moved to b@example.com on mill",
+          body: "Automatic account switching moved Claude Code on mill from a@example.com to b@example.com.",
           notice: {
-            resource: { kind: "account-switch", id: "claude", label: "mini" },
+            resource: { kind: "account-switch", id: "claude", label: "mill" },
             accountSwitch: { provider: "Claude Code", from: "a@example.com", to: "b@example.com" },
             state: "account-switched",
             tone: "info",
@@ -263,7 +263,7 @@ describe("NativeMessage peer mail", () => {
     );
     expect(container.querySelector("[data-mail-tile]") === null).toBe(true);
     const row = container.querySelector<HTMLElement>("[data-account-switch-notice]")!;
-    expect(row.textContent).toContain("Claude Code· mini");
+    expect(row.textContent).toContain("Claude Code· mill");
     expect(row.textContent).toContain("a@example.comb@example.com");
   });
 

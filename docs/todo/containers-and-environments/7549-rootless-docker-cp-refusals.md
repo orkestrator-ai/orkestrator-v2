@@ -4,25 +4,25 @@
 
 Analysed 2026-11-09 against `main` at `c6de4733c`; tasks 1 and 3 acted on
 2026-11-10 against `main` at `04639b12b`
-([evidence](../../development/container-qualification.md#rootless-host-loopback-and-docker-cp-refusals-on-beelink-2026-11-10));
+([evidence](../../development/container-qualification.md#rootless-host-loopback-and-docker-cp-refusals-on-linux-host-a-2026-11-10));
 tasks 1 and 2 re-checked and task 4 found on 2026-11-11 against `main` at
 `498b68766`
 ([evidence](../../development/container-qualification.md#rootless-daemon-restart-with-live-restore-and-on-gvisor-tap-vsock-and-the-7549-re-checks-2026-11-11));
 task 4 acted on the same day
 ([evidence](../../development/container-qualification.md#backend-chosen-host-ports-on-rootless-docker-2026-11-11));
-task 2 acted on 2026-11-13 against `main` at `17d28238c`, on beelink2
-([evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-beelink2-2026-11-13));
+task 2 acted on 2026-11-13 against `main` at `17d28238c`, on Linux host B
+(x64, 16 cores; [evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-linux-host-b-2026-11-13));
 task 2's GitHub ranges seed delivery built and task 5 split from it on
 2026-11-15 against `main` at `a8b89f154`
-([evidence](../../development/container-qualification.md#github-ranges-seed-directory-bind-on-beelink-2026-11-15)).
+([evidence](../../development/container-qualification.md#github-ranges-seed-directory-bind-on-linux-host-a-2026-11-15)).
 Found by the retired to-do 0109's task 5, the rootless re-run on a
 freshly built image
 ([evidence](../../development/container-qualification.md#rootless-re-run-on-a-freshly-built-image-2026-11-09)).
 
 ### Tasks
 
-1. **`docker cp` refused when a read-only bind's source is `nosuid`/`nodev`**: classify the refusal and decide whether to avoid it. Status: done (2026-11-10, the classification; still passing on 2026-11-11); the upstream report to Moby is drafted in [`docs/upstream-issues/moby-rootless-docker-cp-readonly-bind.md`](../../upstream-issues/moby-rootless-docker-cp-readonly-bind.md). On 2026-11-15 its duplicate search found the bug fixed upstream by [moby/moby#53981](https://github.com/moby/moby/pull/53981) (Docker Engine 29.10.0, in 29.10.0-rc.1 and rc.2, not in 29.9.3), so the report is marked do not file; when 29.10.0 is out, re-run its reproduction on beelink's rootless daemon and delete the report if `docker cp` works.
-2. **`docker cp` into a container that is not running fails with `device or resource busy`**: establish where it happens, then stop the GitHub ranges seed depending on it there. Status: done 2026-11-15 (the GitHub ranges seed directory is bound read-only into every new firewall container and refreshed before each boot, so restricted boots read a seed under an hour old whenever the backend reached GitHub, with no copy; the firewall's fetch stays anonymous, the user's decision of 2026-11-14). Done 2026-11-13: the probe on beelink2 (kernel 7.2.15) did not reproduce on either image store, and the three copies now retry a busy refusal twice and then fail with a typed error naming it. Project seed files and configured project files moved to task 5.
+1. **`docker cp` refused when a read-only bind's source is `nosuid`/`nodev`**: classify the refusal and decide whether to avoid it. Status: done (2026-11-10, the classification; still passing on 2026-11-11); the upstream report to Moby is drafted in [`docs/upstream-issues/moby-rootless-docker-cp-readonly-bind.md`](../../upstream-issues/moby-rootless-docker-cp-readonly-bind.md). On 2026-11-15 its duplicate search found the bug fixed upstream by [moby/moby#53981](https://github.com/moby/moby/pull/53981) (Docker Engine 29.10.0, in 29.10.0-rc.1 and rc.2, not in 29.9.3), so the report is marked do not file; when 29.10.0 is out, re-run its reproduction on Linux host A's rootless daemon and delete the report if `docker cp` works.
+2. **`docker cp` into a container that is not running fails with `device or resource busy`**: establish where it happens, then stop the GitHub ranges seed depending on it there. Status: done 2026-11-15 (the GitHub ranges seed directory is bound read-only into every new firewall container and refreshed before each boot, so restricted boots read a seed under an hour old whenever the backend reached GitHub, with no copy; the firewall's fetch stays anonymous, the user's decision of 2026-11-14). Done 2026-11-13: the probe on Linux host B (kernel 7.2.15) did not reproduce on either image store, and the three copies now retry a busy refusal twice and then fail with a typed error naming it. Project seed files and configured project files moved to task 5.
 3. **An automatic port can collide twice in a row**: decide whether the start path's single retry should become a bounded few. Status: done 2026-11-10 (three retries; raised to ten on 2026-11-13 by 7750 (retired)).
 4. **Automatic ports still collide past three retries right after a rootless daemon restart**: decide how the start path should stop drawing ports that loopback churn holds. Status: done 2026-11-11 (on a rootless daemon the backend chooses automatic host ports itself; qualified on a disposable rootless daemon).
 5. **Project seed files and configured project files still reach a created container by `docker cp`**: deliver them through a bind as task 2 now does for the GitHub seed, once a host refuses those copies as busy again. Status: open (depends on a recurrence of task 2's busy refusal).
@@ -57,7 +57,7 @@ seed files (`containers/project-seed-files.ts`), the rebuild copy
 (`copyGithubRangesSeed`). None of these errors is classified as a topology
 problem today.
 
-**Investigation.** Reproduced on 2026-11-09 on beelink2 (kernel 7.2.15, a
+**Investigation.** Reproduced on 2026-11-09 on Linux host B (kernel 7.2.15, a
 disposable host rootless Engine 29.9.2, containerd v2.4.2, runc 1.5.2,
 RootlessKit 3.3.0): a container with a read-only bind from a `mktemp -d`
 under the tmpfs `/tmp` (`rw,nosuid,nodev`) refused `docker cp` out and in
@@ -70,10 +70,10 @@ network" got `container-exited` instead of `firewall-missing` and
 `bindMountRefusedError` (`containers/start.ts`) would match this message
 (`remount` plus "operation not permitted") but only the start path calls it.
 
-On 2026-11-10 on beelink (kernel 7.1.8, disposable rootless Engine 29.9.2)
-the refusal reproduced on the containerd image store and on overlay2
-(`remount-ro <data-root>/overlay2/<id>/merged/ro, …`). The CLI hides it for
-a copy into a directory: the seed files' tar stream into `/` reports
+On 2026-11-10 on Linux host A (x64, 16 cores; kernel 7.1.8, disposable rootless
+Engine 29.9.2) the refusal reproduced on the containerd image store and on
+overlay2 (`remount-ro <data-root>/overlay2/<id>/merged/ro, …`). The CLI hides it
+for a copy into a directory: the seed files' tar stream into `/` reports
 `destination "<id>:/" must be a directory`, and a copy into `/tmp/` reports
 `no such directory`, so a message match alone misses the creation-time
 copies. A copy out of a path that cannot exist repeats the remount refusal
@@ -178,17 +178,17 @@ Steps:
    environment image, then `docker cp` of a file into it) on rootless
    containerd store (reproduced), rootless `overlay2`, and rootful containerd
    store; record which fail. Partly done 2026-11-10: the launcher now takes
-   `--storage containerd|overlay2`; on beelink (kernel 7.1.8) the probe
+   `--storage containerd|overlay2`; on Linux host A (kernel 7.1.8) the probe
    passed on rootless containerd store and rootless overlay2 alike (busybox,
    `oven/bun:1.4.4` and the 78-layer `orkestrator-v2:dev-8bff8877f7f8`, three
    copies each, the tar-stream form, after a start and stop, and with the
    runtime's two named volumes and a read-only bind). So on this host neither
    store fails, and the rootful comparison could not separate them and was
-   not run. beelink2 failed on kernel 7.2.15; repeat the probe there (or on
+   not run. Linux host B failed on kernel 7.2.15; repeat the probe there (or on
    any host that fails) on both stores, with
    `mise run docker:disposable -- start --storage overlay2` for the second.
-   Done 2026-11-13 on beelink2 itself (kernel 7.2.15,
-   [evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-beelink2-2026-11-13)): not reproduced on
+   Done 2026-11-13 on Linux host B itself (kernel 7.2.15,
+   [evidence](../../development/container-qualification.md#docker-cp-busy-probe-copy-stream-stall-and-port-collision-runs-on-linux-host-b-2026-11-13)): not reproduced on
    rootless containerd store (an environment image built in the daemon, and
    one copied in with `load-image`) or rootless overlay2, with busybox,
    `oven/bun`, 78- and 80-layer probe images and the 78-layer environment
@@ -205,7 +205,7 @@ Steps:
    runtime with a project seed file on a rootless daemon. Partly done
    2026-11-13: the three copies retry a busy refusal and then fail with a
    typed error ("Assumptions and decisions"), and seed-file delivery into a
-   created environment-image container passed live on beelink2's rootless
+   created environment-image container passed live on Linux host B's rootless
    daemon (`container-project-seed-docker.test.ts`). The recommended bind
    delivery is still not built: with no failing host it could not be shown
    to fix anything, and it is an image contract change in the input-staging
@@ -232,9 +232,10 @@ Steps:
    `github-ranges-seed-delivery.test.ts`, `github-ranges-seed-start.test.ts`,
    `egress-gateway.test.ts` and `docker-image.test.ts`; live,
    `container-live-github-seed.test.ts` (in the container live qualification
-   workflow), which passed on beelink's rootful Engine and on a disposable
+   workflow), which passed on Linux host A's rootful Engine and on a disposable
    rootless daemon with the data directory on the `nosuid,nodev` tmpfs
-   `/tmp` ([evidence](../../development/container-qualification.md#github-ranges-seed-directory-bind-on-beelink-2026-11-15)).
+   `/tmp`
+   ([evidence](../../development/container-qualification.md#github-ranges-seed-directory-bind-on-linux-host-a-2026-11-15)).
 
 **Decisions.**
 
@@ -290,7 +291,7 @@ restarts through the start path.
 anywhere in 33000–33299 (39 listeners in the whole 32768–60999 range,
 which is also the host's `ip_local_port_range`). So the holders were
 short-lived, most likely outbound loopback connections, which take their
-local port from the same range; beelink2 runs a production Orkestrator whose
+local port from the same range; Linux host B runs a production Orkestrator whose
 backend polls its bridges over loopback every two seconds. Not confirmed:
 nothing recorded which socket held 33124. Rootless dockerd hands out
 automatic ports in sequence, so a retry draws the next port in the same busy
@@ -426,11 +427,11 @@ entrypoint reads and a staged-inputs capability bump: an image contract
 change. The copies already retry a busy refusal after 1 and 3 s and then
 fail with a typed `unsupported-topology` error naming it.
 
-**Investigation.** The refusal was seen only on beelink2's rootless daemon on
-2026-11-09 and has not reproduced since, on beelink or beelink2, on either
-image store (task 2's step 1), so a bind delivery could not be shown to cure
-anything. When it recurs (`copy-in.snapshot-busy` in the backend log, or the
-typed error), record the daemon's mount options and whether `index=off` is
+**Investigation.** The refusal was seen only on Linux host B's rootless daemon
+on 2026-11-09 and has not reproduced since, on Linux host A or Linux host B, on
+either image store (task 2's step 1), so a bind delivery could not be shown to
+cure anything. When it recurs (`copy-in.snapshot-busy` in the backend log, or
+the typed error), record the daemon's mount options and whether `index=off` is
 among them, then build the delivery below with a live case on that host.
 
 **Decisions.**
@@ -463,10 +464,10 @@ among them, then build the delivery below with a live case on that host.
   filesystem mounted without `nosuid`/`nodev`; from `/tmp` its two
   firewall-failure cases now report `boot-record-copy-refused` instead of
   `container-exited` (task 1).
-- Copies into a created container work on beelink (kernel 7.1.8) on both
+- Copies into a created container work on Linux host A (kernel 7.1.8) on both
   image stores (again on 2026-11-11 on the containerd store) and, since
-  2026-11-13, on beelink2 (kernel 7.2.15) on both, where they were refused on
-  2026-11-09 (task 2). A copy into a created container the daemon refuses as
+  2026-11-13, on Linux host B (kernel 7.2.15) on both, where they were refused
+  on 2026-11-09 (task 2). A copy into a created container the daemon refuses as
   busy is retried after 1 and 3 s; one still refused fails with
   `unsupported-topology` naming the busy filesystem (seed files and project
   files, task 5), or is logged as `refusal=snapshot-busy` (the GitHub seed

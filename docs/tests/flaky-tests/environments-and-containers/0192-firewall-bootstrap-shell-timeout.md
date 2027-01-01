@@ -224,13 +224,13 @@ cache` at 5007.56 ms. The root group had 3382 passed and one failed test.
 complete unchanged owner in 19.6 s. Original group evidence is
 `orkestrator-test-run.AW4scv/root-and-agent-support-tests.log.gz` under the host
 temporary directory. No firewall implementation, assertion, timeout or skip changed.
-- **Recurrence (2026-10-24, node mbp3):** failed again in the todo-0050 aggregate (5005.02 ms) and when the owner was rerun alone under load average 16 to 35; `main` at `71227437` failed the same file the same way under the same load. See case 0632's recurrence for the comparison.
+- **Recurrence (2026-10-24, Mac B, MacBook Pro, Apple M5 Max, 18 cores):** failed again in the todo-0050 aggregate (5005.02 ms) and when the owner was rerun alone under load average 16 to 35; `main` at `71227437` failed the same file the same way under the same load. See case 0632's recurrence for the comparison.
 
-- **Recurrence 2026-10-24 (node mbp3, Control MCP voice branch `todo-0041-control-mcp-voice-4a2c0ccc548b`):** failed in both `mise run test` aggregates (artifacts `orkestrator-test-run.SqxFKk` and `orkestrator-test-run.NcXAI6` under `/var/folders/y3/xxg06qlx09d2x3mjf0cv3wjc0000gn/T/`); the unchanged owner `tests/unit/firewall-policy.test.ts` passed alone (24 pass, 0 fail). The branch does not touch this area.
+- **Recurrence 2026-10-24 (Mac B, Control MCP voice branch `todo-0041-control-mcp-voice-4a2c0ccc548b`):** failed in both `mise run test` aggregates (artifacts `orkestrator-test-run.SqxFKk` and `orkestrator-test-run.NcXAI6` under `/var/folders/y3/xxg06qlx09d2x3mjf0cv3wjc0000gn/T/`); the unchanged owner `tests/unit/firewall-policy.test.ts` passed alone (24 pass, 0 fail). The branch does not touch this area.
 
 ## Todo 0038 branch — 2026-10-24
 
-`mise run test` on node mbp3 timed out every shell-driven case in
+`mise run test` on Mac B timed out every shell-driven case in
 `tests/unit/firewall-policy.test.ts` (13 of 24) at the five-second deadline,
 including the cases tracked in 0632. The owner rerun
 `mise run test:logged -- --name firewall-owner -- bun test
@@ -244,7 +244,7 @@ directory. The branch does not touch `docker/` or the firewall test; no
 implementation, assertion, timeout or skip changed. Supports the
 host-contention hypothesis.
 
-## Coordinator read-only adapters (0026) — 2026-10-24, node mbp3
+## Coordinator read-only adapters (0026) — 2026-10-24, Mac B
 
 `mise run test:logged -- --name full-test -- mise run test` (default
 reservations) failed four firewall cases in the root group with `exitCode`
@@ -286,7 +286,7 @@ rerun alone at load 31–46 still timed out (`orkestrator-test-run.yb5lB7`).
 - **Failure:** `GitHub ranges come from a fresh backend seed, else live, else this container's cache` and `policy 2 narrows host access to named ports and records what it applied` timed out at about 5,004 ms.
 - **Original command:** `mise run test:logged -- --name full-test-2 -- mise run test`
   on branch `todo-0016-slash-command-catalogue` after rebasing onto `712274379`,
-  node mbp3, other worktrees validating on the host.
+  Mac B, other worktrees validating on the host.
 - **Evidence:** `/var/folders/y3/xxg06qlx09d2x3mjf0cv3wjc0000gn/T/orkestrator-test-run.CfvSIY/full-test-2.log.gz`.
 - **Isolated rerun:** `mise run test:logged -- --name firewall-alone -- bun test ./tests/unit/firewall-policy.test.ts --parallel=1` passed (21.1 s).
 - **Disposition:** recurrence confirmed by the isolated pass. No assertion,
@@ -325,7 +325,7 @@ Full failure names, counts, evidence paths and unresolved limitations are in [98
 
 ## Agent accounts and sign-in (0003) validation — 2026-10-24
 
-Recurred in the non-iOS aggregate on node mbp3 (thirteen `container firewall policy` cases at ~5,003 ms); the unchanged owner passed alone (24 passed). Details in [0740](../aggregate-validation-runs/0740-agent-accounts-sign-in-0003-validation.md). No implementation, assertion, timeout or skip changed.
+Recurred in the non-iOS aggregate on Mac B (thirteen `container firewall policy` cases at ~5,003 ms); the unchanged owner passed alone (24 passed). Details in [0740](../aggregate-validation-runs/0740-agent-accounts-sign-in-0003-validation.md). No implementation, assertion, timeout or skip changed.
 
 ## Agent accounts main merge — 2026-10-24
 

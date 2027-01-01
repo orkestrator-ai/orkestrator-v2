@@ -6,7 +6,7 @@
 - **Test:** `[mobile-chromium] › old backends show upgrade guidance and recover with Check again`
 - **File:** `e2e/DesignLaunchDialog.spec.ts:88`
 - **Base commit:** `14df96544` (`git merge-base HEAD origin/main` on branch `20261111-141359-de945f872863`, to-dos 0038 and 7440).
-- **Original command:** `env -u NODE_ENV ORKESTRATOR_E2E_PORT=1487 mise run test:logged -- --name design-agent-links-spec -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts DesignAgentLinks.spec.ts DesignLaunchDialog.spec.ts`, default workers (8 on this 16-thread host), on beelink2 (Linux) while the design-canvas perf harness ran three Chrome runs in the background and other workers shared the host (load average 55.9 over 5 minutes, 58.8 over 1).
+- **Original command:** `env -u NODE_ENV ORKESTRATOR_E2E_PORT=1487 mise run test:logged -- --name design-agent-links-spec -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts DesignAgentLinks.spec.ts DesignLaunchDialog.spec.ts`, default workers (8 on this 16-thread host), on Linux host B (x64, 16 cores) while the design-canvas perf harness ran three Chrome runs in the background and other workers shared the host (load average 55.9 over 5 minutes, 58.8 over 1).
 - **Failure:** `Error: page.reload: Test timeout of 30000ms exceeded.` in the mobile project only; the desktop project's copy of the same test passed in the same run.
 - **Suite counts:** 11 passed, 1 failed of 14 (the two files, both projects).
 - **Isolated rerun:** `env -u NODE_ENV ORKESTRATOR_E2E_PORT=1487 mise run test:logged -- --name design-launch-spec -- bun scripts/loopback-network.ts -- bunx playwright test --config e2e/playwright.config.ts DesignLaunchDialog.spec.ts` passed all 8 tests (27.4 s) a few minutes later.
@@ -20,8 +20,8 @@
   `mise run test:browser` for that round was incomplete (it waited for host
   capacity until its deadline), so it was rerun unchanged.
 - **Command:** `mise run test:logged -- --name browser-rerun -- mise run test:browser`,
-  default workers, on beelink2 (Linux, 16 cores) at load averages of about 88
-  to 93 from other checkouts' work.
+  default workers, on Linux host B (Linux, 16 cores) at load averages of about
+  88 to 93 from other checkouts' work.
 - **Failure:** the same mobile case, with the same
   `page.reload: Test timeout of 30000ms exceeded.` at `:125`.
 - **Suite:** the runner's 30-minute group deadline ended the run at 720 of

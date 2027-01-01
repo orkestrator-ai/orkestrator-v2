@@ -55,7 +55,7 @@ Every owner ran once with `--parallel=1 --only-failures --reporter=junit`; backe
 
 ## Recurrences
 
-- **2026-11-13, `agent-mail-store-size-bench.test.ts`:** agent mail store size benchmark > rejects malformed, empty, missing and nonpositive sizes failed again with the 5,000 ms test deadline (5,034.45 ms) in `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=6600000 ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS=6000000 mise run test:logged -- --name address-default-tests-2 -- mise run test`, on Linux x86_64 (beelink2, shared with other worktrees' runs), Bun 1.4.4, branch `container-live-evidence-4156bad5e3b0-r1` at `c52eeeb54`, observing base `17d28238c098b4443d1289df5c4ed75e7cc2802e`. Backend: 18,150 pass, 144 skip, 1 fail across 1,280 files (515.22 s); root, bridges and codex protocol lockfile passed. The branch changes no file in the test's or its script's imports. Alone, `bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/agent-mail-store-size-bench.test.ts --parallel=1` passed (13.2 s, through `test:logged`). `mise run flaky:recurrence -- 9926 --base 17d28238c` reported the case open. The test spawns six `bun` script runs in sequence under Bun's 5 s default; the cause is still unconfirmed.
+- **2026-11-13, `agent-mail-store-size-bench.test.ts`:** agent mail store size benchmark > rejects malformed, empty, missing and nonpositive sizes failed again with the 5,000 ms test deadline (5,034.45 ms) in `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=6600000 ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS=6000000 mise run test:logged -- --name address-default-tests-2 -- mise run test`, on Linux x86_64 (Linux host B, x64, 16 cores, shared with other worktrees' runs), Bun 1.4.4, branch `container-live-evidence-4156bad5e3b0-r1` at `c52eeeb54`, observing base `17d28238c098b4443d1289df5c4ed75e7cc2802e`. Backend: 18,150 pass, 144 skip, 1 fail across 1,280 files (515.22 s); root, bridges and codex protocol lockfile passed. The branch changes no file in the test's or its script's imports. Alone, `bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/agent-mail-store-size-bench.test.ts --parallel=1` passed (13.2 s, through `test:logged`). `mise run flaky:recurrence -- 9926 --base 17d28238c` reported the case open. The test spawns six `bun` script runs in sequence under Bun's 5 s default; the cause is still unconfirmed.
 
 ## Evidence and limits
 
@@ -75,7 +75,7 @@ Every owner ran once with `--parallel=1 --only-failures --reporter=junit`; backe
   `rootless-docker-copy-1c9f451a929a-r1`, which changes neither the test nor
   its script nor anything the script imports. `mise run flaky:recurrence -- 9926 --base 17d28238c098b4443d1289df5c4ed75e7cc2802e`
   answered open: record as a recurrence.
-- **Host:** beelink2, Linux x86_64, Bun 1.4.4, load average about 104.
+- **Host:** Linux host B, Linux x86_64, Bun 1.4.4, load average about 104.
 - **Aggregate:** `mise run test:logged -- --name address-default-tests -- mise run test`;
   backend `test:workspace` 18163 pass, 1 fail (this test, deadline 5,000 ms
   exceeded at 5011.33 ms) across 1279 files in 748.48 s. The runner's
@@ -94,7 +94,7 @@ Every owner ran once with `--parallel=1 --only-failures --reporter=junit`; backe
   `missed-steer-turn-ecbcaaf15aa3-r1`, which changes neither the test nor its
   script nor anything under `apps/backend`. `mise run flaky:recurrence -- 9926 --base dc90609bfd46ee0302d3c1a2841e0faa99482c64`
   answered open: record as a recurrence.
-- **Host:** beelink2, Linux x86_64, Bun 1.4.4.
+- **Host:** Linux host B, Linux x86_64, Bun 1.4.4.
 - **Aggregate:** review preparation's `mise run test:all`; backend
   `test:workspace` 21807 pass, 295 skip, 4 fail, 1 error across 1519 files in
   1296.64 s. This test exceeded its 5,000 ms deadline (5001.59 ms); the other

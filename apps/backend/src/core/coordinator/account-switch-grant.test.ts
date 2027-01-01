@@ -234,7 +234,7 @@ beforeEach(async () => {
           selfId: SELF,
           nodes: (args.nodeIds as string[])
             .filter((nodeId) => nodeId === LEAF)
-            .map((nodeId) => ({ nodeId, available: true, view: { displayName: "beelink" } })),
+            .map((nodeId) => ({ nodeId, available: true, view: { displayName: "birch" } })),
         } as T;
       case "invoke_on_node":
         return {
@@ -370,12 +370,12 @@ describe("standing permission to switch accounts", () => {
     const result = await switchTo("acct-leaf", "leaf", { nodeId: LEAF });
     expect(result.structuredContent).toMatchObject({
       state: "switched",
-      machine: { nodeId: LEAF, name: "beelink", self: false },
+      machine: { nodeId: LEAF, name: "birch", self: false },
     });
     expect(switches).toEqual([{ machine: LEAF, accountId: "acct-leaf" }]);
     expect((await grantState()).recentSwitches[0]).toMatchObject({
       nodeId: LEAF,
-      nodeName: "beelink",
+      nodeName: "birch",
       toAccountLabel: "Spare",
     });
   });

@@ -2884,9 +2884,10 @@ printf '["exists","missing"]'
       throw new Error("PTY write failed");
     });
 
-    expect(() =>
-      commands.get("bootstrap_terminal_session")?.({ sessionId, data: "codex\n" }, context),
-    ).toThrow("PTY write failed");
+    await expect(
+      (async () =>
+        commands.get("bootstrap_terminal_session")?.({ sessionId, data: "codex\n" }, context))(),
+    ).rejects.toThrow("PTY write failed");
     expect(commands.get("get_terminal_session")?.({ sessionId }, context)).toEqual({
       id: sessionId,
       running: true,

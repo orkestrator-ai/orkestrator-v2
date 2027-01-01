@@ -10,7 +10,7 @@
 
 - **Base:** `3f2764db5` (`git merge-base HEAD origin/main`), on branch
   `browser-design-tests-90be9a1c2211-r1`.
-- **Host:** `arktech-mini`, Apple M5 Pro, 18 cores, macOS (Darwin 27.3.0),
+- **Host:** Mac A, Apple M5 Pro, 18 cores, macOS (Darwin 27.3.0),
   headless Chromium 161.0.8219.4, load average about 6 to 8.
 - **Command:** `mise run test:agent:environment-switch` (one run, one
   Playwright worker, a fresh isolated profile). The owning spec always runs

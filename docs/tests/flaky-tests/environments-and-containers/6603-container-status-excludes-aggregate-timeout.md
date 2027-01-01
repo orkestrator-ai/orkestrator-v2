@@ -9,12 +9,12 @@
 
 ## Failure
 
-On arktech-mini (macOS) at `585cf97d8` plus the uncommitted worktree-probe change
-(`review-worktree-fingerprint.ts`, `keyed-trailing-flight.ts`,
-`commands-registry-terminal.ts`, `review-validation-worker.ts`), `mise run test`
-ran the backend workspace group at four workers (`4x PARALLEL`). This test
-failed with `this test timed out after 5000ms` at 5002.11 ms, and the runner
-reported `killed 1 dangling process` for the file. The group finished 16,366
+On Mac A (Apple M5 Pro, 18 cores; macOS) at `585cf97d8` plus the uncommitted
+worktree-probe change (`review-worktree-fingerprint.ts`,
+`keyed-trailing-flight.ts`, `commands-registry-terminal.ts`,
+`review-validation-worker.ts`), `mise run test` ran the backend workspace group
+at four workers (`4x PARALLEL`). This test failed with
+`this test timed out after 5000ms` at 5002.11 ms, and the runner reported `killed 1 dangling process` for the file. The group finished 16,366
 pass and 2 fail across 1,090 files in 385.21 s. The other failure was the known
 load-dependent case
 [6600](../aggregate-validation-runs/6600-live-head-preparation-owners-vary-with-load.md)

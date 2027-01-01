@@ -1560,7 +1560,7 @@ describe("agent accounts", () => {
     expect((await readAgentAccountUsage(context, "codex", accountId!, { reader })).status).toBe(
       "unavailable",
     );
-    // beelink read the same login a minute ago, under its own account id.
+    // birch read the same login a minute ago, under its own account id.
     const fetchedAt = new Date(Date.now() - 60_000).toISOString();
     await context.runtime.accounts.sharedUsage.record(
       path.join(root, "data", "agent-accounts"),
@@ -1569,7 +1569,7 @@ describe("agent accounts", () => {
           identity: { platform: "codex", email: "second@example.com", organizationId: "acct-2" },
           windows: [{ window: "primary", usedPercent: 77 }],
           fetchedAt,
-          source: { nodeId: "bk_beelink", nodeName: "beelink" },
+          source: { nodeId: "bk_birch", nodeName: "birch" },
         },
       ],
       Date.now(),
@@ -1579,7 +1579,7 @@ describe("agent accounts", () => {
       status: "ok",
       windows: [{ usedPercent: 77 }],
       fetchedAt,
-      readOn: { nodeId: "bk_beelink", nodeName: "beelink" },
+      readOn: { nodeId: "bk_birch", nodeName: "birch" },
     });
     expect(shown.stale).toBeUndefined();
 

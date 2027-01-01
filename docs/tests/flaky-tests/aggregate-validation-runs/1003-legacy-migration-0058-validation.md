@@ -2,7 +2,8 @@
 
 - **ID:** 1003
 - **Status:** resolved
-- **Date observed:** 2026-10-26, omarchy-hp (Arch Linux x64, 12 cores), Bun 1.4.4, other worktrees active (load average 11–22).
+- **Date observed:** 2026-10-26, Linux host C (Arch Linux x64, 12 cores), Bun
+  1.4.4, other worktrees active (load average 11–22).
 - **Branch:** `todo-0058-legacy-migration-symlink-977645ad36e4`. It changes
   `docker/orkestrator-migrate.sh`, `tests/unit/migrate-copy.test.ts`, the
   opt-in live Docker test `apps/backend/tests/container-live-replacement.test.ts`

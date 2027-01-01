@@ -221,7 +221,9 @@ describe("resolveOpenCode2TerminalCommand", () => {
   test("says OpenCode is missing rather than running whatever is on PATH", async () => {
     const { value, writeConfig } = context({ cliPath: undefined });
     const command = await resolveOpenCode2TerminalCommand(value, "env-1", { initialPrompt: "Hi" });
-    expect(command).toStartWith("printf '%s\\n' 'OpenCode is not installed yet.");
+    expect(command).toStartWith(
+      "printf '%s\\n' 'OpenCode is not installed on the machine this runs on.",
+    );
     expect(writeConfig).not.toHaveBeenCalled();
   });
 });

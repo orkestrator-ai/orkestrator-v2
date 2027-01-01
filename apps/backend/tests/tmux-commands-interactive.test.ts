@@ -99,6 +99,65 @@ exit 0
     });
   });
 
+  test("a tab refused for a missing claude says where to install it, then runs the installed one", async () => {
+    const handlers = createHandlers();
+
+    await withFakeTmuxRuntime(async ({ environment, log }) => {
+      // A PATH with what the launch itself runs, and no `claude` whatever the host has.
+      const tools = await createTempDir("ork-tmux-no-claude-");
+      for (const name of ["sh", "bash", "which", "test", "mkdir", "chmod", "cat", "rm", "env"]) {
+        const found = Bun.which(name);
+        if (found) await fs.symlink(found, path.join(tools, name));
+      }
+      const fakeTmux = Bun.which("tmux", { PATH: process.env.PATH ?? "" });
+      await fs.symlink(fakeTmux!, path.join(tools, "tmux"));
+      const context = {
+        storage: { getEnvironment: async () => environment },
+        emit: () => undefined,
+        appRoot: "",
+        resourceRoot: "",
+        toolchainBinDir: await createTempDir("ork-tmux-set-before-"),
+      };
+      const start = () =>
+        invoke(
+          handlers,
+          "claude_tmux_start",
+          { tabId: "tab-installed-later", environmentId: environment.id },
+          context,
+        );
+
+      const hostPath = process.env.PATH;
+      process.env.PATH = tools;
+      try {
+        await expect(start()).rejects.toMatchObject({
+          code: "agent-tool-missing",
+          platform: "claude",
+        });
+      } finally {
+        process.env.PATH = hostPath;
+      }
+
+      // What an install does to the running backend: the same context, a new set.
+      const installedSet = await createTempDir("ork-tmux-set-after-");
+      const installed = path.join(installedSet, "claude");
+      await fs.writeFile(
+        installed,
+        "#!/bin/sh\n[ \"$1\" = --help ] && printf '%s\\n' '--session-id <uuid>'\nexit 0\n",
+      );
+      await fs.chmod(installed, 0o500);
+      context.toolchainBinDir = installedSet;
+
+      await start();
+      expect(await fs.readFile(log, "utf8")).toContain(installed);
+      await invoke(
+        handlers,
+        "claude_tmux_stop",
+        { tabId: "tab-installed-later", environmentId: environment.id },
+        context,
+      );
+    });
+  });
+
   test("omits the thinking and effort flags when an older CLI ignores what it does not know", async () => {
     const handlers = createHandlers();
 

@@ -3,7 +3,7 @@ import { mkdirSync, rmdirSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Startup and skeleton pruning share a lock outside the removable profile.
+ * Startup and pruning share a lock outside the removable profile.
  * A crash leaves the lock in place: fail closed until it is removed after
  * confirming no lifecycle operation is running.
  */

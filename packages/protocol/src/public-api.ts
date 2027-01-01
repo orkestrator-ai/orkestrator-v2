@@ -1132,7 +1132,7 @@ export const PUBLIC_ACTIONS = {
     observation: "receipt",
     milestone: "D",
     summary:
-      "Reinstall whatever of the host's pinned agent toolchain is missing or fails its digest.",
+      "Install whatever of the host's pinned agent toolchain is missing or fails its digest, and use it at once.",
   },
   "host.image.update": {
     version: 1,

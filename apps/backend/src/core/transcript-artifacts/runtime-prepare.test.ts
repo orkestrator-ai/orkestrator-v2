@@ -223,7 +223,7 @@ describe("content listener configuration", () => {
           ORKESTRATOR_ARTIFACT_CONTENT_PORT: String(port),
           ORKESTRATOR_ARTIFACT_CONTENT_BIND: "127.0.0.1",
         },
-        applicationOrigins: ["https://ork.tailnet-name.ts.net"],
+        applicationOrigins: ["https://ork.tailnet.ts.net"],
       });
     });
     cleanups.push(() => started.close());

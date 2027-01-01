@@ -6,7 +6,7 @@
 - **Branch base:** `ba5c2c8e3` (branch `20261212-013955-fb7f76b14144`, network-bytes batches 7 and 8; its only renderer change is in `apps/web/src/lib/native/node-transport.ts`, which this fixture page does not reach)
 - **Test:** `the description fills the page and is never cut off` (desktop-chromium)
 - **File:** `e2e/AutoPipeline.spec.ts:96`
-- **Original command:** `mise run test:logged -- --name browser -- mise run test:browser` (component suite, 5 workers, 2,310 tests: 2,141 passed, 1 failed, 168 skipped, 18.7 min), on beelink (Linux 7.1.8) in the task's private loopback network namespace.
+- **Original command:** `mise run test:logged -- --name browser -- mise run test:browser` (component suite, 5 workers, 2,310 tests: 2,141 passed, 1 failed, 168 skipped, 18.7 min), on Linux host A (x64, 16 cores; Linux 7.1.8) in the task's private loopback network namespace.
 
 ## Symptom
 

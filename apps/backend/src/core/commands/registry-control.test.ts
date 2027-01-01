@@ -1,5 +1,5 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -2162,7 +2162,16 @@ describe("bootstrap_terminal_session command", () => {
     const sessionId = `bootstrap-test-${randomUUID()}`;
     const write = mock((_data: string) => undefined);
     const runtime = new BackendRuntime({ emit: () => undefined });
-    const context = { runtime } as CommandContext;
+    // An agent launch looks its tool up first; a managed copy is there, so
+    // whether this host has Codex does not decide the test.
+    const toolRoot = await mkdtemp(path.join(tmpdir(), "ork-terminal-bootstrap-"));
+    await writeFile(path.join(toolRoot, "codex"), "");
+    const context = {
+      runtime,
+      appRoot: toolRoot,
+      resourceRoot: toolRoot,
+      toolchainBinDir: toolRoot,
+    } as CommandContext;
     runtime.terminals.registerProcess(sessionId, { write, kill: () => undefined } as never);
     runtime.terminals.rememberSession(sessionId, {
       kind: "local",
@@ -2186,9 +2195,11 @@ describe("bootstrap_terminal_session command", () => {
         matchesExisting: false,
       });
       expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith('codex "Fix it"\n');
     } finally {
       runtime.terminals.explicitlyCloseSession(sessionId);
       runtime.shutdown();
+      await rm(toolRoot, { recursive: true, force: true });
     }
   });
 });

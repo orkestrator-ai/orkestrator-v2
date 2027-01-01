@@ -271,16 +271,16 @@ describe("shared usage readings", () => {
       ["bk_birch", "birch", [TRADING]],
       ["bk_orchard", "orchard-hq", [TRADING]],
     ]);
-    const omarchy = node("bk_orchard");
-    omarchy.link.connected = false;
+    const orchard = node("bk_orchard");
+    orchard.link.connected = false;
     await node("bk_birch").read(TRADING, 100, 1);
     await sync.syncAll();
     // birch goes away before orchard-hq is back.
     node("bk_birch").link.connected = false;
     Object.assign(command.context.runtime.accounts, { sharedUsage: new AgentAccountSharedUsage() });
-    Object.assign(omarchy.context.runtime.accounts, { sharedUsage: new AgentAccountSharedUsage() });
-    omarchy.link.connected = true;
-    const sharedUsage = omarchy.context.runtime.accounts.sharedUsage;
+    Object.assign(orchard.context.runtime.accounts, { sharedUsage: new AgentAccountSharedUsage() });
+    orchard.link.connected = true;
+    const sharedUsage = orchard.context.runtime.accounts.sharedUsage;
     const record = sharedUsage.record.bind(sharedUsage);
     let persisted!: () => void;
     const persistedWrite = new Promise<void>((resolve) => {
@@ -300,19 +300,19 @@ describe("shared usage readings", () => {
       sync.handleNodeEvent("native-event-stream-connected", {});
       await persistedWrite;
       // Cached data is visible, but apply has not yet announced its update.
-      expect((await omarchy.show(TRADING)).windows[0]?.usedPercent).toBe(100);
-      expect(omarchy.applied).toHaveLength(0);
+      expect((await orchard.show(TRADING)).windows[0]?.usedPercent).toBe(100);
+      expect(orchard.applied).toHaveLength(0);
     } finally {
       release();
     }
-    for (let attempt = 0; attempt < 100 && omarchy.applied.length === 0; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && orchard.applied.length === 0; attempt += 1) {
       await Bun.sleep(5);
     }
-    const shown = await omarchy.show(TRADING);
+    const shown = await orchard.show(TRADING);
     expect(shown.windows[0]?.usedPercent).toBe(100);
     expect(shown.readOn?.nodeName).toBe("birch");
     // Told Settings to read again, without asking the command node to sync once more.
-    expect(omarchy.events).toContainEqual({
+    expect(orchard.events).toContainEqual({
       event: AGENT_USAGE_READINGS_CHANGED_EVENT,
       payload: { platform: "claude", origin: "shared", emails: [TRADING.email] },
     });

@@ -13,11 +13,11 @@ import {
   standingWakeMailObsolete,
 } from "@orkestrator/protocol/coordinator-standing-wake";
 import type { PersistedAgentMailStore } from "./agent-mail-store.js";
-import type { CoordinatorsRepository } from "./coordinators.js";
+import type { CoordinatorsStorage } from "./coordinators.js";
 
 /** Whether this is a standing wake that must not start a turn any more. */
 export async function isObsoleteStandingWake(
-  coordinators: Pick<CoordinatorsRepository, "getCoordinatorWorkspaceById">,
+  coordinators: Pick<CoordinatorsStorage, "getCoordinatorWorkspaceById">,
   message: AgentMailMessage,
 ): Promise<boolean> {
   if (!isStandingWakeMail(message)) return false;

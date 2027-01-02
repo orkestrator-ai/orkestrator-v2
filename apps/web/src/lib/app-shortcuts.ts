@@ -100,6 +100,19 @@ export function retainAppShortcutRouter(): () => void {
   };
 }
 
+/**
+ * Whether a modal dialog is open in this document. A window-level shortcut
+ * that opens a dialog, or Settings, asks this first: what it opens can sit on
+ * a lower layer than an approval, hidden behind it but holding the keyboard.
+ */
+export function isModalDialogOpen(): boolean {
+  return (
+    document.querySelector(
+      '[data-slot="dialog-content"][data-state="open"], [data-slot="alert-dialog-content"][data-state="open"]',
+    ) !== null
+  );
+}
+
 /** Deliver an app shortcut to the handlers of its UI. */
 export function requestAppShortcut(id: AppShortcutId): void {
   const current = Array.from(handlers.get(id) ?? []);

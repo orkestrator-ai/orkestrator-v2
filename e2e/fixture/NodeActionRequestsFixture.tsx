@@ -1,4 +1,9 @@
-import { lazy, Suspense } from "react";
+import {
+  CONTAINER_HOST_REACHABILITY_CHANGED_EVENT,
+  initialContainerHostReachability,
+} from "@orkestrator/protocol/container-host-reachability";
+import { lazy, Suspense, useSyncExternalStore } from "react";
+import { ContainerHostReachabilityNotice } from "../../apps/web/src/components/docker/ContainerHostReachabilityNotice";
 import { LazyLoadBoundary } from "../../apps/web/src/components/LazyLoadBoundary";
 import { FederationProvider } from "../../apps/web/src/components/federation/FederationProvider";
 import {
@@ -7,6 +12,7 @@ import {
   resetActionRequestEditorsForTests,
 } from "../../apps/web/src/components/federation/NodeActionRequestsDialog";
 import { ShellQueue } from "../../apps/web/src/components/federation/RemoteShellApprovalDialog";
+import { SshPromptDialog } from "../../apps/web/src/components/federation/SshPromptDialog";
 import { Toaster } from "../../apps/web/src/components/ui/sonner";
 import type { NodeActionRequestView } from "../../apps/web/src/lib/portal/portal-store";
 
@@ -21,7 +27,16 @@ const SLOW_STATE = "node-action-fixture-slow-state";
 const SHELL = new URLSearchParams(window.location.search).get("shell");
 const SHELL_REQUEST = "node-action-fixture-shell-request";
 /** `?observers=failed`: the file every window observer loads from does not arrive. */
-const OBSERVERS_FAILED = new URLSearchParams(window.location.search).get("observers") === "failed";
+const OBSERVERS = new URLSearchParams(window.location.search).get("observers");
+const OBSERVERS_FAILED = OBSERVERS === "failed";
+/** `?observers=crashing`: one observer throws while this event's detail is true, and can be retried. */
+const OBSERVER_CRASH = "node-action-fixture-observer-crash";
+/** `?ssh=later`: OpenSSH asks for a passphrase once this event is sent. */
+const SSH = new URLSearchParams(window.location.search).get("ssh") === "later";
+const SSH_PROMPT = "node-action-fixture-ssh-prompt";
+/** `?reachability=later`: containers turn out to be cut off once this event is sent. */
+const REACHABILITY = new URLSearchParams(window.location.search).get("reachability") === "later";
+const REACHABILITY_BLOCKED = "node-action-fixture-reachability-blocked";
 
 type Target = NodeActionRequestView["targets"][number];
 const owner = { nodeId: "self", nodeName: "Build box" };
@@ -210,6 +225,32 @@ export function installNodeActionRequestsFixture() {
   const scenario = sessionStorage.getItem(SCENARIO);
   const rows = [...(scenario ? (scenarios[scenario] ?? []) : requests)] as NodeActionRequestView[];
   const listeners = new Set<(payload: never) => void>();
+  /** Listeners of the other events a spec can have the backend send. */
+  const others = new Map<string, Set<(payload: never) => void>>([
+    ["ssh-auth-prompt", new Set()],
+    [CONTAINER_HOST_REACHABILITY_CHANGED_EVENT, new Set()],
+  ]);
+  const emit = (event: string, payload: unknown) => {
+    for (const listener of others.get(event) ?? []) listener(payload as never);
+  };
+  window.addEventListener(OBSERVER_CRASH, (event) => {
+    observerCrashed = (event as CustomEvent<boolean>).detail;
+  });
+  window.addEventListener(SSH_PROMPT, () =>
+    emit("ssh-auth-prompt", {
+      promptId: "ssh",
+      kind: "passphrase",
+      message: "Enter passphrase for key id_ed25519",
+    }),
+  );
+  window.addEventListener(REACHABILITY_BLOCKED, () =>
+    emit(CONTAINER_HOST_REACHABILITY_CHANGED_EVENT, {
+      ...initialContainerHostReachability(),
+      status: "blocked",
+      reason: null,
+      summary: "Agents in Docker containers can't reach Orkestrator: the connection timed out.",
+    }),
+  );
   let shells = SHELL === "start" ? [shellRequest()] : [];
   window.addEventListener(SHELL_REQUEST, () => (shells = [shellRequest()]));
   let slow: object = { waiting: { deleting: true, step: "worktree" } };
@@ -247,11 +288,19 @@ export function installNodeActionRequestsFixture() {
   }
   window.orkestrator = {
     ...native,
+    ...(SSH && {
+      connections: {
+        ...native.connections,
+        answerSshPrompt: (promptId: string, answer: string | null) =>
+          sessionStorage.setItem(`decision:${promptId}`, JSON.stringify(answer)),
+      } as NonNullable<typeof native.connections>,
+    }),
     listen: (event, listener) => {
-      // The base fixture serves no events, so only this one has a source.
-      if (event !== NODE_ACTION_REQUESTS_CHANGED_EVENT) return () => {};
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      // The base fixture serves no events, so only these have a source.
+      const own = event === NODE_ACTION_REQUESTS_CHANGED_EVENT ? listeners : others.get(event);
+      if (!own) return () => {};
+      own.add(listener);
+      return () => own.delete(listener);
     },
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
       if (command === "get_remote_access") {
@@ -309,6 +358,18 @@ const FailedObserver = lazy(() =>
   Promise.reject(new TypeError("Failed to fetch dynamically imported module")),
 );
 
+let observerCrashed = false;
+const onObserverCrash = (changed: () => void) => {
+  window.addEventListener(OBSERVER_CRASH, changed);
+  return () => window.removeEventListener(OBSERVER_CRASH, changed);
+};
+function CrashingObserver() {
+  if (useSyncExternalStore(onObserverCrash, () => observerCrashed)) {
+    throw new Error("The observer crashed");
+  }
+  return null;
+}
+
 export function NodeActionRequestsFixture() {
   return (
     <FederationProvider>
@@ -323,6 +384,13 @@ export function NodeActionRequestsFixture() {
         <NodeActionRequestsDialog />
       </Suspense>
       {SHELL && <ShellQueue owner={owner.nodeId} />}
+      {SSH && <SshPromptDialog />}
+      {REACHABILITY && <ContainerHostReachabilityNotice />}
+      {OBSERVERS === "crashing" && (
+        <LazyLoadBoundary>
+          <CrashingObserver />
+        </LazyLoadBoundary>
+      )}
       {OBSERVERS_FAILED && (
         <LazyLoadBoundary>
           <FailedObserver />

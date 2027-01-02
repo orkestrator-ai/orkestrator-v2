@@ -207,6 +207,7 @@ describe("Dialog primitives", () => {
     const federation = "apps/web/src/components/federation";
     const sources = [
       "apps/web/src/App.tsx",
+      "apps/web/src/components/docker/ContainerHostReachabilityNotice.tsx",
       "apps/web/src/components/errors/ErrorDetailsDialog.tsx",
       "apps/web/src/components/settings/machines/NodeSshPromptDialog.tsx",
       `${federation}/AgentsMdApprovalDialog.tsx`,

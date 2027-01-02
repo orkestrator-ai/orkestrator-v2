@@ -2,6 +2,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import * as realContexts from "@/contexts";
 import * as realStores from "@/stores";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 
 const realContextsSnapshot = { ...realContexts };
@@ -153,5 +159,30 @@ describe("OpenFileDialog", () => {
 
     fireEvent.keyDown(window, { key: "p", metaKey: true, shiftKey: true });
     expect(await screen.findByText("Workspace scan failed")).toBeTruthy();
+  });
+
+  test("waits while an approval is open, which the search would open behind", async () => {
+    renderInNodeScope(
+      <>
+        <OpenFileDialog />
+        <AlertDialog defaultOpen>
+          <AlertDialogContent aria-describedby={undefined}>
+            <AlertDialogTitle>Delete worker-a?</AlertDialogTitle>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+          </AlertDialogContent>
+        </AlertDialog>
+      </>,
+      { client },
+    );
+    const chord = { key: "p", metaKey: true, shiftKey: true };
+    // The chord stays the app's, so a browser does not act on it either.
+    expect(fireEvent.keyDown(screen.getByRole("button", { name: "Keep it" }), chord)).toBe(false);
+    expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+    fireEvent.keyDown(window, chord);
+    expect(await screen.findByRole("dialog", { name: "Open file" })).toBeTruthy();
   });
 });

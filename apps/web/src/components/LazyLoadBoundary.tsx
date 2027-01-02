@@ -13,6 +13,7 @@ import { createPortal, flushSync } from "react-dom";
 import { FocusScope } from "@radix-ui/react-focus-scope";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { createLogger } from "@/lib/logger";
+import { useLoadFailureInput } from "@/components/load-failure-input";
 import { Button } from "@/components/ui/button";
 import {
   createLazyLoadFailureDiagnostic,
@@ -142,6 +143,7 @@ function errorCopy(isModuleLoad: boolean): { title: string; detail: string } {
 /**
  * App-level failure surface. Use for boundaries that already own the whole
  * screen — a modal dialog, or a mount that has no visible container of its own.
+ * It holds the mouse and the keyboard, also over an open dialog.
  */
 export function LazyLoadOverlayErrorFallback({
   isModuleLoadError: isModuleLoad,
@@ -149,9 +151,16 @@ export function LazyLoadOverlayErrorFallback({
   onRetry,
 }: LazyLoadErrorDetails) {
   const { title, detail } = errorCopy(isModuleLoad);
+  const screen = useRef<HTMLDivElement>(null);
+  useLoadFailureInput(screen);
   return (
     // An open modal turns pointer events off on the body; this covers the modal, so it takes them back.
-    <div className="pointer-events-auto fixed inset-0 z-[100] grid place-items-center bg-background/80 p-6 backdrop-blur-sm">
+    <div
+      ref={screen}
+      tabIndex={-1}
+      data-load-failure-screen=""
+      className="pointer-events-auto fixed inset-0 z-[100] grid place-items-center bg-background/80 p-6 outline-none backdrop-blur-sm"
+    >
       <div
         role="alert"
         className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-destructive/40 bg-card p-6 text-center"

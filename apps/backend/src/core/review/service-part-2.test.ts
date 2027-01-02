@@ -170,13 +170,14 @@ test("MultiReviewService fails recoverably when the consolidation session is mis
         agentActivitySources: { "multi-review": { state: "idle" } },
       });
 
+      // The report is enough to address: Retry returns to it and does not consolidate again.
+      const sends = provider.sends.size;
       const retried = await service.retry(started.id);
-      expect(retried.phase).toBe("consolidating");
-      await waitUntil(async () => {
-        await service.advanceNow(started.id);
-        return (await snapshot(started.id))?.phase === "ready";
-      });
-      expect((await snapshot(started.id))?.addressFindingsSession?.providerSessionId).toBeDefined();
+      expect(retried.phase).toBe("ready");
+      expect(retried.consolidatedReport).toEqual(failed.consolidatedReport!);
+      await service.advanceNow(started.id);
+      expect((await snapshot(started.id))?.phase).toBe("ready");
+      expect(provider.sends.size).toBe(sends);
     },
     {
       serviceOptions: {

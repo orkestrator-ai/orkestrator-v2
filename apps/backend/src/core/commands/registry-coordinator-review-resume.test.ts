@@ -351,6 +351,25 @@ for (const where of ["local", "leaf"] as const) {
     expect((await stored(where)).phase).toBe("preparing");
   });
 
+  test(`a review that can only return to its report says why (${where})`, async () => {
+    // An older version's paused Fix step, whose agent session is not on the record.
+    await saveReview(where, {
+      phase: "paused",
+      pausedFromPhase: "addressing-findings",
+      pausedStep: "address-findings",
+      consolidatedReport: cleanReport,
+    });
+    await turnFrom("user");
+    const resumed = await tool({ ...on, userAsked: true });
+    const { error } = await stored(where);
+    expect(error).toContain("Choose Address Findings");
+    expect(resumed).toMatchObject({
+      isError: false,
+      structuredContent: { step: "address-findings", phase: "ready", error, followed: true, ...on },
+    });
+    expect(resumed.text).toContain("no longer exists");
+  });
+
   test(`a pause the user makes meanwhile is kept (${where})`, async () => {
     await saveReview(where, stoppedUnread());
     const service = services[where === "leaf" ? 1 : 0]!;

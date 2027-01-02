@@ -956,7 +956,9 @@ in the same session (`resumeStep`). The new request is saved together with the
 without one and a refused record is hidden from every control, Cancel included. When
 the session is proven gone, the review returns to `ready` instead: its `error` says
 why, the findings stay, and Address Findings opens a new session with the whole
-report. Tests: `review/legacy-fix-resume.test.ts`.
+report. If that cannot start either, Retry returns to the report: a failed review
+that has one is never consolidated again just because its session is gone. Tests:
+`review/legacy-fix-resume.test.ts`.
 
 ## Auto-fix and auto-PR
 

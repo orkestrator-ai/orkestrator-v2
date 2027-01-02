@@ -417,6 +417,8 @@ export const MultiReviewResumeSchema = openRecord({
   /** The step it went on from. */
   step: Schema.String,
   phase: optionalString,
+  /** Why it could not go on, when it is back at its report (`ready`) instead. */
+  error: optionalString,
   nodeId: optionalString,
   /** Whether status updates about it reach this coordinator; false when saving that failed. */
   followed: Schema.Boolean,

@@ -26,7 +26,7 @@ const SESSION = "session-legacy-fix";
 async function seedPausedInFix(
   storage: StorageService,
   environmentId: string,
-  options: { autoPr?: boolean; agent?: "codex" } = {},
+  options: { autoPr?: boolean; agent?: "codex"; requestIds?: string[] } = {},
 ): Promise<string> {
   const id = await seedLegacyFixingWorkflow(storage, environmentId, options.autoPr);
   const stored = (await storage.getMultiReviewWorkflow(id))!;
@@ -45,6 +45,7 @@ async function seedPausedInFix(
     fixModel: { ...addressFindingsModel, ...agent },
     fixSession: {
       ...addressFindingsSession!,
+      ...(options.requestIds ? { requestIds: options.requestIds } : {}),
       ...agent,
       status: "idle",
       completedAt: new Date(1).toISOString(),
@@ -146,6 +147,36 @@ test("the resumed Fix step submits through the result tool where the provider ha
   );
 });
 
+test("a resumed Fix step whose session already lists the most requests stays readable", async () => {
+  const provider = new Provider();
+  // A correction adds one more request to the same full list.
+  provider.invalidAddressFindingsResults = 1;
+  const environmentId = "env-legacy-fix-full-history";
+  const requestIds = Array.from({ length: 256 }, (_, index) => `request-${index}`);
+  await withService(environmentId, provider, async ({ service, storage, snapshot }) => {
+    const id = await seedPausedInFix(storage, environmentId, { requestIds });
+
+    const resumed = await service.resumeStep(id, "address-findings");
+
+    const requestId = resumed.activeRequest!.requestId;
+    expect(isMultiReviewWorkflow(await snapshot(id))).toBe(true);
+    expect(resumed.addressFindingsSession?.requestIds).toEqual([...requestIds.slice(1), requestId]);
+
+    const completed = await advanceUntil(
+      service,
+      snapshot,
+      id,
+      (workflow) => workflow.phase === "completed",
+    );
+    expect(completed.addressFindingsResult).toMatchObject({ complete: true });
+    expect(provider.sends.size).toBe(2);
+    expect(completed.addressFindingsSession?.requestIds).toEqual([
+      ...requestIds.slice(2),
+      ...provider.sends.keys(),
+    ]);
+  });
+});
+
 test("the resumed Fix step can be paused and resumed again", async () => {
   const provider = new Provider(false);
   const environmentId = "env-legacy-fix-pause-again";
@@ -237,6 +268,70 @@ test.each(["reported missing", "not on the record"])(
     );
   },
 );
+
+test("Retry keeps the report of a review whose session was lost when Address Findings cannot start", async () => {
+  const provider = new Provider();
+  provider.statusOverrides.set(SESSION, "missing");
+  const environmentId = "env-legacy-fix-gone-retry";
+  let reachable = false;
+  await withService(
+    environmentId,
+    provider,
+    async ({ service, storage, snapshot }) => {
+      const id = await seedPausedInFix(storage, environmentId);
+      expect((await service.resumeStep(id, "address-findings")).phase).toBe("ready");
+      await service.address(id);
+      const failed = await advanceUntil(
+        service,
+        snapshot,
+        id,
+        (workflow) => workflow.phase === "failed",
+      );
+      expect(failed.error).toBe("The bridge is unavailable");
+      expect(failed.addressFindingsSession).toBeUndefined();
+
+      const retried = await service.retry(id);
+
+      expect(retried.phase).toBe("ready");
+      expect(retried.error).toBeUndefined();
+      expect(retried.consolidatedReport).toEqual(consolidatedReport);
+      await service.advanceNow(id);
+      expect(await snapshot(id)).toMatchObject({ phase: "ready", consolidatedReport });
+      // Nothing was consolidated again.
+      expect(provider.creates).toHaveLength(0);
+      expect(provider.sends.size).toBe(0);
+
+      reachable = true;
+      await service.address(id);
+      const addressed = await advanceUntil(
+        service,
+        snapshot,
+        id,
+        (workflow) => workflow.phase === "interactive" && !workflow.addressPromptPending,
+      );
+      expect(addressed.addressFindingsSession?.providerSessionId).toBe("session-new");
+    },
+    {
+      serviceOptions: {
+        addressFindingsDispatchRetryMs: 0,
+        maxAddressFindingsDispatchAttempts: 3,
+        dispatchAddressFindingsPrompt: (workflow) =>
+          dispatchMultiReviewAddressFindingsPrompt(
+            {
+              adoptSession: async () => undefined as never,
+              ensureSession: async () => {
+                if (!reachable) throw new Error("The bridge is unavailable");
+                return { providerSessionId: "session-new" } as never;
+              },
+              dispatchIntent: async (input) =>
+                ({ outcome: "accepted", requestId: input.requestId }) as never,
+            },
+            workflow,
+          ),
+      },
+    },
+  );
+});
 
 test("a provider that cannot be reached on resume fails the step and keeps its findings", async () => {
   const environmentId = "env-legacy-fix-unreachable";

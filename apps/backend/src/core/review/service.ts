@@ -465,6 +465,14 @@ function clearReviewSession(workflow: MultiReviewWorkflow): void {
   }
 }
 
+/** Most request ids a stored session may list (`isMultiReviewWorkflow`). */
+const MAX_SESSION_REQUEST_IDS = 256;
+
+/** Adds a request to its session, dropping the oldest: a longer list makes the record invalid. */
+function recordSessionRequest(session: MultiReviewAddressFindingsSession, requestId: string): void {
+  session.requestIds = [...session.requestIds.slice(1 - MAX_SESSION_REQUEST_IDS), requestId];
+}
+
 function rotatedSessionKey(base: string): string {
   return `${base}:restart:${randomUUID()}`;
 }
@@ -2142,7 +2150,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             delete reviewer.completedAt;
           }
           workflow.phase = "reviewing";
-        } else if (workflow.consolidatedReport && reviewSession(workflow)) {
+        } else if (workflow.consolidatedReport) {
+          // With or without its session: Address Findings opens a new one from the
+          // report, and consolidating again would replace the findings.
           workflow.phase = "ready";
           // A failed Address Findings may have superseded the clean report's pending PR.
           // Restoring that report restores its intent under the same request id.
@@ -2150,7 +2160,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             workflow,
             await this.cleanReviewValidationNeedsAttention(workflow),
           );
-          reviewSession(workflow)!.status = "idle";
+          const session = reviewSession(workflow);
+          if (session) session.status = "idle";
           delete workflow.addressPromptPending;
           delete workflow.addressPromptAttempts;
           clearPendingAddressFindingsIdentity(workflow);
@@ -5213,7 +5224,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       createdAt: nowIso(),
     };
     const previousRequestId = session.requestIds.at(-1);
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     session.status = "running";
     session.startedAt = nowIso();
     delete session.completedAt;
@@ -6266,7 +6277,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               : undefined,
     );
     delete request.idleResultPolls;
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     if (previousTransport === "tool-v1") {
       await this.options.workflowResults?.close(previousRequestId, "superseded", requestId);
     }
@@ -6324,7 +6335,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     if (request.resultTransport === "tool-v1") request.resultSubmission = "preparing";
     delete request.idleResultPolls;
     this.pollGate.clear(`${workflow.id}\0${previousRequestId}\0idle`);
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     // The follow-up is a new turn; the stall clock measures it, not the wait
     // before it.
     session.progressAt = nowIso();

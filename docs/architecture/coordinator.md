@@ -4690,6 +4690,10 @@ running tests are kept. The status update about a pause names the tool.
   review it did not follow yet is followed from then on. A follow that had ended is
   opened again with a new `statusWakeEpisode`, so an outcome it already reported once
   is told again.
+- **A review that cannot go on says why.** An older version's paused Fix step whose
+  agent session is gone returns to its report
+  ([Lifecycle and visibility](review-preparation.md#lifecycle-and-visibility)). The
+  answer then has `phase: "ready"` and the reason in `error`.
 - **The follow is reserved before the resume.** A full follow store refuses the call
   with nothing resumed. The reservation is completed once the review goes on and
   released when the resume is refused. A launch whose answer was lost left such a

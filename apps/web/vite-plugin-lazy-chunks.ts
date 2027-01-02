@@ -10,6 +10,10 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *
  * - `monaco-languages`: Monaco's tokenizer definitions, about eighty grammars
  *   of 1 to 10 KB each, become one chunk that the first file editor loads.
+ * - `monaco-language-features`: Monaco's CSS, HTML, JSON and TypeScript support
+ *   and the code they share ({@link monacoLanguageFeatureModules}). Each loaded
+ *   in two or three requests of its own, next to an editor of several megabytes;
+ *   now the first file of any of them loads all in one.
  * - `image-viewer`: the gallery and the shared image controls ship together.
  * - `workspace-shell`: the workspace shell and everything it loads beyond the
  *   startup chunks ({@link workspaceChunkFiles}). A wide window fetches it at
@@ -46,8 +50,8 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
  * default split makes, tree-shaken. Startup modules never join: they belong to
  * the startup groups, which also have a higher priority. Entry chunks (every
- * `import()` target and worker) are never merged except the Monaco grammars,
- * the workspace shell and the small domain contracts,
+ * `import()` target and worker) are never merged except the Monaco grammars
+ * and language features, the workspace shell and the small domain contracts,
  * so every other lazy boundary is still a chunk of its own.
  *
  * Set `ORKESTRATOR_LAZY_CHUNK_GROUPS=off` to build without them (for
@@ -70,6 +74,7 @@ export const LAZY_CHUNK_GROUPS_ENV = "ORKESTRATOR_LAZY_CHUNK_GROUPS";
 
 export const LAZY_CHUNK_GROUPS = [
   "monaco-languages",
+  "monaco-language-features",
   "image-viewer",
   "workspace-shell",
   "lazy-small-vendor",
@@ -90,6 +95,9 @@ export const LAZY_LIBRARY_FLOOR = 20 * 1024;
 
 export const MONACO_LANGUAGES =
   /[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]languages[\\/]definitions[\\/]/;
+/** The module Monaco imports on demand for a language's editor features (`css/cssMode.js`). */
+export const MONACO_LANGUAGE_MODE =
+  /[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]languages[\\/]features[\\/][^\\/]+[\\/]\w+Mode\.js$/;
 /** A backend domain's contract module: its schemas, commands and client definition. */
 export const DOMAIN_CONTRACT =
   /[\\/]packages[\\/]protocol[\\/]src[\\/]contract[\\/]domains[\\/][^\\/]+[\\/]index\.ts$/;
@@ -173,6 +181,27 @@ export function smallContractModules(
       )
       .flatMap((chunk) => chunk.moduleIds),
   );
+}
+
+/**
+ * The modules of Monaco's language features ({@link MONACO_LANGUAGE_MODE}) with
+ * the chunks only they import. A chunk the editor itself imports stays out, so
+ * opening a file in any other language never downloads these.
+ */
+export function monacoLanguageFeatureModules(reference: StartupReference): Set<string> {
+  const features = new Set(
+    reference.chunks.filter(
+      (chunk) => chunk.isDynamicEntry && MONACO_LANGUAGE_MODE.test(chunk.facadeModuleId ?? ""),
+    ),
+  );
+  for (const chunk of reference.chunks) {
+    if (chunk.isEntry || chunk.isDynamicEntry) continue;
+    const importers = reference.chunks.filter(({ imports }) => imports.includes(chunk.fileName));
+    if (importers.length > 0 && importers.every((importer) => features.has(importer))) {
+      features.add(chunk);
+    }
+  }
+  return new Set([...features].flatMap((chunk) => chunk.moduleIds));
 }
 
 /** The modules of the workspace groups; empty when the build has no workspace shell. */
@@ -425,6 +454,7 @@ export function lazyChunksPlugin(options: {
   let workspace = new Set<string>();
   let usesWorkspace: ReadonlySet<string> = new Set();
   let contracts: ReadonlySet<string> = new Set();
+  let languageFeatures: ReadonlySet<string> = new Set();
   let folded: ReadonlyMap<string, string> = new Map();
   let planned = false;
   return {
@@ -437,6 +467,7 @@ export function lazyChunksPlugin(options: {
       workspace = new Set();
       usesWorkspace = new Set();
       contracts = new Set();
+      languageFeatures = new Set();
       folded = new Map();
       planned = false;
     },
@@ -463,6 +494,7 @@ export function lazyChunksPlugin(options: {
           );
           small = mergeableSmallModules(reference);
           contracts = smallContractModules(reference, small);
+          languageFeatures = monacoLanguageFeatureModules(reference);
           usesWorkspace = mergeableSmallModules({
             ...reported,
             retained: {
@@ -500,6 +532,12 @@ export function lazyChunksPlugin(options: {
               priority: 3,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && MONACO_LANGUAGES.test(id),
+            },
+            {
+              name: "monaco-language-features",
+              priority: 3,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && languageFeatures.has(id),
             },
             {
               name: "image-viewer",

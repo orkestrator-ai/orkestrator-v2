@@ -73,6 +73,9 @@ const ON_DEMAND_MODULES = [
   // project-home message checks) load just after first paint; the dialog
   // still parses every pending row before offering it.
   "lib/portal/action-requests.ts",
+  // Lists and answers those requests, over a contract nothing else here calls.
+  "lib/portal/action-request-calls.ts",
+  "../../../packages/protocol/src/contract/domains/node-mail/index.ts",
   "lib/portal/action-request-rows.ts",
   "lib/portal/deletion-requests.ts",
   "lib/portal/deletion-slots.ts",
@@ -383,6 +386,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
  * conversation stores about them, which is types only, out of `coordinator.ts`
  * took 2,881 bytes off the graph, under the unchanged budget.
+ * Main at d87c24b5b measured 799 modules and 6,946,626 bytes, 3,374 bytes
+ * under. Moving the calls that list and answer action requests out of
+ * `portal-store.ts` into `action-request-calls.ts`, which only the approval
+ * dialogs import, took them and the `node-mail` contract (30 KB) off the
+ * startup path: 795 modules and 6,914,253 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

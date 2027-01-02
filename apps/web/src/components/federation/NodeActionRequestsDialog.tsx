@@ -12,14 +12,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
+import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 import { actionKey } from "@/lib/portal/action-request-key";
-import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unavailable";
-import type {
-  ActionQueueSnapshot,
-  ActionRequestDecision,
-  ActionRequestNotice,
-  ActionRequestWatcher,
+import {
+  watchActionRequests,
+  type ActionQueueSnapshot,
+  type ActionRequestDecision,
+  type ActionRequestNotice,
+  type ActionRequestWatcher,
 } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
@@ -219,26 +220,15 @@ export function NodeActionRequestsDialog() {
   const watcher = useRef<ActionRequestWatcher | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    let stopped = false;
-    let subscription: ActionRequestWatcher | null = null;
-    // The watcher and its row parsers load after first paint
+    // This dialog and the watcher load together after first paint
     // (startup-closure.test.ts); pending requests are read when it starts.
-    void import("@/lib/portal/action-requests").then(
-      ({ watchActionRequests }) => {
-        if (stopped) return;
-        subscription = watchActionRequests((snapshot) => {
-          setQueue((current) => updatePending(current, snapshot));
-        });
-        watcher.current = subscription;
-      },
-      () => {
-        if (!stopped) approvalRequestsUnavailable();
-      },
-    );
+    const subscription = watchActionRequests((snapshot) => {
+      setQueue((current) => updatePending(current, snapshot));
+    });
+    watcher.current = subscription;
     return () => {
-      stopped = true;
       watcher.current = null;
-      subscription?.stop();
+      subscription.stop();
     };
   }, [kind]);
 

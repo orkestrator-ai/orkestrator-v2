@@ -17,7 +17,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
+import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 import { usePortalSelfId } from "./FederationProvider";
 
 type Draft = Record<string, { optionIds: string[]; freeText: string }>;

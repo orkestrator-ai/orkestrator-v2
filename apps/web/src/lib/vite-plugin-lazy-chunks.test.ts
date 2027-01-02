@@ -3,6 +3,7 @@ import {
   DOMAIN_CONTRACT,
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
+  MONACO_LANGUAGE_MODE,
   MONACO_LANGUAGES,
   foldedChunkNames,
   foldedSmallChunks,
@@ -11,6 +12,7 @@ import {
   lazyChunksPlugin,
   lazyLibraryChunks,
   mergeableSmallModules,
+  monacoLanguageFeatureModules,
   smallContractModules,
   workspaceChunkFiles,
 } from "../../vite-plugin-lazy-chunks";
@@ -355,6 +357,42 @@ test("the Monaco grammar pattern matches tokenizer definitions only", () => {
   expect(MONACO_LANGUAGES.test(`${root}/features/css/cssMode.js`)).toBe(false);
 });
 
+describe("monacoLanguageFeatureModules", () => {
+  const mode = (name: string) =>
+    `/n/node_modules/monaco-editor/esm/vs/languages/features/${name}/${name}Mode.js`;
+  const language = (name: string, imports: string[]) =>
+    chunk(`${name}Mode.js`, {
+      isDynamicEntry: true,
+      facadeModuleId: mode(name),
+      moduleIds: [mode(name)],
+      imports,
+    });
+
+  test("groups the language features with the chunks only they import", () => {
+    const plan = monacoLanguageFeatureModules(
+      reference([
+        chunk("editor.js", { size: 2_000_000 }),
+        chunk("monaco.js", { isDynamicEntry: true, imports: ["editor.js", "theme.js"] }),
+        language("css", ["lsp.js", "workers.js", "editor.js", "theme.js"]),
+        language("ts", ["workers.js", "editor.js", "monaco.js"]),
+        chunk("lsp.js", { size: 27_000, imports: ["editor.js"] }),
+        chunk("workers.js", { imports: ["editor.js"] }),
+        chunk("theme.js"),
+        chunk("unused.js"),
+      ]),
+    );
+    expect([...plan].sort()).toEqual(["/m/lsp.js", "/m/workers.js", mode("css"), mode("ts")]);
+  });
+
+  test("the pattern matches the modules Monaco imports on demand only", () => {
+    expect(MONACO_LANGUAGE_MODE.test(mode("css"))).toBe(true);
+    expect(MONACO_LANGUAGE_MODE.test(mode("css").replaceAll("/", "\\"))).toBe(true);
+    for (const other of ["register", "css.worker", "workerManager"]) {
+      expect(MONACO_LANGUAGE_MODE.test(mode("css").replace("cssMode", other)), other).toBe(false);
+    }
+  });
+});
+
 describe("smallContractModules", () => {
   const domain = (name: string) => `/w/packages/protocol/src/contract/domains/${name}/index.ts`;
   const contract = (name: string, overrides: Partial<ReferenceChunk> = {}) =>
@@ -486,6 +524,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   const vendor = "/n/node_modules/icons/index.js";
   const library = "/n/node_modules/editor/index.js";
   const grammar = "/n/node_modules/monaco-editor/esm/vs/languages/definitions/yaml/yaml.js";
+  const cssMode = "/n/node_modules/monaco-editor/esm/vs/languages/features/css/cssMode.js";
   const app = "/m/helper.js";
   const workspaceEntry = "/w/apps/web/src/components/layout/workspace-shell.ts";
   const contract = "/w/packages/protocol/src/contract/domains/mcp/index.ts";
@@ -511,7 +550,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 3, 4, 2, 1, 1, 1, 1, 0]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 3, 4, 2, 1, 1, 1, 1, 0]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -528,6 +567,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     chunk("icons.js", { moduleIds: [vendor] }),
     chunk("helper.js", { moduleIds: [app] }),
     chunk("grammar.js", { isDynamicEntry: true, moduleIds: [grammar] }),
+    chunk("cssMode.js", { isDynamicEntry: true, facadeModuleId: cssMode, moduleIds: [cssMode] }),
     chunk("mcp.js", {
       isDynamicEntry: true,
       facadeModuleId: contract,
@@ -568,6 +608,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
   expect(matches(viewer)).toEqual(["image-viewer"]);
   expect(matches(icon)).toEqual(["image-viewer"]);
   expect(matches(grammar)).toEqual(["monaco-languages"]);
+  expect(matches(cssMode)).toEqual(["monaco-language-features"]);
   expect(matches(vendor)).toEqual(["lazy-small-vendor"]);
   expect(matches(app)).toEqual(["lazy-small-app"]);
   expect(matches(contract)).toEqual(["domain-contracts"]);

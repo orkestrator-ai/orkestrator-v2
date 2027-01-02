@@ -23,10 +23,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { readNodeActionRequest, resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import {
   previewAgentsMdUpdate,
-  readNodeActionRequest,
-  resolveNodeActionRequest,
   type AgentsMdPreview,
   type NodeActionRequestView,
 } from "@/lib/portal/portal-store";

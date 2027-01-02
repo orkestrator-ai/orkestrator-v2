@@ -3,8 +3,8 @@
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
  * project copy and GitHub sign-in dialogs, joined later by the Add project
  * dialog, the confirmation dialogs behind menu choices (delete project and
- * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`) and the
- * command node handover.
+ * restart backend, the coordinator's in `LazyConfirmationDialogs.tsx` and an
+ * environment row's in `EnvironmentRow.tsx`) and the command node handover.
  * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
  * rather than one each.
  *

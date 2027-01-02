@@ -28,7 +28,7 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/components/docker/docker-stats-format";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
-import { resolveNodeActionRequest } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import {
   copyProjectToNode,
   getCopyTargetNode,

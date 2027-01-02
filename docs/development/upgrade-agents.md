@@ -4652,7 +4652,8 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   the desktop app), the site's `apps/web-public/public/install.sh`
   (`PINNED_BUN` and nine SHA-256s from the release's `SHASUMS256.txt`: the
   four above plus the `-baseline` and `-musl` archives; this Bun is what a new
-  standalone host gets, and the change deploys with the site), both `oven/bun` base images and version checks in
+  standalone host gets and the oldest one the script accepts, and the change
+  deploys with the site), both `oven/bun` base images and version checks in
   `docker/Dockerfile`, the base image and Bun link in `docker/portable/Dockerfile`,
   and the `@types/bun` ranges. `version-drift.test.ts`
   enforces them, `mise run docker:check-base` resolves the new base digest,

@@ -96,11 +96,23 @@ curl -fsSL https://orkestrator.dev/install.sh | ORKESTRATOR_INSTALL_VERSION=alph
 When Bun is missing, the installer downloads the Bun version stated in the
 script into `${BUN_INSTALL:-~/.bun}/bin` and refuses any archive whose SHA-256
 is not the one stated beside it. It does not edit your shell profile; add that
-directory to `PATH` to run `bun` yourself. It then installs the release with the
+directory to `PATH` to run `bun` yourself.
+
+A Bun you already have is used when it is at least that version: first the one
+on `PATH`, then the one in `${BUN_INSTALL:-~/.bun}/bin`. When both are older, or
+their version cannot be read, the installer leaves them and your `PATH` alone
+and puts the stated Bun in Orkestrator's data directory, at
+`<data-dir>/backend/bun/<version>/bun`. Orkestrator goes on running with that
+one. If other users of the machine can change that directory or one above it,
+the installer names it and stops instead. A release you chose that needs a newer
+Bun than the one in use stops the installer with both versions named.
+
+The installer then installs the release with the
 dependency versions it was published with (its `bun.lock`) in a temporary
 directory, which is removed when the first-run CLI exits. The service runs from
 its own installed release in the data directory. A release published before the
-lockfile runs through `bun x` instead.
+lockfile runs through `bun x` instead, or straight from the temporary directory
+when `bun x` would start it with an older Bun on `PATH`.
 
 macOS and Linux are supported. Docker is required for container environments;
 Tailscale is required only for tailnet access and Tailscale Serve.

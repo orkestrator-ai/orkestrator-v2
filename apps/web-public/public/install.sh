@@ -10,8 +10,8 @@ PINNED_RELEASE="2.44.0"
 SPEC="${ORKESTRATOR_INSTALL_VERSION:-${PINNED_RELEASE}}"
 PACKAGE="orkestrator@${SPEC}"
 
-# The Bun this script installs when the host has none: the version `mise.toml`
-# pins, and the SHA-256 of each archive that Bun release publishes (its
+# The oldest Bun this script accepts, and the one it installs when the host has
+# none or only older ones: the version `mise.toml` pins, and the SHA-256 of each archive that Bun release publishes (its
 # SHASUMS256.txt). tests/unit/version-drift.test.ts keeps them in step with
 # mise.toml and scripts/download-bun.sh.
 PINNED_BUN="1.5.0"
@@ -106,19 +106,159 @@ sha256_of() {
   printf '%s\n' "${output%% *}"
 }
 
-# Installs the pinned Bun into $1 from its release archive, refusing any archive
-# whose SHA-256 is not the one stated above. Nothing reaches $1 unless it matched
-# and reports the pinned version.
+# The version the Bun at $1 reports, such as `1.5.0` or `1.5.1-canary.3`. Fails
+# when it cannot be read.
+bun_version() {
+  local output pattern='^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}([-+][0-9A-Za-z.+-]+)?$'
+  output="$("$1" --version </dev/null 2>/dev/null)" || return 1
+  [[ "${output}" =~ ${pattern} ]] || return 1
+  printf '%s\n' "${output}"
+}
+
+# The program the Bun at $1 runs as. What PATH finds can be a version manager's
+# shim, which may choose another Bun in another directory; the program cannot.
+# The empty config keeps a bunfig.toml in the caller's directory out of this.
+bun_program() {
+  local program
+  program="$("$1" --config=/dev/null -e 'process.stdout.write(process.execPath)' \
+    </dev/null 2>/dev/null)" || return 1
+  case "${program}" in
+    /*) printf '%s\n' "${program}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# $1, or where it is when it is relative to the directory the script runs in.
+absolute_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "${PWD%/}/$1" ;;
+  esac
+}
+
+# Whether version $1 is $2 or newer. Compares numbers, so 1.10.0 is newer than
+# 1.5.0, and counts a canary build by its version number.
+version_at_least() {
+  local IFS=. index
+  local -a have need
+  have=(${1%%[-+]*})
+  need=(${2%%[-+]*})
+  for index in 0 1 2; do
+    if [ "${have[index]}" -gt "${need[index]}" ]; then return 0; fi
+    if [ "${have[index]}" -lt "${need[index]}" ]; then return 1; fi
+  done
+}
+
+# The data directory the CLI will use for the arguments in "$@": `--data-dir`,
+# then ORKESTRATOR_DATA_DIR, then the platform default
+# (apps/backend/src/data-dir.ts). As there, a value that is set but empty counts,
+# and means the directory the script runs in.
+data_directory() {
+  local directory="${ORKESTRATOR_DATA_DIR-}" chosen="${ORKESTRATOR_DATA_DIR+yes}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --data-dir)
+        case "${2---}" in
+          --*) ;; # The CLI refuses this one.
+          *)
+            directory="$2"
+            chosen="yes"
+            ;;
+        esac
+        break
+        ;;
+      --data-dir=*)
+        directory="${1#--data-dir=}"
+        chosen="yes"
+        break
+        ;;
+    esac
+    shift
+  done
+  if [ -z "${chosen}" ]; then
+    case "$(uname -s)" in
+      Darwin) directory="${HOME}/Library/Application Support/orkestrator-v2" ;;
+      *)
+        directory="${XDG_CONFIG_HOME-${HOME}/.config}"
+        directory="${directory:+${directory}/}orkestrator-v2"
+        ;;
+    esac
+  fi
+  absolute_path "${directory}"
+}
+
+# Whether nobody but this user and root can change the file or directory at $1.
+# A group counts as this user when it is the user's own, as Linux distributions
+# with a umask of 002 set it up. With `sticky` as $2, a directory like /tmp will
+# do: others can add to it, but not replace what is this user's.
+only_ours() {
+  local mode="" links="" uid="" gid="" rest=""
+  read -r mode links uid gid rest <<<"$(LC_ALL=C ls -ldn "$1" 2>/dev/null)"
+  if [ "${uid}" != "${EUID}" ] && [ "${uid}" != "0" ]; then return 1; fi
+  if [ "${2:-}" = "sticky" ]; then
+    case "${mode}" in
+      d????????[tT]*) return 0 ;;
+    esac
+  fi
+  case "${mode}" in
+    ????????w*) return 1 ;; # Others can write.
+    ?????w????+*) return 1 ;; # An access list names who else can.
+    ?????w*) [ "$(id -un)" = "$(id -gn)" ] && [ "${gid}" = "$(id -g)" ] ;;
+  esac
+}
+
+# Stops unless the directory $1, a path without symlinks, and every directory
+# above it are `only_ours`. $2 goes to the check of $1 itself.
+require_only_ours() {
+  local directory="$1" allowed="${2:-}"
+  while :; do
+    only_ours "${directory}" "${allowed}" ||
+      fail "Orkestrator's own Bun would go into $1, but other users of this machine can change ${directory}; nothing was set up. Correct its owner or permissions, choose another data directory, or install Bun ${PINNED_BUN} or newer yourself."
+    if [ "${directory}" = "/" ]; then break; fi
+    directory="${directory%/*}"
+    directory="${directory:-/}"
+    allowed="sticky"
+  done
+}
+
+# Sets `private` to the directory for Orkestrator's own Bun, below the data
+# directory $1. This script runs what it finds there, so it is created and used
+# only where no other user could have put something.
+private_bun_directory() {
+  local existing="$1/backend/bun/${PINNED_BUN}" missing=""
+  private="${existing}"
+  while [ ! -d "${existing}" ]; do
+    existing="${existing%/*}"
+    existing="${existing:-/}"
+  done
+  missing="${private#"${existing}"}"
+  existing="$(cd -P "${existing}" && pwd -P)" || fail "Could not open the data directory $1."
+  require_only_ours "${existing}" sticky
+  private="${existing%/}/${missing#/}"
+  private="${private%/}"
+  (
+    umask go-w &&
+      mkdir -p "${private%/bun/*}" &&
+      mkdir -p -m 700 "${private%/*}" "${private}"
+  ) || fail "Could not create ${private}."
+  # Again, now that all of it exists.
+  private="$(cd -P "${private}" && pwd -P)" || fail "Could not open the data directory $1."
+  require_only_ours "${private}"
+}
+
+# Installs the pinned Bun as $1/bun from its release archive, refusing any
+# archive whose SHA-256 is not the one stated above. Nothing reaches $1 unless it
+# matched and reports the pinned version. $2 opens the line that announces it.
 install_bun() {
-  local directory="$1" target expected archive actual unpacked staged version url
+  local directory="$1" reason="${2:-Bun was not found}" target expected archive actual unpacked staged version url
   target="$(bun_target)" || fail "Bun publishes no build for $(uname -s) $(uname -m)."
   expected="$(bun_sha256 "${target}")" || fail "No SHA-256 is stated for bun-${target}."
   command -v unzip >/dev/null 2>&1 || fail "unzip is required to install Bun."
 
   url="https://github.com/oven-sh/bun/releases/download/bun-v${PINNED_BUN}/bun-${target}.zip"
   archive="${WORK}/bun-${target}.zip"
-  printf 'Bun was not found; installing Bun %s (bun-%s) into %s.\n' \
-    "${PINNED_BUN}" "${target}" "${directory}" >&2
+  printf '%s; installing Bun %s (bun-%s) into %s.\n' \
+    "${reason}" "${PINNED_BUN}" "${target}" "${directory}" >&2
   curl -fsSL --proto '=https' --tlsv1.2 -o "${archive}" "${url}" ||
     fail "Could not download ${url}."
   actual="$(sha256_of "${archive}")" ||
@@ -140,8 +280,6 @@ install_bun() {
     fail "The downloaded Bun reports version '${version}', not ${PINNED_BUN}; nothing was installed."
   fi
   mv -f "${staged}" "${directory}/bun"
-  ln -sf bun "${directory}/bunx"
-  printf 'Installed Bun %s. Add %s to PATH to run bun yourself.\n' "${PINNED_BUN}" "${directory}" >&2
 }
 
 # Removes $2 once process $1 has exited. The CLI replaces this script's process,
@@ -171,19 +309,74 @@ main() {
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/orkestrator-install.XXXXXX")"
   trap 'rm -rf "${WORK}"' EXIT
 
-  local bun_directory="${BUN_INSTALL:-${HOME}/.bun}/bin" bun
-  if bun="$(command -v bun 2>/dev/null)"; then
-    :
-  elif [ -x "${bun_directory}/bun" ]; then
-    bun="${bun_directory}/bun"
-  else
-    install_bun "${bun_directory}"
-    bun="${bun_directory}/bun"
+  # The Bun on PATH, then the one in Bun's own directory; the first that is new
+  # enough runs Orkestrator. `bun` is the program itself, `found` where it was.
+  local bun_directory bun="" version="" found="" in_path=""
+  local on_path installed candidate refused="" private=""
+  bun_directory="$(absolute_path "${BUN_INSTALL:-${HOME}/.bun}/bin")"
+  on_path="$(type -P bun 2>/dev/null || true)"
+  if [ -n "${on_path}" ]; then on_path="$(absolute_path "${on_path}")"; fi
+  installed="${bun_directory}/bun"
+  if [ "${installed}" -ef "${on_path}" ] || [ "${installed}" = "${on_path}" ] ||
+    { [ ! -e "${installed}" ] && [ ! -L "${installed}" ]; }; then
+    installed="" # The same file, or none.
   fi
-  if [ "${bun}" = "${bun_directory}/bun" ]; then
-    # So the CLI, and anything it starts by name, finds the same Bun.
+  for candidate in "${on_path}" "${installed}"; do
+    if [ -z "${candidate}" ]; then continue; fi
+    if ! version="$(bun_version "${candidate}")"; then
+      refused="${refused:+${refused}; }the version of Bun at ${candidate} cannot be read"
+    elif ! version_at_least "${version}" "${PINNED_BUN}"; then
+      refused="${refused:+${refused}; }Bun ${version} at ${candidate} is too old"
+    elif ! bun="$(bun_program "${candidate}")" || [ "$(bun_version "${bun}" || true)" != "${version}" ]; then
+      bun=""
+      refused="${refused:+${refused}; }the program behind Bun ${version} at ${candidate} cannot be found"
+    else
+      found="${candidate}"
+      break
+    fi
+  done
+  if [ -n "${refused}" ]; then
+    printf 'Orkestrator needs Bun %s or newer: %s.\n' "${PINNED_BUN}" "${refused}" >&2
+  fi
+
+  if [ -n "${bun}" ]; then
+    if [ -n "${refused}" ]; then
+      printf 'Using Bun %s at %s instead.\n' "${version}" "${found}" >&2
+    fi
+  elif [ -z "${refused}" ]; then
+    install_bun "${bun_directory}"
+    ln -sf bun "${bun_directory}/bunx"
+    printf 'Installed Bun %s. Add %s to PATH to run bun yourself.\n' "${PINNED_BUN}" "${bun_directory}" >&2
+    bun="${bun_directory}/bun"
+    found="${bun}"
+    version="${PINNED_BUN}"
+  else
+    # Where the standalone service keeps a Bun of its own (`provisionBun`). The
+    # service this CLI installs goes on running with it, so it has to outlive
+    # this script.
+    private="$(data_directory "$@")"
+    private_bun_directory "${private}"
+    bun="${private}/bun"
+    version=""
+    if [ -f "${bun}" ] && [ ! -L "${bun}" ] && only_ours "${bun}"; then
+      version="$(bun_version "${bun}" || true)"
+    fi
+    if [ "${version}" = "${PINNED_BUN}" ]; then
+      printf 'Your own Bun stays as it is; using Bun %s in %s.\n' "${version}" "${private}" >&2
+    else
+      install_bun "${private}" "Your own Bun stays as it is"
+      version="${PINNED_BUN}"
+    fi
+  fi
+  # So the CLI, and anything it starts by name, finds the same Bun. Not where
+  # PATH has an older one: that keeps its place for the user's other programs,
+  # and the CLI starts its own parts with the Bun that runs it.
+  if [ -n "${found}" ] && [ "${found}" = "${on_path}" ]; then
+    in_path="yes"
+  elif [ -n "${found}" ] && [ -z "${on_path}" ]; then
     PATH="${bun_directory}:${PATH}"
     export PATH
+    in_path="yes"
   fi
 
   # What the standalone service does for an update (`installRelease`): the first
@@ -191,7 +384,7 @@ main() {
   # so it runs no scripts and everything but the package is discarded. A frozen
   # install of the lockfile the release publishes then supplies the
   # dependencies. Each install has its own fresh cache.
-  local fetch="${WORK}/fetch" release="${WORK}/release" package runtime entry
+  local fetch="${WORK}/fetch" release="${WORK}/release" package runtime entry needed
   mkdir -p "${fetch}"
   printf '{"name":"orkestrator-install","private":true,"dependencies":{"orkestrator":"%s"}}\n' \
     "${SPEC}" >"${fetch}/package.json"
@@ -205,29 +398,48 @@ main() {
   runtime="${package}/resources/release-runtime"
   [ -f "${package}/package.json" ] || fail "Fetching ${PACKAGE} produced no package."
 
-  if [ ! -d "${runtime}" ]; then
+  # Bun installs a package whatever its `engines.bun` says. Prints the range when
+  # the Bun in use does not fit it; a canary build counts by its version number.
+  needed="$(
+    cd "${fetch}" && "${bun}" -e '
+      const { engines } = await Bun.file("node_modules/orkestrator/package.json").json();
+      const range = engines?.bun;
+      const version = Bun.version.replace(/[-+].*/, "");
+      if (typeof range === "string" && !Bun.semver.satisfies(version, range)) console.log(range);
+    ' </dev/null
+  )" || fail "Could not read the package.json of ${PACKAGE}."
+  if [ -n "${needed}" ]; then
+    fail "${PACKAGE} needs Bun ${needed}, but the Bun in use is ${version} (${bun}); Orkestrator was not set up. Install a Bun that fits, or choose another release with ORKESTRATOR_INSTALL_VERSION."
+  fi
+
+  if [ -d "${runtime}" ]; then
+    # `--frozen-lockfile` only freezes a lockfile that exists; without one Bun
+    # would resolve afresh, so a runtime that lost it is refused.
+    [ -f "${runtime}/bun.lock" ] || fail "${PACKAGE} publishes no bun.lock; refusing to resolve its dependencies afresh."
+    mkdir -p "${release}"
+    cp "${runtime}/package.json" "${runtime}/bun.lock" "${release}/"
+    printf 'Installing the dependencies %s was published with…\n' "${PACKAGE}" >&2
+    (
+      cd "${release}"
+      BUN_INSTALL_CACHE_DIR="${release}/.cache" "${bun}" install --frozen-lockfile \
+        --cache-dir "${release}/.cache" --production --linker=hoisted --ignore-scripts --no-progress
+    ) >&2 || fail "Could not install the locked dependencies of ${PACKAGE}."
+    rm -rf "${package}/node_modules"
+    mkdir -p "${release}/node_modules"
+    mv "${package}" "${release}/node_modules/orkestrator"
+    package="${release}/node_modules/orkestrator"
+    rm -rf "${fetch}" "${release}/.cache"
+  elif [ -n "${in_path}" ]; then
     # A release older than the published lockfile runs as it always did.
     rm -rf "${WORK}"
     trap - EXIT
     exec "${bun}" x "${PACKAGE}" "$@"
+  else
+    # `bun x` would obey the `#!/usr/bin/env bun` of the CLI and start it with
+    # the Bun in PATH that was just refused, so the fetched package runs as it is.
+    rm -rf "${fetch}/.cache"
   fi
-
-  # `--frozen-lockfile` only freezes a lockfile that exists; without one Bun
-  # would resolve afresh, so a runtime that lost it is refused.
-  [ -f "${runtime}/bun.lock" ] || fail "${PACKAGE} publishes no bun.lock; refusing to resolve its dependencies afresh."
-  mkdir -p "${release}"
-  cp "${runtime}/package.json" "${runtime}/bun.lock" "${release}/"
-  printf 'Installing the dependencies %s was published with…\n' "${PACKAGE}" >&2
-  (
-    cd "${release}"
-    BUN_INSTALL_CACHE_DIR="${release}/.cache" "${bun}" install --frozen-lockfile \
-      --cache-dir "${release}/.cache" --production --linker=hoisted --ignore-scripts --no-progress
-  ) >&2 || fail "Could not install the locked dependencies of ${PACKAGE}."
-  rm -rf "${package}/node_modules"
-  mkdir -p "${release}/node_modules"
-  mv "${package}" "${release}/node_modules/orkestrator"
-  rm -rf "${fetch}" "${release}/.cache"
-  entry="${release}/node_modules/orkestrator/bin/orkestrator.js"
+  entry="${package}/bin/orkestrator.js"
   [ -f "${entry}" ] || fail "${PACKAGE} has no bin/orkestrator.js."
 
   # The CLI takes over this process, keeping its signals and terminal.

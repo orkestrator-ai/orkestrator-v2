@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { nativeWebPlatform } from "../register-dom";
@@ -306,6 +306,35 @@ describe("install.sh first run with real bun installs", () => {
         left.filter((name) => name.startsWith("orkestrator-install.")),
       ),
     ).toEqual([]);
+  });
+
+  test("a release without a published lockfile never starts with the old Bun in PATH", async () => {
+    const host = await sandbox();
+    const directory = path.dirname(host.home);
+    const old = path.join(directory, "old");
+    const bunInstall = path.join(directory, "bun-install");
+    await mkdir(old);
+    await mkdir(path.join(bunInstall, "bin"), { recursive: true });
+    await symlink(BUN, path.join(bunInstall, "bin/bun"));
+    // `bun x` looks the entry's `#!/usr/bin/env bun` up in PATH when there is a
+    // node in it too; without one it puts its own alias first.
+    for (const [name, body] of [
+      ["bun", 'if [ "$1" = "--version" ]; then echo 1.4.9; else echo "the old Bun ran"; fi'],
+      ["node", "exit 1"],
+    ] as const) {
+      await writeFile(path.join(old, name), `#!/bin/sh\n${body}\n`);
+      await chmod(path.join(old, name), 0o755);
+    }
+    host.env.PATH = `${old}:/usr/bin:/bin`;
+    host.env.BUN_INSTALL = bunInstall;
+    const result = await runInstaller(host, "2.9.0", ["--tailscale-serve", "a b"]);
+
+    expect(result.exitCode).toBe(0);
+    const report = JSON.parse(result.stdout) as { leaf: string; entry: string; args: string[] };
+    expect(report.leaf).toBe("1.1.0");
+    expect(report.args).toEqual(["--tailscale-serve", "a b"]);
+    expect(report.entry).toEndWith("/fetch/node_modules/orkestrator/bin/orkestrator.js");
+    expect(await eventuallyEmpty(host.tmp)).toEqual([]);
   });
 
   test("refuses a lockfile out of step with its manifest and runs nothing", async () => {

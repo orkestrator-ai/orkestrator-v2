@@ -70,9 +70,10 @@ Each suffix also names the release's updater feed (`latest-mac.yml`,
 tag, so a bad publish does not reach it until someone moves the pin (step 5
 below). It runs that release from the lockfile the release publishes
 (`resources/release-runtime/`), the way the standalone service installs an
-update, and a host without Bun gets the `mise.toml` Bun checked against stated
-SHA-256s; a Bun bump moves those (see
-[upgrade-agents.md](upgrade-agents.md)). Beta and Unstable users pick their own
+update. A host without Bun gets the `mise.toml` Bun checked against stated
+SHA-256s, and so does a host whose Bun is older than it, in Orkestrator's data
+directory and beside the user's own. A Bun bump moves both the version and the
+SHA-256s (see [upgrade-agents.md](upgrade-agents.md)). Beta and Unstable users pick their own
 release:
 
 ```bash

@@ -180,11 +180,18 @@ export const detachControllerCommand = defineCommand({
     linkDigest: optionalUnknown,
     /** With `linkOnly`: the user agreed to end the trusted key. Otherwise one is kept. */
     endTrustedKey: optionalUnknown,
+    /**
+     * With `linkOnly`: keep a proof that is marked as lasting. Sent for a repair
+     * without the user, to a leaf that answered `boundLinkStable`.
+     */
+    unmarkedOnly: optionalUnknown,
   }),
   result: Schema.Struct({
     detached: Schema.Boolean,
     /** With `linkOnly`: nothing changed, because a key is trusted there. */
     keyTrusted: Schema.optionalKey(Schema.Boolean),
+    /** With `unmarkedOnly`: nothing changed, because the bound proof is a lasting one. */
+    linkStable: Schema.optionalKey(Schema.Boolean),
   }),
   critical: [],
 });
@@ -354,7 +361,8 @@ export const reconnectNodeCommand = defineCommand({
 
 /**
  * Repairs the link of a machine that does not recognise this command node's
- * link proof: detaches there and attaches again. Only the user starts it.
+ * link proof: detaches there and attaches again. Only the user calls it; the
+ * command node's own repair (`NodeLinkRepair.repairByItself`) is no command.
  * `accepted` holds the losses the user agreed to; a loss missing from it is
  * answered with the outcome `confirm`, before anything changes.
  */
@@ -369,6 +377,25 @@ export const repairNodeLinkCommand = defineCommand({
     accepted: optionalUnknown,
   }),
   result: NodeLinkRepairResultSchema,
+  critical: [],
+});
+
+/**
+ * A window is about to tell the user that this command node repaired a
+ * machine's link by itself (`NodeView.linkRepairedAt`). Only the first caller is
+ * answered `taken: true`, so the user is told once, whatever number of windows
+ * is open.
+ */
+export const takeNodeLinkRepairNoticeCommand = defineCommand({
+  domain: nodesDomain,
+  name: "take_node_link_repair_notice",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    nodeId: optionalUnknown,
+  }),
+  result: flagResult("taken"),
   critical: [],
 });
 
@@ -1003,6 +1030,7 @@ export const NODES_COMMANDS = [
   discardNodeDetachCommand,
   reconnectNodeCommand,
   repairNodeLinkCommand,
+  takeNodeLinkRepairNoticeCommand,
   listNodeSshPromptsCommand,
   answerNodeSshPromptCommand,
   probeNodeHostKeyCommand,

@@ -222,33 +222,189 @@ test("an imported machine that adopted its identity still answers after the comm
   }
 }, 30_000);
 
-test("a leaf bound to an older command node's lost proof names the repair, and answers after it and after restarts", async () => {
+const OTHER_PROOF = "orklink_" + "R".repeat(43);
+
+/** The leaf bound to another proof for this command node: a temporary one of old, or a lasting one. */
+async function bindToOtherProof(nodes: Awaited<ReturnType<typeof pair>>, lasting = false) {
+  const { nodeId: controllerId } = await nodes
+    .command()
+    .invoke<{ nodeId: string }>("get_node_status");
+  const bound = await requestUrl(
+    new URL("/__orkestrator/invoke", nodes.remote.info.url).toString(),
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${nodes.remote.info.token}`,
+        "content-type": "application/json",
+        [CONTROLLER_HEADER]: controllerId,
+        "x-orkestrator-node-link": OTHER_PROOF,
+        ...(lasting ? { "x-orkestrator-node-link-stable": "1" } : {}),
+      },
+      body: JSON.stringify({
+        command: "attach_controller",
+        args: { controllerId, displayName: "Desk", portalOrigins: [] },
+      }),
+    },
+  );
+  expect(bound.status).toBe(200);
+  return controllerId;
+}
+
+const viewOf = async (command: OrkestratorBackend) =>
+  (await command.invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!;
+
+async function until(what: string, done: () => Promise<boolean>) {
+  const deadline = Date.now() + 10_000;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}.`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** Every repair the command node started by itself so far is over. */
+async function automaticRepairsOver(command: OrkestratorBackend) {
+  const { running } = coordinationOf(command).linkRepair as unknown as { running: Set<string> };
+  await until("the automatic repair", async () => running.size === 0);
+}
+
+/** Has the leaf answer `name` with `answer` until the result is called; counts the calls. */
+function intercept(
+  leaf: OrkestratorBackend,
+  name: string,
+  answer: (real: () => Promise<unknown>) => Promise<unknown>,
+) {
+  const real = leaf.invoke.bind(leaf);
+  const calls: unknown[] = [];
+  const spy = spyOn(leaf, "invoke").mockImplementation(((...args: Parameters<typeof real>) => {
+    if (args[0] !== name) return real(...args);
+    calls.push(args[1]);
+    return answer(() => real(...args));
+  }) as typeof leaf.invoke);
+  return { calls, restore: () => spy.mockRestore() };
+}
+
+test("a leaf bound to an older command node's temporary proof is repaired on connecting, and the user is told once", async () => {
   const nodes = await pair();
   try {
-    const { nodeId: controllerId } = await nodes
-      .command()
-      .invoke<{ nodeId: string }>("get_node_status");
-    // What a command node before the fix sent when its links won the race.
-    const bound = await requestUrl(
-      new URL("/__orkestrator/invoke", nodes.remote.info.url).toString(),
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${nodes.remote.info.token}`,
-          "content-type": "application/json",
-          [CONTROLLER_HEADER]: controllerId,
-          "x-orkestrator-node-link": "orklink_" + "R".repeat(43),
-        },
-        body: JSON.stringify({
-          command: "attach_controller",
-          args: { controllerId, displayName: "Desk", portalOrigins: [] },
-        }),
-      },
-    );
-    expect(bound.status).toBe(200);
+    await nodes.writeLog(`${STAMP} info [backend] one\n`);
+    await bindToOtherProof(nodes);
     gatewayBound(nodes.command());
-    // No key of this command node is trusted there, so nothing shows that the
-    // new proof comes from the same one. The user has to repair the link.
+    const releases = intercept(nodes.leaf, "detach_controller", (real) => real());
+    const nodeId = await nodes.attach();
+    await until(
+      "the notice",
+      async () => (await viewOf(nodes.command())).linkRepairedAt !== undefined,
+    );
+    expect(releases.calls).toEqual([
+      expect.objectContaining({ linkOnly: true, endTrustedKey: false, unmarkedOnly: true }),
+    ]);
+    releases.restore();
+    expect((await viewOf(nodes.command())).connection).toMatchObject({ state: "connected" });
+    expect((await viewOf(nodes.command())).connection.linkRefused).toBeUndefined();
+    const read = expect.objectContaining({ nodeId, logs: [`${STAMP} info [backend] one`] });
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+
+    // No window was open. The next one is told, and only the first that asks.
+    await nodes.restartCommand();
+    expect((await viewOf(nodes.command())).linkRepairedAt).toBeString();
+    const take = () =>
+      nodes.command().invoke<{ taken: boolean }>("take_node_link_repair_notice", { nodeId });
+    const taken = await Promise.all([take(), take()]);
+    expect(taken.filter((entry) => entry.taken)).toHaveLength(1);
+    expect((await viewOf(nodes.command())).linkRepairedAt).toBeUndefined();
+    await nodes.restartCommand();
+    expect(await take()).toEqual({ taken: false });
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+    await nodes.restartLeaf();
+    expect(await answer(nodes.command(), { nodeId })).toEqual(read);
+  } finally {
+    await nodes.stop();
+  }
+}, 60_000);
+
+test("a repair that would end a trusted key, or whose leaf cannot say which proof it holds, is left to the user", async () => {
+  for (const [name, command, change] of [
+    [
+      "a trusted key",
+      "get_remote_access",
+      (view: { machines: { key?: object }[] }) => ({
+        ...view,
+        machines: view.machines.map((machine) => ({ ...machine, key: { state: "trusted" } })),
+      }),
+    ],
+    [
+      "a leaf from before the answer",
+      "attach_controller",
+      (attached: object) => ({ ...attached, boundLinkStable: undefined }),
+    ],
+  ] as const) {
+    const nodes = await pair();
+    try {
+      await bindToOtherProof(nodes);
+      gatewayBound(nodes.command());
+      const changed = intercept(nodes.leaf, command, async (real) =>
+        (change as (value: unknown) => unknown)(await real()),
+      );
+      const nodeId = await nodes.attach();
+      await automaticRepairsOver(nodes.command());
+      expect({ name, asked: changed.calls.length > 0 }).toEqual({ name, asked: true });
+      const view = await viewOf(nodes.command());
+      expect(view.connection.linkRefused).toBe(true);
+      expect(view.linkRepairedAt).toBeUndefined();
+      expect(await answer(nodes.command(), { nodeId })).not.toHaveProperty("logs");
+      // Repair link is there, and asks about what it would end.
+      expect(
+        await nodes.command().invoke<NodeLinkRepairResult>("repair_node_link", { nodeId }),
+      ).toEqual(
+        command === "get_remote_access"
+          ? { outcome: "confirm", ends: ["remote-access-key"] }
+          : { outcome: "repaired", ends: [] },
+      );
+      changed.restore();
+    } finally {
+      await nodes.stop();
+    }
+  }
+}, 60_000);
+
+test("an automatic repair that fails is not tried again on later connections, and Repair link works", async () => {
+  const nodes = await pair();
+  try {
+    await bindToOtherProof(nodes);
+    gatewayBound(nodes.command());
+    const failing = intercept(nodes.leaf, "detach_controller", async () => {
+      throw new Error("lost");
+    });
+    const nodeId = await nodes.attach();
+    await until("the failed attempt", async () => failing.calls.length > 0);
+    await automaticRepairsOver(nodes.command());
+    for (let i = 0; i < 3; i += 1) {
+      await nodes.command().invoke("reconnect_node", { nodeId });
+      await connected(nodes.command());
+      await automaticRepairsOver(nodes.command());
+    }
+    expect(failing.calls).toHaveLength(1);
+    failing.restore();
+    const view = await viewOf(nodes.command());
+    expect(view.connection.linkRefused).toBe(true);
+    expect(view.linkRepairedAt).toBeUndefined();
+    expect(
+      await nodes.command().invoke<NodeLinkRepairResult>("repair_node_link", { nodeId }),
+    ).toEqual({ outcome: "repaired", ends: [] });
+    // The user did this, so there is nothing to tell them.
+    expect((await viewOf(nodes.command())).linkRepairedAt).toBeUndefined();
+  } finally {
+    await nodes.stop();
+  }
+}, 60_000);
+
+test("a leaf bound to a lasting proof of another client names the repair, and answers after it and after restarts", async () => {
+  const nodes = await pair();
+  try {
+    const controllerId = await bindToOtherProof(nodes, true);
+    gatewayBound(nodes.command());
+    // Someone else may hold the leaf's token, so the user has to see it: it is
+    // not repaired by itself.
     const nodeId = await nodes.attach();
     // How it is set up, what it can run and its disks need no proof, so the
     // answer holds those and says what is missing.
@@ -269,8 +425,7 @@ test("a leaf bound to an older command node's lost proof names the repair, and a
     });
     expect(refused).not.toHaveProperty("logs");
     expect(refused).not.toHaveProperty("processes");
-    const view = async () =>
-      (await nodes.command().invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!;
+    const view = () => viewOf(nodes.command());
     await nodes.command().invoke("update_node", { nodeId, fallbackName: "Shed" });
     // The command node's own record of the machine, and work the leaf has queued for it.
     const stored = async () => {
@@ -282,7 +437,9 @@ test("a leaf bound to an older command node's lost proof names the repair, and a
       return kept;
     };
     const before = await stored();
+    await automaticRepairsOver(nodes.command());
     expect((await view()).connection.linkRefused).toBe(true);
+    expect((await view()).linkRepairedAt).toBeUndefined();
     // A result a worker there has queued, which the coordinator has no room for yet.
     const { leafMail } = coordinationOf(nodes.leaf);
     let room = false;

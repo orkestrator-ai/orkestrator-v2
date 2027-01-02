@@ -175,5 +175,17 @@ test("detach_controller with linkOnly releases the link and detaches nothing", a
     (releaseControllerLink) => ({ nodes: { releaseControllerLink } }),
     { detached: false, keyTrusted: true },
   );
-  expect(input).toEqual([{ controllerId: "bk_a", linkDigest: "d", endTrustedKey: false }]);
+  expect(input).toEqual([
+    { controllerId: "bk_a", linkDigest: "d", endTrustedKey: false, unmarkedOnly: false },
+  ]);
+});
+
+test("take_node_link_repair_notice hands over the machine", async () => {
+  const input = await received(
+    "take_node_link_repair_notice",
+    { nodeId: "bk_a" },
+    (takeLinkRepairNotice) => ({ nodes: { takeLinkRepairNotice } }),
+    { taken: true },
+  );
+  expect(input).toEqual(["bk_a"]);
 });

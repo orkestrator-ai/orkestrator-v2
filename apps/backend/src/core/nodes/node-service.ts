@@ -221,6 +221,7 @@ export class NodeService {
   private lastMode: NodeMode | null = null;
   private readonly changeListeners = new Set<() => void>();
   private readonly linkReleaseListeners = new Set<(controllerId: BackendId) => void>();
+  private readonly linkListeners = new Set<(link: NodeLink) => void>();
   /** Repairs still running on links that were removed: a detach goes after them. */
   private readonly endingRepairs = new Map<BackendId, Promise<void>>();
   private readonly detachListeners = new Set<(controllerId: BackendId) => void>();
@@ -663,13 +664,15 @@ export class NodeService {
       for (const listener of this.shellPairedListeners) listener(parsed.controllerId);
     if (!wasLeaf) this.applyMode();
     this.emitStatus();
+    const own = link && link.controllerId === parsed.controllerId ? link : undefined;
+    const linkAccepted = own && this.admitsDiagnostics(own);
     return {
       nodeId: selfId,
       mode: this.mode(),
-      // Only whether the caller's own proof is the bound one, which a refused read says too.
-      ...(link && link.controllerId === parsed.controllerId
-        ? { linkAccepted: this.admitsDiagnostics(link) }
-        : {}),
+      // Only whether the caller's own proof is the bound one, which a refused read says
+      // too, and otherwise whether the bound one is marked as lasting. Never a digest.
+      ...(own ? { linkAccepted } : {}),
+      ...(linkAccepted === false ? { boundLinkStable: attached?.linkStable === true } : {}),
     };
   }
 
@@ -721,19 +724,23 @@ export class NodeService {
   /** `detach_controller` with `linkOnly` ({@link releaseLink}). */
   async releaseControllerLink(
     release: LinkRelease,
-  ): Promise<{ detached: false; keyTrusted?: true }> {
+  ): Promise<{ detached: false; keyTrusted?: true; linkStable?: true }> {
     const { controllerId } = release;
     if (!isBackendId(controllerId)) throw new Error("Expected controllerId to be a node identity.");
     const result = await this.storage.nodes.mutateNodeAttachments((current) => {
-      const { next, keyTrusted } = releaseLink(current, release);
-      return { next, result: { value: next ?? current, released: next !== null, keyTrusted } };
+      const { next, ...kept } = releaseLink(current, release);
+      return { next, result: { value: next ?? current, released: next !== null, ...kept } };
     });
     this.attachments = result.value;
     if (result.released) {
       this.shellAuthority.detach(controllerId);
       for (const listener of this.linkReleaseListeners) listener(controllerId);
     }
-    return { detached: false, ...(result.keyTrusted ? { keyTrusted: true as const } : {}) };
+    return {
+      detached: false,
+      ...(result.keyTrusted ? { keyTrusted: true as const } : {}),
+      ...(result.linkStable ? { linkStable: true as const } : {}),
+    };
   }
 
   listControllers(): ControllerView[] {
@@ -1180,7 +1187,7 @@ export class NodeService {
     return this.getNode(link?.nodeId ?? view.nodeId);
   }
 
-  /** The live link of a registered machine, for the user's Repair link (`NodeLinkRepair`). */
+  /** The live link of a registered machine, for a repair (`NodeLinkRepair`). */
   async repairableLink(nodeId: unknown): Promise<NodeLink> {
     if (this.isLeaf()) {
       throw new NodeRefusalError(
@@ -1197,6 +1204,39 @@ export class NodeService {
       );
     }
     return link;
+  }
+
+  /** The link of this machine was repaired without the user: keep that until they are told. */
+  async noteLinkRepaired(nodeId: BackendId): Promise<void> {
+    await this.setLinkRepairedAt(nodeId, new Date(this.now()).toISOString());
+  }
+
+  /** Whether the caller is the one to tell the user of {@link noteLinkRepaired}. */
+  async takeLinkRepairNotice(nodeId: unknown): Promise<{ taken: boolean }> {
+    return { taken: await this.setLinkRepairedAt(nodeId, undefined) };
+  }
+
+  /** False when that changed nothing. */
+  private setLinkRepairedAt(nodeId: unknown, at: string | undefined): Promise<boolean> {
+    return this.mutateRegistry((registry) => {
+      const node = registry.nodes.find((entry) => entry.nodeId === nodeId);
+      if (!node || node.linkRepairedAt === at) return { next: null, result: false };
+      const { linkRepairedAt: _, ...rest } = node;
+      const updated: NodeRecord = { ...rest, ...(at ? { linkRepairedAt: at } : {}) };
+      return {
+        next: {
+          ...registry,
+          nodes: registry.nodes.map((entry) => (entry === node ? updated : entry)),
+        },
+        result: true,
+      };
+    });
+  }
+
+  /** A link's connection, or what the machine says about its proof, changed. */
+  onLinkChange(listener: (link: NodeLink) => void): () => void {
+    this.linkListeners.add(listener);
+    return () => this.linkListeners.delete(listener);
   }
 
   /**
@@ -2012,6 +2052,7 @@ export class NodeService {
       onChange: () => {
         this.publishNodes();
         this.syncSettingsTo(link);
+        for (const listener of this.linkListeners) listener(link);
       },
       onVerified: (update) => void this.recordVerified(link.nodeId, update),
       onIdentity: (installationId) => this.adoptIdentity(link.nodeId, installationId),
@@ -2183,6 +2224,7 @@ export class NodeService {
     };
     if (node.profileCache?.colorToken) view.colorToken = node.profileCache.colorToken;
     if (node.lastConnectedAt) view.lastConnectedAt = node.lastConnectedAt;
+    if (node.linkRepairedAt) view.linkRepairedAt = node.linkRepairedAt;
     if (workerSession(node.credential?.token)) {
       view.portableWorker = true;
       if (node.workerGitHub)

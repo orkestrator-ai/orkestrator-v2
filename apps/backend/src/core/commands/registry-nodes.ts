@@ -46,6 +46,7 @@ import {
   readFileSyncDiffCommand,
   reconnectNodeCommand,
   repairNodeLinkCommand,
+  takeNodeLinkRepairNoticeCommand,
   renewClientGrantCommand,
   renewNodeWorkspaceCommand,
   revokeClientGrantCommand,
@@ -168,7 +169,8 @@ function safeInteger(value: unknown, label: string): number {
  * Leaf side: `attach_controller`, `detach_controller`, `list_controllers`,
  * `sync_controller_settings`.
  * Command side: the registry (`list_nodes`, `add_node`, `update_node`,
- * `forget_node`, `reconnect_node`, `repair_node_link`, …), SSH prompts and host-key trust, and
+ * `forget_node`, `reconnect_node`, `repair_node_link`,
+ * `take_node_link_repair_notice`, …), SSH prompts and host-key trust, and
  * the one-time import of the desktop's saved machines, and handing command
  * over to another node (`preview_command_handover`, `hand_over_command`, and
  * `accept_command_handover` on the receiving side).
@@ -259,6 +261,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
         controllerId: String(args.controllerId),
         linkDigest: args.linkDigest,
         endTrustedKey: args.endTrustedKey === true,
+        unmarkedOnly: args.unmarkedOnly === true,
       });
     }
     return nodes(context).detachController(args.controllerId);
@@ -313,6 +316,10 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   register(repairNodeLinkCommand, async (args, context) => {
     return coordination(context).linkRepair.repair(args.nodeId, args.accepted);
+  });
+
+  register(takeNodeLinkRepairNoticeCommand, async (args, context) => {
+    return nodes(context).takeLinkRepairNotice(args.nodeId);
   });
 
   register(listNodeSshPromptsCommand, async (_args, context) => {

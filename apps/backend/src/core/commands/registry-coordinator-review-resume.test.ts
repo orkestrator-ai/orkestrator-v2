@@ -85,6 +85,17 @@ const pausedByUser: Partial<MultiReviewWorkflow> = {
   pausedStep: "prepare",
 };
 
+/** Its one reviewer, finished. */
+const reported: MultiReviewWorkflow["reviewers"] = [
+  {
+    id: "reviewer-1",
+    agent: "claude",
+    model: "opus",
+    status: "completed",
+    report: cleanReport,
+  },
+];
+
 async function saveReview(where: "local" | "leaf", change: Partial<MultiReviewWorkflow>) {
   const storage = where === "local" ? world.storage : leaf;
   const environmentId = `env-${where}`;
@@ -287,15 +298,7 @@ for (const where of ["local", "leaf"] as const) {
   test(`a review that stopped by itself goes on from its paused step (${where})`, async () => {
     const before = await saveReview(where, {
       ...stoppedUnread(),
-      reviewers: [
-        {
-          id: "reviewer-1",
-          agent: "claude",
-          model: "opus",
-          status: "completed",
-          report: cleanReport,
-        },
-      ] as MultiReviewWorkflow["reviewers"],
+      reviewers: reported,
     });
     // Nobody asked: the wake that told the coordinator started this turn.
     await turnFrom("mail");
@@ -353,12 +356,15 @@ for (const where of ["local", "leaf"] as const) {
 
   test(`a review that can only return to its report says why (${where})`, async () => {
     // An older version's paused Fix step, whose agent session is not on the record.
-    await saveReview(where, {
+    const saved = await saveReview(where, {
       phase: "paused",
       pausedFromPhase: "addressing-findings",
       pausedStep: "address-findings",
+      // A review past its reviewers is only readable with a reviewer's report.
+      reviewers: reported,
       consolidatedReport: cleanReport,
     });
+    expect(isMultiReviewWorkflow(saved)).toBe(true);
     await turnFrom("user");
     const resumed = await tool({ ...on, userAsked: true });
     const { error } = await stored(where);

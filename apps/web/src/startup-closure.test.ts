@@ -64,6 +64,7 @@ const ON_DEMAND_MODULES = [
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",
   "components/federation/DeletionRequestsDialog.tsx",
+  "components/federation/MachineRestartApprovalDialog.tsx",
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",

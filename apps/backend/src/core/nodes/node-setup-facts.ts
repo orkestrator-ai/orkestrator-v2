@@ -113,7 +113,7 @@ export function taskFailure(error: string | null): string | null {
 }
 
 /** How to restart Orkestrator, as an instruction for someone at that machine. */
-function restartInstruction(
+export function restartInstruction(
   kind: NodeRunKind,
   unit: string | null,
   platform: NodeJS.Platform | undefined,

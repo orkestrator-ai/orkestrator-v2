@@ -278,6 +278,7 @@
     "./push-tool-output-topic": "./src/push-tool-output-topic.ts",
     "./native-agent-tool-output": "./src/native-agent-tool-output.ts",
     "./host-maintenance": "./src/host-maintenance.ts",
+    "./host-restart": "./src/host-restart.ts",
     "./host-updater-report": "./src/host-updater-report.ts",
     "./host-test-queue": "./src/host-test-queue.ts",
     "./gateway-event-stream-contract-fixtures": "./src/gateway-event-stream-contract-fixtures.ts",

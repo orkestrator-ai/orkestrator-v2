@@ -653,6 +653,33 @@ test("Address Findings opening is presentation-only, stable, and refuses pending
   expect(start).toHaveBeenCalledTimes(1);
 });
 
+test("Address Findings that cannot open yet names no tool the coordinator does not have", async () => {
+  const launched = await launch();
+  const { workflow } = launched;
+  await storage.saveMultiReviewWorkflow(
+    workflow.id,
+    environmentId,
+    1,
+    {
+      ...workflow,
+      phase: "interactive",
+      consolidatedReport: consolidatedReport(),
+      addressPromptPending: true,
+      addressSessionKey: `multi-review:${workflow.id}:interactive`,
+      addressRequestId: `multi-review-address:${workflow.id}`,
+      addressTabId: `multi-review-fix:${workflow.id}`,
+    },
+    workflow.backendRevision,
+  );
+  const opened = (await commands.get("open_coordinator_multi_review_fix")!(
+    { scope, workflowId: workflow.id },
+    context,
+  )) as MultiReviewActionResult;
+  expect(opened.ui.status).toBe("unavailable");
+  expect(opened.recovery).toContain("open its Address Findings again");
+  expect(opened.recovery).not.toContain("open_multi_review_address_findings");
+});
+
 test("address opens the root before persisting a handoff and reports pending without claiming delivery", async () => {
   const launched = await launch();
   const report = consolidatedReport();

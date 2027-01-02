@@ -4,6 +4,7 @@
  * `AgentsMdApprovalDialog` is larger than these together and loads by itself.
  */
 export { DeletionRequestsDialog } from "./DeletionRequestsDialog";
+export { MachineRestartApprovalDialog } from "./MachineRestartApprovalDialog";
 export { ProjectHomeMessageApprovalDialog } from "./ProjectHomeMessageApprovalDialog";
 export { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
 export { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";

@@ -32,6 +32,8 @@ const MACHINE_ADMINISTRATION = [
   "request_host_update_check",
   "request_host_update",
   "cancel_host_update",
+  "request_host_restart",
+  "cancel_host_restart",
   "start_host_toolchain_repair",
   "start_host_image_update",
   "set_host_update_channel",

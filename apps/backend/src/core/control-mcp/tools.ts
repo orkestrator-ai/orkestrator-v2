@@ -132,7 +132,6 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["restart_build_pipeline_step", "build-pipelines"],
   ["launch_multi_review", "multi-review"],
   ["open_multi_review", "multi-review"],
-  ["open_multi_review_address_findings", "multi-review"],
   ["get_multi_review", "multi-review"],
   ["cancel_multi_review", "multi-review"],
   ["resume_multi_review", "multi-review"],
@@ -187,13 +186,15 @@ export const COORDINATOR_CAPABILITIES = new Set([
  *
  * Each duplicated a tool that takes nodeId (or, for start_multi_review, the
  * complete launch_multi_review) and did less; clear_worker_goal was folded into
- * pause_worker_goal to make room for resume_multi_review. A saved schedule naming one is
+ * pause_worker_goal to make room for resume_multi_review, and
+ * open_multi_review_address_findings into open_multi_review for restart_nodes. A saved schedule naming one is
  * refused at fire time with this replacement, and paused, rather than
  * failing as an unknown tool. The backend commands behind them stay, so an
  * older command node or leaf that calls them is unaffected.
  */
 export const RETIRED_COORDINATOR_TOOLS: ReadonlyMap<string, string> = new Map([
   ["clear_worker_goal", "pause_worker_goal with clear true"],
+  ["open_multi_review_address_findings", "open_multi_review with addressFindings true"],
   ["list_node_environments", "list_environments with nodeId"],
   ["launch_node_environment", "launch_environment with nodeId"],
   ["start_node_environment", "start_environment with nodeId"],
@@ -360,7 +361,7 @@ export async function createControlMcp(
         "Use launch_environment for a new workspace and launch_job for an independent " +
         "agent tab in an existing ready environment. " +
         (coordinatorScope
-          ? "Every launch_environment call requires baseBranch and baseCommit; copy coordinatorBase from get_launch_options, the latest commit of the repository's base branch, unless the user asks to build on the current checkout (checkoutBase). Use launch_multi_review for a Multi Review, and open_multi_review or open_multi_review_address_findings to focus saved work. "
+          ? "Every launch_environment call requires baseBranch and baseCommit; copy coordinatorBase from get_launch_options, the latest commit of the repository's base branch, unless the user asks to build on the current checkout (checkoutBase). Use launch_multi_review for a Multi Review, and open_multi_review to focus saved work (addressFindings true for its Address Findings session). "
           : "") +
         // Operator instructions below carry the operator's own request-id rule.
         (coordinatorScope

@@ -1428,7 +1428,11 @@ function upgradeScheduledAction(job: Rec, action: Rec, context: GraphTemplateUpg
           input: renameKeys(input, { fixModel: "addressFindingsModel" }),
         };
       case "open_multi_review_fix":
-        return { ...action, action: "open_multi_review_address_findings" };
+        return {
+          ...action,
+          action: "open_multi_review",
+          input: { ...input, addressFindings: true },
+        };
       case "launch_graph": {
         const ref = input.template;
         if (!isRecord(ref)) return action;

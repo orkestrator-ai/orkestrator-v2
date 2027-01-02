@@ -157,6 +157,9 @@ export const SCHEDULE_TOOL_NAMES = [
   "update_schedule",
 ] as const;
 
+/** Only the user's own message may ask for these, so no schedule can. */
+const USER_TURN_TOOLS: ReadonlySet<string> = new Set(["restart_nodes"]);
+
 const RETRYABLE_PUBLIC_CODES = new Set(["busy", "not-ready", "dispatch-parked"]);
 
 export function fireRequestId(fire: Pick<ScheduleFire, "fireId">): string {
@@ -463,6 +466,11 @@ export class ScheduledJobExecutor {
   private assertToolSchedulable(tools: readonly InProcessToolInfo[], tool: string): void {
     if ((SCHEDULE_TOOL_NAMES as readonly string[]).includes(tool)) {
       throw new ScheduleAuthorityError("A schedule cannot create, change or cancel schedules");
+    }
+    if (USER_TURN_TOOLS.has(tool)) {
+      throw new ScheduleAuthorityError(
+        `${tool} needs the user's own message, so it cannot be scheduled`,
+      );
     }
     const found = tools.find((item) => item.name === tool);
     if (!found)

@@ -105,6 +105,12 @@ export type AutoUpdateController = {
   stageForRemote(onProgress?: (percent: number) => void): Promise<StagedUpdate>;
   /** Quits and installs `version` if it is the staged update; false otherwise. */
   installStaged(version: string): Promise<boolean>;
+  /**
+   * Quits into the update that is already downloaded, for a restart that did
+   * not ask for one: quitting installs it anyway, and only the installer knows
+   * when the new app may open. False when there is none.
+   */
+  restartIntoStaged(): Promise<boolean>;
   /** Release the staged version after a remote job ends. */
   releaseRemoteStage(): void;
   /** Tells the user when the last macOS install failed, and offers to try again. */
@@ -365,6 +371,14 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
     }
   }
 
+  async function installStaged(version: string): Promise<boolean> {
+    if (downloadedVersion !== version || checkInFlight) return false;
+    if (options.installAppImage) return options.installAppImage();
+    // Nobody may be at this computer: relaunch after installing.
+    updater.quitAndInstall(true, true);
+    return true;
+  }
+
   return {
     start(): void {
       if (initialTimer || intervalTimer) return;
@@ -409,13 +423,9 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
       if (channel !== next) log.info("channel.following", { channel: next });
       applyChannel(next);
     },
-    async installStaged(version: string): Promise<boolean> {
-      if (downloadedVersion !== version || checkInFlight) return false;
-      if (options.installAppImage) return options.installAppImage();
-      // Nobody may be at this computer: relaunch after installing.
-      updater.quitAndInstall(true, true);
-      return true;
-    },
+    installStaged,
+    restartIntoStaged: async () =>
+      downloadedVersion !== null && (await installStaged(downloadedVersion)),
     stop(): void {
       if (initialTimer) clearTimeout(initialTimer);
       if (intervalTimer) clearInterval(intervalTimer);

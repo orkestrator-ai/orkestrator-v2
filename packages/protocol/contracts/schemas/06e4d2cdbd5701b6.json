@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:06e4d2cdbd5701b6f262b66fd8f65235804672ae4b91b696a70265f1ef60d25f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": ["jobId"],
+      "type": "object"
+    }
+  }
+}

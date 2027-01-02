@@ -411,6 +411,17 @@ export const PipelineStepRestartSchema = openRecord({
   ...receipt,
 });
 
+/** What `restart_coordinator_machines` answers: the request and a line per machine. */
+export const MachineRestartRequestSchema = openRecord({
+  requestId: Schema.String,
+  state: Schema.String,
+  machines: Schema.Array(Schema.String),
+  note: Schema.String,
+  notRestarted: Schema.optional(
+    Schema.Array(openRecord({ name: Schema.String, reason: Schema.String })),
+  ),
+});
+
 /** What `resume_coordinator_multi_review` answers. */
 export const MultiReviewResumeSchema = openRecord({
   workflowId: Schema.String,

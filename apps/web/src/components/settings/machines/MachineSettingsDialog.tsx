@@ -46,6 +46,7 @@ import { MachineSection, MachineStatusDot, errorText, formatMachineTime } from "
 import type { ConnectionsApi } from "./useMachines";
 import { MachineDiagnostics } from "./MachineDiagnostics";
 import type { LinkRepair } from "./MachineLinkRepair";
+import { MachineRestartSection } from "./MachineRestartSection";
 import { MachineAgentAccountsSection } from "./MachineAgentAccountsSection";
 
 const MODE_TEXT = { standalone: "Standalone", command: "Command node", leaf: "Leaf" } as const;
@@ -195,6 +196,9 @@ export function MachineSettingsDialog({
               ) : api && !connection && node && origin?.kind === "https" ? (
                 <SaveOnDeviceForm api={api} origin={origin.origin} name={machine.name} />
               ) : null}
+              {machine.role === "device" ? null : (
+                <MachineRestartSection machine={machine} initial={snapshot} />
+              )}
               {node ? (
                 <ForgetNodeSection
                   name={machine.name}

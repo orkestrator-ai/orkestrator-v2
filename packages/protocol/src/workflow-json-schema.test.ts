@@ -119,6 +119,36 @@ describe("validateWorkflowJsonSchema refusals", () => {
     ]);
   });
 
+  test("repeated faults inside nullable values share one allowance of examples", () => {
+    const entries = (fields: string[]) => ({
+      type: "array",
+      items: {
+        anyOf: [
+          {
+            type: "object",
+            required: fields,
+            properties: Object.fromEntries(
+              fields.map((field) => [field, { type: "string", minLength: 200 }]),
+            ),
+          },
+          { type: "null" },
+        ],
+      },
+    });
+    const shown = (fields: string[], values: unknown[]) =>
+      validateWorkflowJsonSchema(entries(fields), values).flatMap(
+        ({ message }) => message.split("Example: ")[1] ?? [],
+      );
+    expect(shown(["note"], [{}, {}, {}, {}])).toHaveLength(1);
+    // Different examples stop at the refusal's allowance too.
+    const many = shown(
+      Array.from({ length: 20 }, (_, index) => `field${index}`),
+      [{}],
+    );
+    expect(many).toHaveLength(9);
+    expect(many.join("").length).toBeLessThanOrEqual(2_000);
+  });
+
   test("a review report's usual slips name the field, what it takes and an example", () => {
     const report = structuredClone(STRUCTURED_REVIEW_REPORT_EXAMPLE) as any;
     report.reviewScope.commit = "abc123";

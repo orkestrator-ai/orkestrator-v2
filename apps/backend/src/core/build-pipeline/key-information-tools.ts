@@ -8,10 +8,12 @@
  * server, so the Build, Fix, Address and Verify turns can reach them whichever
  * connection their turn runs on. They write only to the pipeline record.
  *
- * A stage is offered the fields it can use ({@link keyInformationOffer}): only
- * Build decides whether the review continues, and only Build, Rework and
- * Address Findings write the top-level summary. A call is still checked
- * against the whole schema, so a field sent anyway gets the host's reason.
+ * A caller is offered the fields it can use (`keyInformationOffer`): only
+ * the Build worker decides whether the review continues, and only the running
+ * Build, Rework or Address Findings worker writes the top-level summary. A
+ * Review turn, and a result turn that is no stage of the pipeline, gets
+ * neither tool. A call is still checked against the whole schema, so a field
+ * sent anyway gets the host's reason.
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
@@ -36,6 +38,7 @@ import {
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
 import type {
   BuildPipelineKeyInformationHost,
+  KeyInformationOffer,
   KeyInformationScope,
   KeyInformationView,
 } from "./key-information.js";
@@ -224,29 +227,6 @@ function updateInputFields() {
 }
 
 /**
- * Which fields of the update tool a caller is offered: all of them (`build`),
- * all but the Build outcome (`summary`), or also without the top-level
- * summary (`report`). Part of the `tools/list` cache key.
- */
-export type KeyInformationOffer = "build" | "summary" | "report";
-
-/**
- * What `scope` is offered, or false when no build pipeline owns its
- * environment. A shared connection outlives a stage and lists its tools once,
- * so it is offered everything; the refusal says which stage may use a field.
- */
-export async function keyInformationOffer(
-  host: Pick<BuildPipelineKeyInformationHost, "read">,
-  scope: KeyInformationScope,
-): Promise<KeyInformationOffer | false> {
-  const view = await host.read(scope).catch(() => null);
-  if (!view) return false;
-  if (!scope.tabId && !scope.workflowResultKey) return "build";
-  if (view.author === "build") return "build";
-  return view.author === "rework" || view.author === "address-findings" ? "summary" : "report";
-}
-
-/**
  * The published form of a list entry's label. `tests` calls it `name` and
  * `checks` calls it `check`; agents mix them up, so each takes either
  * ({@link prepareKeyInformationInput} fills in the entry's own). Both are
@@ -322,8 +302,16 @@ function toCheck(input: CheckInput): KeyInformationCheck {
   };
 }
 
-/** One valid update per structured section, for the refusal of a call that got it wrong. */
-const SECTION_EXAMPLES: Readonly<Record<string, string>> = {
+const BUILD_STOP_EXAMPLE =
+  '{"continueReview":false,"stopKind":"no-work-needed","stopReason":"The fix is already on the main branch"}';
+
+/** One valid update per field, for the refusal of a call that got it wrong. */
+const FIELD_EXAMPLES: Readonly<Record<string, string>> = {
+  framing: '{"framing":"objective"}',
+  summary: '{"summary":"Uploads now stop after three failed tries and say why."}',
+  statement: '{"statement":"A failed upload was retried forever."}',
+  context: '{"context":"Uploads run in the background, so nobody saw the retries."}',
+  solution: '{"solution":"An upload stops after three tries and shows the last error."}',
   workDone: '{"workDone":["Added the retry limit"]}',
   notDone: '{"notDone":["Live sign-in was not checked"]}',
   decisions:
@@ -333,6 +321,17 @@ const SECTION_EXAMPLES: Readonly<Record<string, string>> = {
     '{"issues":[{"issue":"Retry never stops","resolution":"Added a limit","status":"resolved"}]}',
   verification:
     '{"verification":{"summary":"Live sign-in could not run","checks":[{"check":"Live sign-in","status":"not-checked","details":"No test account was available"}]}}',
+  // Going on is the safe value to copy: a stop must be meant.
+  continueReview: '{"continueReview":true}',
+  stopKind: BUILD_STOP_EXAMPLE,
+  stopReason: BUILD_STOP_EXAMPLE,
+};
+
+/** The fields `offer` leaves out, which a refusal must not suggest either. */
+const FIELDS_NOT_OFFERED: Readonly<Record<KeyInformationOffer, readonly string[]>> = {
+  build: [],
+  summary: ["continueReview", "stopKind", "stopReason"],
+  report: ["continueReview", "stopKind", "stopReason", "summary"],
 };
 
 /** The arguments `update_key_information` takes, so a model can repair a malformed call in one step. */
@@ -347,24 +346,28 @@ const KEY_INFORMATION_UPDATE_SHAPE = [
 
 /**
  * Appended to every refusal: the whole shape, and a valid update of each
- * section the refusal names, or of `verification` when it names none.
+ * offered field the refusal names, or of `verification` when it names none.
  */
 function keyInformationRefusalNote(
+  offer: KeyInformationOffer,
   issues: ReadonlyArray<{ readonly path?: ReadonlyArray<unknown> | undefined }> = [],
 ): string {
-  const sections = new Set(
-    issues.map((issue) => {
+  const fields = new Set(
+    issues.flatMap((issue) => {
       const first = issue.path?.[0];
+      if (first === undefined) return [];
       return String(
         typeof first === "object" && first !== null && "key" in first ? first.key : first,
       );
     }),
   );
-  const named = Object.keys(SECTION_EXAMPLES).filter((section) => sections.has(section));
+  const named = Object.keys(FIELD_EXAMPLES).filter(
+    (field) => fields.has(field) && !FIELDS_NOT_OFFERED[offer].includes(field),
+  );
   return [
     KEY_INFORMATION_UPDATE_SHAPE,
-    ...(named.length > 0 ? named : ["verification"]).map(
-      (section) => `Example ${section} update\n${SECTION_EXAMPLES[section]}`,
+    ...(fields.size > 0 ? named : ["verification"]).map(
+      (field) => `Example ${field} update\n${FIELD_EXAMPLES[field]}`,
     ),
   ].join("\n");
 }
@@ -526,8 +529,8 @@ const SUMMARY_NOTES: Readonly<Record<KeyInformationOffer, string>> = {
 };
 
 /**
- * Registers both tools when a build pipeline owns the scope's environment.
- * Resolves what it offered (`keyInformationOffer`), or false.
+ * Registers both tools when a build pipeline owns the scope's environment and
+ * `caller` may use them. Resolves what it offered (`keyInformationOffer`), or false.
  *
  * `caller` is the connection's own identity, when it has one: it decides which
  * fields are offered, while `scope` stays the one an unidentified call acts as.
@@ -539,7 +542,7 @@ export async function registerKeyInformationTools(
   resolveOutcomeScope?: (capability: string | undefined) => Promise<KeyInformationScope>,
   caller: KeyInformationScope = scope,
 ): Promise<KeyInformationOffer | false> {
-  const offer = await keyInformationOffer(host, caller);
+  const offer = await host.offer(caller).catch(() => false as const);
   if (!offer) return false;
   server.registerTool(
     GET_TOOL,
@@ -569,7 +572,7 @@ export async function registerKeyInformationTools(
       inputSchema: toolInput(Schema.Struct(updateInputFields()), {
         prepare: prepareKeyInformationInput,
         published: publishedUpdateSchema(offer),
-        refusalNote: keyInformationRefusalNote,
+        refusalNote: (issues) => keyInformationRefusalNote(offer, issues),
       }),
       annotations: {
         readOnlyHint: false,
@@ -582,7 +585,7 @@ export async function registerKeyInformationTools(
       const { patch, outcome } = splitKeyInformationUpdate(input as UpdateInput);
       if (!outcome && Object.values(patch).every((value) => value === undefined)) {
         throw new Error(
-          `Provide at least one key information section to update. ${keyInformationRefusalNote()}`,
+          `Provide at least one key information section to update. ${keyInformationRefusalNote(offer)}`,
         );
       }
       // An outcome and the top-level summary both belong to the running

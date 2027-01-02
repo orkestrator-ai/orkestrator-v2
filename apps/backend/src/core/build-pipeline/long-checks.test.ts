@@ -134,6 +134,37 @@ describe("which long check tools a caller is offered", () => {
     expect(await offer(pipeline({ phase: "reviewing" }), true, shared)).toBe("start");
   });
 
+  test("only the running stage's own worker or dispatch is offered a start", async () => {
+    const ordinary = { ...shared, tabId: "ordinary-tab" };
+    const byKey = (workflowResultKey: string) => ({ ...shared, workflowResultKey });
+    expect(await offer(pipeline(), true, byKey("request-verify"))).toBe("start");
+    const earlier = fakeWorld(pipeline());
+    await earlier.host.start(scope, { name: "parity", commands: [{ command: "true" }] });
+    const otherWorker = { ...shared, tabId: pipelineWorkerTabId("pipeline-1:build:0:earlier") };
+    for (const caller of [ordinary, otherWorker]) {
+      expect(await offer(pipeline(), true, caller)).toBe(false);
+      expect(await offer(earlier.pipeline, true, caller)).toBe("read");
+    }
+    // Nor before a session is recorded: an ordinary tab never becomes a worker.
+    const starting = pipeline({ sessions: [], currentSessionIndex: -1 });
+    expect(await offer(starting, true, ordinary)).toBe(false);
+    // A result turn that is no stage of the pipeline has no use for its checks.
+    expect(await offer(earlier.pipeline, true, byKey("another-workflow"))).toBe(false);
+  });
+
+  test("a review turn is offered nothing, with checks to read or without", async () => {
+    const earlier = fakeWorld(pipeline());
+    await earlier.host.start(scope, { name: "parity", commands: [{ command: "true" }] });
+    const reviewing: BuildPipeline = {
+      ...earlier.pipeline,
+      phase: "reviewing",
+      sessions: [{ ...earlier.pipeline.sessions[0]!, phase: "review" }],
+    };
+    expect(await offer(reviewing)).toBe(false);
+    const turn = { ...shared, workflowResultKey: "request-verify" };
+    expect(await offer(reviewing, true, turn)).toBe(false);
+  });
+
   test("an environment no pipeline owns is offered nothing", async () => {
     expect(await offer(pipeline({ environmentId: "other" }))).toBe(false);
   });

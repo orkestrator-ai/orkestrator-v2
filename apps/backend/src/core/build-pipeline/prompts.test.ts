@@ -59,7 +59,12 @@ import {
 } from "./prompts.js";
 import { PR_CHECK_CLAIMS_RULE } from "@orkestrator/protocol/pr-prompt";
 import { IMPLEMENTATION_VALIDATION_HANDOFF } from "../review/validation-prompts.js";
-import type { LegacyReviewPackage, ReviewPackage } from "@orkestrator/protocol/review-workflow";
+import {
+  REVIEW_VALIDATION_PLAN_SCHEMA,
+  reviewValidationPlanIssues,
+  type LegacyReviewPackage,
+  type ReviewPackage,
+} from "@orkestrator/protocol/review-workflow";
 import { REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "../review/prompts.js";
 
 function contractIssue(
@@ -563,6 +568,35 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain("This is repair attempt 2 of 3");
     // The omission wording must not appear when nothing was omitted.
     expect(prompt).not.toContain("omitted to keep this prompt bounded");
+  });
+
+  test("structuredReportRepairPrompt leaves a validation plan's precise reasons as they are", () => {
+    const issues = reviewValidationPlanIssues({
+      headRef: "abc123",
+      commands: [],
+      limitations: ["No tests here."],
+    });
+    const prompt = structuredReportRepairPrompt(issues, 1, 3, {
+      schema: REVIEW_VALIDATION_PLAN_SCHEMA,
+      resultLabel: "validation plan",
+    });
+    expect(issues).toHaveLength(1);
+    expect(prompt).toContain('received \\"abc123\\"."');
+    expect(prompt).not.toContain("Expected string");
+    const cited = "Every consolidated finding must cite at least one source finding ID.";
+    expect(
+      structuredReportRepairPrompt(
+        [
+          contractIssue({
+            path: "$.issues[0].reviewSourceIds",
+            code: "missing_field",
+            message: cited,
+          }),
+        ],
+        1,
+        3,
+      ),
+    ).toContain(`"${cited}"`);
   });
 
   test("structuredReportRepairPrompt omits report guidance for the address-findings-result schema", () => {

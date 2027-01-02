@@ -26,9 +26,10 @@ information tools: to a credential whose environment a build pipeline owns, on
 the general agent server and a stage turn's
 workflow-result server (not on graph-output or subork turns). They are listed
 only where they can work (`BuildPipelineLongCheckHost.offer`):
-`start_long_check` for a stage that may start a check in an environment that can
-run one, and `get_long_checks` there and wherever the pipeline has a check to
-read. A shared connection outlives a stage, so there the environment alone
+`start_long_check` for the worker of a stage that may start a check in an
+environment that can run one, never for an ordinary tab, and `get_long_checks`
+there and wherever the pipeline has a check to read. Review turns, and result
+turns that are no stage of the pipeline, get neither. A shared connection outlives a stage, so there the environment alone
 decides. Starting one is checked again on every call.
 
 - **`start_long_check`** takes a `name`, an optional `criterion` ID from the ticket snapshot,

@@ -967,7 +967,9 @@ having a working mailbox, so a tab's own connection offers mail by what
   its inbox.
 - **`none`**: no mailbox now. The tab may still get one, for example once its
   agent is chosen, so the tools stay listed. They and the instructions say not
-  to check for mail, and a refusal says when mail works.
+  to check for mail, and a refusal says when mail works. A tab whose layout was
+  saved a moment ago has no mailbox row yet, so the directory is brought up to
+  date before this is the answer.
 - **`never`**: its agent cannot read mail. The mail tools and instructions are
   left out.
 

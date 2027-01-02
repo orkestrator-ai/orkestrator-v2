@@ -42,10 +42,54 @@ function numberRange({ minimum, maximum }: SchemaNode): string {
   return typeof maximum === "number" ? ` of at most ${maximum}` : "";
 }
 
+/** What a check after the schema asks of one field, for its refusals to say. */
+export interface JsonSchemaNodeHint {
+  /** In place of the words derived from the schema. */
+  expects?: string;
+  /**
+   * In place of the derived example. Given as `undefined`, the field has no
+   * example, and neither has a value that must contain it.
+   */
+  example?: unknown;
+}
+
+/**
+ * Kept beside the schema rather than in it: providers receive the schema, and
+ * strict ones refuse keywords they do not know.
+ */
+const NODE_HINTS = new WeakMap<object, JsonSchemaNodeHint>();
+
+/**
+ * Attaches what a later check accepts to the schema node of a field whose
+ * schema accepts more, so that an example never earns a second refusal.
+ * Returns `schema`.
+ */
+export function hintJsonSchema<S extends object>(schema: S, hint: JsonSchemaNodeHint): S {
+  NODE_HINTS.set(schema, hint);
+  return schema;
+}
+
+function carryHints(from: unknown, to: unknown): void {
+  if (!from || !to || typeof from !== "object" || typeof to !== "object") return;
+  const hint = NODE_HINTS.get(from);
+  if (hint) NODE_HINTS.set(to, hint);
+  for (const [key, value] of Object.entries(from))
+    carryHints(value, (to as Record<string, unknown>)[key]);
+}
+
+/** A deep copy of a schema that keeps its {@link hintJsonSchema} hints. */
+export function cloneJsonSchema<S>(schema: S): S {
+  const copy = structuredClone(schema);
+  carryHints(schema, copy);
+  return copy;
+}
+
 /** The value a schema accepts, in words: `object { sha, subject } or null`. */
 export function jsonSchemaExpectation(schema: unknown, depth = 0): string {
   const at = node(schema);
   if (!at || depth > MAX_DEPTH) return "value";
+  const said = NODE_HINTS.get(at)?.expects;
+  if (said) return said;
   const options = alternatives(at);
   if (options)
     return [...new Set(options.map((entry) => jsonSchemaExpectation(entry, depth + 1)))].join(
@@ -90,11 +134,15 @@ function exampleString(schema: SchemaNode, name: string): string {
 /**
  * A small value the schema accepts. `name` labels its strings (`"<sha>"`).
  * Inside another value, a field that may be null is null and a list that may
- * be empty is empty, so the example stays short.
+ * be empty is empty, so the example stays short. Undefined when there is none
+ * to give: the value nests too deeply, or a field in it has no example.
  */
 export function jsonSchemaExample(schema: unknown, name = "value", depth = 0): unknown {
   const at = node(schema);
-  if (!at || depth > MAX_DEPTH) return null;
+  if (!at) return null;
+  if (depth > MAX_DEPTH) return undefined;
+  const hint = NODE_HINTS.get(at);
+  if (hint && "example" in hint) return hint.example;
   const options = alternatives(at);
   if (options) {
     const nullable = options.some((entry) => entry.type === "null");
@@ -119,13 +167,19 @@ export function jsonSchemaExample(schema: unknown, name = "value", depth = 0): u
     case "array": {
       const minimum = typeof at.minItems === "number" ? at.minItems : 0;
       const count = Math.max(minimum, depth === 0 && at.maxItems !== 0 ? 1 : 0);
-      return Array.from({ length: count }, () => jsonSchemaExample(at.items, name, depth + 1));
+      const entries = Array.from({ length: count }, () =>
+        jsonSchemaExample(at.items, name, depth + 1),
+      );
+      return entries.includes(undefined) ? undefined : entries;
     }
     case "object": {
       const properties = node(at.properties) ?? {};
-      return Object.fromEntries(
-        requiredKeys(at).map((key) => [key, jsonSchemaExample(properties[key], key, depth + 1)]),
+      const entries = requiredKeys(at).map(
+        (key) => [key, jsonSchemaExample(properties[key], key, depth + 1)] as const,
       );
+      return entries.some(([, value]) => value === undefined)
+        ? undefined
+        : Object.fromEntries(entries);
     }
     default:
       // No type to go by: null is the only value that claims nothing.
@@ -182,14 +236,27 @@ function schemaAt(schema: unknown, path: string): SchemaNode | undefined {
   return at ?? undefined;
 }
 
-/** Faults between fields: each has a valid shape, so showing the shape would mislead. */
-const RELATION_CODES: ReadonlySet<string> = new Set(["inconsistent_value", "duplicate_id"]);
+/** How a check says a field is absent, rather than that its content falls short. */
+const ABSENT_FIELD = /^(?:Required|Missing) field\b/;
+
+/**
+ * Whether the schema explains a fault. Any other one (a wrong value, a
+ * citation, a relation between fields) has a valid shape, so the shape and an
+ * example of it would mislead: the check's own words are the whole reason.
+ */
+function isShapeFault({ code, message }: { code: string; message: string }): boolean {
+  return (
+    code === "invalid_type" ||
+    code === "unknown_field" ||
+    (code === "missing_field" && ABSENT_FIELD.test(message))
+  );
+}
 
 /**
  * Issues of a check that knows paths but not the schema, each with what its
- * field expects and a short valid example. An issue that already says so, or
- * whose path is not in the schema, is returned as it is. An unknown field gets
- * the fields allowed beside it.
+ * field expects and a short valid example. An issue that already says so,
+ * that the schema does not explain, or whose path is not in the schema, is
+ * returned as it is. An unknown field gets the fields allowed beside it.
  */
 export function withJsonSchemaHints<Issue extends { path: string; code: string; message: string }>(
   issues: readonly Issue[],
@@ -197,7 +264,7 @@ export function withJsonSchemaHints<Issue extends { path: string; code: string; 
 ): Issue[] {
   const examples = new JsonSchemaExamples();
   return issues.map((issue) => {
-    if (issue.message.includes("Example: ") || RELATION_CODES.has(issue.code)) return issue;
+    if (issue.message.includes("Example: ") || !isShapeFault(issue)) return issue;
     const path =
       issue.code === "unknown_field" ? issue.path.replace(/\.[^.]+$/, "") || "$" : issue.path;
     const at = schemaAt(schema, path);

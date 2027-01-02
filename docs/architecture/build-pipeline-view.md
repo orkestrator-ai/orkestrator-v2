@@ -627,7 +627,7 @@ written:
   record a reason.
 
 `update_key_information` refuses an ill-formed call with what was wrong,
-the fields it expects, and a valid JSON example of each section at fault. A
+the fields it expects, and a valid JSON example of each field at fault. A
 `verification` entry may name itself with `name` or `check` in both lists:
 `tests` stores it as `name` and `checks` as `check`, and an entry that sends
 both keeps its list's own. A section sent
@@ -662,10 +662,13 @@ listed only to a credential whose environment a build pipeline owns, on the
 general agent server and on a stage turn's workflow-result server, so a stage
 reaches them on whichever connection its turn runs. OpenCode's result turns
 allow them by name ([agent-engines.md](agent-engines.md#opencode-result-connections)). The list
-offers a stage only the fields it can use (`keyInformationOffer`): Build gets
-them all, Rework and Address Findings get no `continueReview`, `stopKind` or
-`stopReason`, and the other stages get no `summary` either. A shared
-connection outlives a stage, so it lists every field. A call is still checked
+offers a caller only the fields it can use (`keyInformationOffer`), by the same
+identity checks an update takes: the running Build's own worker gets them all,
+the running Rework or Address Findings worker gets no `continueReview`,
+`stopKind` or `stopReason`, and every other stage or tab gets no `summary`
+either. Review gets neither tool, and nor does a result turn that is no stage of
+the pipeline, such as a standalone Multi Review's (`callerMayUseStageTools`).
+A shared connection outlives a stage, so it lists every field. A call is still checked
 against all fields, so one sent anyway gets the reason below. Codex approves them
 without asking, as it does the mail and artifact tools: they write only the
 pipeline record. An update names the sections it replaces; `issues` and

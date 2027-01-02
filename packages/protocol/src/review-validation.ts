@@ -1,4 +1,5 @@
 import { isHostTestQueueWait, type HostTestQueueWait } from "./host-test-queue.js";
+import { hintJsonSchema } from "./json-schema-hint.js";
 import {
   isReviewValidationMissingList,
   isReviewValidationTestSummary,
@@ -69,13 +70,40 @@ export interface ReviewValidationPlan {
   limitations: string[];
 }
 
+/** What the plan's own check asks of these fields, in its refusals and the schema's. */
+const PLAN_EXPECTS = {
+  headRef: "the full 40-character lowercase SHA of the current HEAD (`git rev-parse HEAD`)",
+  id: '1 to 64 letters, digits, "_" or "-"',
+  timeoutMs: `whole milliseconds from 1000 to ${REVIEW_VALIDATION_MAX_TIMEOUT_MS}`,
+};
+/** A command the plan's own check accepts. */
+const PLAN_COMMAND = {
+  id: "typecheck",
+  command: "<command>",
+  cwd: ".",
+  dependsOn: [],
+  resources: [],
+  weight: 1,
+  timeoutMs: 600_000,
+  scope: "general",
+};
+const PLAN_COMMAND_EXAMPLE = JSON.stringify(PLAN_COMMAND);
+
+/**
+ * The hints say what {@link reviewValidationPlanIssues} accepts where the
+ * schema accepts more. Only the repository knows its HEAD, and only the plan
+ * the ids it may depend on, so those have no example.
+ */
 function validationPlanSchema(withScope: boolean): Record<string, unknown> {
   return {
     type: "object",
     additionalProperties: false,
     required: ["headRef", "commands", "limitations"],
     properties: {
-      headRef: { type: "string" },
+      headRef: hintJsonSchema(
+        { type: "string" },
+        { expects: PLAN_EXPECTS.headRef, example: undefined },
+      ),
       commands: {
         type: "array",
         items: {
@@ -92,20 +120,40 @@ function validationPlanSchema(withScope: boolean): Record<string, unknown> {
             ...(withScope ? ["scope"] : []),
           ],
           properties: {
-            id: { type: "string" },
+            id: hintJsonSchema(
+              { type: "string" },
+              { expects: PLAN_EXPECTS.id, example: PLAN_COMMAND.id },
+            ),
             command: { type: "string" },
-            cwd: { type: "string" },
-            dependsOn: { type: "array", items: { type: "string" } },
-            resources: { type: "array", items: { type: "string" } },
+            cwd: hintJsonSchema({ type: "string" }, { example: PLAN_COMMAND.cwd }),
+            dependsOn: hintJsonSchema(
+              { type: "array", items: hintJsonSchema({ type: "string" }, { example: undefined }) },
+              { example: PLAN_COMMAND.dependsOn },
+            ),
+            resources: hintJsonSchema(
+              { type: "array", items: { type: "string" } },
+              { example: PLAN_COMMAND.resources },
+            ),
             weight: { type: "integer", enum: [1, 2] },
-            timeoutMs: { type: "integer" },
+            timeoutMs: hintJsonSchema(
+              { type: "integer" },
+              { expects: PLAN_EXPECTS.timeoutMs, example: PLAN_COMMAND.timeoutMs },
+            ),
             ...(withScope
-              ? { scope: { type: "string", enum: [...REVIEW_VALIDATION_SCOPES] } }
+              ? {
+                  scope: hintJsonSchema(
+                    { type: "string", enum: [...REVIEW_VALIDATION_SCOPES] },
+                    { example: PLAN_COMMAND.scope },
+                  ),
+                }
               : {}),
           },
         },
       },
-      limitations: { type: "array", items: { type: "string" } },
+      limitations: hintJsonSchema(
+        { type: "array", items: hintJsonSchema({ type: "string" }, { example: undefined }) },
+        { example: [] },
+      ),
     },
   };
 }
@@ -312,8 +360,6 @@ const PLAN_MAX_COMMANDS = 32;
 const PLAN_MAX_LIST = 32;
 /** Issues one refusal names. */
 const PLAN_MAX_ISSUES = 32;
-const PLAN_COMMAND_EXAMPLE =
-  '{"id":"typecheck","command":"<command>","cwd":".","dependsOn":[],"resources":[],"weight":1,"timeoutMs":600000,"scope":"general"}';
 
 const quoted = (v: unknown): string => {
   const json = JSON.stringify(v) ?? typeof v;
@@ -340,10 +386,7 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
       `The plan is ${bytes} bytes; at most ${PLAN_MAX_BYTES} are allowed. Shorten commands, for example by calling a script of the repository.`,
     );
   if (!sha(value.headRef))
-    refuse(
-      "$.headRef",
-      `Expected the full 40-character lowercase SHA of the current HEAD (\`git rev-parse HEAD\`), received ${quoted(value.headRef)}.`,
-    );
+    refuse("$.headRef", `Expected ${PLAN_EXPECTS.headRef}, received ${quoted(value.headRef)}.`);
   const list = (entries: unknown, path: string): entries is string[] => {
     if (!Array.isArray(entries)) {
       refuse(path, "Expected a list of strings; use [] for none.");
@@ -387,7 +430,7 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
     if (!text(cmd.id, 64) || !/^[a-zA-Z0-9_-]+$/.test(cmd.id))
       refuse(
         `${at}.id`,
-        `Expected 1 to 64 letters, digits, "_" or "-", received ${quoted(cmd.id)}. Example: "unit-tests"`,
+        `Expected ${PLAN_EXPECTS.id}, received ${quoted(cmd.id)}. Example: "unit-tests"`,
       );
     else if (ids.has(cmd.id))
       refuse(
@@ -442,7 +485,7 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
     )
       refuse(
         `${at}.timeoutMs`,
-        `Expected whole milliseconds from 1000 to ${REVIEW_VALIDATION_MAX_TIMEOUT_MS}, received ${quoted(cmd.timeoutMs)}. Example: 600000`,
+        `Expected ${PLAN_EXPECTS.timeoutMs}, received ${quoted(cmd.timeoutMs)}. Example: ${PLAN_COMMAND.timeoutMs}`,
       );
     if (
       cmd.scope !== undefined &&

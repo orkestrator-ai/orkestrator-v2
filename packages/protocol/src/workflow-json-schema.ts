@@ -30,6 +30,28 @@ function issue(path: string, code: string, message: string): WorkflowResultValid
   };
 }
 
+/**
+ * An issue before its example is written. Examples are written once, for the
+ * issues a refusal returns, so that an `anyOf` branch that was not chosen
+ * spends none of the refusal's allowance and a chosen one shares it.
+ */
+interface IssueDraft {
+  path: string;
+  code: string;
+  message: string;
+  /** The field to show an example of, and what ends the message without one. */
+  example?: { schema: unknown; path: string; otherwise?: string };
+}
+
+function draft(
+  path: string,
+  code: string,
+  message: string,
+  example?: IssueDraft["example"],
+): IssueDraft {
+  return { path, code, message, ...(example ? { example } : {}) };
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -70,9 +92,9 @@ function schemaTypeMatches(type: unknown, value: unknown): boolean {
  */
 function closestAlternativeIssues(
   alternatives: readonly unknown[],
-  results: readonly WorkflowResultValidationIssue[][],
+  results: readonly IssueDraft[][],
   value: unknown,
-): WorkflowResultValidationIssue[] | undefined {
+): IssueDraft[] | undefined {
   const matching = results.filter((_, index) => {
     const alternative = alternatives[index];
     return (
@@ -87,18 +109,8 @@ function closestAlternativeIssues(
   return matching.sort((left, right) => left.length - right.length)[0];
 }
 
-/**
- * Bounded validator for the JSON-Schema subset used by workflow result
- * contracts. Every issue names the field's path, what was expected there and,
- * within a bound per refusal, a short valid example.
- */
-export function validateWorkflowJsonSchema(
-  schema: JsonSchema | undefined,
-  value: unknown,
-): WorkflowResultValidationIssue[] {
-  if (!schema) return [];
-  const issues: WorkflowResultValidationIssue[] = [];
-  const examples = new JsonSchemaExamples();
+function collectIssues(schema: unknown, value: unknown): IssueDraft[] {
+  const issues: IssueDraft[] = [];
   const visit = (
     candidateSchema: unknown,
     candidate: unknown,
@@ -107,55 +119,63 @@ export function validateWorkflowJsonSchema(
   ): void => {
     if (issues.length >= WORKFLOW_JSON_SCHEMA_MAX_ISSUES) return;
     if (depth > WORKFLOW_JSON_SCHEMA_MAX_DEPTH) {
-      issues.push(issue(path, "too_deep", "Result exceeds the maximum nesting depth"));
+      issues.push(draft(path, "too_deep", "Result exceeds the maximum nesting depth"));
       return;
     }
     if (!record(candidateSchema)) return;
     if (Array.isArray(candidateSchema.anyOf)) {
       const alternatives = candidateSchema.anyOf;
-      const results: WorkflowResultValidationIssue[][] = [];
+      const results: IssueDraft[][] = [];
       for (const alternative of alternatives) {
-        const found = validateWorkflowJsonSchema(alternative as JsonSchema, candidate);
+        const found = collectIssues(alternative, candidate);
         if (found.length === 0) return;
         results.push(found);
       }
       const closest = closestAlternativeIssues(alternatives, results, candidate);
       if (closest) {
-        for (const found of closest)
-          issues.push(issue(`${path}${found.path.slice(1)}`, found.code, found.message));
+        const below = (inner: string) => `${path}${inner.slice(1)}`;
+        for (const { example, ...found } of closest)
+          issues.push({
+            ...found,
+            path: below(found.path),
+            ...(example ? { example: { ...example, path: below(example.path) } } : {}),
+          });
         return;
       }
       issues.push(
-        issue(
+        draft(
           path,
           "invalid_type",
-          `Expected ${jsonSchemaExpectation(candidateSchema)}, received ${describeJsonType(candidate)}${examples.text(candidateSchema, path)}`,
+          `Expected ${jsonSchemaExpectation(candidateSchema)}, received ${describeJsonType(candidate)}`,
+          { schema: candidateSchema, path },
         ),
       );
       return;
     }
     if (candidateSchema.const !== undefined && candidate !== candidateSchema.const) {
       issues.push(
-        issue(path, "invalid_value", `Value must equal ${JSON.stringify(candidateSchema.const)}`),
+        draft(path, "invalid_value", `Value must equal ${JSON.stringify(candidateSchema.const)}`),
       );
       return;
     }
     if (Array.isArray(candidateSchema.enum) && !candidateSchema.enum.includes(candidate)) {
       issues.push(
-        issue(
+        draft(
           path,
           "invalid_enum",
-          `Value must be one of ${candidateSchema.enum.map(String).join(", ")}${examples.text(candidateSchema, path)}`,
+          `Value must be one of ${candidateSchema.enum.map(String).join(", ")}`,
+          { schema: candidateSchema, path },
         ),
       );
       return;
     }
     if (!schemaTypeMatches(candidateSchema.type, candidate)) {
       issues.push(
-        issue(
+        draft(
           path,
           "invalid_type",
-          `Expected ${jsonSchemaExpectation(candidateSchema)}, received ${describeJsonType(candidate)}${examples.text(candidateSchema, path)}`,
+          `Expected ${jsonSchemaExpectation(candidateSchema)}, received ${describeJsonType(candidate)}`,
+          { schema: candidateSchema, path },
         ),
       );
       return;
@@ -163,19 +183,17 @@ export function validateWorkflowJsonSchema(
     if (typeof candidate === "number") {
       if (typeof candidateSchema.minimum === "number" && candidate < candidateSchema.minimum)
         issues.push(
-          issue(
+          draft(path, "too_small", `Value must be at least ${candidateSchema.minimum}`, {
+            schema: candidateSchema,
             path,
-            "too_small",
-            `Value must be at least ${candidateSchema.minimum}${examples.text(candidateSchema, path)}`,
-          ),
+          }),
         );
       if (typeof candidateSchema.maximum === "number" && candidate > candidateSchema.maximum)
         issues.push(
-          issue(
+          draft(path, "too_large", `Value must be at most ${candidateSchema.maximum}`, {
+            schema: candidateSchema,
             path,
-            "too_large",
-            `Value must be at most ${candidateSchema.maximum}${examples.text(candidateSchema, path)}`,
-          ),
+          }),
         );
     }
     if (typeof candidate === "string") {
@@ -184,10 +202,11 @@ export function validateWorkflowJsonSchema(
         candidate.length < candidateSchema.minLength
       )
         issues.push(
-          issue(
+          draft(
             path,
             "too_short",
-            `Text must contain at least ${candidateSchema.minLength} characters${examples.text(candidateSchema, path)}`,
+            `Text must contain at least ${candidateSchema.minLength} characters`,
+            { schema: candidateSchema, path },
           ),
         );
       if (
@@ -195,7 +214,7 @@ export function validateWorkflowJsonSchema(
         candidate.length > candidateSchema.maxLength
       )
         issues.push(
-          issue(
+          draft(
             path,
             "too_long",
             `Text must contain at most ${candidateSchema.maxLength} characters`,
@@ -208,10 +227,11 @@ export function validateWorkflowJsonSchema(
         candidate.length < candidateSchema.minItems
       )
         issues.push(
-          issue(
+          draft(
             path,
             "too_few_items",
-            `Array must contain at least ${candidateSchema.minItems} items${examples.text(candidateSchema, path)}`,
+            `Array must contain at least ${candidateSchema.minItems} items`,
+            { schema: candidateSchema, path },
           ),
         );
       if (
@@ -219,7 +239,7 @@ export function validateWorkflowJsonSchema(
         candidate.length > candidateSchema.maxItems
       )
         issues.push(
-          issue(
+          draft(
             path,
             "too_many_items",
             `Array must contain at most ${candidateSchema.maxItems} items`,
@@ -231,7 +251,7 @@ export function validateWorkflowJsonSchema(
           visit(candidateSchema.items, entry, `${path}[${index}]`, depth + 1),
         );
       if (candidate.length > WORKFLOW_JSON_SCHEMA_MAX_ARRAY_ITEMS)
-        issues.push(issue(path, "too_many_items", "Array exceeds the validation item limit"));
+        issues.push(draft(path, "too_many_items", "Array exceeds the validation item limit"));
       return;
     }
     if (!record(candidate)) return;
@@ -243,10 +263,11 @@ export function validateWorkflowJsonSchema(
       if (Object.hasOwn(candidate, key)) continue;
       const at = `${path}.${key}`;
       issues.push(
-        issue(
+        draft(
           at,
           "missing_field",
-          `Required field is missing: expected ${jsonSchemaExpectation(properties[key])}${examples.text(properties[key], at)}`,
+          `Required field is missing: expected ${jsonSchemaExpectation(properties[key])}`,
+          { schema: properties[key], path: at },
         ),
       );
     }
@@ -254,10 +275,11 @@ export function validateWorkflowJsonSchema(
       for (const key of Object.keys(candidate)) {
         if (!Object.hasOwn(properties, key))
           issues.push(
-            issue(
+            draft(
               `${path}.${key}`,
               "unknown_field",
-              `Field is not allowed. ${allowedFieldsText(properties)}${examples.text(candidateSchema, path) || "."}`,
+              `Field is not allowed. ${allowedFieldsText(properties)}`,
+              { schema: candidateSchema, path, otherwise: "." },
             ),
           );
       }
@@ -269,4 +291,26 @@ export function validateWorkflowJsonSchema(
   };
   visit(schema, value, "$", 0);
   return issues.slice(0, WORKFLOW_JSON_SCHEMA_MAX_ISSUES);
+}
+
+/**
+ * Bounded validator for the JSON-Schema subset used by workflow result
+ * contracts. Every issue names the field's path, what was expected there and,
+ * within a bound per refusal, a short valid example.
+ */
+export function validateWorkflowJsonSchema(
+  schema: JsonSchema | undefined,
+  value: unknown,
+): WorkflowResultValidationIssue[] {
+  if (!schema) return [];
+  const examples = new JsonSchemaExamples();
+  return collectIssues(schema, value).map(({ path, code, message, example }) =>
+    issue(
+      path,
+      code,
+      example
+        ? message + (examples.text(example.schema, example.path) || (example.otherwise ?? ""))
+        : message,
+    ),
+  );
 }

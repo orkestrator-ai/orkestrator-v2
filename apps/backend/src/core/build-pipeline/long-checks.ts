@@ -57,8 +57,10 @@ import {
   type ReviewValidationScope,
 } from "@orkestrator/protocol/review-workflow";
 import { probeReviewWorktreeOnce } from "../review/index.js";
+import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import type { PersistedBuildPipeline } from "../models.js";
 import {
+  callerMayUseStageTools,
   callerOwnsPipelineSession,
   keyInformationAuthor,
   pipelineRecordForEnvironment,
@@ -225,22 +227,24 @@ export function longCheckOwnerSession(
  * environment's policy allows one: false where {@link longCheckOwnerSession}
  * or the session's own policy refuses for as long as the session lives.
  *
- * Tools are listed before a new stage session is on the record, so a session
- * is judged only once it is. A connection that names no caller is shared and
- * outlives a stage, so only what no stage of this pipeline can do counts.
+ * An ordinary tab is never a stage's worker. A worker's tools may be listed
+ * before its session is on the record, so while no session of the stage runs
+ * it is judged by the stage alone. A connection that names no caller is shared
+ * and outlives a stage, so only what no stage of this pipeline can do counts.
  */
 function couldStartLongCheck(pipeline: BuildPipeline, scope: KeyInformationScope): boolean {
   if (testsRunAfterFixes(pipeline)) return false;
   if (!scope.tabId && !scope.workflowResultKey) return true;
+  if (scope.tabId && !isPipelineWorkerTabId(scope.tabId)) return false;
   const phase = pipeline.phase === "paused" ? pipeline.pausedFromPhase : pipeline.phase;
   if (!phase || !isActiveBuildPhase(phase)) return false;
   const stage = keyInformationAuthor(pipeline);
   if (!(PIPELINE_LONG_CHECK_PHASES as readonly string[]).includes(stage)) return false;
   const session = sessionForCurrentPhase(pipeline);
-  return !(
-    session?.status === "running" &&
+  if (session?.status !== "running" || session.phase !== stage) return true;
+  return (
     callerOwnsPipelineSession(pipeline, session, scope) &&
-    session.detachedLongChecksAllowed !== true
+    session.detachedLongChecksAllowed === true
   );
 }
 
@@ -544,7 +548,7 @@ export function createBuildPipelineLongCheckHost(deps: {
   return {
     async offer(scope) {
       const pipeline = await owner(scope);
-      if (!pipeline) return false;
+      if (!pipeline || !callerMayUseStageTools(pipeline, scope)) return false;
       const start =
         couldStartLongCheck(pipeline, scope) &&
         (await deps.assertExecutionAllowed(pipeline.environmentId).then(

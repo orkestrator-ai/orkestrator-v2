@@ -169,10 +169,10 @@ describe("agent MCP tools/list cache", () => {
   });
 
   test("a probe that changes before registration is served but not kept", async () => {
-    let reads = 0;
+    let probes = 0;
     server.setKeyInformationToolHost({
       // The probe sees an owner; the registration a moment later does not.
-      read: async () => (++reads % 2 === 1 ? ({} as never) : null),
+      offer: async () => (++probes % 2 === 1 ? "report" : false),
       update: async () => {
         throw new Error("not used");
       },

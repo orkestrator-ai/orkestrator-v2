@@ -17,7 +17,7 @@ import {
   recordReviewIssuesInKeyInformation,
   recordVerdictInKeyInformation,
   type BuildPipelineKeyInformationHost,
-  type KeyInformationScope,
+  type KeyInformationOffer,
   type KeyInformationView,
 } from "./key-information.js";
 import { registerKeyInformationTools } from "./key-information-tools.js";
@@ -331,6 +331,49 @@ describe("the key information host", () => {
       expect(mixed.keyInformation?.summary).toBe("Build summary");
       expect(mixed.keyInformation?.notDone).toEqual(["Later"]);
     }
+  });
+
+  test("offers each caller only what an update from it could write", async () => {
+    const ordinary = { ...SCOPE, tabId: "ordinary-tab" };
+    const stranger = { ...SCOPE, workflowResultKey: "another-workflow" };
+    const { host, store } = memoryHost([buildingPipeline()]);
+    expect(await host.offer(BUILD_WORKER)).toBe("build");
+    expect(await host.offer(ordinary)).toBe("report");
+    expect(await host.offer(stranger)).toBe(false);
+    expect(await host.offer(SCOPE)).toBe("build");
+    expect(await host.offer({ ...SCOPE, environmentId: "elsewhere" })).toBe(false);
+
+    for (const [phase, offered] of [
+      ["reworking", "summary"],
+      ["addressing-findings", "summary"],
+      ["verifying", "report"],
+      ["reviewing", false],
+    ] as const) {
+      const worker = enterStage(store, phase, `${phase}-0`);
+      store.get("pipeline-1")!.sessions.at(-1)!.structuredRequestId = `${phase}-result`;
+      expect(await host.offer(worker)).toBe(offered);
+      expect(await host.offer({ ...SCOPE, workflowResultKey: `${phase}-result` })).toBe(offered);
+      expect(await host.offer(ordinary)).toBe("report");
+      // The Build before it is no longer the running one.
+      expect(await host.offer(BUILD_WORKER)).toBe("report");
+      // A shared connection lists its tools once and then serves every stage.
+      expect(await host.offer(SCOPE)).toBe("build");
+    }
+  });
+
+  test("a paused worker, and one whose session is not recorded yet, keep their stage's fields", async () => {
+    const { host, store } = memoryHost([buildingPipeline()]);
+    Object.assign(store.get("pipeline-1")!, { phase: "paused", pausedFromPhase: "building" });
+    expect(await host.offer(BUILD_WORKER)).toBe("build");
+
+    const starting = { ...SCOPE, tabId: pipelineWorkerTabId("pipeline-1:rework:1:new") };
+    const pending = memoryHost([pipeline({ phase: "reworking" })]).host;
+    expect(await pending.offer(starting)).toBe("summary");
+    const reviewing = memoryHost([pipeline({ phase: "reviewing" })]).host;
+    expect(await reviewing.offer(starting)).toBe(false);
+    // A Multi Review's worker in the same environment is no stage of this pipeline.
+    const foreign = { ...SCOPE, tabId: pipelineWorkerTabId("review-1:reviewer:0") };
+    expect(await memoryHost([pipeline()]).host.offer(foreign)).toBe("report");
   });
 
   test("reads the owning pipeline's view and records an update as its stage and round", async () => {
@@ -651,12 +694,16 @@ describe("what the supervisor records", () => {
 });
 
 describe("the key information tools", () => {
-  function fixedHost(view: KeyInformationView | null): BuildPipelineKeyInformationHost & {
+  function fixedHost(
+    view: KeyInformationView | null,
+    offer: KeyInformationOffer = "build",
+  ): BuildPipelineKeyInformationHost & {
     patches: unknown[];
   } {
     const patches: unknown[] = [];
     return {
       patches,
+      offer: async () => (view ? offer : false),
       read: async () => view,
       update: async (_scope, patch) => {
         patches.push(patch);
@@ -743,6 +790,7 @@ describe("the key information tools", () => {
   test("send a summary with the caller's authenticated identity", async () => {
     const scopes: unknown[] = [];
     const host: BuildPipelineKeyInformationHost = {
+      offer: async () => "build",
       read: async () => view,
       update: async (scope) => {
         scopes.push(scope);
@@ -835,17 +883,10 @@ describe("the key information tools", () => {
     expect(host.patches).toHaveLength(0);
   });
 
-  const stageView = (author: KeyInformationView["author"]): KeyInformationView => ({
-    ...view,
-    author,
-  });
-  const updateTool = async (
-    author: KeyInformationView["author"],
-    scope: KeyInformationScope = WORKER,
-  ) => {
+  const updateTool = async (offer: KeyInformationOffer) => {
     const server = new McpServer({ name: "test", version: "1.0.0" });
     const register = spyOn(server, "registerTool");
-    await registerKeyInformationTools(server, fixedHost(stageView(author)), scope);
+    await registerKeyInformationTools(server, fixedHost(view, offer), SCOPE);
     const config = register.mock.calls.find(
       ([name]) => name === "update_key_information",
     )![1] as unknown as {
@@ -858,31 +899,25 @@ describe("the key information tools", () => {
       text: `${config.description} ${JSON.stringify(schema)}`,
     };
   };
-  const WORKER = { ...SCOPE, tabId: "worker-tab" };
   const OUTCOME_FIELDS = ["continueReview", "stopKind", "stopReason"];
 
-  test("only Build is offered the choice whether review continues", async () => {
+  test("publish only the fields of the caller's offer", async () => {
     const build = await updateTool("build");
     expect(build.fields).toEqual(expect.arrayContaining([...OUTCOME_FIELDS, "summary"]));
     expect(build.text).toContain("`continueReview`");
-    for (const author of ["rework", "address-findings", "verify", "package-preparation"] as const) {
-      const stage = await updateTool(author);
+    for (const offer of ["summary", "report"] as const) {
+      const stage = await updateTool(offer);
       for (const field of OUTCOME_FIELDS) expect(stage.text).not.toContain(field);
       expect(stage.fields).toEqual(expect.arrayContaining(["tests", "issues", "verification"]));
-      expect(stage.fields.includes("summary")).toBe(
-        author === "rework" || author === "address-findings",
-      );
+      expect(stage.fields.includes("summary")).toBe(offer === "summary");
     }
-    // A shared connection lists its tools once and then serves every stage.
-    expect((await updateTool("verify", SCOPE)).fields).toEqual(
-      expect.arrayContaining([...OUTCOME_FIELDS, "summary"]),
-    );
   });
 
   test("a stage that sends a field it was not offered gets the host's reason", async () => {
     const calls: unknown[] = [];
     const host: BuildPipelineKeyInformationHost = {
-      read: async () => stageView("verify"),
+      offer: async () => "report",
+      read: async () => view,
       update: async (_scope, patch, outcome) => {
         calls.push([patch, outcome]);
         throw new Error("Only the running Build stage can report that.");
@@ -891,7 +926,7 @@ describe("the key information tools", () => {
     const refused = await callToolInProcess(
       async () => {
         const server = new McpServer({ name: "test", version: "1.0.0" });
-        await registerKeyInformationTools(server, host, WORKER);
+        await registerKeyInformationTools(server, host, SCOPE);
         return server;
       },
       "update_key_information",
@@ -941,14 +976,22 @@ describe("the key information tools", () => {
       ).toBe(false);
     expect(host.patches).toEqual([expected, expected]);
     // A client that checks arguments against the published schema lets both through.
-    const { text } = await updateTool("verify");
+    const { text } = await updateTool("report");
     expect(text).toContain("Accepted in place of `name`.");
     expect(text).toContain("Accepted in place of `check`.");
   });
 
-  test("a refused section is answered with a valid update of that section", async () => {
+  test("a refused field is answered with a valid update of that field", async () => {
     const host = fixedHost(view);
     const broken: Record<string, unknown> = {
+      framing: "bug",
+      summary: 1,
+      statement: ["x"],
+      context: 1,
+      solution: null,
+      continueReview: "yes",
+      stopKind: "later",
+      stopReason: 1,
       workDone: "Did the work",
       notDone: "Nothing",
       decisions: [{ decision: "x" }],
@@ -963,6 +1006,9 @@ describe("the key information tools", () => {
       expect(refused.isError).toBe(true);
       expect(refused.text).toContain(section);
       const example = refused.text.split(`Example ${section} update\n`)[1]!.split("\n")[0]!;
+      expect(Object.keys(JSON.parse(example) as object)).toContain(section);
+      // Only the field at fault: another section's example would replace it.
+      expect(refused.text.match(/^Example .* update$/gm)).toEqual([`Example ${section} update`]);
       expect(
         (
           await callToolInProcess(
@@ -974,6 +1020,19 @@ describe("the key information tools", () => {
       ).toBe(false);
     }
     expect(host.patches).toHaveLength(Object.keys(broken).length);
+  });
+
+  test("a refusal suggests no field the caller was not offered", async () => {
+    const host = fixedHost(view, "report");
+    for (const input of [{ continueReview: "yes" }, { summary: 1 }]) {
+      const refused = await callToolInProcess(toolFactory(host), "update_key_information", input);
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("Expected arguments");
+      expect(refused.text).not.toMatch(/^Example .* update$/m);
+    }
+    // A call that names no field still gets a whole example.
+    const empty = await callToolInProcess(toolFactory(host), "update_key_information", {});
+    expect(empty.text).toContain("Example verification update");
   });
 
   test("accept sections sent as JSON text, and point at where broken JSON text fails", async () => {
@@ -1148,6 +1207,7 @@ describe("AgentToolsServer with a key information host", () => {
 
     let owned = false;
     server.setKeyInformationToolHost({
+      offer: async (scope) => (owned && scope.environmentId === "env-1" ? "build" : false),
       read: async (scope) =>
         owned && scope.environmentId === "env-1"
           ? {

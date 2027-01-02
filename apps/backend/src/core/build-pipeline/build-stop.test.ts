@@ -279,6 +279,7 @@ describe("the update_key_information tool", () => {
     const calls: unknown[][] = [];
     return {
       calls,
+      offer: async () => "build",
       read: async () => view,
       update: async (_scope, patch, outcome) => {
         calls.push([patch, outcome]);

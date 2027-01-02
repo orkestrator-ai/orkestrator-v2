@@ -436,8 +436,24 @@ export class AgentMailboxDirectory {
    * and `none` for a tab without one now. A tab can still gain one, for
    * example once its agent is chosen; a background session's tab never does,
    * but nothing on record tells the two apart.
+   *
+   * Mailboxes follow a saved layout a moment later, and an agent can connect
+   * before they do. What it is told then lasts as long as its connection, so
+   * `none` is answered only from a directory that has caught up.
    */
   async agentMailTabState(
+    environmentId: string,
+    tabId: string,
+  ): Promise<"ready" | "none" | "never"> {
+    const stored = await this.storedAgentMailTabState(environmentId, tabId);
+    if (stored !== "none") return stored;
+    // Without a saved layout there is no tab to catch up with.
+    if (!(await this.repos.sessions.getPaneLayout(environmentId))) return stored;
+    await this.ensureAgentMailDirectoryFresh([environmentId]);
+    return this.storedAgentMailTabState(environmentId, tabId);
+  }
+
+  private async storedAgentMailTabState(
     environmentId: string,
     tabId: string,
   ): Promise<"ready" | "none" | "never"> {

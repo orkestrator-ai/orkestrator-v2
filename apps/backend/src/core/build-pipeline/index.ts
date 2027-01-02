@@ -55,7 +55,7 @@ export { buildPipelineCriteriaReport, criteriaNoticeLines } from "./criteria-rep
 export { buildPipelineDetailFingerprint } from "./detail-fingerprint.js";
 export { settleTicketsOfDeletedEnvironment } from "./kanban-environment-deleted.js";
 export { buildPipelineKanbanUpdate, type BuildPipelineKanbanUpdate } from "./kanban-lifecycle.js";
-export type { BuildPipelineKeyInformationHost } from "./key-information.js";
+export type { BuildPipelineKeyInformationHost, KeyInformationOffer } from "./key-information.js";
 export { registerLongCheckTools } from "./long-check-tools.js";
 export type { BuildPipelineLongCheckHost, LongCheckOffer } from "./long-checks.js";
 export {

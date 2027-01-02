@@ -5,7 +5,11 @@ import {
   parseReviewValidationPlan,
   ReviewValidationPlanError,
   reviewValidationPlanIssues,
+  REVIEW_VALIDATION_PLAN_SCHEMA,
+  REVIEW_VALIDATION_PLAN_V1_SCHEMA,
 } from "./review-validation.js";
+import { graphBuiltInType } from "./graphs/types.js";
+import { validateWorkflowJsonSchema } from "./workflow-json-schema.js";
 
 const command = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
@@ -23,6 +27,48 @@ const plan = (commands: unknown[], overrides: Record<string, unknown> = {}) => (
   commands,
   limitations: [],
   ...overrides,
+});
+
+describe("what the schema check says of a plan", () => {
+  const exampleOf = (message: string) => JSON.parse(message.split("Example: ")[1]!) as unknown;
+
+  test("its example for each missing command field is one the plan's own check accepts", () => {
+    for (const schema of [
+      REVIEW_VALIDATION_PLAN_SCHEMA,
+      graphBuiltInType("validation-plan@2")!.schema,
+    ])
+      for (const field of Object.keys(command("unit"))) {
+        const { [field]: _left, ...partial } = command("unit") as Record<string, unknown>;
+        const [issue] = validateWorkflowJsonSchema(schema, plan([partial]));
+        expect(issue!.path).toBe(`$.commands[0].${field}`);
+        const repaired = plan([{ ...partial, [field]: exampleOf(issue!.message) }]);
+        expect(reviewValidationPlanIssues(repaired)).toEqual([]);
+      }
+  });
+
+  test("its example for a malformed command, or for the whole list, is accepted too", () => {
+    for (const schema of [REVIEW_VALIDATION_PLAN_SCHEMA, REVIEW_VALIDATION_PLAN_V1_SCHEMA]) {
+      const [entry] = validateWorkflowJsonSchema(schema, plan(["bun test"]));
+      const withEntry = plan([exampleOf(entry!.message)]);
+      const [list] = validateWorkflowJsonSchema(schema, { ...withEntry, commands: "bun test" });
+      for (const repaired of [withEntry, plan(exampleOf(list!.message) as unknown[])]) {
+        expect(validateWorkflowJsonSchema(schema, repaired)).toEqual([]);
+        expect(reviewValidationPlanIssues(repaired)).toEqual([]);
+      }
+    }
+  });
+
+  test("a missing HEAD is described, with no example to copy", () => {
+    const { headRef: _headRef, ...partial } = plan([command("unit")]);
+    expect(validateWorkflowJsonSchema(REVIEW_VALIDATION_PLAN_SCHEMA, partial)).toEqual([
+      {
+        path: "$.headRef",
+        code: "missing_field",
+        message:
+          "Required field is missing: expected the full 40-character lowercase SHA of the current HEAD (`git rev-parse HEAD`)",
+      },
+    ]);
+  });
 });
 
 describe("what a refused validation plan says", () => {

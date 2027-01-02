@@ -617,6 +617,7 @@ describe("agent Kanban tools", () => {
     await server.start();
     const seen: unknown[] = [];
     server.setKeyInformationToolHost({
+      offer: async () => "build",
       read: async () => ({
         pipelineId: "p",
         taskTitle: "Build",
@@ -898,6 +899,7 @@ describe("agent Kanban tools", () => {
 
     // A pipeline owner would expose both key-information tools on other result sessions.
     const pipelineHost = {
+      offer: async () => "build" as const,
       read: async () => ({
         pipelineId: "pipeline-1",
         taskTitle: "Build",
@@ -1494,6 +1496,16 @@ describe("agent Kanban tools", () => {
     expect(instructions).toContain("pass it as tabId");
     expect(instructions).not.toContain("opencode-a");
     expect(directoryReads).toBe(0);
+    // Its tools ask for an inbox check only of a turn that was given an address.
+    const tools = (await rpc(connection.url, connection.token, "tools/list")).body.result?.tools;
+    const mail = (tools ?? []).filter(({ name }) =>
+      (AGENT_MAIL_TOOL_NAMES as readonly string[]).includes(name),
+    );
+    expect(mail).toHaveLength(AGENT_MAIL_TOOL_NAMES.length);
+    for (const { description } of mail) {
+      expect(description).not.toContain("Check at task and coordination boundaries");
+      expect(description).toContain("Without an address, leave agent mail alone");
+    }
   });
 
   test("a tab is told to check its inbox only while it has a mailbox", async () => {

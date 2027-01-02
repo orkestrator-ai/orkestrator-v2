@@ -21,6 +21,7 @@ import {
   TEST_SECRET,
 } from "../credentials/service-test-support.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { stageToolsWorld } from "../build-pipeline/stage-tools-test-support.js";
 import { createDiscoveryPrompt } from "../review/prompts.js";
 import { StorageService } from "../storage/service.js";
 import { graphOutputSlotInput } from "../workflows/result-graph-output.js";
@@ -330,6 +331,16 @@ liveTest(
       const p = provider!;
       const resultKey = crypto.randomUUID();
       await results.prepare({ ...RESULT_SCOPE, resultKey, kind: "review-report" });
+      // The Review of a build pipeline, whose other stages write to its record.
+      const pipeline = stageToolsWorld({
+        environmentId: "e1",
+        projectId: "p1",
+        phase: "reviewing",
+        stage: "review",
+        resultKey,
+      });
+      tools.setKeyInformationToolHost(pipeline.keyInformation);
+      tools.setLongCheckToolHost(pipeline.longChecks);
       const agentMcp = tools.workflowResultConnection("e1", "p1", "host", resultKey, "opencode");
       const id = await p.createSession("review", "report", {
         model: "fixture/fixture",
@@ -360,14 +371,17 @@ liveTest(
       })}`;
       const from = fixture!.model.calls.length;
       const turn = { agentMcp, workflowResultTool: "submit_review_report" };
-      const send = async (requestId: string, text: string, result: unknown) => {
-        await p.send(
-          id,
-          `${text}\nRUN_TOOL:${server}_submit_review_report ${JSON.stringify({ result })}`,
-          { requestId, readOnly: true, workflowResultKey: resultKey, ...turn },
-        );
+      const call = async (requestId: string, text: string, tool: string, args: object) => {
+        await p.send(id, `${text}\nRUN_TOOL:${server}_${tool} ${JSON.stringify(args)}`, {
+          requestId,
+          readOnly: true,
+          workflowResultKey: resultKey,
+          ...turn,
+        });
         await settled(id, requestId);
       };
+      const send = (requestId: string, text: string, result: unknown) =>
+        call(requestId, text, "submit_review_report", { result });
       await p.prepareDispatch(id, turn);
 
       // A wrong field comes back named, with what was expected and an example.
@@ -379,6 +393,11 @@ liveTest(
       expect(lastToolResult()).toContain("$.reviewScope.commit");
       expect(lastToolResult()).toContain("Example: ");
       expect(await results.structured(resultKey)).toBeNull();
+
+      // The pipeline's own record and checks are out of a reviewer's reach.
+      await call("record-1", "Record it.", "update_key_information", { notDone: ["Nothing"] });
+      expect(lastToolResult()).toContain("No tool named");
+      expect(pipeline.pipeline.keyInformation).toBeUndefined();
 
       await send("report-2", "Correct the report.", STRUCTURED_REVIEW_REPORT_EXAMPLE);
       expect(await results.structured(resultKey)).toMatchObject({
@@ -395,6 +414,9 @@ liveTest(
       const offered = fixture!.model.calls.findLast((call) => call.lastRole === "user")!.tools;
       expect(offered).not.toContain("write");
       expect(offered).not.toContain("edit");
+      expect(offered).toContain(`${server}_submit_review_report`);
+      for (const tool of [...KEY_INFORMATION_TOOL_NAMES, ...PIPELINE_LONG_CHECK_TOOL_NAMES])
+        expect(offered).not.toContain(`${server}_${tool}`);
     });
   },
   120_000,
@@ -502,6 +524,7 @@ liveTest(
         keyInformation: null,
       };
       tools.setKeyInformationToolHost({
+        offer: async () => "report",
         read: async () => view,
         update: async (_scope, patch) => {
           updates.push(patch);

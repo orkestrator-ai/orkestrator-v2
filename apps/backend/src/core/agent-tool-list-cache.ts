@@ -22,12 +22,9 @@ import type { AgentMailOffer } from "./agent-tools-messaging.js";
 import type {
   BuildPipelineKeyInformationHost,
   BuildPipelineLongCheckHost,
+  KeyInformationOffer,
   LongCheckOffer,
 } from "./build-pipeline/index.js";
-import {
-  type KeyInformationOffer,
-  keyInformationOffer,
-} from "./build-pipeline/key-information-tools.js";
 
 /** Most lists kept. Each general-server list is about 53 KB serialized. */
 export const AGENT_TOOL_LIST_CACHE_MAX_ENTRIES = 128;
@@ -217,7 +214,7 @@ export async function lookUpToolList(
   scope: AgentToolScope,
   decided: Omit<AgentToolListGates, keyof HelperGates>,
   probes: {
-    keyInformation: Pick<BuildPipelineKeyInformationHost, "read"> | null;
+    keyInformation: Pick<BuildPipelineKeyInformationHost, "offer"> | null;
     longChecks: Pick<BuildPipelineLongCheckHost, "offer"> | null;
     linearFiles: { offered(scope: GateProbe): Promise<boolean> } | null;
   },
@@ -226,12 +223,11 @@ export async function lookUpToolList(
   keep(server: McpServer): (registered: HelperGates) => void;
 }> {
   const probeScope = { environmentId: scope.environmentId, projectId: scope.projectId };
-  // A tab's stage decides what it is offered; see `keyInformationOffer`.
+  // Who the tab is decides what it is offered; see `keyInformationOffer`.
   const caller = scope.tabId ? { ...probeScope, tabId: scope.tabId } : probeScope;
   const predicted: HelperGates = {
-    keyInformation: probes.keyInformation
-      ? await keyInformationOffer(probes.keyInformation, caller)
-      : false,
+    keyInformation:
+      (await probes.keyInformation?.offer(caller).catch(() => false as const)) ?? false,
     longChecks: (await probes.longChecks?.offer(caller).catch(() => false as const)) ?? false,
     linearFiles: !!(await probes.linearFiles?.offered(probeScope).catch(() => false)),
   };

@@ -20,6 +20,7 @@ import {
   taskSnapshotCriteria,
 } from "../build-pipeline.js";
 import type { GitHubPullRequestChecksState } from "../github-pull-requests.js";
+import { cloneJsonSchema } from "../json-schema-hint.js";
 import { reviewPackageArtifactPath } from "../review-artifacts.js";
 import {
   GRAPH_ADDRESS_FINDINGS_RESULT_V2_SCHEMA,
@@ -976,7 +977,7 @@ function builtInDefinition(spec: BuiltInSpec): GraphBuiltInTypeDefinition {
     label: spec.label,
     description: spec.description,
     family: spec.family,
-    schema: structuredClone(spec.schema),
+    schema: cloneJsonSchema(spec.schema),
     storage: spec.storage ?? "value",
     budgets: { ...spec.budgets },
     ...(spec.items ? { items: { ...spec.items } } : {}),

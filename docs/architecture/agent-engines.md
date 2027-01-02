@@ -2579,8 +2579,12 @@ the first submission the normal path:
   MCP SDK's own text (`data must NOT have additional properties`) does not say
   which field. `jsonSchemaField` reports the contract walker's issues instead:
   each path, the fields allowed beside an unknown one, and the type received.
-  Every refusal also says what the field expects and gives a short valid
-  example built from the contract (`json-schema-hint.ts`).
+  A refusal for a missing or malformed field also says what the field expects
+  and, within a bound per refusal, gives a short valid example built from the
+  contract (`json-schema-hint.ts`). Where a later check accepts less than the
+  schema, as for a validation plan, `hintJsonSchema` keeps its words and example
+  beside the schema. A value only the repository knows, such as HEAD, has no
+  example, and a refused citation or plan value keeps its check's own words.
 - A reviewer's prompt carries one complete valid report
   (`STRUCTURED_REVIEW_REPORT_EXAMPLE`), which its own test checks against the
   contract.
@@ -3078,9 +3082,10 @@ probes with a scripted local model):
    all such servers; a result turn allows its own tools on its own server, and
    the rules are restored when the turn settles. A turn without a result
    removes the server. The mail, key information and long check tools are
-   allowed there too (`openCodeWorkflowResultPermissionRules`): the server lists
-   them only to a build pipeline stage that can use them, and without the rule
-   OpenCode hid tools the stage's prompt asks for.
+   allowed there too (`openCodeWorkflowResultPermissionRules`): the server has
+   them only for a build pipeline stage that can use them, never for a reviewer
+   or a turn outside the pipeline (`callerMayUseStageTools`), and without the
+   rule OpenCode hid tools the stage's prompt asks for.
 3. **Session check.** The server refuses a call whose `_meta` names another
    session than the signed one, or none (`workflows/result-session.ts`), and
    refuses an OpenCode attempt whose credential was signed for no session. A

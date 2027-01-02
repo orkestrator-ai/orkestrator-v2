@@ -175,8 +175,10 @@ function parseTurn(options: OpenCodeWorkflowResultTurn) {
  * server: each slot's submission and validation tool, status, a reviewer's
  * `report_finding`, a graph activation's extra tools, mail, and the key
  * information and long check tools a build pipeline stage's prompt asks for.
- * The server lists those last two only to a stage that can use them, so
- * allowing them here offers nothing to any other turn. Everything else on
+ * The server registers those last two only for a stage of the pipeline that
+ * can use them, never for a reviewer or a turn outside it
+ * (`callerMayUseStageTools`), so allowing them here opens nothing to any other
+ * turn. Everything else on
  * that server stays denied by the session's isolation rules
  * (`permissions.ts`), which also cover every other session's server.
  */

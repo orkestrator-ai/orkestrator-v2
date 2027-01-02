@@ -8,6 +8,7 @@
 import {
   CHANGE_TEST_LIMITS,
   forgetFixAsked,
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   requiresChangeTests,
@@ -75,6 +76,7 @@ import {
 } from "./partial-runs.js";
 import type { PlannedTestRun } from "./planner.js";
 import { keepPassesBesideSkips, skipCheckGoesOn } from "./skip-check.js";
+import { markPartStarted, partCommand, readPart, runWhole, unmarkParts } from "./test-parts.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
@@ -136,6 +138,9 @@ function settle(
   delete item.detail;
   delete item.failedFiles;
   delete item.continued;
+  delete item.part?.run;
+  delete item.part?.passed;
+  if (outcome.status === "failed") runWhole(item, "It failed before.");
   item.status = outcome.status;
   item.headRef = run.plan.headRef;
   item.runId = run.id;
@@ -1023,13 +1028,58 @@ function settleContinued(
   }
 }
 
+/** Settles the entry of a command that held only the part of its file a step asked for. */
+function settlePart(
+  state: ChangeTestState,
+  item: ChangeTestItem,
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+): void {
+  const outcome = readPart(item, result, report);
+  if (outcome.status === "stopped") {
+    const machineProblem = requiresChangeTests(state)
+      ? machineProblemOf(result, run, report)
+      : undefined;
+    const detail =
+      machineProblem ?? (result.limitation?.trim() || "The run stopped before this finished.");
+    settle(item, result, run, { status: "unfinished", detail, machineProblem });
+    if (TIMED_OUT.test(result.limitation?.trim() ?? "")) noteTimeout(item, result, run, report);
+    return;
+  }
+  const { detail } = outcome;
+  if (outcome.status === "skipped") {
+    settle(item, result, run, { status: "skipped", detail });
+    // Says that only a part of it ran, for a later request for more of the file.
+    item.part!.passed = {
+      runId: run.id,
+      commandId: result.id,
+      passed: 0,
+      skipped: outcome.skipped,
+    };
+    return;
+  }
+  // Never `passed`: that is for the whole file, also where a version without parts reads it.
+  settle(item, result, run, { status: "unfinished", detail });
+  if (outcome.status === "whole") {
+    runWhole(item, outcome.why);
+    item.part!.owed = true;
+    return;
+  }
+  const { passed, skipped } = outcome;
+  item.part!.passed = { runId: run.id, commandId: result.id, passed, skipped };
+  delete item.machineRetried;
+}
+
 /** Records that a run started for these entries. */
 export function markRunStarted(
   state: ChangeTestState,
   run: ReviewValidationRun,
   itemsByCommand: ReadonlyMap<string, string[]>,
   reason?: string,
-  planned: Partial<Pick<PlannedTestRun, "partable" | "continued">> & { environment?: string } = {},
+  planned: Partial<Pick<PlannedTestRun, "partable" | "continued" | "parts">> & {
+    environment?: string;
+  } = {},
 ): void {
   const items = new Map(state.items.map((item) => [item.id, item]));
   let started = 0;
@@ -1050,6 +1100,7 @@ export function markRunStarted(
     }
   }
   for (const [commandId, unit] of planned.continued ?? []) markContinued(unit, run.id, commandId);
+  for (const [commandId, unit] of planned.parts ?? []) markPartStarted(unit, run.id, commandId);
   state.status = "running";
   state.attempts += 1;
   state.runs = [
@@ -1183,7 +1234,8 @@ export function settleTestRun(
   for (const result of run.results) {
     const own = mine.filter(
       (item) =>
-        (item.commandId ?? continuedCommand(state, item, run.id)) === result.id && !item.coveredBy,
+        (item.commandId ?? partCommand(item, run.id) ?? continuedCommand(state, item, run.id)) ===
+          result.id && !item.coveredBy,
     );
     if (own.length === 0) continue;
     const continues = own[0]!.commandId === undefined;
@@ -1196,6 +1248,7 @@ export function settleTestRun(
     if (expired || unstarted) {
       waited = true;
       unmarkContinued(state, run.id, result.id);
+      unmarkParts(state, run.id, result.id);
       const covering = new Set(own.map((item) => item.id));
       for (const item of mine) {
         if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
@@ -1205,12 +1258,17 @@ export function settleTestRun(
       continue;
     }
     const report = reports.get(result.id);
+    if (partCommand(own[0]!, run.id) === result.id && result.status !== "skipped") {
+      settlePart(state, own[0]!, result, run, report);
+      continue;
+    }
     if (continues && result.status !== "skipped") {
       settleContinued(state, own, result, run, report, after.environment);
       continue;
     }
     // A wider command ran in its place, and that one ran all of it.
     unmarkContinued(state, run.id, result.id);
+    if (partCommand(own[0]!, run.id)) runWhole(own[0]!, "Another command ran in its place.");
     const listed = withListedFiles(entry, result, own, report, after);
     settleCommand(own, result, run, listed, strict, state.cannotRunHere);
     keepPartialRuns(state, entry, result, own, report);
@@ -1280,7 +1338,7 @@ function requeue(items: ChangeTestItem[], reason: (item: ChangeTestItem) => stri
 
 /** An entry that never started (no such file) gains nothing from a rerun. */
 const gaveNoResult = (item: ChangeTestItem): boolean =>
-  item.status === "unfinished" && item.runId !== undefined && !item.gap;
+  item.status === "unfinished" && item.runId !== undefined && !item.gap && !isPassedPart(item);
 
 /**
  * Puts entries without a result back in the queue. Returns how many another
@@ -1306,6 +1364,8 @@ export function requeueUnfinished(state: ChangeTestState): number {
       !item.besideSkip &&
       !tooLong(item) &&
       (isOwed(state, item) ||
+        // A part that did not do: now all of its file runs.
+        item.part?.owed === true ||
         (!isSpent(state, item) &&
           (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)))),
   );
@@ -1314,7 +1374,10 @@ export function requeueUnfinished(state: ChangeTestState): number {
     (item) => gaveNoResult(item) && item.besideSkip !== undefined && !goesOn(item),
   );
   for (const item of open) {
-    if (isOwed(state, item)) continue;
+    if (isOwed(state, item) || item.part?.owed) {
+      delete item.part?.owed;
+      continue;
+    }
     if (item.machineProblem) item.machineRetried = true;
   }
   const queued = new Set(open.map((item) => item.id));
@@ -1338,7 +1401,7 @@ export function requeueForRetry(state: ChangeTestState): number {
   renewPartialRuns(state);
   const items = state.items.filter(
     (item) =>
-      (item.status === "unfinished" && item.runId !== undefined) ||
+      (item.status === "unfinished" && item.runId !== undefined && !isPassedPart(item)) ||
       isSkippedTestFile(item) ||
       (item.status === "failed" &&
         (item.gap !== undefined || !isPreExistingChangeTestFailure(item))),

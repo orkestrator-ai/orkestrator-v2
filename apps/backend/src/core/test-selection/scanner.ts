@@ -33,6 +33,8 @@ export interface ChangeTestScanInput {
   since: Array<{ headRef: string; tests: string[] }>;
   /** Sentences a step quotes from the project's instructions, to look up. */
   quotes?: string[];
+  /** Test files of which a step asked for a part only. */
+  parts?: string[];
   budgetMs?: number;
 }
 
@@ -132,6 +134,12 @@ export interface ChangeTestScan {
     file: string | null;
     passages?: Array<{ text: string; intro?: string }>;
   }>;
+  /**
+   * For each test file of which only a part is to run: the changed helper or shared
+   * setting that may concern all of it, or null without one. `traced` is false when
+   * nothing shows that the file uses it.
+   */
+  parts?: Array<{ file: string; via: string | null; traced?: false }>;
   /** Changed code files no scanned test uses directly. */
   untested: string[];
   /** The owning package and runner of every direct, nearby and listed test file. */
@@ -813,6 +821,16 @@ export function scanChangeTests(
     return null;
   }
 
+  /** Whether what this shared file changes may concern a test. */
+  const concerns = (change: (typeof settingsChanges)[number], test: string): boolean =>
+    startsWith(test, change.file, change.setup) ||
+    // A package nobody names may be under any of those the tests use.
+    (change.language === languageOf(test) &&
+      (change.unread === true || change.indirect.length > 0)) ||
+    change.dependencies.some((entry) =>
+      entry.directories.some((directory) => dependsOn(test, directory, change.language)),
+    );
+
   const since = input.since.map(({ headRef, tests }) => {
     const changes = laterChanges.get(headRef);
     if (!changes) {
@@ -845,16 +863,7 @@ export function scanChangeTests(
           if (via) affected.push({ file: test, via, reason: "reaches" });
           continue;
         }
-        const shared = laterSettings.find(
-          (change) =>
-            startsWith(test, change.file, change.setup) ||
-            // A package nobody names may be under any of those the tests use.
-            (change.language === languageOf(test) &&
-              (change.unread === true || change.indirect.length > 0)) ||
-            change.dependencies.some((entry) =>
-              entry.directories.some((directory) => dependsOn(test, directory, change.language)),
-            ),
-        );
+        const shared = laterSettings.find((change) => concerns(change, test));
         if (shared) {
           affected.push({ file: test, via: shared.file, reason: "shared-settings" });
           continue;
@@ -899,6 +908,85 @@ export function scanChangeTests(
     }
     return { headRef, ancestor, changedFiles: later, globalChanges, affected };
   });
+
+  // By its name or folder: in a language that is not traced nothing else tells.
+  const SUPPORTS_TESTS = /test|spec|fixture|helper|support|mock|stub|fake|setup/i;
+  const PROSE = /\.(?:md|mdx|rst|adoc)$/;
+  const FIXTURES = /(?:^|\/)[^/]*(?:fixture|mock|stub|fake|test[-_]?data)[^/]*\//i;
+  const TEST_FOLDER = /(?:^|\/)(?:__tests__|tests?|spec)\//i;
+  /** Whether a file is there to be read by people, and not by a test. */
+  const isDocumentation = (file: string): boolean =>
+    PROSE.test(file) &&
+    !FIXTURES.test(file) &&
+    (!TEST_FOLDER.test(file) ||
+      /(?:^|\/)(?:docs?|documentation)\//i.test(file) ||
+      /^(?:README|CHANGELOG|CONTRIBUTING|AGENTS|CLAUDE)\b/i.test(path.posix.basename(file)));
+  /** Whether only tests load this file, so that it is a helper whatever its name is. */
+  const onlyForTests = (file: string): boolean => {
+    const stem = path.posix.basename(file).replace(/\.[^.]+$/, "");
+    const word = ["index", "__init__"].includes(stem)
+      ? path.posix.basename(path.posix.dirname(file))
+      : stem;
+    return tracer.repositoryFiles.every(
+      (other) =>
+        other === file ||
+        !isCodeFile(other) ||
+        isHelperFile(other) ||
+        isTestFile(other) ||
+        outOfTime() ||
+        !textOf(other).includes(word) ||
+        !dependenciesOf(other).deps.includes(file),
+    );
+  };
+  /** What the change edits that may concern every test of this file, and not only some. */
+  function sharedChange(test: string): { via: string | null; traced?: false } {
+    const others = [...changedSet].filter((file) => file !== test);
+    const changed = others.filter((file) => !isDocumentation(file));
+    const supports = changed.filter((file) => SUPPORTS_TESTS.test(file));
+    const unknown = (via: string | undefined): { via: string | null; traced?: false } =>
+      via === undefined ? { via: null } : { via, traced: false };
+    if (test.endsWith(".rs")) {
+      const target = rust.packagesOf(test)[0];
+      if (!target) return unknown(changed[0]);
+      const reached = changed.filter((file) => rust.reaches(target, file));
+      return {
+        via: reached.find((file) => supports.includes(file) || !file.endsWith(".rs")) ?? null,
+      };
+    }
+    if (!isCodeFile(test)) {
+      // A module list or a file of data says nothing about which tests it concerns.
+      const extension = path.posix.extname(test);
+      return unknown(supports[0] ?? changed.find((file) => path.posix.extname(file) !== extension));
+    }
+    const setting = settingsChanges.find((change) => matters(change) && concerns(change, test));
+    if (setting) return { via: setting.file };
+    const loaded = new Set<string>([...ownFilesOf(test), ...tracer.preloads]);
+    const queue = [...loaded];
+    for (let next = 0; next < queue.length; next += 1) {
+      if (next % 256 === 0 && outOfTime()) return unknown(changed[0]);
+      for (const dependency of dependenciesOf(queue[next]!).deps) {
+        if (loaded.has(dependency)) continue;
+        loaded.add(dependency);
+        queue.push(dependency);
+      }
+    }
+    // A text its tests load is no documentation to them, wherever it is.
+    const helper = others.find(
+      (file) => loaded.has(file) && (SUPPORTS_TESTS.test(file) || onlyForTests(file)),
+    );
+    if (helper) return { via: helper };
+    // What it reads, and what it loads by a name that is only known when it runs.
+    const own = packageOf(test);
+    const hidden = ownFilesOf(test).some((file) => dependenciesOf(file).incomplete);
+    return unknown(
+      supports.find(
+        (file) => hidden || (!isCodeFile(file) && (own === "." || file.startsWith(`${own}/`))),
+      ),
+    );
+  }
+  const parts = (input.parts ?? [])
+    .filter(isRepositoryFile)
+    .map((file) => ({ file, ...sharedChange(file) }));
 
   const kinds = testKinds({
     tracer,
@@ -1090,6 +1178,7 @@ export function scanChangeTests(
     ...(problems.length > 0 ? { unread: problems } : {}),
     ...(dependencyFiles.length > 0 ? { dependencyFiles } : {}),
     ...(quotes.length > 0 ? { quotes } : {}),
+    ...(parts.length > 0 ? { parts } : {}),
     browserTestCount: allTests.filter(isBrowserTest).length,
     bunProject: tracer.repositoryFiles.some((file) =>
       /(?:^|\/)(?:bun\.lockb?|bunfig\.toml)$/.test(file),

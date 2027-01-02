@@ -291,3 +291,67 @@ test.skip("left out", () => {});
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+describe("the names a step may ask for a listed test by", () => {
+  const spelled = (command: string, listing: object, file: string, target = file): string[] => {
+    const adapter = adapterOf(command);
+    const all = adapter.readListing(listing as never)!;
+    return adapter.spellings(all[0]!, file, target);
+  };
+
+  test("with the groups as a result has them, or as the runner's own filter does", () => {
+    const report = `<testsuites><testsuite name="b.test.ts"><testsuite name="orders"><testcase name="keeps"><skipped /></testcase></testsuite></testsuite></testsuites>`;
+    expect(spelled(BUN, { stdout: "", exitCode: 1, file: report }, "b.test.ts")).toEqual([
+      "orders > keeps",
+      "orders keeps",
+    ]);
+    const json = JSON.stringify([{ name: "orders > keeps", file: "/work/b.test.ts" }]);
+    expect(spelled(VITEST, listed(json), "b.test.ts")).toEqual(["orders > keeps", "orders keeps"]);
+  });
+
+  test("with the module or the file in front, or without it", () => {
+    const unittest = "orkestrator-test tests.test_b.Group.test_2\norkestrator-tests 1 0\n";
+    expect(spelled(UNITTEST, listed(unittest), "tests/test_b.py")).toEqual([
+      "tests.test_b.Group.test_2",
+      "Group.test_2",
+    ]);
+    const pytest = "tests/test_b.py::Group::test_2\n\n1 test collected in 0.01s\n";
+    expect(spelled(PYTEST, listed(pytest), "tests/test_b.py", "api/tests/test_b.py")).toEqual([
+      "Group::test_2",
+      "tests/test_b.py::Group::test_2",
+      "api/tests/test_b.py::Group::test_2",
+    ]);
+  });
+
+  test("cargo lists a package, and only the module's own tests are its file's", () => {
+    const adapter = adapterOf(CARGO);
+    const inUnits = { id: "src/lib.rs orders::tests::keeps", name: "orders::tests::keeps" };
+    expect(adapter.spellings(inUnits, "src/orders.rs", "shelf/src/orders.rs")).toEqual([
+      "orders::tests::keeps",
+      "src/lib.rs orders::tests::keeps",
+    ]);
+    expect(adapter.isFrom!(inUnits, "shelf/src/orders.rs")).toBe(true);
+    expect(adapter.isFrom!(inUnits, "shelf/src/orders/mod.rs")).toBe(true);
+    expect(adapter.isFrom!(inUnits, "shelf/src/bills.rs")).toBe(false);
+    expect(adapter.isFrom!(inUnits, "shelf/src/main.rs")).toBe(false);
+    // Nor are they of the file the program starts with, or of a module inside another.
+    expect(adapter.isFrom!(inUnits, "shelf/src/lib.rs")).toBe(false);
+    const inside = { id: "src/lib.rs orders::bills::keeps", name: "orders::bills::keeps" };
+    expect(adapter.isFrom!(inside, "shelf/src/orders.rs")).toBe(false);
+    for (const name of ["keeps", "tests::keeps"])
+      expect(adapter.isFrom!({ id: `src/lib.rs ${name}`, name }, "shelf/src/lib.rs")).toBe(true);
+    // A program of its own may have a module of that name.
+    const elsewhere = { id: "tests/api.rs orders::keeps", name: "orders::keeps" };
+    expect(adapter.isFrom!(elsewhere, "shelf/src/orders.rs")).toBe(false);
+    const example = {
+      id: "src/orders.rs orders::keep (line 3)",
+      name: "src/orders.rs - orders::keep (line 3)",
+      group: true as const,
+    };
+    expect(adapter.isFrom!(example, "shelf/src/orders.rs")).toBe(true);
+    expect(adapter.isFrom!(example, "shelf/src/lib.rs")).toBe(false);
+    const own = { id: "tests/b.rs t_1", name: "t_1" };
+    expect(adapter.isFrom!(own, "shelf/tests/b.rs")).toBe(true);
+    expect(adapter.isFrom!(own, "shelf/tests/a.rs")).toBe(false);
+  });
+});

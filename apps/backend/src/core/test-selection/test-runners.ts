@@ -32,6 +32,8 @@ export interface ListedTest {
   name: string;
   /** It cannot be named, so it runs together with all others like it. */
   group?: true;
+  /** The sections around it of which the file has more than one with the same full name. */
+  reopened?: string[];
 }
 
 export interface TestRunnerAdapter {
@@ -74,14 +76,34 @@ export interface TestRunnerAdapter {
    * filters may report what it was not asked for in the same way.
    */
   skippedItself(row: ReviewValidationTestCase): boolean;
+  /**
+   * The full names a step may ask for this listed test by, and what stands between a
+   * section and the names in it. `file` is its path from where the command runs.
+   */
+  spellings(test: ListedTest, file: string, target: string): string[];
+  separators: readonly string[];
+  /**
+   * One of the `others` that runs as well when only `chosen` are asked for, or whose result
+   * reads like one of theirs. It is absent where the ids and the filter rule that out.
+   */
+  mistakenFor?(
+    chosen: readonly ListedTest[],
+    others: readonly ListedTest[],
+  ): ListedTest | undefined;
+  /** Tells which other ids the runner cannot leave out of a run of the `asked` ones. */
+  runsWith?(asked: readonly string[]): (id: string) => boolean;
+  /**
+   * For a list of a whole package: whether it is certain that the test is from this file.
+   */
+  isFrom?(test: ListedTest, target: string): boolean;
 }
 
 /** What a saved result keeps of a name and of its groups (`collectValidationTests`). */
-const MAX_NAME = 500;
+export const MAX_NAME = 500;
 const MAX_GROUPS = 8;
 
 /** One spelling for a path of names, whichever way a result split it. */
-const joined = (parts: readonly string[], separator: string): string =>
+export const joined = (parts: readonly string[], separator: string): string =>
   parts
     .flatMap((part) => part.split(separator))
     .map((part) => part.trim())
@@ -94,21 +116,32 @@ const inFile = (row: ReviewValidationTestCase, _file: string, target: string): b
 /** A word as a shell reads it back. */
 export const quote = (value: string): string =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
-const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
-const withWords = (template: string, words: string): string =>
-  template.replace("{files}", () => words).trim();
+export const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
+export const withWords = (template: string, words: string): string =>
+  template.replaceAll("{files}", () => words).trim();
 const after = (template: string, files: readonly string[], options: string): string =>
   `${withWords(template, quoted(files))} ${options}`;
 const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** A list that is certain: one test for each id, and every name as a result would hold it. */
-function certain(tests: ListedTest[]): ListedTest[] | null {
+export function certain(tests: ListedTest[]): ListedTest[] | null {
   const ids = new Set(tests.map((test) => test.id));
   return tests.length > 0 &&
     ids.size === tests.length &&
     tests.every(({ id, name }) => id !== "" && !/[\r\n\0]/.test(name))
     ? tests
     : null;
+}
+/** Notes on each test which of its sections were `opened` more than once, by their full names. */
+function withReopened(tests: ListedTest[] | null, opened: readonly string[]): ListedTest[] | null {
+  const once = new Set<string>();
+  const again = new Set<string>();
+  for (const section of opened) (once.has(section) ? again : once).add(section);
+  if (again.size === 0 || !tests) return tests;
+  return tests.map((test) => {
+    const reopened = [...again].filter((section) => test.id.startsWith(`${section} > `));
+    return reopened.length > 0 ? { ...test, reopened } : test;
+  });
 }
 /** Whether a result can hold this path of names without cutting it. */
 const fits = (parts: readonly string[]): boolean =>
@@ -164,6 +197,34 @@ const cargo: TestRunnerAdapter = {
   oneByOne: () => true,
   isOf: inFile,
   skippedItself: () => true,
+  // The name alone, or with its program in front: two programs can have the same one.
+  spellings: ({ id, name }) => [name, id],
+  separators: ["::"],
+  // `--exact` takes a name in every program of the package.
+  runsWith(asked) {
+    const nameOf = (id: string): string => id.slice(id.indexOf(" ") + 1);
+    const names = new Set(asked.map(nameOf));
+    return (id) => names.has(nameOf(id));
+  },
+  isFrom({ id, name, group }, target) {
+    const program = id.slice(0, id.indexOf(" "));
+    // An example names the file it is in, and not a program.
+    if (group) return samePath(program, target);
+    let inside: string | undefined;
+    if (samePath(program, target)) inside = name;
+    else if (/(?:^|\/)(?:lib|main)\.rs$/.test(program)) {
+      // The modules of a program lie beside the file it starts with.
+      const beside = `/${path.posix.dirname(program)}/`;
+      const at = `/${target}`.indexOf(beside);
+      const module = `/${target}`
+        .slice(at + beside.length)
+        .replace(/(?:\/mod)?\.rs$/, "")
+        .replaceAll("/", "::");
+      if (at >= 0 && name.startsWith(`${module}::`)) inside = name.slice(module.length + 2);
+    }
+    // Any other module in it may be a file of its own, which the list does not say.
+    return inside !== undefined && /^(?:tests?::.+|[^:]+)$/.test(inside);
+  },
 };
 
 /** Prints each test's id behind a word of its own, because a test file may print as well. */
@@ -249,6 +310,11 @@ const unittest: TestRunnerAdapter = {
   oneByOne: () => true,
   doneFiles: unittestDoneFiles,
   skippedItself: () => true,
+  spellings: ({ id }, file) => {
+    const module = `${unittestModule(file)}.`;
+    return id.startsWith(module) ? [id, id.slice(module.length)] : [id];
+  },
+  separators: ["."],
 };
 
 const pytest: TestRunnerAdapter = {
@@ -287,13 +353,15 @@ const pytest: TestRunnerAdapter = {
   // Nothing shows that a file is done, so each of a stopped command has a part.
   oneByOne: () => false,
   skippedItself: () => true,
+  spellings: ({ id }, file, target) => [id, `${file}::${id}`, `${target}::${id}`],
+  separators: ["::"],
 };
 
 /**
- * The suites and tests of Bun's JUnit report, with their names as they are; null for one
- * that is cut or names a character that does not exist.
+ * The tests of Bun's JUnit report and each suite it opens, with their names as they are;
+ * null for one that is cut or names a character that does not exist.
  */
-function bunTests(xml: string): string[][] | null {
+function bunTests(xml: string): { tests: string[][]; opened: string[][] } | null {
   let valid = true;
   const decode = (text: string): string =>
     text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) => {
@@ -304,6 +372,7 @@ function bunTests(xml: string): string[][] | null {
       return "";
     });
   const tests: string[][] = [];
+  const opened: string[][] = [];
   const suites: string[] = [];
   for (const [, closing, tag, attributes] of xml.matchAll(
     /<(\/?)(testsuite|testcase)\b((?:[^>"]|"[^"]*")*)>/g,
@@ -316,9 +385,12 @@ function bunTests(xml: string): string[][] | null {
     if (name === undefined) return null;
     // The outermost suite is the file.
     if (tag === "testcase") tests.push([...suites.slice(1), decode(name)]);
-    else if (!attributes!.endsWith("/")) suites.push(decode(name));
+    else if (!attributes!.endsWith("/")) {
+      suites.push(decode(name));
+      if (suites.length > 1) opened.push(suites.slice(1));
+    }
   }
-  return valid && suites.length === 0 ? tests : null;
+  return valid && suites.length === 0 ? { tests, opened } : null;
 }
 
 const bun: TestRunnerAdapter = {
@@ -331,11 +403,15 @@ const bun: TestRunnerAdapter = {
       `-t '^(?!)' --reporter=junit --reporter-outfile="$ORKESTRATOR_TEST_LIST_FILE"`,
     ),
   readListing({ file }) {
-    const tests = file === null ? null : bunTests(file);
-    if (!tests?.every(fits)) return null;
-    const named = tests.map((parts) => ({ id: joined(parts, " > "), name: parts.join(" ") }));
+    const found = file === null ? null : bunTests(file);
+    if (!found?.tests.every(fits)) return null;
+    const named = found.tests.map((parts) => ({ id: joined(parts, " > "), name: parts.join(" ") }));
     // Two paths can read the same once they are joined, and a filter sees only that.
-    return new Set(named.map((test) => test.name)).size === named.length ? certain(named) : null;
+    if (new Set(named.map((test) => test.name)).size !== named.length) return null;
+    return withReopened(
+      certain(named),
+      found.opened.map((parts) => joined(parts, " > ")),
+    );
   },
   running: (template, files, tests, listFile) => ({
     command: after(template, files, `-t "$(cat ${listFile})"`),
@@ -347,7 +423,26 @@ const bun: TestRunnerAdapter = {
   oneByOne: (template) => !/\s--(?:parallel|concurrent)\b/.test(template),
   // Its printed lines leave out what a filter does, its report does not.
   skippedItself: (row) => row.runner === "bun",
+  // With arrows as the results have it, or with spaces as its own filter does.
+  spellings: ({ id, name }) => [id, name],
+  separators: [" > "],
 };
+
+/** The name a filter of Vitest sees, which has a space between the groups. */
+const vitestName = ({ id }: ListedTest): string => id.replaceAll(" > ", " ");
+
+/** The sections a list goes into from one name to the next. It has those of one together. */
+function openedByNames(names: readonly string[]): string[] {
+  const opened: string[] = [];
+  let open: string[] = [];
+  for (const name of names) {
+    const groups = joined([name], " > ").split(" > ").slice(0, -1);
+    const sections = groups.map((_, index) => groups.slice(0, index + 1).join(" > "));
+    opened.push(...sections.filter((section) => !open.includes(section)));
+    open = sections;
+  }
+  return opened;
+}
 
 const vitest: TestRunnerAdapter = {
   // Another reporter would take the place of those in the project's settings.
@@ -366,7 +461,10 @@ const vitest: TestRunnerAdapter = {
     const names = found.map((entry) => (entry as { name?: unknown } | null)?.name);
     if (!names.every((name): name is string => typeof name === "string")) return null;
     if (!names.every((name) => fits(name.split(" > ")))) return null;
-    return certain(names.map((name) => ({ id: joined([name], " > "), name })));
+    return withReopened(
+      certain(names.map((name) => ({ id: joined([name], " > "), name }))),
+      openedByNames(names),
+    );
   },
   running: (template, files, tests, listFile) => ({
     command: after(template, files, `-t "$(cat ${listFile})"`),
@@ -378,6 +476,12 @@ const vitest: TestRunnerAdapter = {
   isOf: inFile,
   oneByOne: () => false,
   skippedItself: () => false,
+  spellings: (test) => [test.id, vitestName(test)],
+  separators: [" > "],
+  mistakenFor(chosen, others) {
+    const names = new Set(chosen.map(vitestName));
+    return others.find((test) => names.has(vitestName(test)));
+  },
 };
 
 const ADAPTERS: Record<NamedFilesRunner, TestRunnerAdapter> = {

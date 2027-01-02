@@ -47,14 +47,14 @@ export interface ContinuedUnit extends PartialUnit {
 }
 
 /** One argument of a command holds 128 KiB. */
-const MAX_NAMES_BYTES = 120_000;
+export const MAX_NAMES_BYTES = 120_000;
 
-const clip = (value: string, max: number): string =>
+export const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-const number = (value: number): string => value.toLocaleString("en-US");
-const bytesOf = (names: readonly string[]): number =>
+export const number = (value: number): string => value.toLocaleString("en-US");
+export const bytesOf = (names: readonly string[]): number =>
   names.reduce((sum, name) => sum + Buffer.byteLength(name) + 1, 0);
-const fitsRecord = (names: readonly string[]): boolean =>
+export const fitsRecord = (names: readonly string[]): boolean =>
   names.length <= CHANGE_TEST_LIMITS.partialTests &&
   bytesOf(names) <= CHANGE_TEST_LIMITS.partialBytes;
 /** What the record holds of one file, with the tests a run is going through now. */
@@ -71,7 +71,7 @@ const isOpen = (item: ChangeTestItem | undefined): boolean =>
   item?.status === "pending" || item?.status === "unfinished";
 
 /** "a, b, c and 4 more" */
-function someOf(names: readonly string[], shown = 5): string {
+export function someOf(names: readonly string[], shown = 5): string {
   const rest = names.length - shown;
   const named = names.slice(0, shown).map((name) => clip(name, 120));
   return `${named.join(", ")}${rest > 0 ? ` and ${number(rest)} more` : ""}`;
@@ -159,7 +159,7 @@ export function renewPartialRuns(state: ChangeTestState): void {
 }
 
 /** The tests of these results by id. A failure counts, whatever the others of its name say. */
-function resultsOf(
+export function resultsOf(
   rows: readonly ReviewValidationTestCase[],
   idOf: (row: ReviewValidationTestCase) => string | null,
 ): Map<string, ReviewValidationTestCase> {
@@ -172,7 +172,7 @@ function resultsOf(
 }
 
 /** Whether several files go by these results, as when a test ran one with a like name. */
-const ofSeveralFiles = (
+export const ofSeveralFiles = (
   adapter: TestRunnerAdapter,
   rows: readonly ReviewValidationTestCase[],
 ): boolean => !adapter.idNamesFile && new Set(rows.map((row) => row.file)).size > 1;

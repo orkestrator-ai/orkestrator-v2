@@ -137,6 +137,28 @@ describe("the pull request stage's test results", () => {
     expect(text).toContain("never say that either ran when the entry has no result");
   });
 
+  test("never reports a file of which only a part ran as passed", async () => {
+    const pipeline = build();
+    expect(await prompt(pipeline)).not.toContain("passedInPart");
+    const { runId, commandId } = pipeline.changeTests!.items[0]!;
+    Object.assign(pipeline.changeTests!.items[0]!, {
+      kind: "file",
+      target: "src/objects.test.ts",
+      status: "unfinished",
+      part: {
+        tests: [],
+        sections: ["orders"],
+        size: { tests: 46, total: 750 },
+        passed: { runId, commandId, passed: 46, skipped: 0 },
+      },
+    });
+    const text = await prompt(pipeline);
+    expect(text).toContain("only 46 of 750 tests in objects");
+    expect(text).toContain("46 tests passed, 0 failed, 0 skipped. 1 test file ran only in part");
+    expect(text).toContain("never count or report the file as passed or as tested whole");
+    expect(text).not.toContain("1 suite passed");
+  });
+
   test("says why no test ran instead of calling it a pass", async () => {
     const text = await prompt(
       build({

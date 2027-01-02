@@ -180,6 +180,8 @@ export const scanChangeTestsCommand = defineCommand({
     ),
     /** Sentences quoted from the project's instructions, to look up. */
     quotes: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** Test files of which only a part is to run, to look for what rules that out. */
+    parts: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   result: ChangeTestScanSchema,
   critical: [],

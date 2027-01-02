@@ -15,7 +15,7 @@
  */
 import { isExcusedValidationFailures } from "./excused-failures.js";
 import { sha256Hex } from "./graphs/sha256.js";
-import { ReviewValidationPlanError } from "./review-validation.js";
+import { ReviewValidationPlanError } from "./review-validation-plan.js";
 import { redactSecrets, redactShellSecrets } from "./secret-redaction.js";
 import type { WorkflowResultValidationIssue } from "./workflow-results.js";
 

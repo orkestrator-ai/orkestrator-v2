@@ -12,10 +12,8 @@
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
-import {
-  PIPELINE_LONG_CHECK_LIMITS,
-  PIPELINE_LONG_CHECK_TOOL_NAMES,
-} from "@orkestrator/protocol/build-pipeline-long-checks";
+import { PIPELINE_LONG_CHECK_LIMITS } from "@orkestrator/protocol/build-pipeline-long-checks";
+import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/pipeline-stage-tool-names";
 import { REVIEW_VALIDATION_SCOPES } from "@orkestrator/protocol/review-workflow";
 import { describe, list, num, str, toolInput } from "../tool-schema.js";
 import type { KeyInformationScope } from "./key-information.js";

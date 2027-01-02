@@ -717,7 +717,6 @@ function inlineCodeList(values: readonly string[]): string {
   return values.map((value) => `\`${value}\``).join(", ");
 }
 
-/** The rules of the report's format that no list of keys shows. */
 function structuredReportRules(): string {
   return `- Closed enum vocabularies are exact and are not interchangeable:
   - \`riskProfile.changeTypes[]\`: ${inlineCodeList(REVIEW_CHANGE_TYPES)}.
@@ -742,9 +741,7 @@ The provider-enforced JSON Schema is authoritative. Silently check the complete 
  * as an issue category). Deriving every list from the schema and enum constants
  * keeps this human-readable preflight from becoming a second, drifting
  * contract.
- *
- * For a prompt that shows a template of its own (consolidation) or the schema
- * itself (a repair); a reviewer gets {@link buildReviewerReportGuide}.
+ * A reviewer gets {@link buildReviewerReportGuide}.
  */
 export function buildStructuredReviewOutputGuide(
   reviewScopeRequired: readonly string[] = STRUCTURED_REVIEW_REPORT_JSON_SCHEMA.properties
@@ -766,11 +763,7 @@ ${structuredReportRules()}
 ${REPORT_VALUE_RULES}`;
 }
 
-/**
- * The same guide for a reviewer, with a complete valid report in place of the
- * lists of required keys: it shows them all, and the shape of every entry,
- * for little more room.
- */
+/** The guide with a complete valid report in place of the lists of required keys. */
 export function buildReviewerReportGuide(): string {
   return `${REPORT_GUIDE_HEADING}
 

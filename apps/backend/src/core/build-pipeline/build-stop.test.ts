@@ -218,15 +218,17 @@ describe("reporting the Build outcome", () => {
         await registerKeyInformationTools(server, keyHost, caller);
         return server;
       };
-      expect(
-        (
-          await callToolInProcess(factory, "update_key_information", {
-            summary: "must not write",
-            continueReview: false,
-            stopReason: "x",
-          })
-        ).isError,
-      ).toBe(true);
+      // A caller that does not own the running stage is either not offered the
+      // tool at all (the server answers "Method not found") or refused at the write.
+      const refused = await callToolInProcess(factory, "update_key_information", {
+        summary: "must not write",
+        continueReview: false,
+        stopReason: "x",
+      }).then(
+        (result) => result.isError,
+        (error: unknown) => error instanceof Error && error.message === "Method not found",
+      );
+      expect(refused).toBe(true);
       expect(store.get("pipeline-1")!.keyInformation).toBeUndefined();
       expect(store.get("pipeline-1")!.sessions[0]!.buildOutcome).toBeUndefined();
     }

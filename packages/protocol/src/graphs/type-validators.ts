@@ -16,11 +16,8 @@ import {
   parseMultiReviewAddressFindingsResult,
   parsePrResult,
 } from "../review-results.js";
-import {
-  isReviewPackageReference,
-  isSafeReviewTargetBranch,
-  parseReviewValidationPlan,
-} from "../review-workflow.js";
+import { isReviewPackageReference, isSafeReviewTargetBranch } from "../review-workflow.js";
+import { parseReviewValidationPlan } from "../review-validation-plan.js";
 import {
   type ReviewContractValidationIssue,
   safeParseStructuredReviewFindings,
@@ -418,7 +415,7 @@ const VALIDATORS: readonly GraphBuiltInValidator[] = [
     id: "validation-plan",
     summary:
       "At most 32 commands in dependency order, relative working directories, bounded timeouts, at most 24,000 bytes.",
-    wraps: "review-validation.ts#parseReviewValidationPlan",
+    wraps: "review-validation-plan.ts#parseReviewValidationPlan",
     check: (value) => parses(parseReviewValidationPlan, value),
     backend: {
       checks: `headRef equals the workspace HEAD being validated; ${PLACEHOLDER_CHECKS}`,

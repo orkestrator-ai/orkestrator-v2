@@ -52,10 +52,12 @@ import type {
 import { recoveredDispatchAcceptance } from "../provider-dispatch-recovery.js";
 import {
   newReviewValidationRun,
-  parseReviewValidationPlan,
-  ReviewValidationPlanError,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
+import {
+  parseReviewValidationPlan,
+  ReviewValidationPlanError,
+} from "@orkestrator/protocol/review-validation-plan";
 import {
   reviewValidationDiscoveryPrompt,
   REVIEW_VALIDATION_PLAN_SCHEMA,

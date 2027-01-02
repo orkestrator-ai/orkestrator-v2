@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
-import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
+import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/pipeline-stage-tool-names";
 import { BuildPipelineContext } from "./context.js";
 import { AgentToolsServer } from "../agent-tools.js";
 import {

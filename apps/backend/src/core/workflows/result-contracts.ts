@@ -11,7 +11,7 @@ import {
   parseFeaturePlannerStateValue,
   parseStoryRefinementValue,
 } from "@orkestrator/protocol/feature-planning";
-import { parseReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
+import { parseReviewValidationPlan } from "@orkestrator/protocol/review-validation-plan";
 import {
   STRUCTURED_REVIEW_REPORT_JSON_SCHEMA,
   backfillLegacyReviewOutcome,

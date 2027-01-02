@@ -59,8 +59,8 @@ import {
 } from "./prompts.js";
 import { PR_CHECK_CLAIMS_RULE } from "@orkestrator/protocol/pr-prompt";
 import { IMPLEMENTATION_VALIDATION_HANDOFF } from "../review/validation-prompts.js";
+import { REVIEW_VALIDATION_PLAN_SCHEMA } from "@orkestrator/protocol/review-validation-plan";
 import {
-  REVIEW_VALIDATION_PLAN_SCHEMA,
   reviewValidationPlanIssues,
   type LegacyReviewPackage,
   type ReviewPackage,

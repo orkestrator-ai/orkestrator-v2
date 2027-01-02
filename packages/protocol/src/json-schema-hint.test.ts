@@ -8,7 +8,8 @@ import {
   withJsonSchemaHints,
 } from "./json-schema-hint.js";
 import { graphCitationRefusal } from "./graphs/provenance.js";
-import { reviewValidationPlanIssues, REVIEW_VALIDATION_PLAN_SCHEMA } from "./review-validation.js";
+import { reviewValidationPlanIssues } from "./review-validation.js";
+import { REVIEW_VALIDATION_PLAN_SCHEMA } from "./review-validation-plan.js";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "./structured-review.js";
 import { validateWorkflowJsonSchema } from "./workflow-json-schema.js";
 

@@ -1,5 +1,4 @@
 import { isHostTestQueueWait, type HostTestQueueWait } from "./host-test-queue.js";
-import { hintJsonSchema } from "./json-schema-hint.js";
 import {
   isReviewValidationMissingList,
   isReviewValidationTestSummary,
@@ -70,14 +69,12 @@ export interface ReviewValidationPlan {
   limitations: string[];
 }
 
-/** What the plan's own check asks of these fields, in its refusals and the schema's. */
-const PLAN_EXPECTS = {
+export const REVIEW_VALIDATION_PLAN_EXPECTS = {
   headRef: "the full 40-character lowercase SHA of the current HEAD (`git rev-parse HEAD`)",
   id: '1 to 64 letters, digits, "_" or "-"',
   timeoutMs: `whole milliseconds from 1000 to ${REVIEW_VALIDATION_MAX_TIMEOUT_MS}`,
 };
-/** A command the plan's own check accepts. */
-const PLAN_COMMAND = {
+export const REVIEW_VALIDATION_PLAN_COMMAND = {
   id: "typecheck",
   command: "<command>",
   cwd: ".",
@@ -87,91 +84,7 @@ const PLAN_COMMAND = {
   timeoutMs: 600_000,
   scope: "general",
 };
-const PLAN_COMMAND_EXAMPLE = JSON.stringify(PLAN_COMMAND);
-
-/**
- * The hints say what {@link reviewValidationPlanIssues} accepts where the
- * schema accepts more. Only the repository knows its HEAD, and only the plan
- * the ids it may depend on, so those have no example.
- */
-function validationPlanSchema(withScope: boolean): Record<string, unknown> {
-  return {
-    type: "object",
-    additionalProperties: false,
-    required: ["headRef", "commands", "limitations"],
-    properties: {
-      headRef: hintJsonSchema(
-        { type: "string" },
-        { expects: PLAN_EXPECTS.headRef, example: undefined },
-      ),
-      commands: {
-        type: "array",
-        items: {
-          type: "object",
-          additionalProperties: false,
-          required: [
-            "id",
-            "command",
-            "cwd",
-            "dependsOn",
-            "resources",
-            "weight",
-            "timeoutMs",
-            ...(withScope ? ["scope"] : []),
-          ],
-          properties: {
-            id: hintJsonSchema(
-              { type: "string" },
-              { expects: PLAN_EXPECTS.id, example: PLAN_COMMAND.id },
-            ),
-            command: { type: "string" },
-            cwd: hintJsonSchema({ type: "string" }, { example: PLAN_COMMAND.cwd }),
-            dependsOn: hintJsonSchema(
-              { type: "array", items: hintJsonSchema({ type: "string" }, { example: undefined }) },
-              { example: PLAN_COMMAND.dependsOn },
-            ),
-            resources: hintJsonSchema(
-              { type: "array", items: { type: "string" } },
-              { example: PLAN_COMMAND.resources },
-            ),
-            weight: { type: "integer", enum: [1, 2] },
-            timeoutMs: hintJsonSchema(
-              { type: "integer" },
-              { expects: PLAN_EXPECTS.timeoutMs, example: PLAN_COMMAND.timeoutMs },
-            ),
-            ...(withScope
-              ? {
-                  scope: hintJsonSchema(
-                    { type: "string", enum: [...REVIEW_VALIDATION_SCOPES] },
-                    { example: PLAN_COMMAND.scope },
-                  ),
-                }
-              : {}),
-          },
-        },
-      },
-      limitations: hintJsonSchema(
-        { type: "array", items: hintJsonSchema({ type: "string" }, { example: undefined }) },
-        { example: [] },
-      ),
-    },
-  };
-}
-
-/**
- * Provider-facing schema review preparation's discovery turn answers with:
- * every command names its {@link ReviewValidationScope}.
- * {@link parseReviewValidationPlan} adds the domain checks.
- */
-export const REVIEW_VALIDATION_PLAN_SCHEMA: Record<string, unknown> = validationPlanSchema(true);
-
-/**
- * The plan shape before scopes, frozen as graph type `validation-plan@1`: a
- * versioned graph type never gains a required field, or its existing values
- * and producers would stop validating.
- */
-export const REVIEW_VALIDATION_PLAN_V1_SCHEMA: Record<string, unknown> =
-  validationPlanSchema(false);
+const PLAN_COMMAND_EXAMPLE = JSON.stringify(REVIEW_VALIDATION_PLAN_COMMAND);
 
 export interface ReviewValidationResult {
   id: string;
@@ -346,12 +259,12 @@ const digest = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v)
 const date = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
 const uint = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
 
-/** What is wrong with one field of a plan. */
+/** One wrong field of a plan. */
 export interface ReviewValidationPlanIssue {
   /** `$.commands[2].dependsOn[0]`. */
   path: string;
   code: "invalid_value";
-  /** Why it is refused, what is expected and, where a shape helps, a valid example. */
+  /** What is wrong, what is expected and, where it helps, an example. */
   message: string;
 }
 
@@ -366,11 +279,7 @@ const quoted = (v: unknown): string => {
   return json.length > 80 ? `${json.slice(0, 80)}…` : json;
 };
 
-/**
- * Everything wrong with a plan, entry by entry; none for a valid one. This is
- * the only check of a plan: {@link isReviewValidationPlan} and
- * {@link parseReviewValidationPlan} both read it.
- */
+/** Everything wrong with a plan, entry by entry. The only check of a plan. */
 export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlanIssue[] {
   const issues: ReviewValidationPlanIssue[] = [];
   const refuse = (path: string, message: string) =>
@@ -386,7 +295,10 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
       `The plan is ${bytes} bytes; at most ${PLAN_MAX_BYTES} are allowed. Shorten commands, for example by calling a script of the repository.`,
     );
   if (!sha(value.headRef))
-    refuse("$.headRef", `Expected ${PLAN_EXPECTS.headRef}, received ${quoted(value.headRef)}.`);
+    refuse(
+      "$.headRef",
+      `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.headRef}, received ${quoted(value.headRef)}.`,
+    );
   const list = (entries: unknown, path: string): entries is string[] => {
     if (!Array.isArray(entries)) {
       refuse(path, "Expected a list of strings; use [] for none.");
@@ -430,7 +342,7 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
     if (!text(cmd.id, 64) || !/^[a-zA-Z0-9_-]+$/.test(cmd.id))
       refuse(
         `${at}.id`,
-        `Expected ${PLAN_EXPECTS.id}, received ${quoted(cmd.id)}. Example: "unit-tests"`,
+        `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.id}, received ${quoted(cmd.id)}. Example: "unit-tests"`,
       );
     else if (ids.has(cmd.id))
       refuse(
@@ -485,7 +397,7 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
     )
       refuse(
         `${at}.timeoutMs`,
-        `Expected ${PLAN_EXPECTS.timeoutMs}, received ${quoted(cmd.timeoutMs)}. Example: ${PLAN_COMMAND.timeoutMs}`,
+        `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.timeoutMs}, received ${quoted(cmd.timeoutMs)}. Example: ${REVIEW_VALIDATION_PLAN_COMMAND.timeoutMs}`,
       );
     if (
       cmd.scope !== undefined &&
@@ -505,24 +417,6 @@ export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlan
 
 export function isReviewValidationPlan(value: unknown): value is ReviewValidationPlan {
   return reviewValidationPlanIssues(value).length === 0;
-}
-
-/** A refused plan, with one issue per wrong entry. */
-export class ReviewValidationPlanError extends Error {
-  constructor(readonly issues: readonly ReviewValidationPlanIssue[]) {
-    const named = issues.slice(0, 3).map(({ path, message }) => `${path}: ${message}`);
-    const more = issues.length - named.length;
-    super(
-      `Invalid validation plan. ${named.join(" ")}${more > 0 ? ` (and ${more} more wrong ${more === 1 ? "entry" : "entries"})` : ""}`,
-    );
-    this.name = "ReviewValidationPlanError";
-  }
-}
-
-export function parseReviewValidationPlan(value: unknown): ReviewValidationPlan {
-  const issues = reviewValidationPlanIssues(value);
-  if (issues.length > 0) throw new ReviewValidationPlanError(issues);
-  return value as ReviewValidationPlan;
 }
 
 const isUnread = (v: unknown): v is ReviewValidationUnread =>

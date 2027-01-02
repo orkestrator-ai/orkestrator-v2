@@ -25,12 +25,12 @@ import {
   KEY_INFORMATION_ISSUE_STATUSES,
   KEY_INFORMATION_LIMITS,
   KEY_INFORMATION_TEST_RESULTS,
-  KEY_INFORMATION_TOOL_NAMES,
   PIPELINE_SUMMARY_GUIDANCE,
   type KeyInformationCheck,
   type KeyInformationCheckStatus,
   type KeyInformationPatch,
 } from "@orkestrator/protocol/build-pipeline-key-information";
+import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/pipeline-stage-tool-names";
 import {
   MAX_PIPELINE_BUILD_STOP_REASON_LENGTH,
   PIPELINE_BUILD_STOP_KINDS,

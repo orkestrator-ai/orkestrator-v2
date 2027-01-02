@@ -291,10 +291,7 @@ export class BuildPipelineStagePrompts {
           verificationAddressFindingsReport(pipeline),
           await this.validationAncestry(pipeline, worktree),
           roundAddressFindingsSession(pipeline)?.addressFindingsPreExistingFailures,
-          longChecksAvailable(
-            pipeline,
-            detachedLongCheckPolicyAllows(await this.ctx.executionPolicy(pipeline)),
-          ),
+          longChecksAvailable(pipeline, await this.detachedChecksAllowed(pipeline)),
         ),
         schema: VERIFICATION_SCHEMA,
         images: pipeline.taskSnapshot.images,
@@ -379,6 +376,19 @@ export class BuildPipelineStagePrompts {
         : resolveConflictsPrompt(baseBranch),
       images: [],
     };
+  }
+
+  /**
+   * Whether the environment's policy lets this pipeline's Verify hand slow
+   * checks to the pipeline. A policy that cannot be read offers nothing: the
+   * prompt must not name a tool the session would not have.
+   */
+  private async detachedChecksAllowed(pipeline: BuildPipeline): Promise<boolean> {
+    try {
+      return detachedLongCheckPolicyAllows(await this.ctx.executionPolicy(pipeline));
+    } catch {
+      return false;
+    }
   }
 
   /**

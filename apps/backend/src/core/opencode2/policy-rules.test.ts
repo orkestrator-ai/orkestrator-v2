@@ -4,8 +4,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
-import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
-import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-long-checks";
+import {
+  KEY_INFORMATION_TOOL_NAMES,
+  PIPELINE_LONG_CHECK_TOOL_NAMES,
+} from "@orkestrator/protocol/pipeline-stage-tool-names";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import {

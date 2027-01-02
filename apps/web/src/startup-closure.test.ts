@@ -387,6 +387,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * bytes, over the bytes: checking a stored review pulled in all the handling of
  * refused reports. Keeping the one check it needs in `excused-failures.ts` left
  * 804 modules and 6,945,027 bytes, under the unchanged budget.
+ * The branch that shows agents the exact report formats measured 801 modules
+ * and 6,965,397 bytes, over the bytes. Keeping the validation plan's schema,
+ * its hints and its refusal error in `review-validation-plan.ts`, which only
+ * a backend reads, and trimming comments left 800 modules and 6,949,964
+ * bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

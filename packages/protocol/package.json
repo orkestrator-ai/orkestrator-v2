@@ -417,6 +417,8 @@
     "./review-test-coverage": "./src/review-test-coverage.ts",
     "./review-prompt": "./src/review-prompt.ts",
     "./review-results": "./src/review-results.ts",
+    "./pipeline-stage-tool-names": "./src/pipeline-stage-tool-names.ts",
+    "./review-validation-plan": "./src/review-validation-plan.ts",
     "./review-workflow": "./src/review-workflow.ts",
     "./runtime-health": "./src/runtime-health.ts",
     "./node/runtime-profile-status": "./src/node/runtime-profile-status.ts",

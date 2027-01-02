@@ -1,10 +1,7 @@
 import { isReviewPackage } from "./review-workflow.js";
 import { describe, expect, test } from "bun:test";
-import {
-  isReviewValidationPlan,
-  REVIEW_VALIDATION_PLAN_SCHEMA,
-  type ReviewValidationPlan,
-} from "./review-validation.js";
+import { isReviewValidationPlan, type ReviewValidationPlan } from "./review-validation.js";
+import { REVIEW_VALIDATION_PLAN_SCHEMA } from "./review-validation-plan.js";
 import {
   validationFailureKey,
   type TriagedValidationFailure,

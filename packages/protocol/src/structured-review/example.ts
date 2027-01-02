@@ -1,20 +1,10 @@
 /**
- * A complete review report, as the shape template a reviewer's prompt shows.
- *
- * Reviewers guessed at the nested shapes the prose guide only names
- * (`reviewScope.commit` as a plain string, a `commandsRun` entry without its
- * `summary`, a `symbol` on a key code change), and each guess cost another
- * full report. Every string describes what goes there, so a copied template
- * reads as a template and not as a plausible review.
- *
- * Import it from `@orkestrator/protocol/structured-review-example`: it is
- * prompt text, so `structured-review.ts` leaves it out of the web bundle.
- * `structured-review/example.test.ts` checks it against the report contract.
- */
-
-/**
- * The wire shape, as a submission carries it (nullable fields as `null`), not
- * the parsed `StructuredReviewReport`, which reads those as absent.
+ * A complete review report, as the shape template a reviewer's prompt shows:
+ * reviewers guessed at nested shapes the prose guide only named, and each
+ * guess cost a full report. Every string says what goes there. Import it from
+ * `@orkestrator/protocol/structured-review-example`; `example.test.ts` checks
+ * it against the report contract. It is the wire shape (nullable fields as
+ * `null`), not the parsed `StructuredReviewReport`.
  */
 export const STRUCTURED_REVIEW_REPORT_EXAMPLE = {
   reviewScope: {
@@ -106,7 +96,7 @@ export const STRUCTURED_REVIEW_REPORT_EXAMPLE = {
   reviewSummary: "<paragraph on the conclusions>",
 };
 
-/** Valid JSON with one top-level key per line: readable, at half the indented size. */
+/** Valid JSON, one top-level key per line. */
 function compactJson(value: Record<string, unknown>): string {
   const lines = Object.entries(value).map(
     ([key, entry]) => `${JSON.stringify(key)}:${JSON.stringify(entry)}`,

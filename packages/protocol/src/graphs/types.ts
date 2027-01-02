@@ -27,11 +27,11 @@ import {
   REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
   REVIEW_PR_RESULT_JSON_SCHEMA,
 } from "../review-results.js";
+import { REVIEW_PACKAGE_MAX_DIFF_CHUNKS } from "../review-workflow.js";
 import {
-  REVIEW_PACKAGE_MAX_DIFF_CHUNKS,
   REVIEW_VALIDATION_PLAN_SCHEMA,
   REVIEW_VALIDATION_PLAN_V1_SCHEMA,
-} from "../review-workflow.js";
+} from "../review-validation-plan.js";
 import {
   backfillLegacyReviewOutcome,
   STRUCTURED_REVIEW_MAX_FILES_REVIEWED,

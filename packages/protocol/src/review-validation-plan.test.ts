@@ -1,13 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { parserErrorIssues } from "./fix-report-entries.js";
+import { isReviewValidationPlan, reviewValidationPlanIssues } from "./review-validation.js";
 import {
-  isReviewValidationPlan,
   parseReviewValidationPlan,
-  ReviewValidationPlanError,
-  reviewValidationPlanIssues,
   REVIEW_VALIDATION_PLAN_SCHEMA,
   REVIEW_VALIDATION_PLAN_V1_SCHEMA,
-} from "./review-validation.js";
+  ReviewValidationPlanError,
+} from "./review-validation-plan.js";
 import { graphBuiltInType } from "./graphs/types.js";
 import { validateWorkflowJsonSchema } from "./workflow-json-schema.js";
 

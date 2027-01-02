@@ -33,8 +33,10 @@ import {
   COORDINATOR_CONTROL_TOOL_NAMES,
   HOME_CONTROL_TOOL_NAMES,
 } from "@orkestrator/protocol/coordinator";
-import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
-import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-long-checks";
+import {
+  KEY_INFORMATION_TOOL_NAMES,
+  PIPELINE_LONG_CHECK_TOOL_NAMES,
+} from "@orkestrator/protocol/pipeline-stage-tool-names";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";

@@ -7,8 +7,8 @@ import path from "node:path";
 import {
   newReviewValidationRun,
   isReviewValidationRun,
-  parseReviewValidationPlan,
 } from "@orkestrator/protocol/review-workflow";
+import { parseReviewValidationPlan } from "@orkestrator/protocol/review-validation-plan";
 import { WORKLOAD_NICE } from "../process-priority.js";
 import { verifyValidationArtifacts } from "./validation-artifacts.js";
 import type { Environment } from "../models.js";

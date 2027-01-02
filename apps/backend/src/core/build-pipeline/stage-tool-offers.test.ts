@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
-import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-long-checks";
+import {
+  KEY_INFORMATION_TOOL_NAMES,
+  PIPELINE_LONG_CHECK_TOOL_NAMES,
+} from "@orkestrator/protocol/pipeline-stage-tool-names";
 import { AgentToolsServer } from "../agent-tools.js";
 import { StorageService } from "../storage/service.js";
 import { WorkflowResultService } from "../workflows/result-service.js";

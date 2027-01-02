@@ -534,6 +534,11 @@ describe("later checks", () => {
     const one = project(big(3), { [BIG]: { tests: ["keeps 1"] } });
     one.host.outcome = () => "skip";
     await one.finish();
+    expect(ranTests(one)).toEqual([1]);
+    expect(item(one).status).toBe("skipped");
+    // The worker fails a command that ran no test. Only a complete report shows that the
+    // skips are all there is to it.
+    one.host.reports = true;
     for (let times = 0; times < 2; times += 1) {
       one.subject.tests = handOverTests(one.state(), "fix", list([BIG], { checks: [] }));
       await one.finish();

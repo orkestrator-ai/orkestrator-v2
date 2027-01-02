@@ -29,8 +29,18 @@ export const names = (count: number, name = "keeps"): string[] =>
 /** A name as Bun's own filter sees it, with a space between the groups. */
 const filtered = (name: string): string => name.replaceAll(" > ", " ");
 
-/** Bun's report of these tests. Groups stand in front of a name with ` > `, as it prints them. */
-function bunReport(tests: readonly string[]): string {
+type Outcome = "pass" | "fail" | "skip";
+const ENDS = { pass: "", fail: "<failure />", skip: "<skipped />" } as const;
+
+/**
+ * One file in Bun's report. Groups stand in front of a name with ` > `, as it prints them.
+ * A listing runs nothing, so every test in it is skipped.
+ */
+function bunSuite(
+  file: string,
+  tests: readonly string[],
+  outcomeOf: (name: string) => Outcome = () => "skip",
+): string {
   let xml = "";
   let open: string[] = [];
   const goTo = (groups: string[]): void => {
@@ -46,11 +56,14 @@ function bunReport(tests: readonly string[]): string {
   for (const test of tests) {
     const path = test.split(" > ");
     goTo(path.slice(0, -1));
-    xml += `<testcase name="${path.at(-1)}"><skipped /></testcase>`;
+    xml += `<testcase name="${path.at(-1)}">${ENDS[outcomeOf(test)]}</testcase>`;
   }
   goTo([]);
-  return `<testsuites><testsuite name="a">${xml}</testsuite></testsuites>`;
+  return `<testsuite name="${file}">${xml}</testsuite>`;
 }
+
+const bunReport = (suites: readonly string[]): string =>
+  `<testsuites>${suites.join("")}</testsuites>`;
 
 /**
  * A change whose test files hold these tests, and a machine that runs them. A test in a
@@ -76,7 +89,7 @@ export function project(
     /** What the scan says of a file of which only a part is to run. */
     shared: { via: null } as { via: string | null; traced?: false },
     /** How a test ends, given those that ran before it in the same run. */
-    outcome: (_name: string, _before: string[]): "pass" | "fail" | "skip" => "pass",
+    outcome: (_name: string, _before: string[]): Outcome => "pass",
     /** The listing, for a runner that answers something else or nothing. */
     listed: (tests: string[]): string[] | Error => tests,
     /** The same for a runner other than Bun, as it prints it. */
@@ -84,6 +97,8 @@ export function project(
     /** What a command prints instead of these tests, and whether it is then stopped. */
     printed: undefined as
       ((command: string) => { lines: string[]; stopped?: true } | undefined) | undefined,
+    /** Whether a command that ends also leaves Bun's JUnit report, as a project may set it up. */
+    reports: false,
     /** Called once a command ended. */
     ended: () => {},
     /** Every command that ran, and the tests each of them was to run. */
@@ -92,7 +107,7 @@ export function project(
     /** The newest run ended without its worker, or by a person. */
     cancelled: false,
   };
-  const outputs = new Map<string, string>();
+  const outputs = new Map<string, { stderr: string; xml?: string }>();
   const written = new Map<string, string>();
   const history: ReviewValidationRun[] = [];
   const subject: ChangeTestSubject = {
@@ -134,7 +149,7 @@ export function project(
     const printed = host.printed?.(result.command);
     if (printed) {
       host.ran.push({ command: result.command, tests: [] });
-      outputs.set(`${runId} ${result.id}`, `${printed.lines.join("\n")}\n`);
+      outputs.set(`${runId} ${result.id}`, { stderr: `${printed.lines.join("\n")}\n` });
       return {
         ...result,
         status: printed.stopped ? "incomplete" : "passed",
@@ -148,6 +163,7 @@ export function project(
     const listFile = /\$\(cat (\S+)\)/.exec(result.command)?.[1];
     const filter = listFile ? new RegExp(written.get(listFile)!) : undefined;
     const lines: string[] = [];
+    const suites: string[] = [];
     const before: string[] = [];
     const asked: string[] = [];
     const count = { pass: 0, fail: 0, skip: 0 };
@@ -155,6 +171,7 @@ export function project(
     for (const file of filesOf(result.command)) {
       const own = files[file]!.filter((name) => !filter || filter.test(filtered(name)));
       asked.push(...own);
+      const outcomes = new Map<string, Outcome>();
       lines.push("", `${file}:`);
       for (const name of own) {
         if (before.length >= host.room) {
@@ -162,11 +179,14 @@ export function project(
           break;
         }
         const outcome = host.outcome(name, before);
+        outcomes.set(name, outcome);
         count[outcome] += 1;
         before.push(name);
         lines.push(`(${outcome}) ${name} [1.00ms]`);
       }
       if (stopped) break;
+      // The report also has the tests a filter left out, as skipped.
+      suites.push(bunSuite(file, files[file]!, (name) => outcomes.get(name) ?? "skip"));
     }
     if (!stopped)
       lines.push(
@@ -181,7 +201,11 @@ export function project(
     const exitCode = count.fail > 0 || before.length === 0 ? 1 : 0;
     const ranNone = count.pass + count.fail === 0;
     host.ran.push({ command: result.command, tests: asked });
-    outputs.set(`${runId} ${result.id}`, `${lines.join("\n")}\n`);
+    outputs.set(`${runId} ${result.id}`, {
+      stderr: `${lines.join("\n")}\n`,
+      // Bun writes it at the end, so a stopped command has none.
+      ...(host.reports && !stopped ? { xml: bunReport(suites) } : {}),
+    });
     host.ended();
     return {
       ...result,
@@ -218,7 +242,7 @@ export function project(
             if (host.listing) return host.listing(request.command);
             const tests = host.listed(filesOf(request.command).flatMap((file) => files[file]!));
             if (tests instanceof Error) throw tests;
-            return { exitCode: 1, stdout: "", file: bunReport(tests) };
+            return { exitCode: 1, stdout: "", file: bunReport([bunSuite("a", tests)]) };
           }),
         };
       }
@@ -238,7 +262,7 @@ export function project(
       case "get_review_validation_tests": {
         const { id, ...result } = subject.run!.results.find(({ id }) => id === args.resultId)!;
         const report = collected(
-          { stdout: "bun test v1.5.0 (9749a871a)\n", stderr: outputs.get(`${args.runId} ${id}`)! },
+          { stdout: "bun test v1.5.0 (9749a871a)\n", ...outputs.get(`${args.runId} ${id}`)! },
           result,
         );
         subject.run!.results.find((one) => one.id === id)!.testSummary = report.summary!;

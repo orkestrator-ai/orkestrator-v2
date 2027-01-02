@@ -19,7 +19,14 @@ export const Z_FULLSCREEN_SURFACE = "z-[60]";
 /** Popovers and selects belonging to a fullscreen surface's own chrome. */
 export const Z_FULLSCREEN_POPOVER = "z-[70]";
 
-/** Dialogs launched from inside a fullscreen surface. */
+/**
+ * Dialogs launched from inside a fullscreen surface, and every dialog the
+ * window opens by itself (approvals, SSH prompts, startup notices, errors).
+ *
+ * Radix gives the mouse and the keyboard to the dialog opened last. Two that
+ * can be open at once therefore share a layer, so that the last one opened is
+ * also the one drawn on top.
+ */
 export const Z_FULLSCREEN_DIALOG = "z-[80]";
 
 /**

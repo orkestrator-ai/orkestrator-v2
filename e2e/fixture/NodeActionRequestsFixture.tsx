@@ -1,9 +1,12 @@
+import { lazy, Suspense } from "react";
+import { LazyLoadBoundary } from "../../apps/web/src/components/LazyLoadBoundary";
 import { FederationProvider } from "../../apps/web/src/components/federation/FederationProvider";
 import {
   NODE_ACTION_REQUESTS_CHANGED_EVENT,
   NodeActionRequestsDialog,
   resetActionRequestEditorsForTests,
 } from "../../apps/web/src/components/federation/NodeActionRequestsDialog";
+import { ShellQueue } from "../../apps/web/src/components/federation/RemoteShellApprovalDialog";
 import { Toaster } from "../../apps/web/src/components/ui/sonner";
 import type { NodeActionRequestView } from "../../apps/web/src/lib/portal/portal-store";
 
@@ -14,6 +17,11 @@ const SCENARIO = "node-action-fixture-scenario";
 const LATE_REQUEST = "node-action-fixture-late-request";
 /** Sent by a spec: what the owner of the "slow" scenario now says of `storefront`. */
 const SLOW_STATE = "node-action-fixture-slow-state";
+/** `?shell=start`: a remote shell waits from the start; `?shell=later`: once the event below is sent. */
+const SHELL = new URLSearchParams(window.location.search).get("shell");
+const SHELL_REQUEST = "node-action-fixture-shell-request";
+/** `?observers=failed`: the file every window observer loads from does not arrive. */
+const OBSERVERS_FAILED = new URLSearchParams(window.location.search).get("observers") === "failed";
 
 type Target = NodeActionRequestView["targets"][number];
 const owner = { nodeId: "self", nodeName: "Build box" };
@@ -55,7 +63,23 @@ const batch = deletion(
   { reason: "Delete the four review environments." },
 );
 
+const shellRequest = () => ({
+  id: "shell",
+  state: "pending",
+  source: "Build box",
+  sourceId: owner.nodeId,
+  target: "Desk",
+  targetId: "desk",
+  agent: "Codex · tab 9",
+  scope: "node",
+  purpose: "Read the service log",
+  startedAt: Date.now(),
+  expiresAt: Date.now() + 90_000,
+});
+
 const scenarios: Record<string, unknown[]> = {
+  // Nothing waits until a spec sends a late request.
+  none: [],
   one: [
     deletion("worker-a", [worker("worker-a")], { reason: "It is merged, so remove worker-a." }),
   ],
@@ -186,6 +210,8 @@ export function installNodeActionRequestsFixture() {
   const scenario = sessionStorage.getItem(SCENARIO);
   const rows = [...(scenario ? (scenarios[scenario] ?? []) : requests)] as NodeActionRequestView[];
   const listeners = new Set<(payload: never) => void>();
+  let shells = SHELL === "start" ? [shellRequest()] : [];
+  window.addEventListener(SHELL_REQUEST, () => (shells = [shellRequest()]));
   let slow: object = { waiting: { deleting: true, step: "worktree" } };
   const slowRequest = () => ({
     requestId: "slow",
@@ -228,6 +254,24 @@ export function installNodeActionRequestsFixture() {
       return () => listeners.delete(listener);
     },
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+      if (command === "get_remote_access") {
+        return {
+          nodeId: owner.nodeId,
+          mode: "ask",
+          disabled: [],
+          revision: 0,
+          machines: [],
+          changes: "allowed",
+          unblock: false,
+          auditFailed: false,
+          sessions: shells,
+        } as T;
+      }
+      if (command === "manage_remote_access") {
+        sessionStorage.setItem(`decision:${String(args?.id)}`, String(args?.action));
+        shells = [];
+        return { ok: true } as T;
+      }
       if (command === "list_node_action_requests") {
         if (args?.requestId === "slow") return [slowRequest()] as T;
         return rows.filter((row) => !decisions.includes(row.requestId)) as T;
@@ -261,10 +305,29 @@ export function installNodeActionRequestsFixture() {
   };
 }
 
+const FailedObserver = lazy(() =>
+  Promise.reject(new TypeError("Failed to fetch dynamically imported module")),
+);
+
 export function NodeActionRequestsFixture() {
   return (
     <FederationProvider>
-      <NodeActionRequestsDialog />
+      {/* In the App's order: its observers sit in four boundaries that fail together. */}
+      {OBSERVERS_FAILED &&
+        [0, 1, 2].map((index) => (
+          <LazyLoadBoundary key={index}>
+            <FailedObserver />
+          </LazyLoadBoundary>
+        ))}
+      <Suspense fallback={null}>
+        <NodeActionRequestsDialog />
+      </Suspense>
+      {SHELL && <ShellQueue owner={owner.nodeId} />}
+      {OBSERVERS_FAILED && (
+        <LazyLoadBoundary>
+          <FailedObserver />
+        </LazyLoadBoundary>
+      )}
       <Toaster />
     </FederationProvider>
   );

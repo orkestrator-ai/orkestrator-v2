@@ -150,7 +150,8 @@ export function LazyLoadOverlayErrorFallback({
 }: LazyLoadErrorDetails) {
   const { title, detail } = errorCopy(isModuleLoad);
   return (
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-background/80 p-6 backdrop-blur-sm">
+    // An open modal turns pointer events off on the body; this covers the modal, so it takes them back.
+    <div className="pointer-events-auto fixed inset-0 z-[100] grid place-items-center bg-background/80 p-6 backdrop-blur-sm">
       <div
         role="alert"
         className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-destructive/40 bg-card p-6 text-center"

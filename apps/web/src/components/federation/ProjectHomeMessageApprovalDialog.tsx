@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 
@@ -58,7 +59,13 @@ export function ProjectHomeMessageApprovalDialog({
   return (
     // Like the other coordinator requests, it stays until approved or declined.
     <Dialog open>
-      <DialogContent size="lg" data-testid="project-home-message-request" showCloseButton={false}>
+      <DialogContent
+        size="lg"
+        data-testid="project-home-message-request"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+        showCloseButton={false}
+      >
         <DialogHeader>
           <DialogTitle>
             Send the Coordinator&apos;s message to the project home “{home}”?

@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { Checkbox } from "@/components/ui/checkbox";
 import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import {
@@ -121,7 +122,13 @@ export function RootChangesApprovalDialog({
   return (
     // Like the other coordinator requests, it stays until approved or rejected.
     <Dialog open>
-      <DialogContent size="xl" data-testid="root-changes-request" showCloseButton={false}>
+      <DialogContent
+        size="xl"
+        data-testid="root-changes-request"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+        showCloseButton={false}
+      >
         <DialogHeader>
           <DialogTitle>
             Apply uncommitted changes to “{worker}”{remoteNode ? ` on ${remoteNode}` : ""}?

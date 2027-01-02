@@ -9,6 +9,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
+import { cn } from "@/lib/utils";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
 
@@ -50,7 +52,10 @@ export function ErrorDetailsDialog() {
 
   return (
     <AlertDialog open={error !== null} onOpenChange={(open) => !open && closeError()}>
-      <AlertDialogContent className="max-h-[85vh] flex flex-col">
+      <AlertDialogContent
+        className={cn("max-h-[85vh] flex flex-col", Z_FULLSCREEN_DIALOG)}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+      >
         <AlertDialogHeader className="flex-shrink-0">
           <AlertDialogTitle className="text-failure">{error?.title ?? "Error"}</AlertDialogTitle>
           <AlertDialogDescription asChild>

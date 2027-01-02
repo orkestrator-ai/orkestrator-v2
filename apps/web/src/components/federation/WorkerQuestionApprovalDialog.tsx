@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
@@ -158,7 +159,8 @@ export function WorkerQuestionApprovalDialog({
           screen never pushes Approve or Decline out of the dialog. */}
       <DialogContent
         size="xl"
-        className="flex flex-col"
+        className={cn("flex flex-col", Z_FULLSCREEN_DIALOG)}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
         data-testid="worker-question-request"
         showCloseButton={false}
       >

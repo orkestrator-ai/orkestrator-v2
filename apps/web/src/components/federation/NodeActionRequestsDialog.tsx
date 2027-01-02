@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
 import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
@@ -174,7 +175,11 @@ function EditorLoadFailed({
 }) {
   return (
     <AlertDialog open>
-      <AlertDialogContent data-testid="node-action-request-load-failed">
+      <AlertDialogContent
+        data-testid="node-action-request-load-failed"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>This review could not load</AlertDialogTitle>
           <AlertDialogDescription>
@@ -376,7 +381,11 @@ export function NodeActionRequestsDialog() {
 
   return (
     <AlertDialog key={key} open>
-      <AlertDialogContent data-testid="node-action-request">
+      <AlertDialogContent
+        data-testid="node-action-request"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>
             {title} {label}?

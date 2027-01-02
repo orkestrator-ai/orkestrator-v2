@@ -387,6 +387,8 @@ describe("monacoLanguageFeatureModules", () => {
   test("follows a chain of chunks only they import, in whatever order the chunks are listed", () => {
     const chunks = [
       chunk("editor.js", { size: 2_000_000, imports: ["theme.js"] }),
+      // The editor view: what keeps the editor and its theme out of the group.
+      chunk("monaco.js", { isDynamicEntry: true, imports: ["editor.js"] }),
       chunk("helper.js", { imports: ["editor.js"] }),
       chunk("theme.js"),
       chunk("adapter.js", { imports: ["helper.js", "theme.js"] }),

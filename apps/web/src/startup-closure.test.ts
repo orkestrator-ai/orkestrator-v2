@@ -127,8 +127,6 @@ const ON_DEMAND_MODULES = [
   // only the Orkestrator-script prompt, by path.
   "prompts/index.ts",
   "../../../packages/protocol/src/pr-prompt.ts",
-  // The review and push prompts; startup reads only `pr-target-branch.ts`.
-  "../../../packages/protocol/src/git-workflow-prompts.ts",
   // The message on opening an environment with unread work loads with the first one.
   "components/environments/environmentUnreadToast.tsx",
   "lib/agent-tab-name.ts",
@@ -398,14 +396,8 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * dialogs import, took them and the `node-mail` contract (30 KB) off the
  * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
  * Merged with main at d9e39125f it measures 795 modules and 6,914,163 bytes.
- * The branch that keeps early tabs and a reopened drawer, merged with main at
- * d87c24b5b, measured 799 modules and 6,950,348 bytes, over the bytes. Its own
- * additions stay: they run in the first layout read and the first selection.
- * Moving the PR target rule that `github-repository.ts` reads out of the review
- * and push prompts (7.5 KB) into `pr-target-branch.ts` left 799 modules and
- * 6,944,664 bytes, under the unchanged budget.
- * Merged with main at 1f263547f (both changes) it measures 795 modules and
- * 6,912,449 bytes.
+ * The branch that keeps early tabs, merged with main at 1f263547f, measures
+ * 795 modules and 6,918,133 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

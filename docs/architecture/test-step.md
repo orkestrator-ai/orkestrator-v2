@@ -997,7 +997,10 @@ stands in front of the name with one of ` > `, `::`, `#`, `/`, `:` or `.` betwee
 `$ORKESTRATOR_TEST_REPORT_DIR`, or the output of a runner Orkestrator
 [reads](#what-the-results-say). The names have to be the listed ones. How groups are joined
 may differ, and they may stand in `classname`. A report that leaves the groups out, as
-Node's own does, needs a list without them. A test the runner skipped gives no result
+Node's own does, needs a list without them. A report may also put the file or a class in
+front, so a listed `orders > keeps` reads like a `keeps` outside it: asking for that
+`keeps` runs the whole file. Nothing else may have run: a step of a test that the report
+names as a test of its own counts as another one. A test the runner skipped gives no result
 here, because a filter often reports what it left out in the same way.
 
 #### What a machine must have
@@ -1422,7 +1425,13 @@ adapters above or the project's [rule](#a-rule-that-runs-some-tests-of-a-file).
 Names are compared in full. The groups count, joined as the runner does it
 (`orders > keeps`, `orders::tests::keeps`, `Orders.test_keeps`), and the file or module
 may stand in front. Before the run the file's tests are listed, and each name or section
-has to be there exactly once.
+has to be there exactly once. Sections of one name directly after another are one section
+in Bun's report and in Vitest's list, and run together.
+
+With Cargo the list is that of the package, and only names say which file a test is from:
+a module's own tests, and those in a `tests` module in it, when they are in the program
+the file belongs to. Any other module in it could be a file of its own, so a part that
+names one runs the whole file.
 
 **All of the file runs instead**, and the entry says why (`part.whole`), when:
 
@@ -1433,8 +1442,11 @@ has to be there exactly once.
 - the change edits the file, or what its tests share: a helper, a `conftest.py`, a preload
   or a setting (`parts` of the scan, `sharedChange` in `scanner.ts`). A file that only tests
   load is a helper whatever its name is. In a language that is not traced, a changed file
-  that looks like shared test code is enough;
+  that looks like shared test code is enough. Markdown and other prose counts when a test
+  loads it or it lies in a folder of fixtures or tests; documentation does not;
 - the list cannot be read, or a name or a section is missing from it or there twice;
+- the list has another test that the runner's filter or its report cannot tell from one
+  that is asked for (`mistakenFor`), such as `orders > keeps` and `orders keeps` in Vitest;
 - the runner has neither an adapter nor a rule, or its command has a filter or hides passed
   tests;
 - the part holds every test, or more than can be asked for by name (200 for one entry,
@@ -1442,9 +1454,13 @@ has to be there exactly once.
 - the code changed after the first run, as in a repair, and the change could reach it;
 - **the part failed, or not every test of it gave a result.** That does not count yet. The
   whole file runs once, whatever its tries say, and its result counts. The entry names the
-  tests that gave none.
+  tests that gave none;
+- **other tests of the file ran as well**, as when a runner does not heed the names. Cargo
+  runs a name in each program of the package that has it, which is no reason.
 
 It never becomes a part again after that. A part that was stopped runs again from its start.
+One in which every test skipped itself is `skipped`, and runs again when a step asks for
+more of its tests or for the whole file.
 
 **The pass of a part is no pass of the file.** Its entry has the status `unfinished` and
 `part.passed`, and `isPassedPart` is the one place that reads it. So the step can end, and

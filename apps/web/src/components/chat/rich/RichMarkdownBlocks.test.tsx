@@ -458,6 +458,22 @@ describe("test list block", () => {
     expectFindAgrees(container, body);
   });
 
+  test("names the first tests of a long part, and counts the rest", () => {
+    const tests = Array.from({ length: 200 }, (_, index) => `adds ${index + 1}`);
+    const body = list({
+      tests: [
+        { kind: "file", target: "src/cart.test.ts", reason: "The total.", tests, section: null },
+      ],
+    });
+    const container = show(body);
+    fireEvent.click(screen.getByRole("button", { name: /Test list handed over/ }));
+    const [entry] = within(screen.getByRole("list", { name: "Tests" })).getAllByRole("listitem");
+    expect(entry!.textContent).toBe(
+      `src/cart.test.ts\nOnly ${tests.slice(0, 20).join(", ")} and 180 more. The total.\n`,
+    );
+    expectFindAgrees(container, body);
+  });
+
   test("is one closed line that opens into the list and copies the original", async () => {
     const body = list();
     const container = show(body);

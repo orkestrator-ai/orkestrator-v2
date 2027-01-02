@@ -912,6 +912,15 @@ export function scanChangeTests(
   // By its name or folder: in a language that is not traced nothing else tells.
   const SUPPORTS_TESTS = /test|spec|fixture|helper|support|mock|stub|fake|setup/i;
   const PROSE = /\.(?:md|mdx|rst|adoc)$/;
+  const FIXTURES = /(?:^|\/)[^/]*(?:fixture|mock|stub|fake|test[-_]?data)[^/]*\//i;
+  const TEST_FOLDER = /(?:^|\/)(?:__tests__|tests?|spec)\//i;
+  /** Whether a file is there to be read by people, and not by a test. */
+  const isDocumentation = (file: string): boolean =>
+    PROSE.test(file) &&
+    !FIXTURES.test(file) &&
+    (!TEST_FOLDER.test(file) ||
+      /(?:^|\/)(?:docs?|documentation)\//i.test(file) ||
+      /^(?:README|CHANGELOG|CONTRIBUTING|AGENTS|CLAUDE)\b/i.test(path.posix.basename(file)));
   /** Whether only tests load this file, so that it is a helper whatever its name is. */
   const onlyForTests = (file: string): boolean => {
     const stem = path.posix.basename(file).replace(/\.[^.]+$/, "");
@@ -931,7 +940,8 @@ export function scanChangeTests(
   };
   /** What the change edits that may concern every test of this file, and not only some. */
   function sharedChange(test: string): { via: string | null; traced?: false } {
-    const changed = [...changedSet].filter((file) => file !== test && !PROSE.test(file));
+    const others = [...changedSet].filter((file) => file !== test);
+    const changed = others.filter((file) => !isDocumentation(file));
     const supports = changed.filter((file) => SUPPORTS_TESTS.test(file));
     const unknown = (via: string | undefined): { via: string | null; traced?: false } =>
       via === undefined ? { via: null } : { via, traced: false };
@@ -960,8 +970,9 @@ export function scanChangeTests(
         queue.push(dependency);
       }
     }
-    const helper = changed.find(
-      (file) => loaded.has(file) && (supports.includes(file) || onlyForTests(file)),
+    // A text its tests load is no documentation to them, wherever it is.
+    const helper = others.find(
+      (file) => loaded.has(file) && (SUPPORTS_TESTS.test(file) || onlyForTests(file)),
     );
     if (helper) return { via: helper };
     // What it reads, and what it loads by a name that is only known when it runs.

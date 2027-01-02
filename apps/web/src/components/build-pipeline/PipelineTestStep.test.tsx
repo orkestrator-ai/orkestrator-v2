@@ -187,6 +187,13 @@ describe("PipelineTestStep", () => {
     state.items[0] = { ...state.items[0]!, status: "pending", part };
     view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
     expect(row("totals.test.ts")).toContain("Only a part of it runs: 12 of 750 tests in totals");
+    // Without its size yet it names its tests, and not hundreds of them.
+    const tests = Array.from({ length: 199 }, (_, index) => `adds ${index + 1}`);
+    state.items[0] = { ...state.items[0]!, part: { tests, sections: ["rounding"] } };
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(row("totals.test.ts")).toContain("Only a part of it runs: rounding, adds 1, adds 2,");
+    expect(row("totals.test.ts")).toContain("adds 19 and 180 more");
+    expect(row("totals.test.ts")).not.toContain("adds 20");
     state.items[0] = { ...state.items[0]!, part: { ...part, whole: "The change edits it." } };
     view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
     expect(row("totals.test.ts")).toContain(

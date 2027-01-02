@@ -77,22 +77,19 @@ describe("a part of a large file", () => {
   });
 
   test("a section is every test in it, by its full name", async () => {
-    const files = { [BIG]: [...names(3, "orders"), ...names(4, "bills")] };
-    const one = project(files, { [BIG]: { section: "billing" } });
-    const nested = (suite: string, tests: string[]): string =>
-      `<testsuite name="${suite}">${tests.map((name) => `<testcase name="${name}" />`).join("")}</testsuite>`;
-    one.host.listing = () => ({
-      exitCode: 1,
-      stdout: "",
-      file: `<testsuites><testsuite name="${BIG}">${nested("shop", names(3, "orders"))}${nested("billing", names(4, "bills"))}</testsuite></testsuites>`,
-    });
-    await one.step();
+    const bills = names(4, "billing > bills");
+    const one = project(
+      { [BIG]: [...names(3, "shop > orders"), ...bills] },
+      { [BIG]: { section: "billing" } },
+    );
+    await one.finish();
+    expect(one.host.ran.map(({ tests }) => tests)).toEqual([bills]);
     const filter = new RegExp([...one.written.values()][0]!);
     expect(filter.test("billing bills 1")).toBe(true);
     expect(filter.test("shop orders 1")).toBe(false);
-    expect(
-      changeTestPartText({ ...item(one), part: { ...item(one).part!, whole: undefined } }),
-    ).toBe("4 of 7 tests in big");
+    expect(item(one).part).toMatchObject({ passed: { passed: 4, skipped: 0 } });
+    expect(isPassedPart(item(one))).toBe(true);
+    expect(changeTestPartText(item(one))).toBe("4 of 7 tests in big");
   });
 
   test("the run in progress is not named by the entry, so an older version reruns the file", async () => {
@@ -164,6 +161,21 @@ describe("what ends in a run of the whole file", () => {
       project({ [BIG]: [...names(3), "keeps 1"] }, { [BIG]: { tests: ["keeps 1"] } }),
       "Its tests could not be listed for certain.",
     );
+  });
+
+  test("a section the file has twice, also when their tests have other names", async () => {
+    const tests = ["orders > keeps", "bills > pays", "orders > opens", "ends"];
+    await wholeBecause(
+      project({ [BIG]: tests }, { [BIG]: { section: "orders" } }),
+      'More than one of its sections has the name "orders".',
+    );
+    // Another section and a single test are as clear as before.
+    for (const part of [{ section: "bills" }, { tests: ["orders > opens"] }]) {
+      const one = project({ [BIG]: tests }, { [BIG]: part });
+      await one.finish();
+      expect(ranTests(one)).toEqual([1]);
+      expect(isPassedPart(item(one))).toBe(true);
+    }
   });
 
   test("a list that cannot be read, and a part that holds every test", async () => {
@@ -303,6 +315,17 @@ describe("a runner that takes a whole package", () => {
     expect(entry(one.state, OBJECTS).part!.whole).toContain("is a test of this file");
   });
 
+  test("nor is one of a program that has a module of the same name", () => {
+    const one = units([OBJECTS]);
+    entry(one.state, OBJECTS).part = { tests: ["objects::keeps"], sections: [] };
+    const both = {
+      ...listing("bills::tests::pays"),
+      stdout: `${listing("bills::tests::pays").stdout}     Running tests/api.rs (x)\nobjects::keeps: test\n`,
+    };
+    expect(chooseParts(one.units, [both])).toEqual([]);
+    expect(entry(one.state, OBJECTS).part!.whole).toContain("is a test of this file");
+  });
+
   test("it runs whole when its package runs anyway, or past what one run looks up", () => {
     const beside = units([OBJECTS, OTHER]);
     expect(beside.units).toEqual([]);
@@ -375,6 +398,47 @@ describe("a part that fails", () => {
   });
 });
 
+describe("what a runner gives beside or instead of the tests asked for", () => {
+  /** A run of this part, in which the runner prints these lines. */
+  const ran = async (asked: string[], lines: string[]) => {
+    const one = project(big(20), { [BIG]: { tests: asked } });
+    one.host.printed = (command) =>
+      command.includes("$(cat") ? { lines: [`${BIG}:`, ...lines] } : undefined;
+    await one.step();
+    return one;
+  };
+
+  test("other tests that ran are no part, and are named", async () => {
+    const one = await ran(
+      ["keeps 1"],
+      ["(pass) keeps 1 [1.00ms]", "(pass) keeps 2 [1.00ms]", "(pass) keeps 3 [1.00ms]"],
+    );
+    expect(isPassedPart(item(one))).toBe(false);
+    expect(item(one).rerunReason).toContain(
+      "2 tests ran that nobody asked for: keeps 2, keeps 3. All of it runs.",
+    );
+    await one.finish();
+    expect(ranTests(one).at(-1)).toBe(20);
+    expect(item(one)).toMatchObject({
+      status: "passed",
+      part: { whole: "The runner ran other tests than the ones that were asked for by name." },
+    });
+  });
+
+  test("what it reports as left out is no test that ran", async () => {
+    const one = await ran(["keeps 1"], ["(pass) keeps 1 [1.00ms]", "(skip) keeps 2"]);
+    expect(isPassedPart(item(one))).toBe(true);
+    expect(item(one).part!.passed).toMatchObject({ passed: 1, skipped: 0 });
+  });
+
+  test("a failure and a test without a result are told apart", async () => {
+    const one = await ran(["keeps 1", "keeps 2"], ["(fail) keeps 1 [1.00ms]"]);
+    expect(item(one).rerunReason).toContain(
+      "Failing: keeps 1. 1 of the 2 tests asked for by name gave no result: keeps 2.",
+    );
+  });
+});
+
 describe("later checks", () => {
   const since = (affected: boolean) => [
     {
@@ -433,6 +497,49 @@ describe("later checks", () => {
     await one.finish();
     expect(ranTests(one)).toEqual([2, 4]);
     expect(isPassedPart(item(one))).toBe(true);
+  });
+
+  test("a part that skipped itself is no answer to a request for more or all of its file", async () => {
+    const skipped = async () => {
+      const one = project(big(20), { [BIG]: { tests: ["keeps 1"] } });
+      one.host.outcome = (name) => (name === "keeps 1" ? "skip" : "pass");
+      await one.finish();
+      expect(item(one).status).toBe("skipped");
+      return one;
+    };
+    const asks = async (one: ReturnType<typeof project>, part: { tests?: string[] }) => {
+      one.subject.tests = handOverTests(
+        one.state(),
+        "fix",
+        list([], { checks: [], tests: [{ kind: "file", target: BIG, reason: "", ...part }] }),
+      );
+      await one.finish();
+    };
+    const whole = await skipped();
+    await asks(whole, {});
+    expect(ranTests(whole)).toEqual([1, 20]);
+    expect(item(whole)).toMatchObject({ status: "passed" });
+    const more = await skipped();
+    await asks(more, { tests: names(3) });
+    expect(ranTests(more)).toEqual([1, 3]);
+    expect(isPassedPart(item(more))).toBe(true);
+    // Asked for the same again, it says the same at the same commit.
+    const same = await skipped();
+    await asks(same, { tests: ["keeps 1"] });
+    expect(ranTests(same)).toEqual([1]);
+    expect(item(same).status).toBe("skipped");
+  });
+
+  test("a whole file that skipped itself does not run again for it", async () => {
+    const one = project(big(3), { [BIG]: { tests: ["keeps 1"] } });
+    one.host.outcome = () => "skip";
+    await one.finish();
+    for (let times = 0; times < 2; times += 1) {
+      one.subject.tests = handOverTests(one.state(), "fix", list([BIG], { checks: [] }));
+      await one.finish();
+      expect(ranTests(one)).toEqual([1, 3]);
+      expect(item(one).status).toBe("skipped");
+    }
   });
 
   test("neither the end of a run nor a person's retry queues it again, a new start does", async () => {

@@ -13,6 +13,7 @@ import {
   changeTestPart,
   changeTestPartText,
   isPassedPart,
+  isSkippedTestFile,
   type ChangeTestItem,
   type ChangeTestState,
   type SubmittedTest,
@@ -83,8 +84,14 @@ function runOnceMore(item: ChangeTestItem, why: string): void {
   delete item.detail;
   delete item.runId;
   delete item.commandId;
+  // One whose part skipped itself may be a gap by now, which says nothing of its other tests.
+  delete item.gap;
   delete item.part?.passed;
 }
+
+/** Whether the entry holds the result of a part, which passed or skipped itself. */
+const hasPartResult = (item: ChangeTestItem): boolean =>
+  isPassedPart(item) || (isSkippedTestFile(item) && changeTestPart(item)?.passed !== undefined);
 
 /**
  * Joins one more request for a file with the entry it has. `asked` is the handed-over
@@ -115,7 +122,7 @@ export function joinPart(
   const now = part.tests.length + part.sections.length;
   if (now > CHANGE_TEST_LIMITS.partNames)
     runWhole(item, "More of its tests are asked for by name than an entry holds.");
-  if (now > held && isPassedPart(item)) runOnceMore(item, "A step asked for more of its tests.");
+  if (now > held && hasPartResult(item)) runOnceMore(item, "A step asked for more of its tests.");
 }
 
 /** The files the scan has to say of whether a part of them is enough. */
@@ -145,7 +152,7 @@ function neededWhole(
       ? `The change edits ${shared.via}, and nothing shows that its tests do not use it.`
       : `The change edits ${shared.via}, which its tests share.`;
   }
-  if (isPassedPart(item)) return undefined;
+  if (hasPartResult(item)) return undefined;
   const ranAt = [item.headRef, ...state.runs.map((run) => run.headRef)];
   return ranAt.some((head) => head !== undefined && head !== scan.head)
     ? "The code changed after the first tests ran, as in a repair."
@@ -161,13 +168,12 @@ export function widenParts(
   const changed = new Set(scan.changedFiles.map((file) => file.path));
   for (const item of items) {
     if (!item.part) continue;
-    const passed = isPassedPart(item);
     const why = changeTestPart(item) && neededWhole(item, state, scan, changed);
     if (why) runWhole(item, why);
-    // Its own request for the whole file may have come after the part had passed.
-    if (item.part.whole && (passed || item.part.passed)) {
-      if (item.status === "unfinished" && !item.gap)
-        runOnceMore(item, "Only a part of it had passed, and now all of it is asked for.");
+    // Its own request for the whole file may have come after the part had its result.
+    if (item.part.whole && item.part.passed) {
+      if (isSkippedTestFile(item) || (item.status === "unfinished" && !item.gap))
+        runOnceMore(item, "Only a part of it had run, and now all of it is asked for.");
       delete item.part.passed;
     }
   }
@@ -211,6 +217,8 @@ function testsOf(unit: PartUnit, listed: readonly ListedTest[]): ListedTest[] | 
         adapter.separators.some((separator) => spelling.startsWith(`${name}${separator}`)),
       );
       if (inside === undefined) continue;
+      if (test.reopened?.includes(name))
+        return `More than one of its sections has the name "${clip(asked, 200)}".`;
       places.add(test.id.endsWith(inside) ? test.id.slice(0, -inside.length) : "");
       chosen.add(test);
     }
@@ -224,7 +232,13 @@ function testsOf(unit: PartUnit, listed: readonly ListedTest[]): ListedTest[] | 
   if (foreign) return `Nothing shows that "${clip(foreign.name, 200)}" is a test of this file.`;
   // A test that cannot be named runs with all others like it.
   const grouped = [...chosen].some((test) => test.group);
-  return listed.filter((test) => chosen.has(test) || (grouped && test.group));
+  const tests = listed.filter((test) => chosen.has(test) || (grouped && test.group));
+  const taken = new Set(tests);
+  const others = listed.filter((test) => !taken.has(test));
+  const mistaken = adapter.mistakenFor?.(tests, others);
+  return mistaken
+    ? `The runner or its report cannot tell "${clip(mistaken.name, 200)}" from a test that is asked for.`
+    : tests;
 }
 
 /**
@@ -336,15 +350,28 @@ export function readPart(
     if (row.status === "passed") return "passed";
     return adapter.skippedItself(row) ? "skipped" : undefined;
   };
-  const missing = run.asked.filter((id) => statusOf(id) === undefined);
+  const failed = new Set(failing);
+  const missing = run.asked.filter((id) => statusOf(id) === undefined && !failed.has(id));
   const skipped = run.asked.filter((id) => statusOf(id) === "skipped").length;
-  const unanswered = `${number(missing.length)} of the ${number(run.asked.length)} tests asked for by name gave no result: ${someOf(missing)}.`;
+  const unanswered = `${number(missing.length)} of the ${number(run.asked.length)} tests asked for by name gave no result: ${someOf(missing, failing.length > 0 ? 2 : 5)}.`;
+  // A runner that does not heed the names may run any number of others.
+  const asked = new Set(run.asked);
+  const runsWith = adapter.runsWith?.(run.asked);
+  const others = [...results].flatMap(([id, row]) =>
+    row.status === "passed" &&
+    !asked.has(id) &&
+    !runsWith?.(id) &&
+    (item.part!.size?.package || adapter.isOf(row, fromCwd(run.cwd, target), target))
+      ? [id]
+      : [],
+  );
+  const unasked = `${number(others.length)} ${others.length === 1 ? "test" : "tests"} ran that nobody asked for: ${someOf(others)}.`;
   if (failing.length > 0) {
     const why = "It failed when only a part of it ran.";
     return {
       status: "whole",
       why,
-      detail: `${why} Failing: ${someOf(failing)}. All of it runs once before that counts.`,
+      detail: `${why} Failing: ${someOf(failing, missing.length > 0 ? 2 : 5)}. ${missing.length > 0 ? `${unanswered} ` : ""}All of it runs once before that counts.`,
     };
   }
   if (result.status === "incomplete") return { status: "stopped" };
@@ -364,6 +391,13 @@ export function readPart(
       status: "whole",
       why: "The runner did not run the tests that were asked for by name.",
       detail: `${unanswered} All of it runs.`,
+    };
+  }
+  if (others.length > 0) {
+    return {
+      status: "whole",
+      why: "The runner ran other tests than the ones that were asked for by name.",
+      detail: `${unasked} All of it runs.`,
     };
   }
   const size = changeTestPartText(item);

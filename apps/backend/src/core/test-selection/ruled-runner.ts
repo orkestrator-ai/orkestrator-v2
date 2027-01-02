@@ -55,7 +55,8 @@ export function ruledIdOf(
       ...(row.file !== null && !named ? [keyOf([row.file, ...full])] : []),
       ...full.map((_, index) => keyOf(full.slice(index))),
     ];
-    // Only one of them may be a listed test: two would leave open which one ran.
+    // Only one of them may be asked for: two would leave open which one ran. A name that
+    // only the list has beside it was ruled out before the run (`mistakenFor`).
     const found = [...new Set(ids.filter((id) => known.has(id)))];
     return found.length > 1 ? null : (found[0] ?? (keyOf(full) || null));
   };
@@ -99,5 +100,14 @@ export function ruledRunner(
     skippedItself: () => false,
     spellings: ({ name }) => [name],
     separators: SEPARATORS,
+    // A report may repeat the file or a class in front of a name, so `ruledIdOf` takes
+    // `orders keeps` for a `keeps` that was asked for. Only the list shows both.
+    mistakenFor(chosen, others) {
+      const ids = new Set(chosen.map(({ id }) => id));
+      return others.find(({ id }) => {
+        const words = id.split(" ");
+        return words.some((_, index) => index > 0 && ids.has(words.slice(index).join(" ")));
+      });
+    },
   };
 }

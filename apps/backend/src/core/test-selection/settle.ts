@@ -1050,6 +1050,13 @@ function settlePart(
   const { detail } = outcome;
   if (outcome.status === "skipped") {
     settle(item, result, run, { status: "skipped", detail });
+    // Says that only a part of it ran, for a later request for more of the file.
+    item.part!.passed = {
+      runId: run.id,
+      commandId: result.id,
+      passed: 0,
+      skipped: outcome.skipped,
+    };
     return;
   }
   // Never `passed`: that is for the whole file, also where a version without parts reads it.

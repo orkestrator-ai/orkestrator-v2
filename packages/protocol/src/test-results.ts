@@ -300,6 +300,28 @@ function continuedCount(
   return { result: { ...result, testSummary: { ...summary, files } }, count };
 }
 
+/**
+ * What a command gave that held only a part of its file. That is the part's own account: a
+ * runner may report what it was not asked for as skipped, and a list of a whole package.
+ */
+function partCount(
+  result: TestCommandResult,
+  target: string,
+  { passed, skipped }: { passed: number; skipped: number },
+): Pick<Counted, "result" | "count"> {
+  const count = { kind: "counted", passed, skipped, failed: 0, atLeast: false } as const;
+  const summary = result.testSummary;
+  if (!summary?.files) return { result, count: { ...count } };
+  // As in `continuedCount`, a later run of the file takes out what is counted here.
+  const names = summary.files.map(([file]) => file);
+  const [own] = reportedFile(names, target) ?? [];
+  const { filesOmitted: _omitted, ...rest } = summary;
+  const files: typeof summary.files = [
+    [own === undefined ? target : names[own]!, passed, 0, skipped],
+  ];
+  return { result: { ...result, testSummary: { ...rest, files } }, count: { ...count } };
+}
+
 /** What the runs behind a list's results ran, each test counted once. */
 export function testResults(state: ChangeTestState, runs: readonly RecordedTestRun[]): TestResults {
   const order = new Map<string, number>();
@@ -348,10 +370,8 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     results.durationMs += result.durationMs;
     if (item.kind === "check") continue;
     if (isPassedPart(item)) {
-      // Its own account: a runner may report what it was not asked for as skipped.
-      const { passed, skipped } = item.part!.passed!;
-      const count = { kind: "counted", passed, skipped, failed: 0, atLeast: false } as const;
-      counted.push({ runIndex, result, suite: false, count: { ...count } });
+      const own = partCount(result, item.target, item.part!.passed!);
+      counted.push({ runIndex, suite: false, ...own });
       continue;
     }
     if (item.continued) {

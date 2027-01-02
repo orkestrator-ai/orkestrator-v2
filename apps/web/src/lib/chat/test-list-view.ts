@@ -5,7 +5,11 @@
  * `TestListBlock` renders these entries and find indexes them, each entry's
  * text followed by one `\n`, so the page and the find projection agree.
  */
-import type { SubmittedTest, SubmittedTestList } from "@orkestrator/protocol/change-tests";
+import {
+  partNamesText,
+  type SubmittedTest,
+  type SubmittedTestList,
+} from "@orkestrator/protocol/change-tests";
 import {
   leadingTestListBlock,
   readTestListBlock,
@@ -48,8 +52,8 @@ function summaryOf(list: SubmittedTestList): string {
 
 /** The part of a file an entry names, before the reason it is there. */
 function partOf({ tests, section }: SubmittedTest): string {
-  const named = [...(section ? [section] : []), ...(tests ?? [])];
-  return named.length > 0 ? `Only ${named.join(", ")}.` : "";
+  const named = partNamesText({ sections: section ? [section] : [], tests: tests ?? [] });
+  return named ? `Only ${named}.` : "";
 }
 
 function sectionsOf(list: SubmittedTestList): TestListSection[] {

@@ -171,6 +171,89 @@ describe("a part of a file whose runner only a rule knows", () => {
   });
 });
 
+describe("what the list of a rule has beside the tests asked for", () => {
+  const shop = (tests: string[], part: { tests?: string[]; section?: string }) => {
+    const one = project({ [TARGET]: tests }, { [TARGET]: part });
+    one.host.rules = JSON.stringify({
+      runners: [
+        {
+          files: ["spec/**"],
+          command: "./shop-test {files}",
+          testsCommand: RULE.command,
+          listCommand: RULE.list,
+        },
+      ],
+    });
+    one.host.listing = () => listed(`${tests.join("\n")}\n`);
+    return one;
+  };
+  const lines = (...passed: string[]) => ({
+    lines: [
+      `${TARGET}:`,
+      ...passed.map((name) => `(pass) ${name} [1.00ms]`),
+      "",
+      ` ${passed.length} pass`,
+      " 0 fail",
+      `Ran ${passed.length} tests across 1 file. [1.00ms]`,
+    ],
+  });
+
+  test("the test of a group is never taken for one of the same name outside it", async () => {
+    const all = ["keeps", "orders > keeps", "orders > opens"];
+    const one = shop(all, { tests: ["keeps"] });
+    // What would pass for `keeps`, were it to run as a part.
+    one.host.printed = (command) =>
+      command.includes("--only") ? lines("orders > keeps") : lines(...all);
+    await one.finish();
+    const item = entry(one.state(), TARGET);
+    expect(isPassedPart(item)).toBe(false);
+    expect(item).toMatchObject({ status: "passed" });
+    expect(item.part!.whole).toContain('cannot tell "orders > keeps" from a test');
+    expect(one.host.ran.map(({ command }) => command)).toEqual([`./shop-test ${TARGET}`]);
+  });
+
+  test("the one in the group can be asked for, and the other is no result for it", async () => {
+    const all = ["keeps", "orders > keeps", "orders > opens"];
+    const ask = async (passed: string) => {
+      const one = shop(all, { tests: ["orders > keeps"] });
+      one.host.printed = () => lines(passed);
+      await one.step();
+      return entry(one.state(), TARGET);
+    };
+    expect(isPassedPart(await ask("orders > keeps"))).toBe(true);
+    const other = await ask("keeps");
+    expect(isPassedPart(other)).toBe(false);
+    expect(other.rerunReason).toContain("gave no result: orders keeps.");
+  });
+
+  test.each([" > ", "::", "#", "/", ":", "."])(
+    "a section runs as a part, with `%s` between the names",
+    async (between) => {
+      const orders = ["keeps", "opens"].map((name) => `orders${between}${name}`);
+      const one = shop([...orders, `bills${between}pays`, "ends"], { section: "orders" });
+      one.host.printed = () => lines("orders > keeps", "orders > opens");
+      await one.finish();
+      expect([...one.written.values()]).toEqual([`${orders.join("\n")}\n`]);
+      expect(one.host.ran).toHaveLength(1);
+      const item = entry(one.state(), TARGET);
+      expect(isPassedPart(item)).toBe(true);
+      expect(item.part).toMatchObject({
+        size: { tests: 2, total: 4 },
+        passed: { passed: 2, skipped: 0 },
+      });
+    },
+  );
+});
+
+test("a command that names the files twice gets them in both places", () => {
+  const rule = { command: "./a {files} --in {files} {tests}", list: "./b {files} --in {files}" };
+  const runner = ruledRunner(rule, TARGET);
+  expect(runner.listing("", [TARGET])).toBe(`./b ${TARGET} --in ${TARGET}`);
+  const { command } = runner.running("", [TARGET], [{ id: "a", name: "a" }], "names.txt");
+  expect(command).toContain(`./a ${TARGET} --in ${TARGET} "$`);
+  expect(command).not.toContain("{files}");
+});
+
 describe("the two commands in a runner rule", () => {
   const rules = (extra: object, command: string | null = "./shop-test {files}") =>
     parseChangeTestConfig({

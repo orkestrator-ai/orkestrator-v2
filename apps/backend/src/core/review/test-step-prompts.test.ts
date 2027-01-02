@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { newChangeTestState } from "@orkestrator/protocol/change-tests";
+import { handOverTests, newChangeTestState } from "@orkestrator/protocol/change-tests";
 import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { testList } from "../build-pipeline/test-step-test-support.js";
 import {
@@ -102,6 +102,37 @@ describe("the prompts of a review that tests after its fixes", () => {
       { kind: "file", target: "src/a.test.ts", part: ["orders", "keeps"] },
       { kind: "file", target: "src/b.test.ts" },
     ]);
+  });
+
+  test("Fix sees the part of an entry that was handed over and not checked yet", () => {
+    const names = Array.from({ length: 25 }, (_, index) => `keeps ${index + 1}`);
+    const file = { kind: "file", reason: "" } as const;
+    const section = currentListSection(
+      handOverTests(newChangeTestState("required"), "build", {
+        tests: [
+          { ...file, target: "src/a.test.ts", section: "orders", tests: ["keeps"] },
+          { ...file, target: "src/b.test.ts", tests: names },
+          { ...file, target: "src/c.test.ts" },
+        ],
+        checks: [],
+        testFilesCommand: null,
+        fullSuiteCommand: null,
+        notCovered: [],
+        noTestsReason: null,
+      }),
+    );
+    const shown: unknown = JSON.parse(/<test-list-json>\n([\s\S]*)\n</.exec(section)![1]!);
+    expect(shown).toEqual([
+      { kind: "file", target: "src/a.test.ts", part: ["orders", "keeps"] },
+      {
+        kind: "file",
+        target: "src/b.test.ts",
+        part: names.slice(0, 20),
+        partNamesNotShown: 5,
+      },
+      { kind: "file", target: "src/c.test.ts" },
+    ]);
+    expect(section).toContain("An entry with `part` runs only those tests");
   });
 
   test("Address Findings keeps the user's own instruction and still asks for the list", () => {

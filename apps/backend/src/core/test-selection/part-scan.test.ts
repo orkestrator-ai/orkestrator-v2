@@ -74,10 +74,25 @@ describe("TypeScript", () => {
   });
 
   test("a changed fixture beside it may, because nothing shows who reads it", () => {
-    expect(after({ "src/fixtures/orders.json": "[]\n" })).toEqual({
-      via: "src/fixtures/orders.json",
-      traced: false,
-    });
+    for (const fixture of [
+      "src/fixtures/orders.json",
+      "src/fixtures/input.md",
+      "src/__tests__/cases/input.rst",
+    ])
+      expect(after({ [fixture]: "[]\n", "src/total.ts": "export const total = 2;\n" })).toEqual({
+        via: fixture,
+        traced: false,
+      });
+  });
+
+  test("a text for people does not, also in a folder of tests", () => {
+    expect(
+      after({
+        "README.md": "A shop.\n",
+        "docs/tests/flaky.md": "None.\n",
+        "src/__tests__/README.md": "How to run them.\n",
+      }),
+    ).toEqual({ via: null });
   });
 });
 

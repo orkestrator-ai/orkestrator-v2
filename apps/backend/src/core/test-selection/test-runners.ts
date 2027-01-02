@@ -32,6 +32,8 @@ export interface ListedTest {
   name: string;
   /** It cannot be named, so it runs together with all others like it. */
   group?: true;
+  /** The sections around it of which the file has more than one with the same full name. */
+  reopened?: string[];
 }
 
 export interface TestRunnerAdapter {
@@ -80,7 +82,19 @@ export interface TestRunnerAdapter {
    */
   spellings(test: ListedTest, file: string, target: string): string[];
   separators: readonly string[];
-  /** For a list of a whole package: whether the test is from this file. */
+  /**
+   * One of the `others` that runs as well when only `chosen` are asked for, or whose result
+   * reads like one of theirs. It is absent where the ids and the filter rule that out.
+   */
+  mistakenFor?(
+    chosen: readonly ListedTest[],
+    others: readonly ListedTest[],
+  ): ListedTest | undefined;
+  /** Tells which other ids the runner cannot leave out of a run of the `asked` ones. */
+  runsWith?(asked: readonly string[]): (id: string) => boolean;
+  /**
+   * For a list of a whole package: whether it is certain that the test is from this file.
+   */
   isFrom?(test: ListedTest, target: string): boolean;
 }
 
@@ -104,7 +118,7 @@ export const quote = (value: string): string =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
 export const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
 export const withWords = (template: string, words: string): string =>
-  template.replace("{files}", () => words).trim();
+  template.replaceAll("{files}", () => words).trim();
 const after = (template: string, files: readonly string[], options: string): string =>
   `${withWords(template, quoted(files))} ${options}`;
 const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
@@ -117,6 +131,17 @@ export function certain(tests: ListedTest[]): ListedTest[] | null {
     tests.every(({ id, name }) => id !== "" && !/[\r\n\0]/.test(name))
     ? tests
     : null;
+}
+/** Notes on each test which of its sections were `opened` more than once, by their full names. */
+function withReopened(tests: ListedTest[] | null, opened: readonly string[]): ListedTest[] | null {
+  const once = new Set<string>();
+  const again = new Set<string>();
+  for (const section of opened) (once.has(section) ? again : once).add(section);
+  if (again.size === 0 || !tests) return tests;
+  return tests.map((test) => {
+    const reopened = [...again].filter((section) => test.id.startsWith(`${section} > `));
+    return reopened.length > 0 ? { ...test, reopened } : test;
+  });
 }
 /** Whether a result can hold this path of names without cutting it. */
 const fits = (parts: readonly string[]): boolean =>
@@ -175,12 +200,30 @@ const cargo: TestRunnerAdapter = {
   // The name alone, or with its program in front: two programs can have the same one.
   spellings: ({ id, name }) => [name, id],
   separators: ["::"],
-  isFrom({ id, name }, target) {
-    const source = /(?:^|\/)src\/(.+)\.rs$/.exec(target)?.[1];
+  // `--exact` takes a name in every program of the package.
+  runsWith(asked) {
+    const nameOf = (id: string): string => id.slice(id.indexOf(" ") + 1);
+    const names = new Set(asked.map(nameOf));
+    return (id) => names.has(nameOf(id));
+  },
+  isFrom({ id, name, group }, target) {
     const program = id.slice(0, id.indexOf(" "));
-    if (samePath(program, target)) return true;
-    const module = source?.replace(/(?:^|\/)(?:mod|lib|main)$/, "").replaceAll("/", "::");
-    return module !== undefined && module !== "" && name.startsWith(`${module}::`);
+    // An example names the file it is in, and not a program.
+    if (group) return samePath(program, target);
+    let inside: string | undefined;
+    if (samePath(program, target)) inside = name;
+    else if (/(?:^|\/)(?:lib|main)\.rs$/.test(program)) {
+      // The modules of a program lie beside the file it starts with.
+      const beside = `/${path.posix.dirname(program)}/`;
+      const at = `/${target}`.indexOf(beside);
+      const module = `/${target}`
+        .slice(at + beside.length)
+        .replace(/(?:\/mod)?\.rs$/, "")
+        .replaceAll("/", "::");
+      if (at >= 0 && name.startsWith(`${module}::`)) inside = name.slice(module.length + 2);
+    }
+    // Any other module in it may be a file of its own, which the list does not say.
+    return inside !== undefined && /^(?:tests?::.+|[^:]+)$/.test(inside);
   },
 };
 
@@ -315,10 +358,10 @@ const pytest: TestRunnerAdapter = {
 };
 
 /**
- * The suites and tests of Bun's JUnit report, with their names as they are; null for one
- * that is cut or names a character that does not exist.
+ * The tests of Bun's JUnit report and each suite it opens, with their names as they are;
+ * null for one that is cut or names a character that does not exist.
  */
-function bunTests(xml: string): string[][] | null {
+function bunTests(xml: string): { tests: string[][]; opened: string[][] } | null {
   let valid = true;
   const decode = (text: string): string =>
     text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) => {
@@ -329,6 +372,7 @@ function bunTests(xml: string): string[][] | null {
       return "";
     });
   const tests: string[][] = [];
+  const opened: string[][] = [];
   const suites: string[] = [];
   for (const [, closing, tag, attributes] of xml.matchAll(
     /<(\/?)(testsuite|testcase)\b((?:[^>"]|"[^"]*")*)>/g,
@@ -341,9 +385,12 @@ function bunTests(xml: string): string[][] | null {
     if (name === undefined) return null;
     // The outermost suite is the file.
     if (tag === "testcase") tests.push([...suites.slice(1), decode(name)]);
-    else if (!attributes!.endsWith("/")) suites.push(decode(name));
+    else if (!attributes!.endsWith("/")) {
+      suites.push(decode(name));
+      if (suites.length > 1) opened.push(suites.slice(1));
+    }
   }
-  return valid && suites.length === 0 ? tests : null;
+  return valid && suites.length === 0 ? { tests, opened } : null;
 }
 
 const bun: TestRunnerAdapter = {
@@ -356,11 +403,15 @@ const bun: TestRunnerAdapter = {
       `-t '^(?!)' --reporter=junit --reporter-outfile="$ORKESTRATOR_TEST_LIST_FILE"`,
     ),
   readListing({ file }) {
-    const tests = file === null ? null : bunTests(file);
-    if (!tests?.every(fits)) return null;
-    const named = tests.map((parts) => ({ id: joined(parts, " > "), name: parts.join(" ") }));
+    const found = file === null ? null : bunTests(file);
+    if (!found?.tests.every(fits)) return null;
+    const named = found.tests.map((parts) => ({ id: joined(parts, " > "), name: parts.join(" ") }));
     // Two paths can read the same once they are joined, and a filter sees only that.
-    return new Set(named.map((test) => test.name)).size === named.length ? certain(named) : null;
+    if (new Set(named.map((test) => test.name)).size !== named.length) return null;
+    return withReopened(
+      certain(named),
+      found.opened.map((parts) => joined(parts, " > ")),
+    );
   },
   running: (template, files, tests, listFile) => ({
     command: after(template, files, `-t "$(cat ${listFile})"`),
@@ -376,6 +427,22 @@ const bun: TestRunnerAdapter = {
   spellings: ({ id, name }) => [id, name],
   separators: [" > "],
 };
+
+/** The name a filter of Vitest sees, which has a space between the groups. */
+const vitestName = ({ id }: ListedTest): string => id.replaceAll(" > ", " ");
+
+/** The sections a list goes into from one name to the next. It has those of one together. */
+function openedByNames(names: readonly string[]): string[] {
+  const opened: string[] = [];
+  let open: string[] = [];
+  for (const name of names) {
+    const groups = joined([name], " > ").split(" > ").slice(0, -1);
+    const sections = groups.map((_, index) => groups.slice(0, index + 1).join(" > "));
+    opened.push(...sections.filter((section) => !open.includes(section)));
+    open = sections;
+  }
+  return opened;
+}
 
 const vitest: TestRunnerAdapter = {
   // Another reporter would take the place of those in the project's settings.
@@ -394,7 +461,10 @@ const vitest: TestRunnerAdapter = {
     const names = found.map((entry) => (entry as { name?: unknown } | null)?.name);
     if (!names.every((name): name is string => typeof name === "string")) return null;
     if (!names.every((name) => fits(name.split(" > ")))) return null;
-    return certain(names.map((name) => ({ id: joined([name], " > "), name })));
+    return withReopened(
+      certain(names.map((name) => ({ id: joined([name], " > "), name }))),
+      openedByNames(names),
+    );
   },
   running: (template, files, tests, listFile) => ({
     command: after(template, files, `-t "$(cat ${listFile})"`),
@@ -406,8 +476,12 @@ const vitest: TestRunnerAdapter = {
   isOf: inFile,
   oneByOne: () => false,
   skippedItself: () => false,
-  spellings: ({ id }) => [id, id.replaceAll(" > ", " ")],
+  spellings: (test) => [test.id, vitestName(test)],
   separators: [" > "],
+  mistakenFor(chosen, others) {
+    const names = new Set(chosen.map(vitestName));
+    return others.find((test) => names.has(vitestName(test)));
+  },
 };
 
 const ADAPTERS: Record<NamedFilesRunner, TestRunnerAdapter> = {

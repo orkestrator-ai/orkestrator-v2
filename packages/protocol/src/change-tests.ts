@@ -425,7 +425,10 @@ export interface ChangeTestPart {
     /** The project's own rule runs it (`ChangeTestRunner.testsCommand`). */
     ruled?: true;
   };
-  /** The run in which every test of the part had its result and none failed. */
+  /**
+   * The run in which every test of the part had its result and none failed. The entry of
+   * one in which each of them skipped itself is `skipped`, and `passed` is then 0 here.
+   */
   passed?: { runId: string; commandId: string; passed: number; skipped: number };
 }
 
@@ -1155,6 +1158,25 @@ export function isPassedPart(item: ChangeTestItem): boolean {
     passed.runId === item.runId &&
     passed.commandId === item.commandId
   );
+}
+
+/** Names and sections of a part that a prompt or a page spells out. */
+const SHOWN_PART_NAMES = 20;
+
+/** The first names of a part, its section before its tests, and how many more it has. */
+export function shownPartNames({ sections, tests }: Pick<ChangeTestPart, "sections" | "tests">): {
+  names: string[];
+  more: number;
+} {
+  const all = [...sections, ...tests];
+  const names = all.slice(0, SHOWN_PART_NAMES);
+  return { names, more: all.length - names.length };
+}
+
+/** "orders, cart > adds and 4 more" */
+export function partNamesText(part: Pick<ChangeTestPart, "sections" | "tests">): string {
+  const { names, more } = shownPartNames(part);
+  return `${names.join(", ")}${more > 0 ? ` and ${more.toLocaleString("en-US")} more` : ""}`;
 }
 
 /** "12 of 750 tests in objects"; undefined for a whole file, or before its tests were listed. */

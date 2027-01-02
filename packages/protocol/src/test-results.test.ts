@@ -473,6 +473,30 @@ describe("results that are not a pass", () => {
     );
   });
 
+  test("a part whose file runs again in a later suite is taken out with its own numbers", () => {
+    const part = {
+      tests: ["a"],
+      sections: [],
+      passed: { runId: "r1", commandId: "test-01", passed: 12, skipped: 0 },
+    };
+    const of = (...files: [string, number, number, number][]) =>
+      testResults(
+        state([
+          item("file", "src/big.test.ts", ["r1", "test-01"], { status: "unfinished", part }),
+          item("command", "run suite", ["r2", "test-01"]),
+        ]),
+        [
+          run("r1", [command("test-01", counted(12, 0, 738, files))]),
+          run("r2", [command("test-01", counted(747, 0, 3, [["src/big.test.ts", 747, 0, 3]]))]),
+        ],
+      ).tests;
+    const again = { kind: "counted", passed: 747, failed: 0, skipped: 3, atLeast: false } as const;
+    expect(of(["src/big.test.ts", 12, 0, 738])).toEqual(again);
+    // A runner that lists a whole package, or none of its files by this name.
+    expect(of(["src/big.test.ts", 12, 0, 700], ["src/other.test.ts", 0, 0, 38])).toEqual(again);
+    expect(of(["src/lib.test.ts", 12, 0, 738])).toEqual(again);
+  });
+
   test("a machine problem that is no gap yet is named, not only counted", () => {
     const results = testResults(
       state([

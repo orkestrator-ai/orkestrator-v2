@@ -19,6 +19,7 @@ import {
   newChangeTestState,
   openChangeTests,
   parseSubmittedTestList,
+  partNamesText,
   requiresChangeTests,
   silentTestRunner,
   splitSuiteDetail,
@@ -676,6 +677,15 @@ describe("a change's test state", () => {
       ).toBe("12 of 1,750 tests in its package");
       expect(changeTestPartText(passedPart({ part: undefined }))).toBeUndefined();
     });
+  });
+
+  test("the names of a part are cut after twenty, with how many more it has", () => {
+    const tests = Array.from({ length: 1_020 }, (_, index) => `adds ${index + 1}`);
+    expect(partNamesText({ sections: ["orders"], tests: ["adds"] })).toBe("orders, adds");
+    expect(partNamesText({ sections: [], tests: tests.slice(0, 20) })).toEndWith(", adds 20");
+    const cut = partNamesText({ sections: ["orders"], tests });
+    expect(cut).toStartWith("orders, adds 1, ");
+    expect(cut).toEndWith(", adds 19 and 1,001 more");
   });
 
   test("states its size against the whole suite", () => {

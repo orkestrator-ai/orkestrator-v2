@@ -334,6 +334,22 @@ describe("the names a step may ask for a listed test by", () => {
     expect(adapter.isFrom!(inUnits, "shelf/src/orders/mod.rs")).toBe(true);
     expect(adapter.isFrom!(inUnits, "shelf/src/bills.rs")).toBe(false);
     expect(adapter.isFrom!(inUnits, "shelf/src/main.rs")).toBe(false);
+    // Nor are they of the file the program starts with, or of a module inside another.
+    expect(adapter.isFrom!(inUnits, "shelf/src/lib.rs")).toBe(false);
+    const inside = { id: "src/lib.rs orders::bills::keeps", name: "orders::bills::keeps" };
+    expect(adapter.isFrom!(inside, "shelf/src/orders.rs")).toBe(false);
+    for (const name of ["keeps", "tests::keeps"])
+      expect(adapter.isFrom!({ id: `src/lib.rs ${name}`, name }, "shelf/src/lib.rs")).toBe(true);
+    // A program of its own may have a module of that name.
+    const elsewhere = { id: "tests/api.rs orders::keeps", name: "orders::keeps" };
+    expect(adapter.isFrom!(elsewhere, "shelf/src/orders.rs")).toBe(false);
+    const example = {
+      id: "src/orders.rs orders::keep (line 3)",
+      name: "src/orders.rs - orders::keep (line 3)",
+      group: true as const,
+    };
+    expect(adapter.isFrom!(example, "shelf/src/orders.rs")).toBe(true);
+    expect(adapter.isFrom!(example, "shelf/src/lib.rs")).toBe(false);
     const own = { id: "tests/b.rs t_1", name: "t_1" };
     expect(adapter.isFrom!(own, "shelf/tests/b.rs")).toBe(true);
     expect(adapter.isFrom!(own, "shelf/tests/a.rs")).toBe(false);

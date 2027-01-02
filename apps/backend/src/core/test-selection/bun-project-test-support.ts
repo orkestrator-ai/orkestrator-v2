@@ -26,7 +26,36 @@ export const TIMED_OUT = "Validation command timed out";
 export const names = (count: number, name = "keeps"): string[] =>
   Array.from({ length: count }, (_, index) => `${name} ${index + 1}`);
 
-/** A change whose test files hold these tests, and a machine that runs them. */
+/** A name as Bun's own filter sees it, with a space between the groups. */
+const filtered = (name: string): string => name.replaceAll(" > ", " ");
+
+/** Bun's report of these tests. Groups stand in front of a name with ` > `, as it prints them. */
+function bunReport(tests: readonly string[]): string {
+  let xml = "";
+  let open: string[] = [];
+  const goTo = (groups: string[]): void => {
+    let same = 0;
+    while (same < groups.length && groups[same] === open[same]) same += 1;
+    xml += "</testsuite>".repeat(open.length - same);
+    xml += groups
+      .slice(same)
+      .map((group) => `<testsuite name="${group}">`)
+      .join("");
+    open = groups;
+  };
+  for (const test of tests) {
+    const path = test.split(" > ");
+    goTo(path.slice(0, -1));
+    xml += `<testcase name="${path.at(-1)}"><skipped /></testcase>`;
+  }
+  goTo([]);
+  return `<testsuites><testsuite name="a">${xml}</testsuite></testsuites>`;
+}
+
+/**
+ * A change whose test files hold these tests, and a machine that runs them. A test in a
+ * group is named as Bun prints it, `orders > keeps 1`.
+ */
 export function project(
   files: Record<string, string[]>,
   /** What a step says of its entries beside their files, by file. */
@@ -124,7 +153,7 @@ export function project(
     const count = { pass: 0, fail: 0, skip: 0 };
     let stopped = false;
     for (const file of filesOf(result.command)) {
-      const own = files[file]!.filter((name) => !filter || filter.test(name));
+      const own = files[file]!.filter((name) => !filter || filter.test(filtered(name)));
       asked.push(...own);
       lines.push("", `${file}:`);
       for (const name of own) {
@@ -189,12 +218,7 @@ export function project(
             if (host.listing) return host.listing(request.command);
             const tests = host.listed(filesOf(request.command).flatMap((file) => files[file]!));
             if (tests instanceof Error) throw tests;
-            const cases = tests.map((name) => `<testcase name="${name}"><skipped /></testcase>`);
-            return {
-              exitCode: 1,
-              stdout: "",
-              file: `<testsuites><testsuite name="a">${cases.join("")}</testsuite></testsuites>`,
-            };
+            return { exitCode: 1, stdout: "", file: bunReport(tests) };
           }),
         };
       }

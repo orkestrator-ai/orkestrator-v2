@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   CHANGE_TEST_SOURCE_LABELS,
-  changeTestPart,
   changeTestPartText,
   changeTestSizeText,
   countChangeTests,
@@ -9,6 +8,7 @@ import {
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   isUnrepairedCheck,
+  partNamesText,
   silentTestRunner,
   type ChangeTestItem,
   type ChangeTestState,
@@ -116,8 +116,7 @@ function partNote(item: ChangeTestItem): string | undefined {
     const verb = item.status === "pending" ? "runs" : "ran";
     return `All of it ${verb}, not only a part: ${item.part.whole}`;
   }
-  const { sections, tests } = changeTestPart(item)!;
-  return `Only a part of it runs: ${changeTestPartText(item) ?? [...sections, ...tests].join(", ")}`;
+  return `Only a part of it runs: ${changeTestPartText(item) ?? partNamesText(item.part)}`;
 }
 
 function TestEntry({

@@ -702,7 +702,8 @@ works across the nodes that node controls:
 - The main coordinator can [read a machine’s setup, logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
   with `get_node_diagnostics` and a connected leaf’s `nodeId`, even without a project copy.
   Without a `nodeId` it reads its own machine, in every mode. Its context tells
-  it to do so before it asks the user to run a command on a machine.
+  it to do so before it asks the user to run a command on a machine. The same
+  read says [what the machine can run and what keeps it busy](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy).
 - Every environment and workflow tool takes an optional `nodeId` and works
   on that node's copy with the same contract as here: launches, jobs,
   prompts and messages open delegations that wake this conversation once,
@@ -1065,7 +1066,14 @@ avoid, limits on the number of environments, work only some machines suit. Only 
 node the user names overrides them. A coordinator with no connected nodes does not
 get this text.
 
-`list_nodes` gives it what it needs, under `machine` on `self` and on each node:
+A busy disk counts as load, as the processor does. `list_nodes` has no disk
+figures, because each would need a further read of every machine. The context
+therefore tells the coordinator to read `machine` in `get_node_diagnostics` of
+the machine it is about to choose: a disk that is busy most of the time, slow
+writes or long pauses mean that it is busy, also while the processor is idle
+([what the figures mean](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy)).
+
+`list_nodes` gives the rest, under `machine` on `self` and on each node:
 
 ```json
 {
@@ -1579,7 +1587,11 @@ What each enforced platform actually does:
   The bridge refuses to run a turn unless app-server echoes the profile back.
   Hosted web search is outside the profile, so its mode is set separately
   (`disabled`, or `cached` when research is on, never `live`), and the bridge
-  refuses a thread unless `config/read` reports that mode.
+  refuses a thread unless `config/read` reports that mode. Its commands run Git
+  with empty user and system settings, because the profile denies those files and
+  macOS makes Git stop on them; the user's settings stay
+  unread, and the profile never grants that file (`codex-config.ts`,
+  `live-coordinator-skills.test.ts`).
 - **Claude** runs with the SDK command sandbox on and `allowUnsandboxedCommands`
   off, a permission mode capped by the deny policy (`plan` while the composer
   is in plan mode, which a fresh coordinator composer selects, otherwise
@@ -1799,7 +1811,8 @@ Orkestrator injects each one itself, never from a file the checkout can edit.
 The coordinator context tells the agent which of these it has, that commands
 and live page fetches are off, and to report a tool as refused only after a
 call was refused. It also says to keep its own work to quick reads and
-lookups and to delegate anything more serious to a worker.
+searches, with `git grep` in a shell (Cursor and Pi coordinators have a search
+tool and no shell), and to delegate anything more serious to a worker.
 
 The agent information panel reads "no network, web search and web fetch off",
 or "no network except hosted web search, web fetch off" when search is
@@ -3000,6 +3013,30 @@ GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
 
+### Arguments that are slightly wrong
+
+Every coordinator tool, the Orkestrator home's included, is registered through
+`forgivingToolServer` (`control-mcp/forgiving-input.ts`), which sits between the
+MCP SDK and the tool's own schema. No tool declares any of this, and the
+published tool list does not grow.
+
+| Argument | A tool that only reads | A tool that changes something |
+| --- | --- | --- |
+| A `requestId` the tool has no use for | Ignored | As its schema does: dropped, or refused with the advice to call again without it. Coordinators are told to send one with every change, and a scheduled action always does |
+| A limit above its maximum (`limit`, `lines`, `max…`) | Lowered to the maximum, and `inputNotes` in the answer says so | Refused |
+| Another field the tool does not have | Refused by name with the fields it takes, also when the tool's schema would drop it | The same |
+| A wrong type, a fraction, a missing field, a value below the minimum, an id or offset out of range | Refused | Refused |
+
+`READ_LIMIT_FIELD` decides which fields are limits. `forgiving-input.test.ts`
+fails when a reading tool gains a bounded number that is neither a limit nor on
+its list of ids and offsets. Operator credentials keep their own rules.
+
+An environment that is not there, or belongs to another project, gets one
+answer from every tool (`core/missing-environment.ts`): it may have been
+deleted, and `list_environments` shows those that exist, with the `nodeId` to
+ask when the call named another machine. The two cases share a text, so the
+answer does not say which it was.
+
 ### Visuals
 
 A coordinator shows a visual in its own conversation. Mermaid and chart fences
@@ -3145,6 +3182,12 @@ own shell stays off the network.
   to a file and line), and `api` (a JSON REST `GET` of `path`, or a GraphQL
   `graphql` document). The backend parses the whole document and admits only
   query operations and their fragments. General API reads stop at redirects.
+  A path may not hold `..`, as written or encoded, with one exception: a
+  comparison, `/repos/<owner>/<name>/compare/<base>...<head>`, of two commits,
+  tags or branches in the project's own repository. The backend checks both
+  sides and builds the path again from them, so neither can lead elsewhere. A
+  comparison in another repository, or with a fork's branch, is refused with
+  the reason.
 - **`github_write`** changes the project's own repository only, as the
   Settings GitHub user: `comment` on an issue or pull request, `update` its
   title, body, state (with optional `stateReason`), labels and assignees, `reviewers`
@@ -3266,7 +3309,10 @@ are returned, with annotation messages cut at 1,000 characters.
 `annotationsTruncated` flags omissions and `annotationsUnavailable` gives an
 error code when a page could not be read. An `api` response is limited to 1 MiB
 before JSON parsing. Answers over 200,000 serialized characters come back as
-the start of the text with `truncated: true`. Errors include bounded GitHub
+the start of the text with `truncated: true`. A comparison may be 16 MiB,
+because it carries patches; over 200,000 characters it comes back without them,
+as its counts, commits (first line of each message) and files, with
+`truncated: true` and a `left_out` note. Errors include bounded GitHub
 validation details with the credential redacted.
 
 The two tools replace eleven, one per read and write, because every tool's
@@ -3370,7 +3416,9 @@ marked `waiting` and stands without another message. The PR is followed, its
 notices come even with status wakes Off, and its `pr-ready` notice says that the
 user already asked. When the PR could not be followed, the request stays and the
 coordinator is told to call merge again in a few minutes instead of waiting to be
-woken. A waiting request ends when:
+woken, also on each later turn while no live follow of the PR wakes it. In every
+other case the answer says that nothing needs to be done now and what wakes the
+coordinator. A waiting request ends when:
 
 - the PR is merged or closed, or its check fails. A failed check of another
   commit, or one read before the user asked again, does not count;

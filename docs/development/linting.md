@@ -139,8 +139,9 @@ is walked once for every guard that applies. The test-source guards are:
   closes the server before the port is used or returned, and any call to a
   free-port helper by name (`getFreePort`, `reserveFreePort`,
   `reserveLoopbackPorts`, the `get-port` package and the like). Bind port 0 in
-  the component itself and read the bound port back, keep the server bound, or
-  retry with `retryOnAddressInUse` (`@orkestrator/protocol/testing/ports`).
+  the component itself and read the bound port back, keep the server bound, take
+  a claimed port from `freeLoopbackPort`, or retry with `retryOnAddressInUse`
+  (both in `@orkestrator/protocol/testing/ports`).
 - **`small-fake-pid`**: a pid below Linux's `pid_max` (4 194 304, 0 and 1
   included) given to a fake child process: a `*Child*`/`*Process*` constructor,
   a `pid` field in a `*Child*`/`*Process*`/`Fake*` class, or an object with
@@ -423,7 +424,8 @@ new.
     renderer. Code that needs Node or Bun lives in `src/node/` and is exported
     as `@orkestrator/protocol/node/*`. A top-level module may import only types
     from there. Fixtures and fakes live in `src/testing/`
-    (`@orkestrator/protocol/testing/*`), and only tests may import them.
+    (`@orkestrator/protocol/testing/*`), and only tests may import them, with
+    `scripts/loopback-network.ts`, which exists to run test suites.
   - Backend domain folders under `apps/backend/src/core/` (`design/`,
     `nodes/`, `file-transfers/`, `change-tracking/`, `transcript-artifacts/`, `scheduled-jobs/`,
     `mcp-management/`, `public-api/`, `http-bridge/`, `web-annotations/`,

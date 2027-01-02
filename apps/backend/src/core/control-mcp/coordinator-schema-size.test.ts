@@ -106,10 +106,17 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // (docs/architecture/coordinator.md, "Waking an idle coordinator").
 // 2027-01-01: 115,082 bytes once get_environment showed a waiting merge's tests
 // (docs/architecture/coordinator.md, `prMergeTests`).
+// 2027-01-01: 115,188 bytes (from the 115,260 of the next entry) once
+// get_node_diagnostics also says what a machine can run and what keeps it busy
+// (docs/architecture/command-nodes.md, "What a machine can run and what keeps
+// it busy"), which alone made it 115,404. Wordy texts were shortened to pay for
+// it: list_nodes, the pull request fields of the two environment reads and the
+// requestId field of 11 tools.
 // 2027-01-01: 115,260 bytes with both that and get_node_diagnostics, which took
 // `heartbeats` and also answers how Orkestrator is set up on a machine
 // (docs/architecture/command-nodes.md, "How Orkestrator is set up on a machine").
-// 2027-01-01: 109 tools and 115,348 bytes with restart_nodes
+// 2027-01-01: 115,313 bytes once github_read's path named the comparison form.
+// 2027-01-01: 109 tools and 115,329 bytes with restart_nodes
 // (docs/architecture/coordinator.md, "Restarting Orkestrator on a machine").
 // open_multi_review_address_findings became open_multi_review with
 // `addressFindings` to make room for it.

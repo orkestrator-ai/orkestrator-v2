@@ -1070,6 +1070,7 @@ export class HostMaintenanceService {
       | {
           state: "failed";
           error: string;
+          result?: Record<string, unknown>;
         },
   ): HostMaintenanceSnapshot {
     return this.update((document) => {
@@ -1084,7 +1085,7 @@ export class HostMaintenanceService {
           state: patch.state,
           stage: null,
           error: patch.state === "failed" ? bounded(patch.error) : null,
-          result: patch.state === "succeeded" ? (patch.result ?? null) : task.result,
+          result: patch.result ?? (patch.state === "succeeded" ? null : task.result),
           updatedAt: at,
           completedAt: at,
         };

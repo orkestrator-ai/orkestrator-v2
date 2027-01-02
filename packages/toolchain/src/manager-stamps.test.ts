@@ -403,6 +403,26 @@ describe("one launch check for agents and support tools (plan item 3001, D-9)", 
     ).rejects.toThrow();
   });
 
+  test("a failing optional tool is reported while the others still download", async () => {
+    const dataDir = await createDataDir();
+    const reported = Promise.withResolvers<void>();
+    // The required tool arrives only after the report, so a late report hangs here.
+    const fetchImpl = mock(async (url: string) => {
+      if (url === support.archive.url) return new Response("no", { status: 404 });
+      await reported.promise;
+      return new Response(BODY, { status: 200 });
+    });
+    const onOptionalFailure = mock((_name: string) => reported.resolve());
+    const result = await launch(dataDir, fetchImpl, {
+      artifacts: [artifact, support],
+      optionalArtifacts: ["gh"],
+      onOptionalFailure,
+      timingsForTests: { downloadAttempts: 1 },
+    });
+    expect(result.omitted).toEqual(["gh"]);
+    expect(onOptionalFailure).toHaveBeenCalledTimes(1);
+  });
+
   test("an explicit repair rechecks a tampered file accepted by deferred stamps", async () => {
     const dataDir = await createDataDir();
     const fetchImpl = createFetch();

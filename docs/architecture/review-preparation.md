@@ -571,7 +571,10 @@ one self-contained function. It reads:
   `N fail` total), Playwright (the closing `failed`/`flaky` lists), Vitest,
   Jest and pytest. A command whose output does not account for its failure (a
   type or lint error, a crash, a timeout, a total its listed tests do not
-  match) is `unattributed` and is judged from its diagnostics as before.
+  match) is `unattributed` and is judged from its diagnostics as before. The Test
+  step seals its runs with `seal_change_test_run`, which names the format, lint, type
+  and guard checks among them, and for those the triage also says
+  [why they failed](test-step.md#why-a-check-failed).
   `outsideTests` says that Bun or Playwright reported an error outside any test.
 - **The branch diff and the test's static import graph** (`Bun.Transpiler` and
   `Bun.resolveSync`, which follow tsconfig paths and workspace packages; every
@@ -675,7 +678,9 @@ tests on the merge base itself (`validation-merge-base-rerun.ts`):
   inside Docker. Cleanup checks that the specific worktree registration and
   directory are gone. It leaves the checkout in place when process termination
   is uncertain. Limits and setup failures carry bounded diagnostic categories
-  in the report.
+  in the report. A step that ended while something it started still runs has two
+  seconds for that to end before it is stopped and its exit code discarded: on a
+  busy machine, one look at its processes is no proof that it left one behind.
 
 Package references and
 archived validation summaries carry a compact `failureSummary` (64-bit digests

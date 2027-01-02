@@ -22,6 +22,7 @@ import type {
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
 import type { PaneLayoutMergeInput } from "@orkestrator/protocol/pane-layout-merge";
 import { MAX_TABS_PER_ENVIRONMENT, PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { openMultiReviewTab } from "../review/tab-actions.js";
 
 let root: string;
@@ -579,7 +580,9 @@ test("scoped launch/open reject another project and another conversation", async
   ).rejects.toThrow("Adopt");
   const env = createEnvironment("another-project", { name: "other", environmentType: "local" });
   await storage.addEnvironment(env);
-  await expect(launch({ environmentId: env.id })).rejects.toThrow("this project");
+  await expect(launch({ environmentId: env.id })).rejects.toThrow(
+    missingEnvironmentMessage(env.id),
+  );
 });
 
 test("the project home is never a coordinator worker for launch or address", async () => {

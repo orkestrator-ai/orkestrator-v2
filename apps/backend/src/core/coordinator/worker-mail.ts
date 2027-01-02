@@ -36,6 +36,7 @@ import {
   type MailAttachmentInvoker,
 } from "./mail-attachments.js";
 import { assertCoordinatorMayActOnEnvironment } from "./environment-scope.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { coordinatorDeliverNowResult, settleCoordinatorDeliverNow } from "./deliver-now.js";
 import type { OwnAttachment } from "../mail-attachments.js";
 import type { Environment } from "../models.js";
@@ -550,7 +551,7 @@ export function registerCoordinatorWorkerMailCommands(
       }
       const destination = await context.storage.getEnvironment(target);
       if (!destination || destination.projectId !== project) {
-        throw new Error("Coordinator messages must stay within their project");
+        throw new Error(missingEnvironmentMessage(target));
       }
       const mail: OutgoingMail = {
         requestId: stableRequestId,

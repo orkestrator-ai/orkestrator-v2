@@ -12,6 +12,7 @@ import {
   type CoordinatorPollGuard,
 } from "./poll-guard.js";
 import { registerControlReviewActions, workflowStatusWakeResult } from "./review-actions.js";
+import { checksNeedOf } from "./build-machine-needs.js";
 import { registerAccountTools } from "./account-tools.js";
 import { registerCoordinatorSurfaceTools } from "./coordinator-surfaces.js";
 import { registerCoordinatorWorkerTools } from "./coordinator-worker-tools.js";
@@ -517,11 +518,28 @@ export function registerCoordinatorWorkflowTools(
           });
       const record = normalizedWorkflow(workflow);
       if (!record) throw new Error("Build pipeline returned no result");
+      const [wake, needs] = await Promise.all([
+        workflowStatusWakeResult(invoke),
+        checksNeedOf(invoke, {
+          projectId: coordinatorScope.projectId,
+          nodeId: target?.nodeId ?? null,
+          // A build that reuses an environment runs in that one's type, whatever was asked for.
+          environmentType:
+            typeof record.environmentType === "string"
+              ? record.environmentType
+              : input.environmentType,
+          pipeline: {
+            taskSnapshot: input.taskSnapshot,
+            ...record,
+          } as unknown as Parameters<typeof checksNeedOf>[1]["pipeline"],
+        }),
+      ]);
       return toolResult({
         workflow: workflowSummary(record),
         ...onNodeResult(target),
         ...coordinatorReplayFields(workflow),
-        ...(await workflowStatusWakeResult(invoke)),
+        ...wake,
+        ...needs,
 
         selection: buildPipelineSelection(record, scoped),
       });

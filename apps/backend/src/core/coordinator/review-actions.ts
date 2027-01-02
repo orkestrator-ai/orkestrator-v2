@@ -44,6 +44,7 @@ import {
 import { assertCoordinatorMayActOnEnvironment } from "./environment-scope.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { coordinatorRequestMatch } from "./workflow-retention.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 async function identity(scope: unknown, context: CommandContext) {
   if (!scope || typeof scope !== "object" || Array.isArray(scope))
@@ -342,7 +343,7 @@ export function registerCoordinatorReviewActions(
     return serialize(input.environmentId, async () => {
       const environment = await context.storage.getEnvironment(input.environmentId);
       if (!environment || environment.projectId !== caller.projectId)
-        throw new Error("Environment not found in this project");
+        throw new Error(missingEnvironmentMessage(input.environmentId));
       if (isProjectHomeEnvironment(environment))
         throw new Error("Coordinator credential cannot act on the project checkout");
       // The request hash below covers the caller's payload, not the default

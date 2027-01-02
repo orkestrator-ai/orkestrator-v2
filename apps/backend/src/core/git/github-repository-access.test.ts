@@ -804,10 +804,112 @@ describe("the general read", () => {
     "/repos/acme/../x",
     "/graphql",
     "/repos/acme/web issues",
+    "/repos/acme/%2e%2e/x",
+    "/repos/acme/.%2E/x",
   ])("refuses the path %s before sending anything", async (path) => {
     const { calls, fetchImpl } = fakeGitHub([]);
     await expect(readGitHubApi(TOKEN, { path }, fetchImpl)).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  describe("a comparison of commits", () => {
+    const own = [{ owner: "acme", name: "web" }];
+    const compared = { status: "ahead", ahead_by: 1, behind_by: 0, commits: [], files: [] };
+    const compare = async (
+      path: string,
+      github = fakeGitHub([["GET /repos/", () => json(compared)]]),
+    ) => {
+      const result = await readGitHubApi(TOKEN, { path }, github.fetchImpl, own);
+      const sent = github.calls.map(({ method, url }) => [method, new URL(url).pathname]);
+      return { result, sent, query: new URL(github.calls[0]!.url).search };
+    };
+
+    test.each([
+      ["/repos/acme/web/compare/abc123...def456", "abc123...def456"],
+      ["/repos/Acme/Web/compare/main...feature/login", "main...feature%2Flogin"],
+      ["/repos/acme/web/compare/main%2E%2E%2Efeature%2Flogin", "main...feature%2Flogin"],
+      ["/repos/acme/web/compare/v1.0.0...acme:main", "v1.0.0...acme%3Amain"],
+    ])("reads %s", async (path, range) => {
+      const { result, sent } = await compare(path);
+      expect(result).toEqual({ status: 200, data: compared, truncated: false });
+      expect(sent).toEqual([["GET", `/repos/acme/web/compare/${range}`]]);
+    });
+
+    test("keeps the page asked for", async () => {
+      const { query } = await compare("/repos/acme/web/compare/a...b?per_page=10&page=2");
+      expect(query).toBe("?per_page=10&page=2");
+    });
+
+    test.each([
+      [
+        "/repos/other/web/compare/a...b",
+        "Only the project's own repository can be compared: acme/web",
+      ],
+      ["/repos/other/web/compare/a%2e%2e%2eb", "Only the project's own repository"],
+      ["/repos/acme/web/compare/a..b", "/repos/owner/name/compare/base...head, with three dots"],
+      ["/repos/acme/web/compare/a", "with three dots"],
+      ["/repos/acme/web/compare/a...b...c", "with three dots"],
+      ["/repos/acme/web/compare/a....b", "not a branch, tag or commit name"],
+      ["/repos/acme/web/compare/...b", "not a branch, tag or commit name"],
+      ["/repos/acme/web/compare/a.../../../x", "not a branch, tag or commit name"],
+      ["/repos/acme/web/compare/a...%2e%2e/x", "with three dots"],
+      ["/repos/acme/web/compare/a...b%20c", "not a branch, tag or commit name"],
+      ["/repos/acme/web/compare/main...fork:main", "of one repository"],
+      ["/repos/acme/web/compare/main...acme:web:main", "of one repository"],
+      ["/repositories/1/compare/a...b", "REST path"],
+      ["/repos/acme/web/x/../compare/a...b", "REST path"],
+    ])("refuses %s and says why", async (path, reason) => {
+      const github = fakeGitHub([]);
+      await expect(compare(path, github)).rejects.toThrow(reason);
+      expect(github.calls).toEqual([]);
+    });
+
+    test("is refused for a project with no repository on GitHub", async () => {
+      const { calls, fetchImpl } = fakeGitHub([]);
+      await expect(
+        readGitHubApi(TOKEN, { path: "/repos/acme/web/compare/a...b" }, fetchImpl),
+      ).rejects.toThrow("this project has none on GitHub");
+      expect(calls).toEqual([]);
+    });
+
+    test("one too long to return whole keeps the commits and files, without patches", async () => {
+      const commit = (sha: string, message: string) => ({
+        sha,
+        author: { login: "ada" },
+        commit: { message, author: { name: "Ada", date: "2026-01-01T00:00:00Z" } },
+      });
+      const long = {
+        ...compared,
+        total_commits: 1,
+        base_commit: commit("base", "Base"),
+        merge_base_commit: commit("fork", "Fork"),
+        commits: [commit("head", "Add login\n\nLong body")],
+        files: [
+          {
+            filename: "a.ts",
+            status: "modified",
+            additions: 3,
+            deletions: 1,
+            // Over the 1 MiB other reads may download.
+            patch: "x".repeat(2_000_000),
+          },
+        ],
+      };
+      const { result } = await compare(
+        "/repos/acme/web/compare/a...b",
+        fakeGitHub([["GET /repos/", () => json(long)]]),
+      );
+      expect(result.truncated).toBe(true);
+      expect(result.data).toMatchObject({
+        status: "ahead",
+        ahead_by: 1,
+        merge_base_commit: { sha: "fork" },
+        commits: [{ sha: "head", message: "Add login", author: "ada" }],
+        files: [{ filename: "a.ts", status: "modified", additions: 3, deletions: 1 }],
+        left_out: expect.stringContaining("Compare fewer commits"),
+      });
+      expect(JSON.stringify(result)).not.toContain("xxx");
+    });
   });
 
   test("a GraphQL query is posted; a mutation or subscription is refused", async () => {

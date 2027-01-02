@@ -7,6 +7,7 @@ import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "../co
 import { ControlMcpServer } from "../control-mcp/server.js";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import { MultiReviewService } from "../review/service.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import { cleanReview } from "../build-pipeline/service-test-support.js";
 import { createCommandRegistry } from "../commands/registry.js";
@@ -570,7 +571,7 @@ test("the owning node refuses another project, the checkout and a bad key", asyn
   const browser = { url: "http://localhost:3000/", key: "abc" };
   await expect(
     run("open_controller_browser", { projectId: "other", environmentId: workerId, ...browser }),
-  ).rejects.toThrow("not found in this project");
+  ).rejects.toThrow(missingEnvironmentMessage(workerId));
   await expect(
     run("open_controller_browser", {
       projectId: leafProjectId,

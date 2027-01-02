@@ -3,10 +3,16 @@ import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pi
 import { isBuildPipeline, pipelineRoundsUsed } from "@orkestrator/protocol/build-pipeline";
 import {
   newChangeTestState,
+  unrepairedChecks,
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
-import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
+import {
+  NOT_READY_TO_MERGE,
+  testGapCount,
+  TESTS_NEED_A_LOOK,
+} from "@orkestrator/protocol/test-gaps";
+import type { ValidationCheckCause } from "@orkestrator/protocol/validation-failure-triage";
 import { buildPipelineStatus } from "../coordinator/build-pipeline-status.js";
 import { decideAutoMerge } from "../git/pr-auto-merge.js";
 import type { SuiteTest } from "../test-selection/test-selection-test-support.js";
@@ -723,5 +729,199 @@ describe("every kind of result", () => {
       },
       ticket(tool),
     );
+  });
+});
+
+describe("a format, lint, type or guard check that fails", () => {
+  const LINT = "bun run lint";
+  const ERROR = "src/app.ts:3:1: error: unused variable";
+  const change: ValidationCheckCause = {
+    cause: "change",
+    tried: "Its error names `src/app.ts`, which this change added.",
+    error: ERROR,
+  };
+  /** A build whose lint check fails for `cause`; each Fix commits the next of `fixes`. */
+  const failing = (cause: ValidationCheckCause | undefined, ...fixes: string[]) => {
+    const repo = repository([FILE]);
+    repo.handovers = ["a", ...fixes].map((name) => ({
+      list: testList([FILE]),
+      commit: commit(name),
+    }));
+    repo.outcomes.set(LINT, "unclear");
+    if (cause) repo.checkCauses.set(LINT, cause);
+    return repo;
+  };
+  const lintRuns = (repo: FakeRepository) =>
+    repo.ran.filter(({ command }) => command === LINT).map(({ head }) => head);
+  const ended = (value: BuildPipeline) =>
+    complete(value) || paused(value) || value.phase === "failed";
+
+  test("because of the change goes to Fix with its error, and runs again", async () => {
+    const repo = failing(change, "b");
+    await withNewOrderBuild(repo, async (build) => {
+      const fixing = await build.until((value) => value.phase === "reworking");
+      expect(item(fixing, LINT)).toMatchObject({ status: "failed", verdict: "related" });
+      expect(pipelineRoundsUsed(fixing)).toBe(1);
+      const asked = await build
+        .until(() => reworks(build).length > 0)
+        .then(() => reworks(build)[0]);
+      expect(asked).toContain(ERROR);
+      repo.outcomes.delete(LINT);
+      const done = await build.until(complete);
+      expect(lintRuns(repo)).toEqual([commit("a"), commit("b")]);
+      expect(item(done, LINT)).toMatchObject({ status: "passed", headRef: commit("b") });
+      expect(buildPipelineStatus(done, build.id)).toMatchObject({
+        tone: "success",
+        headline: "completed",
+      });
+      expect(prompt(build, "pr")).not.toContain(NOT_READY_TO_MERGE);
+      // Only the check is explained, not the tests beside it.
+      expect(new Set(repo.explained.flat())).toEqual(new Set([LINT]));
+    });
+  });
+
+  test("still after the last round opens the pull request, which is not ready and says why", async () => {
+    const repo = failing(change, "b", "c", "d", "e");
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const done = await build.until(ended);
+        expect(done.phase).toBe("complete");
+        expect(build.phases).not.toContain("paused");
+        expect(stages(done)).toEqual(["build", "review", "rework", "rework", "verify", "pr"]);
+        expect(lintRuns(repo)).toEqual([commit("a"), commit("b"), commit("c")]);
+        expect(item(done, LINT)).toMatchObject({ unrepaired: true, verdict: "related" });
+        expect(item(done, LINT).gap).toBeUndefined();
+        expect(isBuildPipeline(done)).toBe(true);
+        // Verify reads it, and the pull request begins with it.
+        expect(prompt(build, "verify")).toContain('"stillFailing"');
+        const line = `- \`${LINT}\` still fails because of this change. Exit code 1. ${change.tried} The error: ${ERROR}`;
+        expect(prompt(build, "pr")).toContain(`### ${NOT_READY_TO_MERGE}\n\n${line}`);
+        const notice = buildPipelineStatus(done, build.id)!;
+        expect(notice).toMatchObject({
+          tone: "attention",
+          headline: "completed, but its change still fails a check",
+        });
+        expect(notice.details.join("\n")).toContain(ERROR);
+      },
+      { maxIterations: 2 },
+    );
+  });
+
+  test("among more of them than are repeated is still explained, repaired or reported", async () => {
+    const repo = failing(change, "b");
+    const others = Array.from({ length: 12 }, (_, index) => `bun run check-${index}`);
+    repo.rules = JSON.stringify({ checks: others });
+    for (const target of others) {
+      repo.outcomes.set(target, "unclear");
+      repo.checkCauses.set(target, { cause: "target", tried: "It fails there too." });
+    }
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const done = await build.until(ended);
+        expect(done.phase).toBe("complete");
+        expect(new Set(repo.explained[0])).toEqual(new Set([...others, LINT]));
+        expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+        expect(reworks(build)[0]).toContain(ERROR);
+        expect(unrepairedChecks(done.changeTests).map(({ target }) => target)).toEqual([LINT]);
+        expect(buildPipelineStatus(done, build.id)!.tone).toBe("attention");
+      },
+      { maxIterations: 1 },
+    );
+  });
+
+  test("after a Fix that committed nothing does not wait for the user either", async () => {
+    const repo = failing(change);
+    repo.handovers.push({ list: testList([FILE]) });
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(ended);
+      expect(done.phase).toBe("complete");
+      expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+      expect(item(done, LINT).unrepaired).toBe(true);
+    });
+  });
+
+  test("beside a test the change broke leaves that test to stop the build", async () => {
+    const repo = failing(change, "b", "c");
+    repo.affected = ["a", "b"].map((name) => ({
+      from: commit(name),
+      file: FILE,
+      via: "src/app.ts",
+    }));
+    repo.outcomes.set(FILE, "failed");
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const failed = await build.until(ended);
+        expect(failed.phase).toBe("failed");
+        expect(failed.error).toContain(FILE);
+        expect(item(failed, LINT).unrepaired).toBeUndefined();
+      },
+      { maxIterations: 1 },
+    );
+  });
+
+  test("on the target branch too does not hold the build, and the record says so", async () => {
+    const repo = failing(
+      {
+        cause: "target",
+        tried:
+          "It was repeated on the commit this change started from and fails there with the same errors.",
+        error: ERROR,
+      },
+      "b",
+    );
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(ended);
+      expect(done.phase).toBe("complete");
+      expect(item(done, LINT)).toMatchObject({
+        status: "failed",
+        verdict: "unrelated",
+        alreadyBroken: true,
+      });
+      expect(item(done, LINT).detail).toContain("fails there with the same errors");
+      expect(testGapCount(done.changeTests)).toBe(0);
+      expect(prompt(build, "pr")).not.toContain(NOT_READY_TO_MERGE);
+      expect(buildPipelineStatus(done, build.id)!.tone).toBe("success");
+    });
+  });
+
+  test("for something the machine lacks goes on without a Fix, and names it", async () => {
+    // What the output seems to say of its cause does not count then.
+    const repo = failing(change);
+    repo.stoppedBy.set(LINT, { missing: [{ kind: "program", name: "linter" }] });
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(ended);
+      expect(done.phase).toBe("complete");
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+      expect(item(done, LINT).gap).toContain("The tool `linter` is missing on this machine.");
+      expect(item(done, LINT).unrepaired).toBeUndefined();
+      expect(prompt(build, "pr")).toContain("The tool `linter` is missing on this machine.");
+    });
+  });
+
+  test.each<[string, ValidationCheckCause | undefined, string]>([
+    [
+      "with what was tried",
+      {
+        cause: "unclear",
+        tried: "Its errors were searched for a file this change touches, and none was found.",
+        error: "error: crashed",
+      },
+      "Its errors were searched for a file this change touches, and none was found.",
+    ],
+    ["or what the output was searched for", undefined, "Its output was searched for failing tests"],
+  ])("for no clear reason gets one Fix, then is a gap %s", async (_name, cause, tried) => {
+    const repo = failing(cause, "b");
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(ended);
+      expect(done.phase).toBe("complete");
+      expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+      expect(item(done, LINT).gap).toStartWith("It failed, and the cause is unclear.");
+      expect(item(done, LINT).gap).toContain(tried);
+      expect(prompt(build, "pr")).toContain(tried);
+      expect(prompt(build, "pr")).not.toContain(NOT_READY_TO_MERGE);
+    });
   });
 });

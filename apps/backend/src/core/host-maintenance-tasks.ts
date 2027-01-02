@@ -11,12 +11,17 @@ import {
 import {
   PINNED_SUPPORT_TOOL_VERSIONS,
   PINNED_TOOLCHAIN_VERSIONS,
+  PINNED_TOOL_VERSIONS,
   agentPlatformForToolchain,
   type AgentToolchainName,
   type SupportToolName,
   type ToolchainName,
 } from "@orkestrator/toolchain/manifest";
-import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import {
+  isAgentPlatform,
+  normalizeAgentPlatforms,
+  type AgentPlatform,
+} from "@orkestrator/protocol/agent-platforms";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { isHostVersion, type HostReleasePins } from "@orkestrator/protocol/host-maintenance";
 import type { CommandContext } from "./commands/index.js";
@@ -69,12 +74,20 @@ function runInBackground(
   kind: Parameters<HostMaintenanceService["startTask"]>[0],
   stage: string,
   work: (setStage: (stage: string) => void) => Promise<Record<string, unknown>>,
+  failureResult?: () => Record<string, unknown> | undefined,
 ) {
   const task = service.startTask(kind, stage);
   const outcome = work((next) => service.updateTask(task.id, { stage: next }));
   void outcome.then(
     (result) => service.updateTask(task.id, { state: "succeeded", result }),
-    (error: unknown) => service.updateTask(task.id, { state: "failed", error: message(error) }),
+    (error: unknown) => {
+      const result = failureResult?.();
+      service.updateTask(task.id, {
+        state: "failed",
+        error: message(error),
+        ...(result ? { result } : {}),
+      });
+    },
   );
   return { task, outcome };
 }
@@ -105,8 +118,43 @@ async function download(url: string, fetchImpl: typeof fetch = fetch): Promise<U
 // ---------------------------------------------------------------------------
 // Toolchain repair
 
-function describeProgress(progress: ToolchainProgress): string {
-  return progress.message.slice(0, 120);
+/**
+ * One line for the whole install. Tools download at the same time and each
+ * reports on its own, so their bytes are added up: the line names every tool
+ * being fetched and how much of them is here, and stays until all of it is. A
+ * tool that is left out after its download failed is no longer waited for.
+ */
+export function createProgressDescriber(): {
+  describe: (progress: ToolchainProgress) => string;
+  /** `tool` is left out; returns the line for what remains. */
+  omit: (tool: ToolchainName) => string;
+} {
+  const downloads = new Map<ToolchainName, { received: number; total: number }>();
+  const line = (downloading: boolean, otherwise: string) => {
+    let received = 0;
+    let total = 0;
+    for (const download of downloads.values()) {
+      received += download.received;
+      total += download.total;
+    }
+    if (total === 0 || (received >= total && !downloading)) return otherwise.slice(0, 120);
+    const names = [...downloads.keys()].map((name) => `${name} ${PINNED_TOOL_VERSIONS[name]}`);
+    const megabytes = Math.max(1, Math.round(total / 1_000_000));
+    return `Downloading ${names.join(", ")}… ${Math.floor((received / total) * 100)}% of ${megabytes} MB`;
+  };
+  return {
+    describe: ({ phase, tool, bytesReceived, bytesTotal, message: text }) => {
+      if (phase === "ready") return text.slice(0, 120);
+      if (phase === "downloading" && tool && bytesTotal) {
+        downloads.set(tool, { received: bytesReceived ?? 0, total: bytesTotal });
+      }
+      return line(phase === "downloading", text);
+    },
+    omit: (tool) => {
+      downloads.delete(tool);
+      return line(false, "Checking the downloaded tools");
+    },
+  };
 }
 
 export interface ToolchainRepairDependencies {
@@ -115,6 +163,22 @@ export interface ToolchainRepairDependencies {
   install: typeof installPinnedToolchains;
   /** Loads the model list of a platform whose tool was just installed. */
   refreshModels?: (context: CommandContext, platform: AgentPlatform) => void;
+}
+
+/** How an install that no person started differs from a repair. */
+export interface ToolchainRepairOptions {
+  /**
+   * Hash every installed file again. A repair does, because it runs when
+   * something may be wrong with them; adding a missing tool trusts what was
+   * verified before, as a start does. A download is always checked.
+   */
+  fullVerification?: boolean;
+  signal?: AbortSignal;
+  /**
+   * Recorded as the task's `result` if it fails. By default the automatic
+   * attempt that is still due, which a person's failed try does not cancel.
+   */
+  failureResult?: () => Record<string, unknown> | undefined;
 }
 
 export const TOOLCHAIN_REPAIR_DEPENDENCIES: ToolchainRepairDependencies = {
@@ -184,9 +248,11 @@ async function useToolchainSet(
 /**
  * Installs whatever of the pinned toolchain is missing or fails its digest, and
  * uses it at once. Settings offers it as "Install" for a provider whose tool is
- * missing and as "Repair agent tools".
+ * missing and as "Repair agent tools"; `AutomaticToolInstaller` starts it when a
+ * provider is enabled.
  *
- * The set is the enabled platforms' tools plus those this backend already has.
+ * The set is the tools of the platforms this backend works with (its effective
+ * settings, not only its own file) plus those it already has.
  * With nothing added it lands in the activation directory already in use;
  * otherwise in a new one, which the backend moves to ({@link useToolchainSet}).
  * A desktop-hosted backend leaves `bin/current` alone (the app passes its own
@@ -199,32 +265,44 @@ async function useToolchainSet(
 export function startToolchainRepair(
   context: CommandContext,
   dependencies: ToolchainRepairDependencies,
+  {
+    fullVerification = true,
+    signal,
+    failureResult = () => context.pendingToolInstallRetry?.(),
+  }: ToolchainRepairOptions = {},
 ) {
   const service = serviceOf(context);
   const dataDir = context.storage.getDataDir();
-  return background(service, "toolchain-repair", "Checking the pinned toolchain", async (stage) => {
-    const onProgress = (progress: ToolchainProgress) => stage(describeProgress(progress));
+  const work = async (stage: (text: string) => void) => {
+    const downloads = createProgressDescriber();
+    const onProgress = (progress: ToolchainProgress) => stage(downloads.describe(progress));
     const before = platformsWithManagedTool(context);
     const keep = context.toolchainBinDir ? await toolsInBinDir(context.toolchainBinDir) : [];
-    const optional = {
+    const platforms = normalizeAgentPlatforms(
+      (await context.storage.loadConfig()).global.enabledAgentPlatforms,
+      [],
+    );
+    const selection = { dataDir, keep, ...(platforms.length > 0 ? { platforms } : {}) };
+    const common = {
+      onProgress,
+      ...(fullVerification ? { fullVerification } : {}),
+      ...(signal ? { signal } : {}),
       optionalArtifacts: (Object.keys(PINNED_SUPPORT_TOOL_VERSIONS) as SupportToolName[]).filter(
         (name) => !keep.includes(name),
       ),
-      onOptionalFailure: (tool: ToolchainName, error: unknown) =>
-        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) }),
+      onOptionalFailure: (tool: ToolchainName, error: unknown) => {
+        log.warn("toolchain.optional-failed", { tool, error: formatLogError(error) });
+        stage(downloads.omit(tool));
+      },
     };
     let binDir: string;
     let versions: Record<string, string>;
     if (service.updaterKind === "desktop") {
-      const plan = await dependencies.plan({ dataDir, keep });
-      // A repair is the one caller that must not trust verified stamps: it
-      // runs because something may be wrong with the installed bytes.
+      const plan = await dependencies.plan(selection);
       const installed = await dependencies.ensure({
         dataDir,
         artifacts: plan.artifacts,
-        onProgress,
-        fullVerification: true,
-        ...optional,
+        ...common,
       });
       binDir = installed.binDir;
       versions = Object.fromEntries(
@@ -233,13 +311,7 @@ export function startToolchainRepair(
           .map((artifact) => [artifact.name, artifact.version]),
       );
     } else {
-      const installed = await dependencies.install({
-        dataDir,
-        keep,
-        onProgress,
-        fullVerification: true,
-        ...optional,
-      });
+      const installed = await dependencies.install({ ...selection, ...common });
       binDir = installed.binDir;
       versions = installed.versions as Record<string, string>;
     }
@@ -254,7 +326,14 @@ export function startToolchainRepair(
       // reads it so its later full check covers this set (`toolchain-startup.ts`).
       ...(switched ? { activeSet: path.basename(binDir) } : {}),
     };
-  });
+  };
+  return background(
+    service,
+    "toolchain-repair",
+    "Checking the pinned toolchain",
+    work,
+    failureResult,
+  );
 }
 
 /** What was worked out while a tool was missing is stale once it is here. */

@@ -35,7 +35,6 @@ import {
   ValidationUnreadError,
   type ValidationQuestion,
 } from "../review/index.js";
-import { validationPreparation } from "../review/validation-service.js";
 import {
   capacityRetryDue,
   clearCapacityStop,
@@ -192,6 +191,8 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     item.status = "pending";
     delete item.coveredBy;
     delete item.gap;
+    delete item.causeTried;
+    delete item.unrepaired;
     forgetFixAsked(item);
     delete item.machineProblem;
     delete item.machineRetried;
@@ -708,20 +709,15 @@ async function sealRun(
   const { round } = subject;
   let generated: unknown;
   try {
-    generated = await io.invoke<unknown>("generate_review_package", {
+    generated = await io.invoke<unknown>("seal_change_test_run", {
       environmentId: subject.environmentId,
-      packageId: run.id,
+      run,
       round,
       targetBranch,
-      // Whatever ended the run, its finished commands count.
-      preparation: validationPreparation(
-        run.status === "completed" ? run : { ...run, status: "cancelled" },
-        { allowCancelled: true },
-      ),
-      expectedHead: run.plan.headRef,
-      validationPlan: run.plan,
       additionalLimitations: await subject.limitations(),
-      targetCi: false,
+      checkIds: state.items.flatMap((item) =>
+        item.kind === "check" && item.runId === run.id && item.commandId ? [item.commandId] : [],
+      ),
     });
   } catch (error) {
     if (!/HEAD changed/.test(errorMessage(error)) || state.attempts >= MAX_TEST_RUN_ATTEMPTS) {

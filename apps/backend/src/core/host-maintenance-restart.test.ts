@@ -198,9 +198,9 @@ describe("restarting without an update", () => {
     });
     expect(() => manual.requestRestart({ requestId: "r-1" })).toThrow("started by hand");
     expect(restartOf(manual).job).toBeNull();
-    // An app that is not an installed build, such as a development one.
+    // A development app, or one a package manager installed.
     expect(restartOf(start({ updater: "none", runsAs: "desktop" })).reason).toContain(
-      "not an installed build",
+      "Only the macOS app and the Linux AppImage can",
     );
   });
 

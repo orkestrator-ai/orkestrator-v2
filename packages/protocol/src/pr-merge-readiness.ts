@@ -25,7 +25,9 @@
  * - `pipelineResult`: how the environment's own build pipeline or Multi Review
  *   ended. It counts only while `requireChecks` is `false`: then it, not
  *   GitHub's checks, says whether the change is good
- *   (`docs/architecture/merge-decisions.md`).
+ *   (`docs/architecture/merge-decisions.md`). One exception counts either way: a
+ *   check that build left failing at this commit ({@link leftCheckFailing}),
+ *   because GitHub need not run that check at all.
  * - `checkSummary`: the separately fetched check rollup, when the monitor has
  *   one. It can only veto: any failing or pending check means "not ready".
  * - `viewerCanMerge`: whether the credential Orkestrator merges with has push,
@@ -227,6 +229,22 @@ export function parseRelayedPrPipelineResult(
   return rest;
 }
 
+/**
+ * Whether the build left a format, lint, type or guard check failing that its
+ * change broke, also while it still delivers the pull request. Only then does a
+ * failed result of the build itself name the commit it is for: a build that did
+ * not end well has none that counts.
+ */
+export function leftCheckFailing(
+  result: Partial<Pick<PrPipelineResult, "status" | "source" | "headSha">> | null | undefined,
+): boolean {
+  return (
+    result?.status === "failed" &&
+    result.source === "build-pipeline" &&
+    result.headSha !== undefined
+  );
+}
+
 export interface PrMergeReadinessSignals {
   prState: PrState | null | undefined;
   hasMergeConflicts: boolean | null | undefined;
@@ -241,8 +259,13 @@ export interface PrMergeReadinessSignals {
    * checks still block, because GitHub reports them as `blocked`.
    */
   requireChecks?: boolean;
-  /** Read only while `requireChecks` is `false`; absent when nothing tested the PR. */
-  pipelineResult?: Pick<PrPipelineResult, "status"> | null;
+  /**
+   * Read only while `requireChecks` is `false`, except for {@link leftCheckFailing};
+   * absent when nothing tested the PR.
+   */
+  pipelineResult?:
+    | (Pick<PrPipelineResult, "status"> & Partial<Pick<PrPipelineResult, "source" | "headSha">>)
+    | null;
   /** The caller's mirror of these signals is current. */
   fresh: boolean;
 }
@@ -262,7 +285,10 @@ export type PrNotReadyReason =
   | "checks-pending"
   /** With checks not required: its pipeline or Multi Review has not ended. */
   | "pipeline-running"
-  /** With checks not required: its pipeline or Multi Review did not end successfully. */
+  /**
+   * Its build left a check failing that the change broke. With checks not required
+   * also: its pipeline or Multi Review did not end successfully.
+   */
   | "pipeline-failed"
   /** Everything else is ready, but the merging credential lacks push access. */
   | "no-merge-permission";
@@ -294,6 +320,8 @@ export function evaluatePrMergeReadiness(signals: PrMergeReadinessSignals): PrMe
     default:
       return { ready: false, reason: "mergeability-unknown" };
   }
+  const { pipelineResult } = signals;
+  if (leftCheckFailing(pipelineResult)) return { ready: false, reason: "pipeline-failed" };
   const checks = signals.requireChecks === false ? null : signals.checkSummary;
   if (checks) {
     if (checks.passed + checks.pending < checks.total) {

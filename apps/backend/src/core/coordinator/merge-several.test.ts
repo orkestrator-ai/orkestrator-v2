@@ -406,6 +406,17 @@ test("a wait nobody can be woken for says to try again", async () => {
   expect(answer).toContain("Call github_write kind merge again in a few minutes");
   expect(answer).not.toContain("You are woken");
   expect(await requests()).toMatchObject([{ url: url(8), waiting: true }]);
+  // The next turn says the same: the request stays, and no wake is promised.
+  await endTurn();
+  const next = await user("How is the other work going?");
+  expect(next).toContain("You are not woken for PR #8: call github_write kind merge again");
+  expect(next).not.toContain("you are woken when each can merge");
+  expect(await requests()).toMatchObject([{ url: url(8), waiting: true }]);
+  // Once the follow can be set up, the turn after that promises the wake.
+  follow.mockRestore();
+  await mergeEach(8);
+  await endTurn();
+  expect(await user("And now?")).toContain("Nothing needs to be done now for PR #8");
   decisions.delete(8);
   expect(await mergeEach(8)).toEqual(["merged"]);
 });

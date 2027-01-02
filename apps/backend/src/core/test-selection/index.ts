@@ -27,6 +27,7 @@ export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
 export { createOutputReader, type OutputReader } from "./command-output.js";
 export { createDockerUnavailableScanner } from "./docker-unavailable.js";
 export {
+  goOnUnrepaired,
   recordGap,
   recordKnownMachineGaps,
   recordTestGaps,

@@ -362,9 +362,10 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
 
 | Host | What happens | By hand |
 | --- | --- | --- |
-| Desktop app | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
+| Desktop app (macOS, or a Linux AppImage) | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
 | Service (`orkestrator service install`) | The backend marks the restart as planned (`restart-requested`) and shuts down; its launcher starts the same release. It counts as no failed start, so nothing is rolled back. | `systemctl --user restart` or `launchctl kickstart -k`, with the unit's name |
 | Portable worker | The same, inside its container. The container and the `ork-worker` command stay as they are. | `ork-worker stop`, then `ork-worker` |
+| Desktop app from a pacman package | It is refused and keeps running: only an app that updates itself can restart itself. | Quit the app and open it again |
 | Started by hand or in development | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |
 
 **Limits.** A machine on a version before this has no `snapshot.restart`.
@@ -611,7 +612,7 @@ before the launcher rolled it back does not get its database restored.
 
 | Task | What it does | Takes effect |
 | --- | --- | --- |
-| `toolchain-repair` | Installs missing or corrupt pinned binaries through the shared manager, under its install lock. Settings offers it as **Install** on a provider whose tool is missing, and as **Repair agent tools**. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once, for what starts afterwards ([below](#when-a-new-set-of-tools-takes-effect)). |
+| `toolchain-repair` | Installs missing or corrupt pinned binaries through the shared manager, under its install lock. The backend starts it by itself when an enabled provider has no tool ([below](#when-tools-are-downloaded)). Settings offers it as **Install** on a provider whose tool is missing, and as **Repair agent tools**. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once, for what starts afterwards ([below](#when-a-new-set-of-tools-takes-effect)). |
 | `image-update` | Pulls `ghcr.io/orkestrator-ai/orkestrator-v2:<backend version>`, requires `compatible`, and tags it as the configured image. Lists environments whose container runs another image. Also started (or joined) automatically by `ensureEnvironmentImage` when a container create finds the default image missing, before it takes an admission slot; a custom `--docker-image` is never pulled. The image panel in Settings → Docker offers the same download. | New environments. Rebuild existing ones from their environment menu. |
 | `gh-update` | `latest`: downloads the newest `gh` release, checks it against GitHub's published `gh_<v>_checksums.txt`, probes `--version`, and installs it under `toolchains/gh-latest/<v>`. `pinned`: goes back to the managed pin. Unqualified. | At once (`runtime.gitHubCli`, this backend's `GitHubCliSelection`). Re-applied at startup from the stored channel. |
 
@@ -630,6 +631,71 @@ before the launcher rolled it back does not get its database restored.
   `FORCE_AUTOUPDATE_PLUGINS=1` so the user's plugins still update. A `claude`
   on PATH is the user's own and is left alone.
 
+### When tools are downloaded
+
+Always at the versions the running release pins, with the same host, size and
+digest checks:
+
+- **Before Orkestrator starts**, for the providers enabled in the data
+  directory's own file: by the desktop app, and by the launcher of a standalone
+  service when it installs or updates a release.
+- **When a provider is enabled while it runs**, by the machine itself.
+- **When somebody presses Install or Repair**, or runs
+  `orkestrator toolchain install`.
+
+`AutomaticToolInstaller`
+([`automatic-tool-install.ts`](../../apps/backend/src/core/automatic-tool-install.ts))
+is the second case. One rule covers every way a provider comes to be enabled:
+when the settings this backend works with (`loadConfig`) need an agent tool that
+the set in use lacks, it starts the `toolchain-repair` task. It compares the two
+once after the backend is ready and after every `config` change; no timer polls.
+No client is involved, so a connected machine does it with no window open on it.
+
+- **Changes close together are one install.** It waits until the list of missing
+  tools has stayed the same for 3 seconds. A provider enabled during a download
+  gets its own install after it.
+- **Nothing waits for it.** Saving settings, starting Orkestrator and running
+  agents go on. Unlike a repair, it does not force every installed file to be
+  hashed again: it relies on the verification stamps, as a start does. Files
+  whose stamp is missing, out of date or too old are still hashed. A download is
+  always verified.
+- **Attempts are limited.** After a failure it tries again after 1, 5 and 30
+  minutes, then stops, with one warning in the log. The task's `error` has the
+  reason and, while another attempt is due, its `result.nextAttemptAt` the
+  time, also when it was a person's **Try again** that failed meanwhile. A
+  changed list of missing tools or a restart starts afresh. An internet
+  connection that comes back does not: press Install.
+- **Settings that cannot be read are read again** after the same pauses, because
+  a change is announced only once. Then it waits for the next change.
+- **It waits for a task that already runs**, whoever started it, and then looks
+  again at what is still missing.
+- **A provider's own copy on `PATH` does not count as its tool**, as at
+  start-up. The copy stays in use until the managed one is there.
+- **A supplied tool directory is left alone.** While the backend runs on a
+  directory that is not under its own `toolchains/bin` (an explicit
+  `--toolchain-bin-dir` or `ORKESTRATOR_TOOLCHAIN_BIN`), nothing is installed by
+  itself, since an install moves the backend to its own pinned set. Install does
+  that when a person asks for it; from then on, until the restart, missing tools
+  are installed as usual.
+- **Disabling a provider removes nothing** while Orkestrator runs.
+- **Stopping the backend cancels it.** A partial download is resumed later.
+
+It is off in an isolated test profile (`--runtime-flavor agent-test`), which
+keeps to the tools it was started with, and with
+`ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off` in the backend's environment. Install
+works in both.
+
+**A connected machine takes over providers newly enabled on its command node**,
+and downloads their tools itself. It does so at once while it is connected, when
+it connects again after it was offline, and for the command node's whole list
+when it is added. The provider is then enabled in the machine's own settings, so
+the next start has the tool too. Each machine still has its own list: choose a
+machine in Settings to enable or disable a provider only there. One disabled
+there is not enabled again by other changes on the command node. The exact rules
+and limits, also for machines connected before this behaviour, are in
+[command-nodes.md](command-nodes.md#settings). An isolated test profile takes the
+provider over as well but downloads nothing.
+
 ### When a new set of tools takes effect
 
 Each set of tools has its own directory, `toolchains/bin/<digest>`. A repair
@@ -645,8 +711,8 @@ to it by itself (`startToolchainRepair` in
 - **What already runs keeps its program.** The old directory stays, and this
   process holds the leases on the old versions until it exits, so they are not
   pruned.
-- **It adds and never removes.** The set is the enabled platforms' tools plus
-  every tool the running set has (`keep`), all at this release's pins. A
+- **It adds and never removes.** The set is the tools of the platforms enabled
+  in the settings in effect, plus every tool the running set has (`keep`), all at this release's pins. A
   disabled platform's tool is left out at the next start, not before.
 - **`gh` cannot stop a provider's install.** When the running set has no `gh`,
   a `gh` that fails to download is logged and left out, as at start-up. One the
@@ -682,8 +748,14 @@ OpenCode, Grok and Antigravity never use a copy on `PATH`.
 
 **A provider's own section in Settings** shows its tool on the machine chosen
 there (`ManagedToolSection.tsx`): installed with its version, or not installed
-with an **Install** button, the running task's step, or why it failed with
-**Try again**. It reads the tool's stated `source`, and uses the same command,
+with an **Install** button, the running task's step with how much of the
+download is here, or why it failed with **Try again** and, when the machine
+tries again by itself, in how many minutes. An install the machine started looks
+the same as one from the button. A provider that uses a copy on `PATH` shows the
+same progress, and **Restart needed** when the backend could not move to the
+managed tool. The page follows a missing tool for as long as it is open, and a
+copy on `PATH` only while an install runs, is due or waits for a restart, plus a
+few reads after opening. It reads the tool's stated `source`, and uses the same command,
 and so the same permission, as the repair.
 
 **Settings → Machines** lists every machine; a machine's **Updates** button

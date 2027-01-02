@@ -123,6 +123,19 @@ describe("evaluatePrMergeReadiness", () => {
     });
   });
 
+  test("a check the build left failing counts whoever decides", () => {
+    const failed = { status: "failed", source: "build-pipeline", headSha: "a".repeat(40) } as const;
+    for (const requireChecks of [true, false, undefined])
+      expect(evaluatePrMergeReadiness(ready({ requireChecks, pipelineResult: failed }))).toEqual({
+        ready: false,
+        reason: "pipeline-failed",
+      });
+    // A build that did not end well names no commit, and GitHub's checks decide over it.
+    const { headSha: _none, ...ended } = failed;
+    expect(isPrReadyToMerge(ready({ pipelineResult: ended }))).toBe(true);
+    expect(isPrReadyToMerge(ready({ requireChecks: false, pipelineResult: ended }))).toBe(false);
+  });
+
   test("without required checks, GitHub's own blocks still apply", () => {
     const relaxed = { requireChecks: false } as const;
     expect(evaluatePrMergeReadiness(ready({ ...relaxed, mergeability: "blocked" }))).toEqual({

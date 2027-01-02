@@ -31,7 +31,9 @@ import {
   projectSummary,
   terminalSessionId,
 } from "../control-shared-actions.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { onNode as callerOnNode } from "./caller.js";
+import type { NodeTarget } from "./nodes.js";
 import { PUBLIC_ALL_NODES } from "@orkestrator/protocol/public-api";
 import {
   asArray,
@@ -86,7 +88,7 @@ const TERMINAL_TAB_TYPES = new Set([
 
 /** What a coordinator's environment reads say about a worker's pull request. */
 const COORDINATOR_PR_FIELDS_NOTE =
-  " A worker with a pull request also has prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing checks GitHub requires, null when it did not say) and prReadyToMerge (with prNotReadyReason when false), from the PR monitor; follow Authorized merge when ready.";
+  " A worker with a pull request also has, from the PR monitor, prHasMergeConflicts, prMergeability, prChecks (passed, failed, pending and total counts, and requiredFailed: how many failing ones GitHub requires, null when unknown) and prReadyToMerge (prNotReadyReason when false); follow Authorized merge when ready.";
 
 /** What only `get_environment` adds to them. */
 const COORDINATOR_MERGE_TESTS_NOTE =
@@ -109,6 +111,25 @@ function withoutPlanText(interaction: unknown): unknown {
   const presentation = isRecord(interaction.presentation) ? interaction.presentation : {};
   const { body: _body, ...rest } = presentation;
   return { ...interaction, presentation: rest };
+}
+
+/**
+ * A missing environment, as the caller is told: a coordinator gets the one text
+ * of all its tools, an operator credential its own.
+ */
+function missingEnvironment(
+  { operator }: Pick<ControlMcpToolContext, "operator">,
+  environmentId: string,
+  target: NodeTarget | null,
+): Error {
+  return new Error(
+    operator
+      ? `Environment not found: ${environmentId}`
+      : missingEnvironmentMessage(
+          environmentId,
+          target ? { nodeId: target.nodeId, name: target.nodeName } : undefined,
+        ),
+  );
 }
 
 /** `list_projects`. */
@@ -312,7 +333,7 @@ export function registerEnvironmentTools(
       const environment = target
         ? await target.environment(environmentId)
         : await invoke<unknown>("get_environment", { environmentId });
-      if (!isRecord(environment)) throw new Error(`Environment not found: ${environmentId}`);
+      if (!isRecord(environment)) throw missingEnvironment({ operator }, environmentId, target);
       const health = target
         ? await nodePrHealth(invoke, target.nodeId)
         : await thisNodePrHealth(invoke, coordinatorScope?.projectId, [environment]);
@@ -345,11 +366,16 @@ export function registerEnvironmentTools(
       annotations: readAnnotations(),
     },
     async ({ environmentId, nodeId }) => {
-      const { inv, where, layout: readLayout } = await environmentInvoker(nodeId, environmentId);
+      const {
+        inv,
+        target,
+        where,
+        layout: readLayout,
+      } = await environmentInvoker(nodeId, environmentId);
       const layout = await readLayout();
       // A fresh environment may have no layout yet; a bogus ID must not read as "no tabs".
       if (!layout && !isRecord(await inv<unknown>("get_environment", { environmentId }))) {
-        throw new Error(`Environment not found: ${environmentId}`);
+        throw missingEnvironment({ operator }, environmentId, target);
       }
       const tabs = paneTabs(layout);
       return toolResult({ environmentId, ...where, tabs, total: tabs.length });
@@ -447,6 +473,7 @@ export function registerEnvironmentTools(
         });
       const {
         inv,
+        target,
         where: node,
         layout: readLayout,
       } = await environmentInvoker(nodeId, environmentId);
@@ -476,7 +503,7 @@ export function registerEnvironmentTools(
       if (!tab) throw new Error(`Tab not found: ${tabId}`);
       const native = nativeTab(layout, tabId);
       if (!native) {
-        if (!isRecord(environment)) throw new Error(`Environment not found: ${environmentId}`);
+        if (!isRecord(environment)) throw missingEnvironment({ operator }, environmentId, target);
         if (typeof tab.type !== "string" || !TERMINAL_TAB_TYPES.has(tab.type)) {
           return answer({ ...where, tab, state: { kind: "persisted" } });
         }
@@ -540,7 +567,12 @@ export function registerEnvironmentTools(
             transcriptFingerprint(result),
           ),
         });
-      const { inv, where, layout: readLayout } = await environmentInvoker(nodeId, environmentId);
+      const {
+        inv,
+        target,
+        where,
+        layout: readLayout,
+      } = await environmentInvoker(nodeId, environmentId);
       if (isPipelineWorkerTabId(tabId)) {
         // A pipeline worker has no pane tab: its stage session's transcript.
         const read = await inv<unknown>("get_build_pipeline_worker_transcript", {
@@ -598,7 +630,7 @@ export function registerEnvironmentTools(
           generation: projection.generation,
         });
       }
-      if (!isRecord(environment)) throw new Error(`Environment not found: ${environmentId}`);
+      if (!isRecord(environment)) throw missingEnvironment({ operator }, environmentId, target);
       const tab = paneTabs(layout).find((candidate) => candidate.id === tabId);
       if (!tab) throw new Error(`Tab not found: ${tabId}`);
       if (typeof tab.type !== "string" || !TERMINAL_TAB_TYPES.has(tab.type)) {

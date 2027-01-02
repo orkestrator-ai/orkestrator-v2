@@ -34,7 +34,7 @@ export interface HostRestartFacts {
 const MANUAL_REASON =
   "Orkestrator was started by hand on this machine and nothing would start it again, so it keeps running.";
 const DESKTOP_REASON =
-  "This Orkestrator app is not an installed build that can restart itself, so it keeps running.";
+  "This Orkestrator app cannot restart itself, so it keeps running. Only the macOS app and the Linux AppImage can.";
 const SERVICE_REASON =
   "Nothing on this machine is known to start Orkestrator again, so it keeps running.";
 const PENDING_REASON =

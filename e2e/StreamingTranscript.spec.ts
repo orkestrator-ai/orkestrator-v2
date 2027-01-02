@@ -531,12 +531,13 @@ for (const { frames, slowFrames } of [
 }
 
 /**
- * Scrolls up until a row mounts above, then `down` px down before that row is
- * measured. The list has not corrected its offset for longer than the hold.
+ * Scrolls up until a row mounts above, and `further` px beyond that, then `down`
+ * px down before the mounted row nearest the reader is measured. The list has not
+ * corrected its offset for longer than the hold.
  */
 async function turnBeforeMeasurement(
   page: Page,
-  { down, slowFrames }: { down: number; slowFrames: boolean },
+  { down, further, slowFrames }: { down: number; further: number; slowFrames: boolean },
 ) {
   await page.goto("/streaming-transcript?long=1");
   await releaseStickyScroll(page);
@@ -546,61 +547,71 @@ async function turnBeforeMeasurement(
   );
   await correctionsOver(scroller);
   if (slowFrames) await slowEveryFrame(page);
-  return scroller.evaluate(async (element, down) => {
-    const rows = () => Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
-    const index = (row: HTMLElement | undefined) => Number(row!.dataset.index);
-    const top = (row: HTMLElement) =>
-      row.getBoundingClientRect().top - element.getBoundingClientRect().top;
-    const correct = element.scrollBy.bind(element);
-    let corrections = 0;
-    element.scrollBy = ((options: ScrollToOptions) => {
-      corrections += 1;
-      correct(options);
-    }) as typeof element.scrollBy;
-    const firstAtRest = index(rows()[0]);
-    // Added after Virtuoso's own listener, so its event has mounted the row.
-    const scrolled = () =>
-      new Promise<void>((resolve) =>
-        element.addEventListener("scroll", () => resolve(), { once: true }),
-      );
-    // Read before the scroll up: the new row stands in the list at its real
-    // height at once, so the rows below it are out of place until Virtuoso has
-    // measured it and corrected the offset.
-    const read = rows().find((row) => top(row) > element.clientHeight / 4)!;
-    const readTop = top(read);
-    const from = element.scrollTop;
-    const up = scrolled();
-    element.scrollTop += top(rows()[0]!) - 320 + 80 + 400;
-    const movedUp = from - element.scrollTop;
-    await up;
-    const mounted = rows()[0]!;
-    const mountedAbove = firstAtRest - index(mounted);
-    const knownSize = Number(mounted.dataset.knownSize);
-    const lost = knownSize - mounted.getBoundingClientRect().height;
-    const turnedAt = element.scrollTop;
-    const turned = scrolled();
-    element.scrollTop += down;
-    const moved = element.scrollTop - turnedAt;
-    await turned;
-    return {
-      readIndex: index(read),
-      expectedTop: readTop + movedUp - moved,
-      movedUp,
-      moved,
-      mountedAbove,
-      lost,
-      // Both are as they were when the event of the downward scroll arrived.
-      correctionsBefore: corrections,
-      measuredBefore: Number(mounted.dataset.knownSize) !== knownSize,
-    };
-  }, down);
+  return scroller.evaluate(
+    async (element, { down, further }) => {
+      const rows = () => Array.from(element.querySelectorAll<HTMLElement>("[data-index]"));
+      const index = (row: HTMLElement | undefined) => Number(row!.dataset.index);
+      const top = (row: HTMLElement) =>
+        row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      const correct = element.scrollBy.bind(element);
+      let corrections = 0;
+      element.scrollBy = ((options: ScrollToOptions) => {
+        corrections += 1;
+        // WebKit moves by whole pixels: note what each correction was rounded by.
+        const before = element.scrollTop;
+        correct(options);
+        const rounded = options.top! - (element.scrollTop - before);
+        if (Math.abs(rounded) < 1)
+          element.dataset.rounded = String(Number(element.dataset.rounded ?? 0) + rounded);
+      }) as typeof element.scrollBy;
+      const firstAtRest = index(rows()[0]);
+      // Added after Virtuoso's own listener, so its event has mounted the row.
+      const scrolled = () =>
+        new Promise<void>((resolve) =>
+          element.addEventListener("scroll", () => resolve(), { once: true }),
+        );
+      // Read before the scroll up: the new row stands in the list at its real
+      // height at once, so the rows below it are out of place until Virtuoso has
+      // measured it and corrected the offset.
+      const read = rows().find((row) => top(row) > element.clientHeight / 4)!;
+      const readTop = top(read);
+      const from = element.scrollTop;
+      const up = scrolled();
+      element.scrollTop += top(rows()[0]!) - 320 + 80 + 400 - further;
+      const movedUp = from - element.scrollTop;
+      await up;
+      const mountedAbove = firstAtRest - index(rows()[0]);
+      const mounted = rows().find((row) => index(row) === firstAtRest - 1)!;
+      const knownSize = Number(mounted.dataset.knownSize);
+      const lost = knownSize - mounted.getBoundingClientRect().height;
+      const turnedAt = element.scrollTop;
+      const turned = scrolled();
+      element.scrollTop += down;
+      const moved = element.scrollTop - turnedAt;
+      await turned;
+      return {
+        readIndex: index(read),
+        expectedTop: readTop + movedUp - moved,
+        movedUp,
+        moved,
+        mountedAbove,
+        lost,
+        stillMounted: rows().includes(mounted) && index(mounted) === firstAtRest - 1,
+        // Both are as they were when the event of the downward scroll arrived.
+        correctionsBefore: corrections,
+        measuredBefore: Number(mounted.dataset.knownSize) !== knownSize,
+      };
+    },
+    { down, further },
+  );
 }
 
 // The same turn with no correction before it: the row the reader's own scroll up
 // has just mounted is still at its estimate when they turn. Virtuoso took the
 // direction to be "down" from then on and dropped that row's correction. Going
-// down 900 px takes that row out of the list again and mounts others below: no
-// correction is owed for either.
+// down 900 px mounts others below as well, for which none is owed. It would also
+// take that row out of the list again, and then nothing shows the fault. So that
+// reader first scrolls 700 px further up: the lowest row it mounts then stays.
 for (const { frames, slowFrames } of [
   { frames: "normal frames", slowFrames: false },
   { frames: "slow frames", slowFrames: true },
@@ -610,10 +621,13 @@ for (const { frames, slowFrames } of [
       page,
     }) => {
       await page.setViewportSize({ width: 1024, height: 900 });
-      const turn = await turnBeforeMeasurement(page, { down, slowFrames });
-      // Not vacuous: one row mounted above, far from its estimate, and the turn
-      // came before its measurement and before any correction.
-      expect(turn.mountedAbove).toBe(1);
+      const further = down === 900 ? 700 : 0;
+      const turn = await turnBeforeMeasurement(page, { down, further, slowFrames });
+      // Not vacuous: a row mounted above, far from its estimate, and stayed. The
+      // turn came before its measurement and before any correction.
+      if (further) expect(turn.mountedAbove).toBeGreaterThan(1);
+      else expect(turn.mountedAbove).toBe(1);
+      expect(turn.stillMounted).toBe(true);
       expect(Math.abs(turn.lost)).toBeGreaterThan(100);
       expect(turn.measuredBefore).toBe(false);
       expect(turn.correctionsBefore).toBe(0);
@@ -623,10 +637,11 @@ for (const { frames, slowFrames } of [
       await correctionsOver(scroller);
       const restTop = await scroller.evaluate((element, readIndex) => {
         const read = element.querySelector<HTMLElement>(`[data-index="${readIndex}"]`);
-        return read ? read.getBoundingClientRect().top - element.getBoundingClientRect().top : null;
+        if (!read) return null;
+        const top = read.getBoundingClientRect().top - element.getBoundingClientRect().top;
+        return top - Number(element.dataset.rounded ?? 0);
       }, turn.readIndex);
       expect(restTop, "the row read before the turn is still mounted").not.toBeNull();
-      // WebKit's whole-pixel offsets round each correction.
       expect(Math.abs(restTop! - turn.expectedTop)).toBeLessThan(2);
     });
   }

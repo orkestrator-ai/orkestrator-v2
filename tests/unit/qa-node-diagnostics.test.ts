@@ -9,7 +9,6 @@ import path from "node:path";
 
 import type { ProjectMachineNeeds } from "@orkestrator/protocol/contract/domains/projects";
 
-import type { ControlMcpInvoker } from "../../apps/backend/src/core/control-shared-actions";
 import { nodeEnvironment, qaRun } from "../../scripts/qa-command-nodes-support";
 import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
 import { enterPortableWorkerShell } from "../helpers/child-environment";
@@ -52,7 +51,7 @@ function commandNode(read: () => unknown) {
       default:
         return refuse(command);
     }
-  }) as ControlMcpInvoker;
+  }) as Parameters<typeof diagnosticsTool>[0];
   const assertKnown = () => {
     if (unknown.length) throw new Error(`The stand-in has no answer for: ${unknown.join(", ")}`);
   };

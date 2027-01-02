@@ -9,7 +9,8 @@
  *       node_modules/orkestrator/    the package, with its dependencies
  *     current  -> releases/<version>  what the launcher starts
  *     previous -> releases/<version>  what it falls back to
- *     bun/<version>/bun              verified runtime for a raised Bun floor
+ *     bun/<version>/bun              verified runtime for a raised Bun floor, or from the
+ *                                    website's install.sh when the host's Bun was too old
  *     service.json                   active and rollback runtimes and arguments
  *     desktop-service                explicit Electron opt-in, removed on uninstall
  *     launcher-state.json            boot attempts, boot failures, rollback evidence

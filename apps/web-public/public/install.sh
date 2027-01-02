@@ -10,8 +10,8 @@ PINNED_RELEASE="2.44.0"
 SPEC="${ORKESTRATOR_INSTALL_VERSION:-${PINNED_RELEASE}}"
 PACKAGE="orkestrator@${SPEC}"
 
-# The Bun this script installs when the host has none: the version `mise.toml`
-# pins, and the SHA-256 of each archive that Bun release publishes (its
+# The oldest Bun this script accepts, and the one it installs when the host has
+# none or only older ones: the version `mise.toml` pins, and the SHA-256 of each archive that Bun release publishes (its
 # SHASUMS256.txt). tests/unit/version-drift.test.ts keeps them in step with
 # mise.toml and scripts/download-bun.sh.
 PINNED_BUN="1.5.0"
@@ -106,19 +106,75 @@ sha256_of() {
   printf '%s\n' "${output%% *}"
 }
 
-# Installs the pinned Bun into $1 from its release archive, refusing any archive
-# whose SHA-256 is not the one stated above. Nothing reaches $1 unless it matched
-# and reports the pinned version.
+# The version the Bun at $1 reports, such as `1.5.0` or `1.5.1-canary.3`. Fails
+# when it cannot be read.
+bun_version() {
+  local output pattern='^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}([-+][0-9A-Za-z.+-]+)?$'
+  output="$("$1" --version </dev/null 2>/dev/null)" || return 1
+  [[ "${output}" =~ ${pattern} ]] || return 1
+  printf '%s\n' "${output}"
+}
+
+# Whether version $1 is $2 or newer. Compares numbers, so 1.10.0 is newer than
+# 1.5.0, and counts a canary build by its version number.
+version_at_least() {
+  local IFS=. index
+  local -a have need
+  have=(${1%%[-+]*})
+  need=(${2%%[-+]*})
+  for index in 0 1 2; do
+    if [ "${have[index]}" -gt "${need[index]}" ]; then return 0; fi
+    if [ "${have[index]}" -lt "${need[index]}" ]; then return 1; fi
+  done
+}
+
+# The data directory the CLI will use for the arguments in "$@": `--data-dir`,
+# then ORKESTRATOR_DATA_DIR, then the platform default
+# (apps/backend/src/data-dir.ts).
+data_directory() {
+  local directory="${ORKESTRATOR_DATA_DIR:-}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --data-dir)
+        case "${2:-}" in
+          "" | --*) ;; # The CLI refuses this one.
+          *) directory="$2" ;;
+        esac
+        break
+        ;;
+      --data-dir=?*)
+        directory="${1#--data-dir=}"
+        break
+        ;;
+    esac
+    shift
+  done
+  if [ -z "${directory}" ]; then
+    case "$(uname -s)" in
+      Darwin) directory="${HOME}/Library/Application Support/orkestrator-v2" ;;
+      *) directory="${XDG_CONFIG_HOME:-${HOME}/.config}/orkestrator-v2" ;;
+    esac
+  fi
+  case "${directory}" in
+    /*) ;;
+    *) directory="${PWD}/${directory}" ;;
+  esac
+  printf '%s\n' "${directory}"
+}
+
+# Installs the pinned Bun as $1/bun from its release archive, refusing any
+# archive whose SHA-256 is not the one stated above. Nothing reaches $1 unless it
+# matched and reports the pinned version. $2 opens the line that announces it.
 install_bun() {
-  local directory="$1" target expected archive actual unpacked staged version url
+  local directory="$1" reason="${2:-Bun was not found}" target expected archive actual unpacked staged version url
   target="$(bun_target)" || fail "Bun publishes no build for $(uname -s) $(uname -m)."
   expected="$(bun_sha256 "${target}")" || fail "No SHA-256 is stated for bun-${target}."
   command -v unzip >/dev/null 2>&1 || fail "unzip is required to install Bun."
 
   url="https://github.com/oven-sh/bun/releases/download/bun-v${PINNED_BUN}/bun-${target}.zip"
   archive="${WORK}/bun-${target}.zip"
-  printf 'Bun was not found; installing Bun %s (bun-%s) into %s.\n' \
-    "${PINNED_BUN}" "${target}" "${directory}" >&2
+  printf '%s; installing Bun %s (bun-%s) into %s.\n' \
+    "${reason}" "${PINNED_BUN}" "${target}" "${directory}" >&2
   curl -fsSL --proto '=https' --tlsv1.2 -o "${archive}" "${url}" ||
     fail "Could not download ${url}."
   actual="$(sha256_of "${archive}")" ||
@@ -140,8 +196,6 @@ install_bun() {
     fail "The downloaded Bun reports version '${version}', not ${PINNED_BUN}; nothing was installed."
   fi
   mv -f "${staged}" "${directory}/bun"
-  ln -sf bun "${directory}/bunx"
-  printf 'Installed Bun %s. Add %s to PATH to run bun yourself.\n' "${PINNED_BUN}" "${directory}" >&2
 }
 
 # Removes $2 once process $1 has exited. The CLI replaces this script's process,
@@ -171,17 +225,62 @@ main() {
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/orkestrator-install.XXXXXX")"
   trap 'rm -rf "${WORK}"' EXIT
 
-  local bun_directory="${BUN_INSTALL:-${HOME}/.bun}/bin" bun
-  if bun="$(command -v bun 2>/dev/null)"; then
-    :
-  elif [ -x "${bun_directory}/bun" ]; then
-    bun="${bun_directory}/bun"
-  else
-    install_bun "${bun_directory}"
-    bun="${bun_directory}/bun"
+  # The Bun on PATH, then the one in Bun's own directory; the first that is new
+  # enough runs Orkestrator.
+  local bun_directory="${BUN_INSTALL:-${HOME}/.bun}/bin" bun="" version=""
+  local on_path installed candidate refused="" private
+  on_path="$(command -v bun 2>/dev/null || true)"
+  installed="${bun_directory}/bun"
+  if [ "${installed}" = "${on_path}" ] || { [ ! -e "${installed}" ] && [ ! -L "${installed}" ]; }; then
+    installed="" # The same file, or none.
   fi
-  if [ "${bun}" = "${bun_directory}/bun" ]; then
-    # So the CLI, and anything it starts by name, finds the same Bun.
+  for candidate in "${on_path}" "${installed}"; do
+    if [ -z "${candidate}" ]; then continue; fi
+    if ! version="$(bun_version "${candidate}")"; then
+      refused="${refused:+${refused}; }the version of Bun at ${candidate} cannot be read"
+    elif ! version_at_least "${version}" "${PINNED_BUN}"; then
+      refused="${refused:+${refused}; }Bun ${version} at ${candidate} is too old"
+    else
+      bun="${candidate}"
+      break
+    fi
+  done
+  if [ -n "${refused}" ]; then
+    printf 'Orkestrator needs Bun %s or newer: %s.\n' "${PINNED_BUN}" "${refused}" >&2
+  fi
+
+  if [ -n "${bun}" ]; then
+    if [ -n "${refused}" ]; then
+      printf 'Using Bun %s at %s instead.\n' "${version}" "${bun}" >&2
+    fi
+  elif [ -z "${refused}" ]; then
+    install_bun "${bun_directory}"
+    ln -sf bun "${bun_directory}/bunx"
+    printf 'Installed Bun %s. Add %s to PATH to run bun yourself.\n' "${PINNED_BUN}" "${bun_directory}" >&2
+    bun="${bun_directory}/bun"
+    version="${PINNED_BUN}"
+  else
+    # Where the standalone service keeps a Bun of its own (`provisionBun`). The
+    # service this CLI installs goes on running with it, so it has to outlive
+    # this script.
+    private="$(data_directory "$@")/backend"
+    mkdir -p "${private}"
+    private="${private}/bun"
+    mkdir -p -m 700 "${private}" "${private}/${PINNED_BUN}"
+    private="${private}/${PINNED_BUN}"
+    bun="${private}/bun"
+    version="$(bun_version "${bun}" || true)"
+    if [ "${version}" = "${PINNED_BUN}" ]; then
+      printf 'Your own Bun stays as it is; using Bun %s in %s.\n' "${version}" "${private}" >&2
+    else
+      install_bun "${private}" "Your own Bun stays as it is"
+      version="${PINNED_BUN}"
+    fi
+  fi
+  # So the CLI, and anything it starts by name, finds the same Bun. Not where
+  # PATH has an older one: that keeps its place for the user's other programs,
+  # and the CLI starts its own parts with the Bun that runs it.
+  if [ "${bun}" = "${bun_directory}/bun" ] && { [ -z "${on_path}" ] || [ "${on_path}" = "${bun}" ]; }; then
     PATH="${bun_directory}:${PATH}"
     export PATH
   fi
@@ -191,7 +290,7 @@ main() {
   # so it runs no scripts and everything but the package is discarded. A frozen
   # install of the lockfile the release publishes then supplies the
   # dependencies. Each install has its own fresh cache.
-  local fetch="${WORK}/fetch" release="${WORK}/release" package runtime entry
+  local fetch="${WORK}/fetch" release="${WORK}/release" package runtime entry needed
   mkdir -p "${fetch}"
   printf '{"name":"orkestrator-install","private":true,"dependencies":{"orkestrator":"%s"}}\n' \
     "${SPEC}" >"${fetch}/package.json"
@@ -204,6 +303,19 @@ main() {
   package="${fetch}/node_modules/orkestrator"
   runtime="${package}/resources/release-runtime"
   [ -f "${package}/package.json" ] || fail "Fetching ${PACKAGE} produced no package."
+
+  # Bun installs a package whatever its `engines.bun` says. Prints the range when
+  # the Bun in use does not fit it; a canary build counts by its version number.
+  needed="$(
+    cd "${fetch}" && "${bun}" -e '
+      const { engines } = await Bun.file("node_modules/orkestrator/package.json").json();
+      const range = engines?.bun;
+      if (typeof range === "string" && !Bun.semver.satisfies(process.argv[1], range)) console.log(range);
+    ' "${version%%[-+]*}" </dev/null
+  )" || fail "Could not read the package.json of ${PACKAGE}."
+  if [ -n "${needed}" ]; then
+    fail "${PACKAGE} needs Bun ${needed}, but the Bun in use is ${version} (${bun}); Orkestrator was not set up. Install a Bun that fits, or choose another release with ORKESTRATOR_INSTALL_VERSION."
+  fi
 
   if [ ! -d "${runtime}" ]; then
     # A release older than the published lockfile runs as it always did.

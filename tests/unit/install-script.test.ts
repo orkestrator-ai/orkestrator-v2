@@ -51,6 +51,10 @@ type InstallerRun = {
   /** What the script left in its temporary directory. */
   leftInTmp: string[];
   childPath: string;
+  /** Where the script puts a Bun of Orkestrator's own. */
+  privateBunDirectory: string;
+  /** Whether the Buns the host had are byte for byte what they were, with no new file beside them. */
+  hostBunsUnchanged: boolean;
 };
 
 type DownloadFixture = {
@@ -72,10 +76,22 @@ type InstallerScenario = {
   machine?: string;
   /** What the stubbed macOS `sysctl` reports, by key. */
   sysctl?: Record<string, string>;
-  /** A bun already resolvable through PATH. */
-  bunOnPath?: boolean;
-  /** A bun already in BUN_INSTALL/bin. */
-  bunInstalled?: boolean;
+  /** A bun already resolvable through PATH: true for the pinned version, or what it reports. */
+  bunOnPath?: boolean | string;
+  /** A bun already in BUN_INSTALL/bin, likewise. */
+  bunInstalled?: boolean | string;
+  /** BUN_INSTALL/bin is itself on PATH, after the other tools. */
+  bunInstallOnPath?: boolean;
+  /** A bun a previous run left in Orkestrator's own folder, likewise. */
+  privateBun?: string;
+  /** The fetched release's `engines.bun`. */
+  enginesBun?: string;
+  /** The fetched release publishes its lockfile, so it runs from the release directory. */
+  releaseRuntime?: boolean;
+  /** Extra environment variables; `{sandbox}` stands for the sandbox. */
+  env?: Record<string, string>;
+  /** Where the data directory is expected, below the sandbox. */
+  dataDirectory?: string;
   /** Omit BUN_INSTALL so the script has to fall back to ~/.bun. */
   useHomeDefault?: boolean;
   download?: DownloadFixture;
@@ -108,14 +124,35 @@ function realTool(name: string): string {
   return found;
 }
 
-/** Stands in for Bun. `install` leaves a fetched package without a release runtime. */
-function bunStub(label: string, version: string, installLog: string): string {
+/**
+ * Stands in for Bun. `install` leaves a fetched package, without a release
+ * runtime unless asked for one. `-e` goes to the Bun running the tests, which
+ * reads the package's real JSON. An empty version fails, as a broken Bun does.
+ */
+function bunStub(
+  label: string,
+  version: string,
+  installLog: string,
+  release: { enginesBun?: string; releaseRuntime?: boolean } = {},
+): string {
+  const manifest = JSON.stringify(
+    release.enginesBun === undefined ? {} : { engines: { bun: release.enginesBun } },
+  );
+  const runtime = release.releaseRuntime
+    ? `mkdir -p node_modules/orkestrator/resources/release-runtime node_modules/orkestrator/bin
+    printf '{}\\n' > node_modules/orkestrator/resources/release-runtime/package.json
+    printf '{}\\n' > node_modules/orkestrator/resources/release-runtime/bun.lock
+    printf '\\n' > node_modules/orkestrator/bin/orkestrator.js`
+    : ":";
   return `case "$1" in
-  --version) printf '%s\\n' '${version}' ;;
+  --version) ${version ? `printf '%s\\n' '${version}'` : "exit 1"} ;;
+  -e) exec '${process.execPath}' "$@" ;;
   install)
     printf '%s\\n' "$*" >> '${installLog}'
     printf '%s\\n' "$PATH" > '${installLog}.path'
-    mkdir -p node_modules/orkestrator && printf '{}\\n' > node_modules/orkestrator/package.json ;;
+    if [ -f bun.lock ]; then exit 0; fi # The frozen install of the dependencies.
+    mkdir -p node_modules/orkestrator && printf '%s\\n' '${manifest}' > node_modules/orkestrator/package.json
+    ${runtime} ;;
   x) shift; printf '${label} x %s\\n' "$*" ;;
   *) printf '${label} %s\\n' "$*" ;;
 esac`;
@@ -133,6 +170,14 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     sysctl = {},
     bunOnPath = false,
     bunInstalled = false,
+    bunInstallOnPath = false,
+    privateBun,
+    enginesBun,
+    releaseRuntime,
+    env = {},
+    dataDirectory = platform === "Darwin"
+      ? "home/Library/Application Support/orkestrator-v2"
+      : "home/.config/orkestrator-v2",
     useHomeDefault = false,
     download,
     hasher = defaultHasher(),
@@ -152,6 +197,8 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
   const bunDirectory = path.join(bunInstall, "bin");
   const installLog = path.join(sandbox, "installs.log");
   const downloadLog = path.join(sandbox, "downloads.log");
+  const privateBunDirectory = path.join(sandbox, dataDirectory, "backend/bun", PINNED_BUN);
+  const release = { enginesBun, releaseRuntime };
   await mkdir(tmp, { recursive: true });
   await mkdir(home, { recursive: true });
   await mkdir(pathDirectory, { recursive: true });
@@ -198,7 +245,7 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     const downloadedBun = path.join(sandbox, "downloaded-bun");
     await writeStub(
       downloadedBun,
-      bunStub("downloaded-bun", download.version ?? PINNED_BUN, installLog),
+      bunStub("downloaded-bun", download.version ?? PINNED_BUN, installLog, release),
     );
     await writeStub(
       path.join(pathDirectory, "curl"),
@@ -243,13 +290,20 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
   const scriptFile = path.join(sandbox, "install.sh");
   await writeFile(scriptFile, script);
 
-  if (bunOnPath) {
-    await writeStub(path.join(pathDirectory, "bun"), bunStub("path-bun", PINNED_BUN, installLog));
+  const hostBuns: Array<{ directory: string; file: string; body: string }> = [];
+  for (const [label, directory, version] of [
+    ["path-bun", pathDirectory, bunOnPath],
+    ["installed-bun", bunDirectory, bunInstalled],
+  ] as const) {
+    if (version === false) continue;
+    const body = bunStub(label, version === true ? PINNED_BUN : version, installLog, release);
+    await writeStub(path.join(directory, "bun"), body);
+    hostBuns.push({ directory, file: path.join(directory, "bun"), body: `#!/bin/sh\n${body}\n` });
   }
-  if (bunInstalled) {
+  if (privateBun !== undefined) {
     await writeStub(
-      path.join(bunDirectory, "bun"),
-      bunStub("installed-bun", PINNED_BUN, installLog),
+      path.join(privateBunDirectory, "bun"),
+      bunStub("private-bun", privateBun, installLog, release),
     );
   }
 
@@ -258,9 +312,12 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     stdout: "pipe",
     stderr: "pipe",
     env: {
-      PATH: pathDirectory,
+      PATH: bunInstallOnPath ? `${pathDirectory}:${bunDirectory}` : pathDirectory,
       HOME: home,
       TMPDIR: tmp,
+      ...Object.fromEntries(
+        Object.entries(env).map(([key, value]) => [key, value.replaceAll("{sandbox}", sandbox)]),
+      ),
       ...(useHomeDefault ? {} : { BUN_INSTALL: bunInstall }),
       ...(installVersion ? { ORKESTRATOR_INSTALL_VERSION: installVersion } : {}),
     },
@@ -281,6 +338,11 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     bunDirectory,
     leftInTmp: await readdir(tmp),
     childPath: lines(`${installLog}.path`)[0] ?? "",
+    privateBunDirectory,
+    hostBunsUnchanged: hostBuns.every(
+      ({ directory, file, body }) =>
+        readFileSync(file, "utf8") === body && !existsSync(path.join(directory, "bunx")),
+    ),
   };
 }
 
@@ -735,6 +797,239 @@ async function runHostCasesInOneShell(
     ),
   };
 }
+
+/** A version lower than the pinned one in the number that counts most. */
+const OLD_BUN = "1.4.9";
+const DOWNLOAD = { target: "darwin-aarch64", stampHash: true };
+
+describe("web-public install.sh and a Bun that is too old", () => {
+  test("installs the pinned Bun in Orkestrator's own folder and launches with it", async () => {
+    const result = await runInstaller({
+      bunOnPath: OLD_BUN,
+      download: DOWNLOAD,
+      releaseRuntime: true,
+      enginesBun: `>=${PINNED_BUN}`,
+      args: PUBLISHED_ARGS,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/^downloaded-bun \S+\/bin\/orkestrator\.js --tailscale-serve /);
+    expect(result.downloads).toEqual([`${BUN_RELEASES}/bun-darwin-aarch64.zip`]);
+    // Both installs ran with it too, and it is still there after the script.
+    expect(result.installs).toHaveLength(2);
+    expect(await readdir(result.privateBunDirectory)).toEqual(["bun"]);
+    expect(result.stderr).toMatch(
+      new RegExp(`needs Bun ${PINNED_BUN} or newer: Bun ${OLD_BUN} at \\S+/path/bun is too old\\.`),
+    );
+    expect(result.stderr).toContain(
+      `Your own Bun stays as it is; installing Bun ${PINNED_BUN} (bun-darwin-aarch64) into ${result.privateBunDirectory}.`,
+    );
+    expect(result.stderr).not.toContain("to PATH");
+  });
+
+  test("leaves the user's own Bun and its place in PATH alone", async () => {
+    const result = await runInstaller({
+      bunOnPath: OLD_BUN,
+      bunInstalled: "1.0.0",
+      download: DOWNLOAD,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+    expect(result.hostBunsUnchanged).toBe(true);
+    expect(result.childPath).not.toContain(result.privateBunDirectory);
+    expect(result.childPath).not.toContain(result.bunDirectory);
+    expect(result.stderr).toContain(`Bun ${OLD_BUN} at `);
+    expect(result.stderr).toContain(`Bun 1.0.0 at ${result.bunDirectory}/bun is too old`);
+  });
+
+  test("names an old Bun once when PATH already leads to Bun's own folder", async () => {
+    const result = await runInstaller({
+      bunInstalled: OLD_BUN,
+      bunInstallOnPath: true,
+      download: DOWNLOAD,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+    expect(result.stderr.split("is too old")).toHaveLength(2);
+    expect(result.hostBunsUnchanged).toBe(true);
+  });
+
+  test("prefers a new enough Bun in Bun's own folder over an old one in PATH", async () => {
+    const result = await runInstaller({ bunOnPath: OLD_BUN, bunInstalled: true });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`installed-bun x ${PACKAGE}`);
+    expect(result.downloads).toEqual([]);
+    expect(existsSync(result.privateBunDirectory)).toBe(false);
+    expect(result.stderr).toContain(
+      `Using Bun ${PINNED_BUN} at ${result.bunDirectory}/bun instead`,
+    );
+    // The old one keeps its place for the user's other programs.
+    expect(result.childPath).not.toContain(result.bunDirectory);
+  });
+
+  test("says nothing about versions when the Bun in PATH is new enough", async () => {
+    const result = await runInstaller({ bunOnPath: true, bunInstalled: OLD_BUN });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`path-bun x ${PACKAGE}`);
+    expect(result.stderr).toBe(`Fetching ${PACKAGE}…`);
+  });
+
+  for (const [label, version] of [
+    ["fails to report a version", ""],
+    ["reports something else than a version", "bun 9.9.9"],
+  ] as const) {
+    test(`does not use a Bun that ${label}`, async () => {
+      const result = await runInstaller({ bunOnPath: version, download: DOWNLOAD });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+      expect(result.stderr).toMatch(/the version of Bun at \S+\/path\/bun cannot be read/);
+    });
+  }
+
+  test("uses the Bun a previous run left in Orkestrator's own folder", async () => {
+    const result = await runInstaller({ bunOnPath: OLD_BUN, privateBun: PINNED_BUN });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`private-bun x ${PACKAGE}`);
+    expect(result.downloads).toEqual([]);
+    expect(result.stderr).toContain(`using Bun ${PINNED_BUN} in ${result.privateBunDirectory}`);
+  });
+
+  test("replaces a broken Bun in Orkestrator's own folder", async () => {
+    const result = await runInstaller({ bunOnPath: OLD_BUN, privateBun: "", download: DOWNLOAD });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+  });
+
+  for (const [label, scenario] of [
+    ["the Linux default", { platform: "Linux", machine: "aarch64" }],
+    [
+      "XDG_CONFIG_HOME on Linux",
+      {
+        platform: "Linux",
+        machine: "aarch64",
+        env: { XDG_CONFIG_HOME: "{sandbox}/xdg" },
+        dataDirectory: "xdg/orkestrator-v2",
+      },
+    ],
+    [
+      "ORKESTRATOR_DATA_DIR",
+      { env: { ORKESTRATOR_DATA_DIR: "{sandbox}/from env" }, dataDirectory: "from env" },
+    ],
+    [
+      "--data-dir before ORKESTRATOR_DATA_DIR",
+      {
+        env: { ORKESTRATOR_DATA_DIR: "{sandbox}/from-env" },
+        // Relative to where the script runs, which is the sandbox.
+        args: ["--port", "0", "--data-dir", "from-args"],
+        dataDirectory: "from-args",
+      },
+    ],
+    [
+      "--data-dir=",
+      { args: ["service", "install", "--data-dir=from-args"], dataDirectory: "from-args" },
+    ],
+  ] as Array<[string, InstallerScenario]>) {
+    test(`keeps its Bun in the data directory of ${label}`, async () => {
+      const target = scenario.platform === "Linux" ? "linux-aarch64" : "darwin-aarch64";
+      const result = await runInstaller({
+        bunOnPath: OLD_BUN,
+        download: { target, stampHash: true },
+        ...scenario,
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(path.join(result.privateBunDirectory, "bun"))).toBe(true);
+      expect(result.stdout).toStartWith(`downloaded-bun x ${PACKAGE}`);
+    });
+  }
+
+  test("a refused download leaves no Bun in Orkestrator's own folder", async () => {
+    const result = await runInstaller({
+      bunOnPath: OLD_BUN,
+      download: { target: "darwin-aarch64" },
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("does not match its stated SHA-256");
+    expect(result.installs).toEqual([]);
+    expect(await readdir(result.privateBunDirectory)).toEqual([]);
+  });
+});
+
+describe("web-public install.sh and the chosen release's own engines.bun", () => {
+  for (const releaseRuntime of [true, false]) {
+    test(`stops before setting up a release that needs a newer Bun (${releaseRuntime ? "with" : "without"} a lockfile)`, async () => {
+      const result = await runInstaller({
+        bunOnPath: true,
+        enginesBun: ">=99.1.0",
+        installVersion: "alpha",
+        releaseRuntime,
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("orkestrator@alpha needs Bun >=99.1.0");
+      expect(result.stderr).toContain(`the Bun in use is ${PINNED_BUN} (`);
+      expect(result.installs).toHaveLength(1);
+      expect(result.stdout).toBe("");
+      expect(result.leftInTmp).toEqual([]);
+    });
+  }
+
+  for (const [version, range] of [
+    ["1.10.0", ">=1.9.0"],
+    // Counts by its version number, which a semver range alone would refuse.
+    ["1.7.1-canary.3", ">=1.7.1"],
+    [PINNED_BUN, `>=${PINNED_BUN}`],
+  ] as const) {
+    test(`runs a release that needs ${range} on Bun ${version}`, async () => {
+      const result = await runInstaller({ bunOnPath: version, enginesBun: range });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toBe(`path-bun x ${PACKAGE}`);
+    });
+  }
+});
+
+test("install.sh compares Bun versions by their numbers", async () => {
+  const cases = [
+    ["1.10.0", "1.5.0", true],
+    ["1.5.0", "1.10.0", false],
+    ["1.5.0", "1.5.0", true],
+    ["1.5.10", "1.5.9", true],
+    ["1.4.99", "1.5.0", false],
+    ["2.0.0", "1.5.0", true],
+    ["0.9.9", "1.5.0", false],
+    ["1.5.1-canary.3", "1.5.0", true],
+    ["1.5.0-canary.3+abc", "1.5.0", true],
+    ["1.4.9-canary.99", "1.5.0", false],
+    ["1.08.0", "1.5.0", true],
+  ] as const;
+  const definitions = SCRIPT.trimEnd().split("\n").slice(0, -1).join("\n");
+  const child = Bun.spawn(
+    [
+      "/bin/bash",
+      "-c",
+      `${definitions}\nwhile [ $# -gt 0 ]; do if version_at_least "$1" "$2"; then echo true; else echo false; fi; shift 2; done`,
+      "install.sh",
+      ...cases.flatMap(([have, need]) => [have, need]),
+    ],
+    { stdout: "pipe", stderr: "pipe", env: { PATH: HOST_TOOL_PATH } },
+  );
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect(stderr).toBe("");
+  expect(stdout.trim().split("\n")).toEqual(cases.map(([, , newEnough]) => String(newEnough)));
+});
 
 describe("web-public install.sh host selection, in one shell", () => {
   const unsupportedArchitecture: [string, InstallerScenario] = [

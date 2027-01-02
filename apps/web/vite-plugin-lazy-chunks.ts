@@ -194,11 +194,17 @@ export function monacoLanguageFeatureModules(reference: StartupReference): Set<s
       (chunk) => chunk.isDynamicEntry && MONACO_LANGUAGE_MODE.test(chunk.facadeModuleId ?? ""),
     ),
   );
-  for (const chunk of reference.chunks) {
-    if (chunk.isEntry || chunk.isDynamicEntry) continue;
-    const importers = reference.chunks.filter(({ imports }) => imports.includes(chunk.fileName));
-    if (importers.length > 0 && importers.every((importer) => features.has(importer))) {
+  // Until nothing joins: a chunk may be listed before the one that imports it.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const chunk of reference.chunks) {
+      if (chunk.isEntry || chunk.isDynamicEntry || features.has(chunk)) continue;
+      const importers = reference.chunks.filter(({ imports }) => imports.includes(chunk.fileName));
+      if (importers.length === 0 || !importers.every((importer) => features.has(importer)))
+        continue;
       features.add(chunk);
+      changed = true;
     }
   }
   return new Set([...features].flatMap((chunk) => chunk.moduleIds));

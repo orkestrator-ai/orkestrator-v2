@@ -129,6 +129,10 @@ test("restarting a local backend asks before interrupting the selected environme
   const request = async () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restart backend…" }));
+    // Await the dialog's code itself: on a busy host it can outlast the query's timeout.
+    await act(async () => {
+      await import("@/components/layout/shell-features");
+    });
     return screen.findByRole("alertdialog", { name: "Restart backend?" });
   };
   const dialog = await request();

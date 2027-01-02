@@ -384,6 +384,23 @@ describe("monacoLanguageFeatureModules", () => {
     expect([...plan].sort()).toEqual(["/m/lsp.js", "/m/workers.js", mode("css"), mode("ts")]);
   });
 
+  test("follows a chain of chunks only they import, in whatever order the chunks are listed", () => {
+    const chunks = [
+      chunk("editor.js", { size: 2_000_000, imports: ["theme.js"] }),
+      chunk("helper.js", { imports: ["editor.js"] }),
+      chunk("theme.js"),
+      chunk("adapter.js", { imports: ["helper.js", "theme.js"] }),
+      language("css", ["adapter.js", "editor.js"]),
+    ];
+    for (const listed of [chunks, chunks.toReversed()]) {
+      expect([...monacoLanguageFeatureModules(reference(listed))].sort()).toEqual([
+        "/m/adapter.js",
+        "/m/helper.js",
+        mode("css"),
+      ]);
+    }
+  });
+
   test("the pattern matches the modules Monaco imports on demand only", () => {
     expect(MONACO_LANGUAGE_MODE.test(mode("css"))).toBe(true);
     expect(MONACO_LANGUAGE_MODE.test(mode("css").replaceAll("/", "\\"))).toBe(true);

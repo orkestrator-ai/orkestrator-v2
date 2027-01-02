@@ -49,17 +49,31 @@ export async function loadNodeSshPromptDialog() {
 }
 
 /**
- * Both dialogs read what is pending when they mount, so a request made earlier
- * still shows. If their code cannot load, a toast says so and the rest of the
- * app stays usable: nothing is approved without an answer.
+ * An approval dialog reads what is pending when it mounts, so a request made
+ * earlier still shows. If its code cannot load, a toast says so and the rest of
+ * the app stays usable: nothing is approved without an answer.
  */
-export async function loadApprovalDialogs(
-  load = () => import("@/components/federation/ApprovalDialogs"),
+async function approvalDialog(
+  load: () => Promise<ComponentType>,
 ): Promise<{ default: ComponentType }> {
   try {
-    return { default: (await load()).ApprovalDialogs };
+    return { default: await load() };
   } catch {
     approvalRequestsUnavailable();
     return { default: () => null };
   }
+}
+
+// The two load from different chunks, so that one failing leaves the other working:
+// a remote shell nobody can answer is denied when it expires.
+export function loadNodeActionRequestsDialog(
+  load = () => import("@/components/federation/NodeActionRequestsDialog"),
+) {
+  return approvalDialog(async () => (await load()).NodeActionRequestsDialog);
+}
+
+export function loadRemoteShellApprovalDialog(
+  load = () => import("@/components/layout/window-observers"),
+) {
+  return approvalDialog(async () => (await load()).RemoteShellApprovalDialog);
 }

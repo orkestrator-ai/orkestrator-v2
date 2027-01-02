@@ -96,9 +96,9 @@ describe("on-demand chunks (ticket 2022)", () => {
    * 170 and 49; the small domain contracts now share one chunk
    * (`smallContractModules`): 167 and 45.
    * Features took that to 169 and 47. Monaco's language features share one
-   * chunk (`monacoLanguageFeatureModules`), the approval dialogs hold the
-   * watcher they always start, and a row's Restart dialog loads with the shell
-   * features, which already had it: 162 and 42.
+   * chunk (`monacoLanguageFeatureModules`), the action request dialog holds
+   * the watcher it always starts, and a row's Restart dialog loads with the
+   * shell features, which already had it: 162 and 42.
    */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;

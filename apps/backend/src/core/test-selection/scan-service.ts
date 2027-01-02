@@ -65,7 +65,10 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
 
 export async function scanEnvironmentTests(
   environmentId: string,
-  input: Pick<ChangeTestScanInput, "listed" | "since" | "quotes" | "parts"> & {
+  {
+    targetBranch,
+    ...asked
+  }: Pick<ChangeTestScanInput, "listed" | "since" | "quotes" | "parts"> & {
     targetBranch: string;
   },
   context: CommandContext,
@@ -79,12 +82,9 @@ export async function scanEnvironmentTests(
     context,
     CHANGE_TEST_SCAN_SCRIPT,
     scanPayload({
+      ...asked,
       root,
-      baseRef: `origin/${validateGitRefName(input.targetBranch, "target branch")}`,
-      listed: input.listed,
-      since: input.since,
-      ...(input.quotes?.length ? { quotes: input.quotes } : {}),
-      ...(input.parts?.length ? { parts: input.parts } : {}),
+      baseRef: `origin/${validateGitRefName(targetBranch, "target branch")}`,
     }),
     process.env,
     { maxOutputBytes: MAX_SCAN_OUTPUT_BYTES },

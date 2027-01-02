@@ -135,19 +135,9 @@ export function registerReviewWorkflowCommands(
         lookFor,
       ),
   );
-  register(
-    scanChangeTestsCommand,
-    ({ environmentId, targetBranch, listed, since, parts }, context) =>
-      scanEnvironmentTests(
-        environmentId,
-        {
-          targetBranch,
-          listed: [...listed],
-          since: since.map((entry) => ({ headRef: entry.headRef, tests: [...entry.tests] })),
-          ...(parts ? { parts: [...parts] } : {}),
-        },
-        context,
-      ),
+  // Whole, so that a field added to the command reaches the scan.
+  register(scanChangeTestsCommand, ({ environmentId, ...input }, context) =>
+    scanEnvironmentTests(environmentId, input, context),
   );
   register(listChangeTestsCommand, ({ environmentId, commands }, context) =>
     listEnvironmentTests(environmentId, commands, context),

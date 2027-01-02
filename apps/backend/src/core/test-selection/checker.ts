@@ -90,6 +90,7 @@ export const NO_TEST_FILES_COMMAND_PROBLEM =
 const TICKET_REASON = "The ticket asks for it.";
 const EXTERNAL_COMMAND =
   "it comes from an outside issue, and is neither a command the project declares nor plainly a test";
+const NOT_FOUND = "Orkestrator did not find the sentence in the project's instructions";
 /** Said of a refused command that ran and failed before it was refused. */
 const FAILED_EARLIER = "An earlier run of it failed.";
 /** Refused commands of one ticket that get an entry of their own. */
@@ -890,7 +891,7 @@ export function checkTestList(input: {
     submission.fullSuiteRequest = request;
     const why = file
       ? `${file} asks for the full suite: “${request}”`
-      : `A step quotes this request for the full suite: “${request}” Orkestrator did not find the sentence in the project's instructions, so it may come from the ticket.`;
+      : `A step quotes this request for the full suite: “${clip(request, 400)}” ${NOT_FOUND}, so it may come from the ticket.`;
     if (!suiteCommand && listed.length === 0) {
       notCovered.push(`${why} It did not run, because no command for it is known.`);
       return;
@@ -912,7 +913,9 @@ export function checkTestList(input: {
   ): void {
     if (ticket?.fullSuite) return;
     const quote = `“${clip(quoted.sentence, 250)}”`;
-    const where = quoted.file ? `${quoted.file} says ${quote}` : `A step quotes ${quote}`;
+    const where = quoted.file
+      ? `${quoted.file} says ${quote}`
+      : `A step quotes ${quote} ${NOT_FOUND}.`;
     const unasked = `${where} Nothing in the changed files shows that this asks for the full suite for this change`;
     const runsLess =
       submission.testFilesCommand !== null ||

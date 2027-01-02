@@ -266,6 +266,21 @@ describe("the full suite", () => {
     expect(state.notes.join()).toContain("did not find the sentence in the project's instructions");
   });
 
+  test("says that the sentence cannot be found also for a long one, and when it does not count", () => {
+    const missing = "did not find the sentence in the project's instructions";
+    for (const [request, runs] of [
+      [`Run the full suite on every pull request, because ${"it is slow ".repeat(50)}`, ["all"]],
+      ["Run the full suite when the scheduler changes.", []],
+    ] as const) {
+      const { state } = checkTestList({
+        state: required(list(["src/app.test.ts"], { fullSuiteRequest: request })),
+        scan: scanOf({ quotes: [{ text: request, file: null }] }, ["src/app.test.ts"]),
+      });
+      expect(targets(state, "command")).toEqual([...runs]);
+      expect(state.notes.join()).toContain(missing);
+    }
+  });
+
   describe("asked for certain changes only", () => {
     const CONDITIONAL = "Run the full suite when the scheduler changes.";
     const check = (

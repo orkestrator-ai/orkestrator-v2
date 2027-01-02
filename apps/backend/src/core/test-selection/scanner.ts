@@ -28,13 +28,13 @@ export interface ChangeTestScanInput {
   /** The commit the change is compared with; its merge base with HEAD is used. */
   baseRef: string;
   /** Test files whose existence and owning package the caller asks for. */
-  listed: string[];
+  listed: readonly string[];
   /** Earlier passes to check against the commits made since, by the commit they ran at. */
-  since: Array<{ headRef: string; tests: string[] }>;
+  since: ReadonlyArray<{ readonly headRef: string; readonly tests: readonly string[] }>;
   /** Sentences a step quotes from the project's instructions, to look up. */
-  quotes?: string[];
+  quotes?: readonly string[];
   /** Test files of which a step asked for a part only. */
-  parts?: string[];
+  parts?: readonly string[];
   budgetMs?: number;
 }
 

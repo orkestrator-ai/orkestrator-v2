@@ -822,8 +822,8 @@ therefore checked against the change before it counts (`suite-request.ts`):
 
 A hand-over that names the full suite with `fullSuiteRequest: null` is sent back
 (`namesFullSuite`), except in a project that can only run everything. A quoted
-sentence the scan does not find is judged by its own words. When it counts, the
-suite runs and the result says that the sentence was not found.
+sentence the scan does not find is judged by its own words, and the result says
+that it was not found. When it counts, the suite runs.
 
 What an agent, the ticket or the project's rules ask for is never cut. The tests
 Orkestrator finds are limited (`selection.ts`), nearest first:

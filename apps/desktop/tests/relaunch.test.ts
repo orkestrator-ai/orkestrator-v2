@@ -79,6 +79,18 @@ describe("relaunchApplication", () => {
     expect(spawned[0]!.args.slice(3)).toEqual(["4242", updated, "orkestrator://open"]);
   });
 
+  test("starts the program pacman installed, not an AppImage named in its environment", () => {
+    const program = "/opt/OrkestratorV2/orkestrator-v2";
+    const app = { relaunch: mock(() => undefined) };
+    for (const env of [{ HOME: "/home/user" }, context().value.env]) {
+      const { value, spawned } = context({ env, argv: [program, "--flag"] });
+      relaunchApplication(app, value, program);
+      expect(spawned[0]!.args.slice(3)).toEqual(["4242", program, "--flag"]);
+      expect(spawned[0]!.options.env).not.toHaveProperty("APPIMAGE");
+    }
+    expect(app.relaunch).not.toHaveBeenCalled();
+  });
+
   test("never starts from a working directory inside a mount", () => {
     const { value, spawned } = context();
     value.env.OWD = `${MOUNT}/resources`;
@@ -112,6 +124,26 @@ describe("relaunchApplication", () => {
     } finally {
       console.warn = original;
     }
+  });
+
+  test("starts nothing when the restart has to outlive the unit and cannot", () => {
+    const app = { relaunch: mock(() => undefined) };
+    const { value, spawned } = context({ runSystemdService: () => false });
+    const original = console.warn;
+    console.warn = mock(() => undefined);
+    try {
+      expect(() => relaunchApplication(app, value, "/opt/app", { mustOutliveUnit: true })).toThrow(
+        "the app was not closed",
+      );
+    } finally {
+      console.warn = original;
+    }
+    expect(spawned).toEqual([]);
+    expect(app.relaunch).not.toHaveBeenCalled();
+    // Outside a unit the detached waiter is not in danger.
+    const free = context();
+    relaunchApplication(app, free.value, "/opt/app", { mustOutliveUnit: true });
+    expect(free.spawned).toHaveLength(1);
   });
 
   test("falls back to Electron's relaunch when the waiter cannot start", () => {
@@ -183,10 +215,111 @@ describe("relaunchApplication", () => {
     }
   });
 
-  test("the waiter script is valid POSIX sh", () => {
-    const { value, spawned } = context();
-    relaunchApplication({ relaunch: () => undefined }, value);
-    expect(spawnSync("/bin/sh", ["-n", "-c", spawned[0]!.args[1]!]).status).toBe(0);
+  /** Runs the real waiter for a program under a package manager's lock, until the test ends. */
+  async function withLockWaiter(
+    seconds: number,
+    run: (files: {
+      program: string;
+      lock: string;
+      install(): Promise<void>;
+      /** Ends the app that the waiter watches. */
+      quit(): Promise<void>;
+      /** One entry for every start of the program: whether the lock was still there then. */
+      starts(): Promise<string[]>;
+      finished(): Promise<unknown>;
+    }) => Promise<void>,
+  ) {
+    const directory = await mkdtemp(path.join(tmpdir(), "ork-relaunch-lock-"));
+    const watched = Bun.spawn(["sleep", "30"]);
+    const program = path.join(directory, "orkestrator-v2");
+    const lock = path.join(directory, "db.lck");
+    const started = path.join(directory, "started");
+    const install = () =>
+      writeFile(
+        program,
+        `#!/bin/sh\nif [ -e "${lock}" ]; then echo "$@ locked" >> "${started}"; else echo "$@ free" >> "${started}"; fi\n`,
+        { mode: 0o755 },
+      );
+    let waiter: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      await install();
+      const { value } = context({
+        env: { PATH: process.env.PATH },
+        pid: watched.pid,
+        argv: ["/irrelevant", "--flag"],
+        homeDirectory: directory,
+        spawn: (command, args, options) => {
+          waiter = Bun.spawn([command, ...args], {
+            cwd: options.cwd,
+            env: options.env,
+            stdio: ["ignore", "ignore", "ignore"],
+          });
+          return { unref: () => undefined, once: () => undefined };
+        },
+      });
+      relaunchApplication({ relaunch: () => undefined }, value, program, {
+        waitForLock: { path: lock, seconds },
+      });
+      await run({
+        program,
+        lock,
+        install,
+        quit: async () => {
+          watched.kill();
+          await watched.exited;
+        },
+        starts: async () =>
+          (await Bun.file(started).exists())
+            ? (await readFile(started, "utf8")).split("\n").filter(Boolean)
+            : [],
+        finished: () => waiter!.exited,
+      });
+    } finally {
+      watched.kill();
+      waiter?.kill();
+      await watched.exited;
+      await waiter?.exited;
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  test(
+    "the waiter starts a program that is replaced during the quit once, after the lock has gone",
+    () =>
+      withLockWaiter(60, async ({ program, lock, install, quit, starts, finished }) => {
+        await writeFile(lock, "");
+        await rm(program);
+        await quit();
+        await Bun.sleep(600);
+        // Back, but perhaps not complete while the lock is there.
+        await install();
+        await Bun.sleep(1_200);
+        await rm(lock);
+        await finished();
+        // Started once, and only after the lock had gone.
+        expect(await starts()).toEqual(["--flag free"]);
+      }),
+    30_000,
+  );
+
+  test(
+    "the waiter does not wait forever for a lock that was left behind",
+    () =>
+      withLockWaiter(1, async ({ lock, quit, starts, finished }) => {
+        await writeFile(lock, "");
+        await quit();
+        await finished();
+        expect(await starts()).toEqual(["--flag locked"]);
+      }),
+    30_000,
+  );
+
+  test("the waiter scripts are valid POSIX sh", () => {
+    for (const options of [{}, { waitForLock: { path: "/lock", seconds: 1 } }]) {
+      const { value, spawned } = context();
+      relaunchApplication({ relaunch: () => undefined }, value, "/opt/app", options);
+      expect(spawnSync("/bin/sh", ["-n", "-c", spawned[0]!.args[1]!]).status).toBe(0);
+    }
   });
 });
 

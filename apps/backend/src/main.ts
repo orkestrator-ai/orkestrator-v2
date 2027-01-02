@@ -263,6 +263,7 @@ await lifetime.start(
         : standaloneLayoutForService
           ? "standalone"
           : "none",
+      ...(options.desktopRestarter ? { hostRestarter: "desktop" as const } : {}),
       hostRollbackEvidence: () =>
         standaloneLayoutForService ? readLauncherState(standaloneLayoutForService).rollback : null,
       emit: (event, payload) => gateway?.emit(event, payload),
@@ -319,12 +320,13 @@ await lifetime.start(
           agentTestMode: options.runtimeFlavor === "agent-test",
           agentTestProfile: options.runtimeProfileId,
           webClientControl: managedWebClient ?? undefined,
-          hostUpdaterControl: options.desktopUpdater
-            ? {
-                snapshot: () => backend.hostMaintenance.snapshotWithImpact(),
-                report: (report) => backend.hostMaintenance.report(report),
-              }
-            : undefined,
+          hostUpdaterControl:
+            options.desktopUpdater || options.desktopRestarter
+              ? {
+                  snapshot: () => backend.hostMaintenance.snapshotWithImpact(),
+                  report: (report) => backend.hostMaintenance.report(report),
+                }
+              : undefined,
         }));
       },
       reservePorts: (ports) => backend.previews?.reservePorts("gateway", ports),

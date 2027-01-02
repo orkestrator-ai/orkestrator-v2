@@ -7,6 +7,7 @@ import {
 } from "@orkestrator/protocol/host-maintenance";
 import {
   HOST_RESTART_JOB_STATES,
+  HOST_RESTART_RETURN_MS,
   isActiveHostRestart,
   isCancellableHostRestart,
   MAX_HOST_RESTART_JOBS,
@@ -34,7 +35,7 @@ export interface HostRestartFacts {
 const MANUAL_REASON =
   "Orkestrator was started by hand on this machine and nothing would start it again, so it keeps running.";
 const DESKTOP_REASON =
-  "This Orkestrator app cannot restart itself, so it keeps running. Only the macOS app and the Linux AppImage can.";
+  "This Orkestrator app cannot restart itself, so it keeps running. Only an installed release can: the macOS app or the Linux AppImage with updates switched on, or the pacman package.";
 const SERVICE_REASON =
   "Nothing on this machine is known to start Orkestrator again, so it keeps running.";
 const PENDING_REASON =
@@ -42,23 +43,24 @@ const PENDING_REASON =
 
 function unavailableReason(
   facts: HostRestartFacts,
-  updater: HostUpdaterKind,
+  restarter: HostUpdaterKind,
   executorReady: boolean,
 ): string | null {
-  // The updater is also what restarts: the app, or the service's launcher.
-  if (updater !== "none") return executorReady ? null : PENDING_REASON;
+  // The app, or the service's launcher.
+  if (restarter !== "none") return executorReady ? null : PENDING_REASON;
   if (facts.runsAs === "manual") return MANUAL_REASON;
   return facts.runsAs === "desktop" ? DESKTOP_REASON : SERVICE_REASON;
 }
 
 export function restartStatus(input: {
   facts: HostRestartFacts;
-  updater: HostUpdaterKind;
+  /** What carries out a restart here. */
+  restarter: HostUpdaterKind;
   executorReady: boolean;
   startedAt: string;
   job: HostRestartJob | null;
 }): HostRestartStatus {
-  const reason = unavailableReason(input.facts, input.updater, input.executorReady);
+  const reason = unavailableReason(input.facts, input.restarter, input.executorReady);
   return {
     available: reason === null,
     reason,
@@ -176,13 +178,21 @@ export function reportedRestartJob(
 
 /**
  * What to know about a restart beside that it happened: another reason for
- * it, or another version, such as an app that installed an update as it quit.
+ * it, a return so late that it was already given up on, or another version,
+ * such as an app that installed an update as it quit.
  */
-function settlementNote(job: HostRestartJob, version: string): string | null {
+function settlementNote(
+  job: HostRestartJob,
+  { startedAt, version }: { startedAt: string; version: string },
+): string | null {
+  const awayMs = Date.parse(startedAt) - Date.parse(job.updatedAt);
   const notes = [
     job.state === "restarting"
       ? null
       : "Orkestrator restarted for another reason before this restart began.",
+    job.state === "restarting" && awayMs > HOST_RESTART_RETURN_MS
+      ? `It came back only after ${Math.round(awayMs / 60_000)} minutes, so someone may have started it by hand.`
+      : null,
     version === job.fromVersion
       ? null
       : `The version changed from ${job.fromVersion} to ${version}.`,
@@ -195,7 +205,7 @@ export function settledRestartJob(
   job: HostRestartJob,
   now: { at: string; startedAt: string; version: string },
 ): HostRestartJob {
-  const note = settlementNote(job, now.version);
+  const note = settlementNote(job, now);
   return {
     ...job,
     state: "succeeded",

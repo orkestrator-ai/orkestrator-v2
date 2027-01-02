@@ -160,7 +160,9 @@ import {
   readRemoteRelaunchMarker,
   writeRemoteRelaunchMarker,
 } from "./remote-relaunch.js";
-import { relaunchApplication } from "./relaunch.js";
+import { PACMAN_LOCK_WAIT, pacmanExecutable } from "./pacman-install.js";
+import { relaunchApplication, type RelaunchOptions } from "./relaunch.js";
+import { restartWhenAsked } from "./remote-restart.js";
 import { showRestartPrompt } from "./restart-prompt.js";
 import {
   createNativeDialogs,
@@ -270,6 +272,15 @@ const writeClipboardText = createClipboardTextWriter(clipboard, (error) =>
 );
 const runtimeProfile = runtimeProfileFromEnvironment();
 const runtimeFlavor = runtimeProfile?.flavor ?? (isDev ? "development" : "production");
+/** Set when pacman installed this app: it restarts itself, and pacman updates it. */
+const pacmanProgram = pacmanExecutable({
+  isPackaged: app.isPackaged,
+  runtimeFlavor,
+  platform: process.platform,
+  env: process.env,
+  resourcesPath: process.resourcesPath,
+  execPath: process.execPath,
+});
 const productName = runtimeProfile?.electronTitle ?? PRODUCT_NAME;
 
 app.setName(productName);
@@ -449,16 +460,19 @@ const windowAllClosedQuit = registerWindowAllClosedQuit({
 });
 // An installed update owns its restart. Other restart requests still use the
 // AppImage-aware launcher so they never start from the temporary mount.
+const relaunchThisApp = (options?: RelaunchOptions): void => {
+  if (!essentialShutdown?.updatePending())
+    relaunchApplication(app, undefined, pacmanProgram ?? undefined, options);
+};
+// Recovers a start that nobody may be watching, which pacman may still be working on.
 const relaunchingApp = {
-  relaunch: () => {
-    if (!essentialShutdown?.updatePending()) relaunchApplication(app);
-  },
+  relaunch: () => relaunchThisApp(pacmanProgram ? { waitForLock: PACMAN_LOCK_WAIT } : undefined),
   quit: () => app.quit(),
 };
 const quitReopen = registerQuitReopenRelaunch({
   app,
   allowRelaunch: runtimeFlavor !== "agent-test",
-  relaunch: relaunchingApp.relaunch,
+  relaunch: () => relaunchThisApp(),
 });
 /** The window a dialog attaches to: the focused one, else any that is open. */
 function currentDialogWindow(): BrowserWindow | null {
@@ -925,10 +939,12 @@ function autoUpdateSupported(): boolean {
     platform: process.platform,
     env: process.env,
     resourcesPath: process.resourcesPath,
+    packageManaged: pacmanProgram !== null,
   });
 }
 
 async function startAutoUpdate(): Promise<void> {
+  if (pacmanProgram && !backendProcess.serviceManaged) startHostUpdates(null);
   if (!autoUpdateSupported()) return;
   try {
     const { default: electronUpdater } = await import("electron-updater");
@@ -972,8 +988,8 @@ async function startAutoUpdate(): Promise<void> {
   }
 }
 
-/** Applies update requests from remote clients of the Local backend. */
-function startHostUpdates(engine: AutoUpdateController): void {
+/** Applies update and restart requests from remote clients of the Local backend. */
+function startHostUpdates(engine: AutoUpdateController | null): void {
   const local = backend;
   if (!local) return;
   hostUpdates = createHostUpdateExecutor({
@@ -984,22 +1000,29 @@ function startHostUpdates(engine: AutoUpdateController): void {
     engine,
     beforeInstall: ({ jobId, version }) =>
       writeRemoteRelaunchMarker(app.getPath("userData"), { jobId, version }),
-    restartApp: async ({ jobId }) => {
-      await writeRemoteRelaunchMarker(app.getPath("userData"), {
+    restartApp: ({ jobId }) =>
+      restartWhenAsked({
         jobId,
         version: app.getVersion(),
-      }).catch((error: unknown) =>
-        updaterLog.warn("remote.relaunch-prepare-failed", { error: formatLogError(error) }),
-      );
-      if (Notification.isSupported())
-        new Notification({
-          title: `${productName} is restarting`,
-          body: "A restart was requested from another device or by a coordinator.",
-        }).show();
-      if (await engine.restartIntoStaged()) return;
-      quitReopen.scheduleRelaunch();
-      app.quit();
-    },
+        dataDir: app.getPath("userData"),
+        pacman: pacmanProgram
+          ? {
+              program: pacmanProgram,
+              relaunch: () =>
+                relaunchThisApp({ waitForLock: PACMAN_LOCK_WAIT, mustOutliveUnit: true }),
+            }
+          : null,
+        restartIntoStaged: async () => (await engine?.restartIntoStaged()) ?? false,
+        scheduleRelaunch: (relaunch) => quitReopen.scheduleRelaunch(relaunch),
+        notify: () => {
+          if (Notification.isSupported())
+            new Notification({
+              title: `${productName} is restarting`,
+              body: "A restart was requested from another device or by a coordinator.",
+            }).show();
+        },
+        quit: () => app.quit(),
+      }),
     confirmRestart: ({ version, restartAt, signal }) => {
       if (process.platform === "darwin") app.dock?.bounce("critical");
       return confirmRestartWithCountdown({
@@ -1784,6 +1807,7 @@ async function startApplication(): Promise<void> {
       allowNonTailscaleBind: runtimeFlavor === "agent-test",
       desktopWebClient: runtimeFlavor !== "agent-test",
       desktopUpdater: autoUpdateSupported(),
+      desktopRestarter: pacmanProgram !== null,
       runtimeFlavor,
       runtimeProfileId: runtimeProfile?.id,
       worktreeDir: runtimeProfile?.worktreeDir,

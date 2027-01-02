@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs one built pacman package on the clean Arch system this runs in, then
-# looks for anything the installed app would miss. `arch-package-check.ts` runs
-# it as root in a throwaway container. Never run it on a real machine: it
-# upgrades the system and installs packages.
+# looks for anything the installed app would miss, its package-type file
+# included. `arch-package-check.ts` runs it as root in a throwaway container.
+# Never run it on a real machine: it upgrades the system and installs packages.
 #
 #   arch-package-check.sh <package file>
 #
@@ -122,6 +122,15 @@ done <<<"$files"
 [ "$checked" -gt 0 ] || [ -n "$gap" ] ||
   problem "$name installed no programs or libraries for this machine"
 say "looked up the libraries of $checked files (skipped: $other for other machines, $static static)"
+
+# The app knows from this file that it may restart itself when asked
+# (apps/desktop/electron/pacman-install.ts).
+marker="$(grep -m 1 '/resources/package-type$' <<<"$files")"
+if [ -n "$marker" ]; then
+  [ "$(cat "$marker" 2>&1)" = pacman ] || problem "$marker does not say \"pacman\""
+elif [ -z "$gap" ]; then
+  problem "$name has no resources/package-type file, so the app cannot restart itself when asked"
+fi
 
 if libraries="$(ldconfig -p)"; then
   for library in ${ARCH_CHECK_LIBRARIES:-}; do

@@ -614,7 +614,10 @@ It starts a throwaway `archlinux` container, updates it from the package
 repositories, looks up every declared dependency, installs the package with
 `pacman -U`, and then looks for missing libraries: `ldd` on every x86-64 file of
 the package, plus the opened libraries and started programs from the table. It
-names each unknown package and missing library. A file it cannot read or look up
+also checks that the package has electron-builder's `resources/package-type` file
+with `pacman` in it, without which the app would refuse
+[a restart asked for remotely](../architecture/host-updates.md#restarting-without-an-update).
+It names each unknown package and missing library. A file it cannot read or look up
 makes the check unfinished, never passed. It takes about a minute, needs
 Docker on x86-64 and network access, and never starts the app. It exits 0 when
 the package is good, 1 when it is not, and 3 when the check could not run, which

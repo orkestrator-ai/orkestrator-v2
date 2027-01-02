@@ -76,10 +76,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * it cancelled (an open countdown closes). Installing quits this app, and the
  * next backend settles the job from the version it starts on. A restart that
  * is not an update is carried out the same way, without a countdown dialog.
+ * Without an engine, in an app that a package manager updates, only restarts
+ * are carried out.
  */
 export function createHostUpdateExecutor(options: {
   channel: HostUpdaterChannel;
-  engine: HostUpdateEngine;
+  /** The app's updater, or null where this app cannot update itself. */
+  engine: HostUpdateEngine | null;
   /** Shows the countdown; resolves when someone chooses, the time runs out, or `signal` aborts. */
   confirmRestart(input: {
     version: string;
@@ -181,7 +184,7 @@ export function createHostUpdateExecutor(options: {
     });
   }
 
-  async function runCheck(id: string): Promise<void> {
+  async function runCheck(engine: HostUpdateEngine, id: string): Promise<void> {
     pendingCheckId = id;
     await engine.checkSilently();
     // Joining a check whose result was already reported answers nothing new;
@@ -209,7 +212,11 @@ export function createHostUpdateExecutor(options: {
     }
   }
 
-  async function runJob(job: HostUpdateJob, signal: AbortSignal): Promise<void> {
+  async function runJob(
+    engine: HostUpdateEngine,
+    job: HostUpdateJob,
+    signal: AbortSignal,
+  ): Promise<void> {
     const fail = (error: string) =>
       sendFailure(job.id, { type: "job", jobId: job.id, state: "failed", error }, signal);
     try {
@@ -338,6 +345,11 @@ export function createHostUpdateExecutor(options: {
   function reconcile(snapshot: HostMaintenanceSnapshot): void {
     if (!started || !ready || snapshot.revision < revision) return;
     revision = snapshot.revision;
+    reconcileRestart(snapshot.restart?.job);
+    if (engine) reconcileUpdates(engine, snapshot);
+  }
+
+  function reconcileUpdates(engine: HostUpdateEngine, snapshot: HostMaintenanceSnapshot): void {
     // Before the check request: switching channels asks for a check on the new one.
     if (isHostUpdateChannel(snapshot.updateChannel)) {
       if (updateChannel !== snapshot.updateChannel) lastCheck = null;
@@ -347,11 +359,10 @@ export function createHostUpdateExecutor(options: {
     const request = snapshot.checkRequest;
     if (request && request.id !== handledCheckId) {
       handledCheckId = request.id;
-      void runCheck(request.id).catch((error: unknown) =>
+      void runCheck(engine, request.id).catch((error: unknown) =>
         log.warn("remote.check-failed", { error: formatLogError(error, { stack: false }) }),
       );
     }
-    reconcileRestart(snapshot.restart?.job);
     const job = snapshot.job;
     if (!job) return;
     if (job.state === "cancelled") {
@@ -362,7 +373,7 @@ export function createHostUpdateExecutor(options: {
       handledJobId = job.id;
       const controller = new AbortController();
       running.set(job.id, controller);
-      void runJob(job, controller.signal);
+      void runJob(engine, job, controller.signal);
     }
   }
 

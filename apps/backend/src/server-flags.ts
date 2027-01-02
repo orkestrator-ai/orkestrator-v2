@@ -40,6 +40,7 @@ export const SERVER_BOOLEAN_FLAGS: readonly string[] = Object.freeze([
   "--allow-non-tailscale-bind",
   // Always allow command-node registration (a standalone command node, or the desktop).
   "--command-node",
+  "--desktop-restarter",
   "--desktop-updater",
   "--desktop-web-client",
   "--strict-docker-owner",

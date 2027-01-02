@@ -658,6 +658,8 @@ export class OrkestratorBackend {
     runsAs?: CommandContext["runsAs"];
     /** What applies remote update requests on this host (default: nothing). */
     hostUpdater?: import("@orkestrator/protocol/host-maintenance").HostUpdaterKind;
+    /** What restarts this host when asked, where that is not what updates it. */
+    hostRestarter?: import("@orkestrator/protocol/host-maintenance").HostUpdaterKind;
     /** The standalone launcher's record of a release it rolled back. */
     hostRollbackEvidence?: () => import("./host-maintenance.js").HostRollbackEvidence | null;
     startupReapers?: {
@@ -828,6 +830,7 @@ export class OrkestratorBackend {
     this.hostMaintenance = new HostMaintenanceService({
       dataDir: options.dataDir,
       updater: options.hostUpdater ?? "none",
+      restarter: options.hostRestarter,
       version: APP_VERSION,
       emit,
       rollbackEvidence: options.hostRollbackEvidence,

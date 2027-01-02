@@ -15,6 +15,7 @@ import {
   writeServiceConfig,
   type CommandRunner,
 } from "@orkestrator/protocol/node/standalone-service";
+import type { HostRestartImpact } from "@orkestrator/protocol/host-maintenance";
 import { HostMaintenanceService } from "./core/host-maintenance.js";
 import { leavePortableWorker } from "./core/portable-worker-test-support.js";
 import { bunArchiveName, type BunHost } from "./host-standalone-bun.js";
@@ -106,6 +107,15 @@ function runner(
   return { run, calls, binaries };
 }
 
+const IDLE: HostRestartImpact = {
+  workingAgents: 0,
+  waitingAgents: 0,
+  activePipelines: 0,
+  terminals: 0,
+  hostServers: 0,
+  measuredAt: "2026-10-16T12:00:00.000Z",
+};
+
 async function setup(
   options: {
     currentVersion?: string;
@@ -121,6 +131,7 @@ async function setup(
     tags?: Record<string, string>;
     fetchImpl?: typeof fetch;
     beforeFrozen?: () => Promise<void>;
+    impact?: () => HostRestartImpact;
   } = {},
 ) {
   const layout = standaloneLayout(dataDir);
@@ -139,6 +150,8 @@ async function setup(
     updater: "standalone",
     version: options.currentVersion ?? "2.21.1",
     emit: () => undefined,
+    restart: { runsAs: "service", byHand: "Run: restart it" },
+    readers: { impact: async () => options.impact?.() ?? IDLE },
   });
   service.init();
   service.markReady();
@@ -164,6 +177,8 @@ async function setup(
     bunHost: options.host ?? host,
     restartDelayMs: 30,
     idlePollMs: 5,
+    plainRestartDelayMs: 10,
+    restartStuckMs: 50,
   });
   updater.start();
   cleanups.push(() => {
@@ -180,6 +195,44 @@ async function until(predicate: () => boolean, timeoutMs = 3_000): Promise<void>
     await Bun.sleep(5);
   }
 }
+
+describe("a restart that is not an update", () => {
+  test("marks the restart for the launcher, stops the backend and installs nothing", async () => {
+    const { service, shutdown, layout, calls } = await setup();
+    const before = linkedVersion(layout.current);
+    const job = service.requestRestart({ requestId: "r-1", drain: "now" });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(existsSync(layout.restartMarker)).toBe(true);
+    expect(linkedVersion(layout.current)).toBe(before);
+    expect(calls).toEqual([]);
+    expect(service.snapshot().restart?.job).toMatchObject({ id: job.id, state: "restarting" });
+    await until(() => service.snapshot().restart?.job?.state === "failed");
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  test("when idle waits for running work, and can be cancelled meanwhile", async () => {
+    let busy = true;
+    let looks = 0;
+    const { service, shutdown, layout } = await setup({
+      impact: () => {
+        looks += 1;
+        return { ...IDLE, activePipelines: busy ? 1 : 0 };
+      },
+    });
+    const first = service.requestRestart({ requestId: "r-1" });
+    await until(() => service.snapshot().restart?.job?.state === "waiting-for-idle");
+    service.cancelRestart(first.id);
+    service.requestRestart({ requestId: "r-2" });
+    const before = looks;
+    await until(() => looks > before + 3);
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(existsSync(layout.restartMarker)).toBe(false);
+    busy = false;
+    // Its end, here because this process did not stop.
+    await until(() => service.snapshot().restart?.job?.state === "failed");
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("createStandaloneUpdater", () => {
   test("checks the dist-tags of the host's update channel and every more stable one", async () => {

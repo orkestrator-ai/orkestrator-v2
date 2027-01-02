@@ -114,3 +114,23 @@ test("a single deletion may omit its warnings, but cannot carry unreadable ones"
   for (const invalid of [null, "clean", {}, { ...deletion, openPr: "yes" }])
     expect(single(invalid)).toHaveProperty("notice");
 });
+
+test("a restart must name what it interrupts on each of its machines, in order", () => {
+  const impact = { workingAgents: 1, waitingAgents: 0, activePipelines: 0, terminals: 2 };
+  const row = (machines: unknown) => ({
+    ...base,
+    kind: "restart-machines",
+    targets: [target, { ...target, nodeId: "desk" }],
+    machineRestarts: { machines },
+  });
+  const first = { nodeId: target.nodeId, impact };
+  const second = { nodeId: "desk", impact: null };
+  expect(parseActionRequestRow(row([first, second]))).toHaveProperty("row");
+  for (const machines of [
+    undefined,
+    [first],
+    [second, first],
+    [first, { ...second, impact: { workingAgents: "1" } }],
+  ])
+    expect(parseActionRequestRow(row(machines))).toHaveProperty("notice");
+});

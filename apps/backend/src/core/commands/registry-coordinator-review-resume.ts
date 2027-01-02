@@ -35,7 +35,7 @@ import {
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
 import { coordinatorNodeTarget } from "./registry-coordinator-nodes.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
 const log = createLogger("coordinator");

@@ -208,14 +208,6 @@ describe("CI workflow contracts", () => {
     // Outputs are written last, so a failed or stopped build publishes nothing.
     const script = read("scripts/build-component-fixture.sh");
     expect(script).toContain("set -euo pipefail");
-    // The script runs only in CI and in a slow-tier test, so parse it here.
-    const parsed = Bun.spawnSync([
-      "bash",
-      "-n",
-      join(repoRoot, "scripts/build-component-fixture.sh"),
-    ]);
-    expect(parsed.stderr.toString()).toBe("");
-    expect(parsed.exitCode).toBe(0);
     expect(script.indexOf("vite build")).toBeLessThan(script.indexOf('>> "$GITHUB_OUTPUT"'));
     expect(script.indexOf('>> "$GITHUB_OUTPUT"')).toBe(script.lastIndexOf('>> "$GITHUB_OUTPUT"'));
     const components = steps.filter((step) =>

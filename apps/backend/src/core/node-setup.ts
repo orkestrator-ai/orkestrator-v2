@@ -14,7 +14,13 @@ import { cursorSdkStoredLoginExpired } from "./cursor-sdk-bridge.js";
 import { gitHubCredentialSource, resolveGitHubTokenStrict } from "./git/index.js";
 import { readImageStatus, readRestartImpact, readToolStatus } from "./host-maintenance-readers.js";
 import { portableWorker } from "./portable-worker.js";
-import { composeNodeSetup, signIn, type NodeSetupFacts } from "./nodes/index.js";
+import type { HostRestartFacts } from "./host-restart-jobs.js";
+import {
+  composeNodeSetup,
+  restartInstruction,
+  signIn,
+  type NodeSetupFacts,
+} from "./nodes/index.js";
 
 /** Each fact's own limit: one that hangs leaves only its own field unknown. */
 export const NODE_SETUP_PROBE_MS = 6_000;
@@ -61,19 +67,37 @@ const SOURCES: NodeSetupSources = {
   probeMs: NODE_SETUP_PROBE_MS,
 };
 
-function readRun(context: CommandContext, from: NodeSetupSources): NodeSetupFacts["run"] {
-  const kind: NodeRunKind | undefined = portableWorker(from.env) ? "portable" : context.runsAs;
+type RunSources = Pick<NodeSetupSources, "env" | "platform">;
+
+function runOf(
+  runsAs: CommandContext["runsAs"],
+  dataDir: string,
+  from: RunSources,
+): { kind: NodeRunKind; unit: string | null } | undefined {
+  const kind: NodeRunKind | undefined = portableWorker(from.env) ? "portable" : runsAs;
   if (!kind) return undefined;
+  const unit =
+    kind === "service"
+      ? serviceUnitName(from.platform, dataDir, defaultDataDir(from.platform, from.env))
+      : null;
+  return { kind, unit };
+}
+
+/** What a restart of this backend depends on; undefined when how it runs is unknown. */
+export function readRestartFacts(
+  runsAs: CommandContext["runsAs"],
+  dataDir: string,
+  from: RunSources = SOURCES,
+): HostRestartFacts | undefined {
+  const run = runOf(runsAs, dataDir, from);
+  return run && { runsAs: run.kind, byHand: restartInstruction(run.kind, run.unit, from.platform) };
+}
+
+function readRun(context: CommandContext, from: NodeSetupSources): NodeSetupFacts["run"] {
+  const run = runOf(context.runsAs, context.storage.getDataDir(), from);
+  if (!run) return undefined;
   return {
-    kind,
-    unit:
-      kind === "service"
-        ? serviceUnitName(
-            from.platform,
-            context.storage.getDataDir(),
-            defaultDataDir(from.platform, from.env),
-          )
-        : null,
+    ...run,
     startedAt: new Date(from.now() - from.uptimeSeconds() * 1000).toISOString(),
   };
 }

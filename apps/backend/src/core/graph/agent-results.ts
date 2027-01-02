@@ -16,6 +16,7 @@
  * again), with lineage = the consumed input artifacts and the workspace
  * commit.
  */
+import { disownKeptEntryNotes, keepDroppedEntries } from "@orkestrator/protocol/fix-report-entries";
 import type { GraphPlanAgentNode, GraphPlanOutputPort } from "@orkestrator/protocol/graphs/compile";
 import type { GraphProvenanceSources } from "@orkestrator/protocol/graphs/provenance";
 import {
@@ -48,6 +49,7 @@ import { isGraphReviewConsolidationNode } from "./agent-builtins.js";
 import { graphAgentResultKey } from "./agent-state.js";
 import { reviewConsolidationProvenanceFields } from "../review/index.js";
 import {
+  fixReportRules,
   graphOutputCombinedSchema,
   graphOutputPortIssues,
   graphOutputSlotInput,
@@ -93,7 +95,9 @@ export type GraphAgentResultService = Pick<
   | "consume"
   | "close"
 > &
-  Partial<Pick<WorkflowResultService, "refusals">>;
+  Partial<
+    Pick<WorkflowResultService, "refusals" | "rememberRefusedReport" | "refusedReportEntries">
+  >;
 
 export class GraphAgentResultError extends Error {
   constructor(message: string) {
@@ -411,6 +415,7 @@ export class GraphAgentResults {
     const ports = this.structuredPorts("schema-only");
     const split = splitGraphOutputCombined(ports, result.value);
     if (!split.ok) {
+      this.rememberFixReports(result);
       return {
         success: false,
         error: {
@@ -431,12 +436,71 @@ export class GraphAgentResults {
       });
       if (portIssues.length > 0) {
         issues.push(...graphAgentContractIssues(graphOutputPortIssues(output.port, portIssues)));
-      } else value[output.port] = output.value;
+        continue;
+      }
+      const rules = fixReportRules("graph-output", input);
+      value[output.port] = rules
+        ? keepDroppedEntries(
+            disownKeptEntryNotes(output.value),
+            this.input.service?.refusedReportEntries?.(this.refusedReportKey(slot)) ?? [],
+            rules,
+          )
+        : output.value;
     }
     if (issues.length > 0) {
+      this.rememberFixReports(result);
       return { success: false, error: { message: "The result failed its contract.", issues } };
     }
     return { success: true, data: value };
+  }
+
+  /** Whether the step hands over a Fix report. */
+  carriesFixReport(): boolean {
+    return this.slots.some((slot) => this.fixReportRules(slot) !== null);
+  }
+
+  private fixReportRules(slot: GraphAgentSlotPort) {
+    return fixReportRules("graph-output", this.slotInput(slot, "structured", "claude"));
+  }
+
+  /** One row per port of this activation, whose key names its attempt. */
+  private refusedReportKey(slot: GraphAgentSlotPort): string {
+    return graphAgentResultKey(
+      this.input.run.id,
+      this.input.activation.key,
+      "refused-report",
+      slot.port.name,
+    );
+  }
+
+  /**
+   * Remembers what blocks the Fix reports of a combined answer that was
+   * refused, whichever output it was refused for: the repair turn sends every
+   * output again, so a report that was fine by itself can lose an entry too.
+   */
+  private rememberFixReports(result: Extract<StructuredOutputResult<unknown>, { ok: true }>): void {
+    const fixes = this.slots.flatMap((slot) => {
+      const rules = this.fixReportRules(slot);
+      return rules ? [{ slot, rules }] : [];
+    });
+    const answer = result.value;
+    if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return;
+    for (const { slot, rules } of fixes) {
+      const values = answer as Record<string, unknown>;
+      // An answer without its envelope is the only Fix report itself.
+      const report =
+        values[slot.port.name] ??
+        (fixes.length === 1 && ("commandsRun" in values || "limitations" in values)
+          ? values
+          : undefined);
+      if (report === undefined) continue;
+      this.input.service?.rememberRefusedReport?.(
+        this.refusedReportKey(slot),
+        { kind: "graph-output", ...this.scope, provider: result.provider },
+        report,
+        rules,
+      );
+    }
   }
 
   /** A consolidation built-in's review report (item 301). */

@@ -12,6 +12,7 @@
  */
 
 import type { AgentsMdChange, AgentsMdSection } from "@orkestrator/protocol/agents-md-orkestrator";
+import type { HostRestartImpact } from "@orkestrator/protocol/host-maintenance";
 import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinator";
 import type { DeletionWait } from "@orkestrator/protocol/environment-deletion-follow";
 import type { RootChangeFile } from "@orkestrator/protocol/coordinator-surfaces";
@@ -671,7 +672,8 @@ export interface NodeActionRequestView {
     | "update-agents-md"
     | "switch-agent-account"
     | "answer-worker-question"
-    | "message-project-home";
+    | "message-project-home"
+    | "restart-machines";
   targets: Array<{
     nodeId: string;
     nodeName: string;
@@ -700,6 +702,8 @@ export interface NodeActionRequestView {
   workerQuestion?: WorkerQuestionRelay;
   /** `message-project-home`: the coordinator's message, held for approval. */
   projectHomeMessage?: ProjectHomeMessage;
+  /** `restart-machines`: what it would interrupt on each target, in their order; null when unreadable. */
+  machineRestarts?: { machines: Array<{ nodeId: string; impact?: HostRestartImpact | null }> };
   /** Why the user is asked although Settings lets coordinators act without asking. */
   askedBecause?: string;
   /** When its owner stops accepting a decision. */

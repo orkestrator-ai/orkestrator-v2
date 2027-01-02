@@ -20,7 +20,7 @@ import {
 import { projectNotesDigest } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import { attachedController } from "./registry-ticket-sync.js";
 import { asNonBlankString } from "./validation.js";
 

@@ -10,6 +10,7 @@
  * registry (item 103) can bind them. Custom types never name a validator.
  */
 import { isVerificationVerdict } from "../build-pipeline.js";
+import { parserErrorIssues } from "../fix-report-entries.js";
 import {
   parseAddressFindingsResult,
   parseMultiReviewAddressFindingsResult,
@@ -104,7 +105,7 @@ function fromReview(
   return issues.slice(0, MAX_ISSUES).map((entry) => issue(entry.path, entry.code, entry.message));
 }
 
-/** Run a throwing parser; its message becomes one issue at the root. */
+/** Run a throwing parser; its message becomes one issue at the root, unless it names its own. */
 function parses(
   parse: (value: unknown) => unknown,
   value: unknown,
@@ -113,7 +114,7 @@ function parses(
     parse(value);
     return [];
   } catch (error) {
-    return [issue("$", "invalid_value", error instanceof Error ? error.message : String(error))];
+    return parserErrorIssues(error);
   }
 }
 

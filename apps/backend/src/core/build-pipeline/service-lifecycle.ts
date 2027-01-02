@@ -956,6 +956,14 @@ export class BuildPipelineLifecycle {
           resultTransport,
           ...(validationPlan ? { validationPlan } : {}),
         };
+        // The same session reports again: what a refusal listed before the
+        // pause still counts. Before the save, so a crash between the two
+        // loses nothing: the next resume names its own request instead.
+        if (session.structuredRequestId && resultTransport === "tool-v1")
+          this.ctx.options.workflowResults?.carryRefusedEntries(
+            session.structuredRequestId,
+            requestId,
+          );
         session.structuredRequestId = structuredReview ? requestId : undefined;
         session.resultTransport = resultTransport;
         session.resultSubmission = resultTransport === "tool-v1" ? "preparing" : undefined;

@@ -63,6 +63,7 @@ const ON_DEMAND_MODULES = [
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",
   "components/federation/DeletionRequestsDialog.tsx",
+  "components/federation/MachineRestartApprovalDialog.tsx",
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
@@ -385,11 +386,16 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * modules and 6,951,507 bytes, over the bytes. Moving what a coordinator
  * conversation stores about them, which is types only, out of `coordinator.ts`
  * took 2,881 bytes off the graph, under the unchanged budget.
+ * The branch naming what blocks a Fix report measured 804 modules and 6,969,489
+ * bytes, over the bytes: checking a stored review pulled in all the handling of
+ * refused reports. Keeping the one check it needs in `excused-failures.ts` left
+ * 804 modules and 6,945,027 bytes, under the unchanged budget.
  * Main at d87c24b5b measured 799 modules and 6,946,626 bytes, 3,374 bytes
  * under. Moving the calls that list and answer action requests out of
  * `portal-store.ts` into `action-request-calls.ts`, which only the approval
  * dialogs import, took them and the `node-mail` contract (30 KB) off the
  * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
+ * Merged with main at d9e39125f it measures 795 modules and 6,914,260 bytes.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

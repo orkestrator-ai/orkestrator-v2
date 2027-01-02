@@ -5,6 +5,10 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  collectRefusedEntries,
+  keepDroppedEntries,
+} from "@orkestrator/protocol/fix-report-entries";
 import type { MultiReviewTesting, MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
@@ -405,4 +409,50 @@ describe("the review tab", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Review package/ }));
     expectDomAbsent(inspector().queryByRole("button", { name: "Pause" }));
   });
+});
+
+test("the review package and Address Findings each show what their own report left out", async () => {
+  const report = {
+    complete: true,
+    summary: "Fixed.",
+    filesChanged: [],
+    commandsRun: [],
+    notes: [] as string[],
+    limitations: [] as string[],
+  };
+  const keeping = (...limitations: string[]) =>
+    keepDroppedEntries(report, collectRefusedEntries([], { ...report, limitations }));
+  const prepared = Array.from({ length: 7 }, (_, index) => `Case ${index} is not tested.`);
+  mount(
+    review(
+      {},
+      {
+        ...addressed,
+        addressFindingsResult: keeping("No Windows machine."),
+        reviewPackage: {
+          kind: "file",
+          id: "package-1",
+          round: 1,
+          preparedAt: timestamp,
+          targetBranch: "main",
+          baseRef: "origin/main",
+          headRef: "HEAD",
+          filePath: ".orkestrator/review-packages/package-1.json",
+          sha256: "a".repeat(64),
+          bytes: 2048,
+          changedFileCount: 2,
+          limitations: ["Nothing was tested.", ...keeping(...prepared).notes],
+        },
+      },
+    ),
+  );
+  const shown = async (step: RegExp) => {
+    fireEvent.click(await screen.findByRole("tab", { name: step }));
+    return Array.from(
+      inspector().getByTestId("kept-report-entries").querySelectorAll("li"),
+      (item) => item.textContent,
+    );
+  };
+  expect(await shown(/^Review package/)).toEqual(prepared.map((text) => `limitation: ${text}`));
+  expect(await shown(/^Address Findings/)).toEqual(["limitation: No Windows machine."]);
 });

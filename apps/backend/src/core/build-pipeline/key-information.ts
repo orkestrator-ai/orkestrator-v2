@@ -32,7 +32,10 @@ import {
   type PipelineBuildOutcome,
   type PipelineBuildOutcomeInput,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
-import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
+import {
+  pipelineWorkerSessionKey,
+  pipelineWorkerTabId,
+} from "@orkestrator/protocol/pipeline-worker-mail";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import { PHASE_ORDER, restartStepOrder } from "./rewind.js";
 import type { PersistedBuildPipeline } from "../models.js";
@@ -66,8 +69,17 @@ export interface KeyInformationView {
   buildOutcome?: Pick<PipelineBuildOutcome, "continueReview" | "stopKind" | "stopReason">;
 }
 
+/**
+ * Which fields of the update tool a caller is offered: all of them (`build`),
+ * all but the Build outcome (`summary`), or also without the top-level
+ * summary (`report`). Part of the `tools/list` cache key.
+ */
+export type KeyInformationOffer = "build" | "summary" | "report";
+
 /** What the agent tools need from the build pipeline service. */
 export interface BuildPipelineKeyInformationHost {
+  /** What the caller is offered ({@link keyInformationOffer}), or false for neither tool. */
+  offer(scope: KeyInformationScope): Promise<KeyInformationOffer | false>;
   /** The view of the pipeline that owns the environment, or null when none does. */
   read(scope: KeyInformationScope): Promise<KeyInformationView | null>;
   /**
@@ -239,6 +251,88 @@ export function summaryWriterSession(
 }
 
 /**
+ * The running Build session, when `scope` is its authenticated worker or its
+ * active dispatch: the only caller that may report a Build outcome.
+ */
+function buildOutcomeSession(
+  pipeline: BuildPipeline,
+  scope: KeyInformationScope,
+): PipelineSession | undefined {
+  const session = runningBuildSession(pipeline);
+  if (!session) return undefined;
+  const request = pipeline.activePromptContext;
+  const ownsWorker = scope.tabId === pipelineWorkerTabId(session.sessionKey);
+  const ownsDispatch =
+    !!scope.workflowResultKey &&
+    request?.sessionId === session.sdkSessionId &&
+    request.requestId === scope.workflowResultKey;
+  return ownsWorker || ownsDispatch ? session : undefined;
+}
+
+/** The recorded session, current or earlier, whose worker or dispatch `scope` is. */
+function callerSession(
+  pipeline: BuildPipeline,
+  scope: KeyInformationScope,
+): PipelineSession | undefined {
+  const pending = pipeline.pendingPromptAttempt;
+  return pipeline.sessions.find(
+    (session) =>
+      callerOwnsPipelineSession(pipeline, session, scope) ||
+      (scope.workflowResultKey !== undefined &&
+        pending?.sessionId === session.sdkSessionId &&
+        pending.requestId === scope.workflowResultKey),
+  );
+}
+
+/**
+ * Whether `scope` may be given the pipeline's stage tools at all. A result
+ * turn gets them only as a stage of this pipeline other than Review: its
+ * attempt is on the record before its connection exists, so any other one (a
+ * reviewer, a standalone Multi Review, a goal check) is not such a stage.
+ * Review only reads the work and keeps no part of the record, whichever
+ * connection it uses.
+ */
+export function callerMayUseStageTools(
+  pipeline: BuildPipeline,
+  scope: KeyInformationScope,
+): boolean {
+  const session = callerSession(pipeline, scope);
+  return session ? session.phase !== "review" : scope.workflowResultKey === undefined;
+}
+
+/**
+ * What `scope` is offered of the key information tools, by the checks an
+ * update takes: the Build outcome for the running Build's own worker or
+ * dispatch, the summary for {@link summaryWriterSession}. A paused stage
+ * counts as running, because it can resume.
+ *
+ * A shared connection outlives a stage and lists its tools once, so it is
+ * offered everything; the refusal says which stage may use a field. A worker
+ * of this pipeline whose session is not on the record yet is judged by the
+ * stage the pipeline is in.
+ */
+export function keyInformationOffer(
+  pipeline: BuildPipeline,
+  scope: KeyInformationScope,
+): KeyInformationOffer | false {
+  if (!scope.tabId && !scope.workflowResultKey) return "build";
+  if (!callerMayUseStageTools(pipeline, scope)) return false;
+  const sessionKey = scope.tabId ? pipelineWorkerSessionKey(scope.tabId) : null;
+  if (sessionKey?.startsWith(`${pipeline.id}:`) && !callerSession(pipeline, scope)) {
+    const author = keyInformationAuthor(pipeline);
+    if (author === "review") return false;
+    if (author === "build") return "build";
+    return author === "rework" || author === "address-findings" ? "summary" : "report";
+  }
+  const live =
+    pipeline.phase === "paused" && pipeline.pausedFromPhase
+      ? { ...pipeline, phase: pipeline.pausedFromPhase }
+      : pipeline;
+  if (buildOutcomeSession(live, scope)) return "build";
+  return summaryWriterSession(live, scope) ? "summary" : "report";
+}
+
+/**
  * `patch` without its top-level summary. A patch that carried nothing else
  * is refused with `refusal`, so the caller learns its update did nothing.
  */
@@ -385,6 +479,10 @@ export function createBuildPipelineKeyInformationHost(deps: {
   const owner = async (scope: KeyInformationScope) =>
     pipelineRecordForEnvironment(await deps.listPipelines(scope), scope);
   return {
+    async offer(scope) {
+      const pipeline = await owner(scope);
+      return pipeline ? keyInformationOffer(pipeline, scope) : false;
+    },
     async read(scope) {
       const pipeline = await owner(scope);
       return pipeline ? keyInformationView(pipeline) : null;
@@ -417,15 +515,7 @@ export function createBuildPipelineKeyInformationHost(deps: {
             // The outcome first: it is the half that can be refused, and a
             // refusal must leave the brief unchanged too.
             if (outcome) {
-              const session = runningBuildSession(candidate);
-              const request = candidate.activePromptContext;
-              const ownsWorker = session && scope.tabId === pipelineWorkerTabId(session.sessionKey);
-              const ownsDispatch =
-                session &&
-                scope.workflowResultKey &&
-                request?.sessionId === session.sdkSessionId &&
-                request.requestId === scope.workflowResultKey;
-              if (!ownsWorker && !ownsDispatch) {
+              if (!buildOutcomeSession(candidate, scope)) {
                 throw new Error(
                   "Only the Build stage's authenticated active worker can report an outcome.",
                 );

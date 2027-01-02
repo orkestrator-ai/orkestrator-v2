@@ -2563,7 +2563,7 @@ that the tool instruction supersedes any earlier "final JSON only" guidance.
 
 **One submission call, with its schema up front.** Consolidation agents used
 to find their tools with ToolSearch, then alternate between validation and
-submission two to four times before a result was accepted. Six things keep
+submission two to four times before a result was accepted. These things keep
 the first submission the normal path:
 
 - Every result tool lists `_meta["anthropic/alwaysLoad"]: true`
@@ -2579,6 +2579,15 @@ the first submission the normal path:
   MCP SDK's own text (`data must NOT have additional properties`) does not say
   which field. `jsonSchemaField` reports the contract walker's issues instead:
   each path, the fields allowed beside an unknown one, and the type received.
+  A refusal for a missing or malformed field also says what the field expects
+  and, within a bound per refusal, gives a short valid example built from the
+  contract (`json-schema-hint.ts`). Where a later check accepts less than the
+  schema, as for a validation plan, `hintJsonSchema` keeps its words and example
+  beside the schema. A value only the repository knows, such as HEAD, has no
+  example, and a refused citation or plan value keeps its check's own words.
+- A reviewer's prompt carries one complete valid report
+  (`STRUCTURED_REVIEW_REPORT_EXAMPLE`), which its own test checks against the
+  contract.
 - The consolidation prompt carries a complete shape template of the report
   (`review/consolidation-example.ts`), checked against the contract by its
   test, and names the misses that most often cost a resend. One of them is
@@ -2648,7 +2657,9 @@ in `workflows/result-contracts.ts`; `workflowResultJsonSchema` and
 environment hook live on a `WorkflowResultRegistry` instance that each service
 owns. Multi Review consolidation's citation check runs through the generic
 provenance validator (`packages/protocol/src/graphs/provenance.ts`) with its own
-rules and wording, so its diagnostics are unchanged.
+rules. A refused citation names the cited ID, what that ID is (for example a
+coverage gap cited as an issue's source) and the source IDs allowed there; the
+list is given once per refusal (`graphCitationRefusal`).
 
 A kind whose definition sets `fixReport` also remembers what blocked each
 refused report and adds what the accepted one leaves out to its notes; see
@@ -3010,7 +3021,7 @@ and `report_progress` with any of the turn's keys, and `read_artifact` and
   gate by key; it checks that every slot's submission tool is offered (424
   otherwise). The per-activation credential holds the keys on the backend.
 - **OpenCode:** the session's own result server carries the activation's
-  credential, and the turn's permission rules allow exactly its slots' tools
+  credential, and the turn's permission rules allow its slots' tools
   and listed extras. The port is in the tool's name, so no call names a key;
   `get_workflow_result_status` and `report_progress` take the port's name when
   there are several.
@@ -3070,7 +3081,11 @@ probes with a scripted local model):
    (`orkestrator_wr_<id>`, `OPENCODE2_RESULT_MCP_PREFIX`). Every session denies
    all such servers; a result turn allows its own tools on its own server, and
    the rules are restored when the turn settles. A turn without a result
-   removes the server.
+   removes the server. The mail, key information and long check tools are
+   allowed there too (`openCodeWorkflowResultPermissionRules`): the server has
+   them only for a build pipeline stage that can use them, never for a reviewer
+   or a turn outside the pipeline (`callerMayUseStageTools`), and without the
+   rule OpenCode hid tools the stage's prompt asks for.
 3. **Session check.** The server refuses a call whose `_meta` names another
    session than the signed one, or none (`workflows/result-session.ts`), and
    refuses an OpenCode attempt whose credential was signed for no session. A
@@ -3087,7 +3102,8 @@ model providers take at most 64 characters. `orkestrator_wr_<id>_validate_`
 leaves 27 for a graph output port, so a longer port's tools carry its first 18
 characters and a hash (`graphOutputShortPort`). The slot, the permission rules,
 the prompt and the steers all take the names from `graphOutputToolNames`. Other
-providers keep `submit_<port>` in full.
+providers keep `submit_<port>` in full. The graph designer's hint under an
+output's name gives both when they differ.
 
 **The prompt** (`keyless` in `workflowResultInstruction` and
 `graphSystemContract`, set from the connection's `sessionBound`) names the

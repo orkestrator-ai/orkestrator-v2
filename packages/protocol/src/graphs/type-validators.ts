@@ -16,11 +16,8 @@ import {
   parseMultiReviewAddressFindingsResult,
   parsePrResult,
 } from "../review-results.js";
-import {
-  isReviewPackageReference,
-  isSafeReviewTargetBranch,
-  parseReviewValidationPlan,
-} from "../review-workflow.js";
+import { isReviewPackageReference, isSafeReviewTargetBranch } from "../review-workflow.js";
+import { parseReviewValidationPlan } from "../review-validation-plan.js";
 import {
   type ReviewContractValidationIssue,
   safeParseStructuredReviewFindings,
@@ -28,6 +25,7 @@ import {
   structuredReviewReportBudgetIssues,
 } from "../structured-review.js";
 import { TICKET_SECTION_LIMITS } from "../ticket-sections.js";
+import { WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS } from "../workflow-json-schema.js";
 import type { WorkflowResultValidationIssue } from "../workflow-results.js";
 
 export const GRAPH_BUILT_IN_VALIDATOR_IDS = [
@@ -88,7 +86,11 @@ const SHA_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 export const GRAPH_PR_TITLE_MAX_CHARS = 256;
 
 function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
+  return {
+    path: path.slice(0, 256),
+    code,
+    message: message.slice(0, WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS),
+  };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -413,7 +415,7 @@ const VALIDATORS: readonly GraphBuiltInValidator[] = [
     id: "validation-plan",
     summary:
       "At most 32 commands in dependency order, relative working directories, bounded timeouts, at most 24,000 bytes.",
-    wraps: "review-validation.ts#parseReviewValidationPlan",
+    wraps: "review-validation-plan.ts#parseReviewValidationPlan",
     check: (value) => parses(parseReviewValidationPlan, value),
     backend: {
       checks: `headRef equals the workspace HEAD being validated; ${PLACEHOLDER_CHECKS}`,

@@ -73,6 +73,39 @@ describe("StorageService agent mail", () => {
     }
   });
 
+  test("a tab saved a moment ago has its mailbox before the directory is synchronized", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const tab = (id: string) => ({
+        id,
+        type: "agent-native" as const,
+        displayTitle: id,
+        nativeAgentData: { environmentId: "e1", platform: "claude" as const },
+      });
+      const saved = (await storage.getPaneLayout("e1"))!;
+      await storage.savePaneLayout(
+        "e1",
+        {
+          version: PANE_LAYOUT_VERSION,
+          containerId: null,
+          activePaneId: "pane",
+          root: {
+            kind: "leaf",
+            id: "pane",
+            tabs: [tab("agent"), tab("just-opened")],
+            activeTabId: "just-opened",
+          },
+        },
+        saved.revision,
+      );
+      expect(await storage.agentMailTabState("e1", "just-opened")).toBe("ready");
+      expect(await storage.agentMailTabState("e1", "not-a-tab")).toBe("none");
+      expect(await storage.agentMailTabState("no-layout", "agent")).toBe("none");
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("excludes expired messages from tab and user sent-history queries", async () => {
     const { storage, dataDir } = await fixture();
     try {

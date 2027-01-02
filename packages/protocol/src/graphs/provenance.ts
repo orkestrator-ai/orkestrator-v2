@@ -13,8 +13,9 @@
  * {@link validateGraphProvenance} is the submit-time check. It is today's
  * Multi Review consolidation check (`validateConsolidationContext` in the
  * backend) without the review types: that check now runs through it with
- * {@link GraphProvenanceField} rules and wording of its own, and produces the
- * same diagnostics it always did.
+ * {@link GraphProvenanceField} rules and wording of its own. A refused citation
+ * names the ID, what it is when it is a source of another class, and the IDs
+ * the field accepts.
  *
  * Pure and bounded, so the backend, mock runs and the designer agree.
  */
@@ -93,7 +94,59 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
+  return { path: path.slice(0, 256), code, message: message.slice(0, 1_024) };
+}
+
+/** Characters of source IDs one refusal lists. */
+const MAX_LISTED_ID_CHARS = 480;
+const MAX_QUOTED_ID_CHARS = 120;
+
+/** The IDs a field may cite, as far as they fit one message. */
+function allowedSourcesText(
+  sources: GraphProvenanceSources,
+  sourceClass: string | undefined,
+): string {
+  const allowed = Object.keys(sources).filter(
+    (id) => sourceClass === undefined || sources[id] === sourceClass,
+  );
+  const kind = sourceClass === undefined ? "source" : `${sourceClass} source`;
+  if (allowed.length === 0) return `There is no ${kind} to cite.`;
+  const listed: string[] = [];
+  let left = MAX_LISTED_ID_CHARS;
+  for (const id of allowed) {
+    left -= id.length + 2;
+    if (left < 0) break;
+    listed.push(id);
+  }
+  const more = allowed.length - listed.length;
+  return `Allowed ${kind} IDs: ${listed.join(", ")}${more > 0 ? `${listed.length > 0 ? " and " : ""}${more} more` : ""}.`;
+}
+
+/**
+ * Why one cited ID is refused, and which IDs a field of `sourceClass` does
+ * accept. `listed` holds the classes this refusal has listed already, so a
+ * report with many wrong citations carries each list once.
+ */
+export function graphCitationRefusal(
+  id: unknown,
+  sources: GraphProvenanceSources,
+  sourceClass: string | undefined,
+  inputs: string,
+  listed: Set<string>,
+): string {
+  const known = sourceClassOf(sources, id);
+  const kind = sourceClass ?? "";
+  const allowed = listed.has(kind)
+    ? `The first such refusal lists the allowed ${kind ? `${kind} ` : ""}source IDs.`
+    : allowedSourcesText(sources, sourceClass);
+  listed.add(kind);
+  if (typeof id !== "string") return `Expected a source ID as text. ${allowed}`;
+  const name = JSON.stringify(
+    id.length > MAX_QUOTED_ID_CHARS ? `${id.slice(0, MAX_QUOTED_ID_CHARS)}…` : id,
+  );
+  return known === undefined
+    ? `${name} does not identify an item in ${inputs}. ${allowed}`
+    : `${name} is ${/^[aeiou]/.test(known) ? "an" : "a"} ${known} source, and this list cites only ${sourceClass} sources. ${allowed}`;
 }
 
 function sourceClassOf(sources: GraphProvenanceSources, id: unknown): string | undefined {
@@ -128,6 +181,7 @@ export function validateGraphProvenance(
   const max = GRAPH_PROVENANCE_BOUNDS.maxIssues;
   const issues: WorkflowResultValidationIssue[] = [];
   const cited = new Set<string>();
+  const listedClasses = new Set<string>();
 
   const inspectHolder = (
     holder: Record<string, unknown>,
@@ -162,9 +216,7 @@ export function validateGraphProvenance(
           issue(
             `${path}.${name}[${index}]`,
             "invalid_value",
-            field.sourceClass === undefined
-              ? `The source does not identify an item in ${words.inputs}.`
-              : `The source does not identify a ${field.sourceClass} in ${words.inputs}.`,
+            graphCitationRefusal(id, sources, field.sourceClass, words.inputs, listedClasses),
           ),
         );
         return;
@@ -208,7 +260,7 @@ export function validateGraphProvenance(
             issue(
               `${path}.id`,
               "invalid_value",
-              `The dropped source does not identify an item in ${words.inputs}.`,
+              `The dropped source ${graphCitationRefusal(id, sources, undefined, words.inputs, listedClasses)}`,
             ),
           );
         } else if (dropped.has(id as string)) {

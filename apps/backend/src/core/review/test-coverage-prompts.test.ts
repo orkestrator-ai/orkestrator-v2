@@ -77,10 +77,10 @@ const prompts = (testCoverage?: ReviewTestCoverageMode, focus: ReviewLens = lens
  */
 const ORIGINAL_DIGESTS = {
   single: "cd6daa4bb26127eb",
-  discovery: "34ba70935db54206",
-  packaged: "485392efd96c3cb6",
-  worktree: "4a2f10e84a2b90bc",
-  consolidation: "f85ad30125c3a549",
+  discovery: "9dc30c7986965a6e",
+  packaged: "d46b5d69c0e9b30d",
+  worktree: "854436fe26916c72",
+  consolidation: "6fdb44004aa0c395",
   lens: "335f7022af57a989",
 };
 

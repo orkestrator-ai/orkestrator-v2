@@ -32,12 +32,12 @@ import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import type { GraphValidationResultsV1 } from "@orkestrator/protocol/graphs/types";
 import {
   newReviewValidationRun,
-  parseReviewValidationPlan,
   type ReviewPackageReference,
   type ReviewValidationOutput,
   type ReviewValidationPlan,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
+import { parseReviewValidationPlan } from "@orkestrator/protocol/review-validation-plan";
 import {
   GraphSystemActionError,
   type GraphSystemActionContext,

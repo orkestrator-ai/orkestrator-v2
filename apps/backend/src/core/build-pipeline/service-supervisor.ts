@@ -41,10 +41,10 @@ import { holdingChangeTests } from "@orkestrator/protocol/change-tests";
 import {
   isReviewValidationRun,
   newReviewValidationRun,
-  parseReviewValidationPlan,
   type ReviewValidationRun,
   type ReviewPackageReference,
 } from "@orkestrator/protocol/review-workflow";
+import { parseReviewValidationPlan } from "@orkestrator/protocol/review-validation-plan";
 import { promptNotesText } from "../prompt-project-notes.js";
 import type { Environment } from "../models.js";
 import {

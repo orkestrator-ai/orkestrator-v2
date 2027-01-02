@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import type { GraphCompileDiagnostic } from "@orkestrator/protocol/graphs/compile";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import { graphCompetingImplementationsTemplate } from "@orkestrator/protocol/testing/graph-isolation-template";
 import type { GraphAgentNode, GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { GraphNodeEditor } from "./GraphNodeEditor";
@@ -85,6 +86,25 @@ describe("GraphNodeEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
     expect(harness.current().nodes.some((entry) => entry.id === "judge")).toBe(false);
     expect(harness.selections.at(-1)).toBeNull();
+  });
+
+  test("an output's hint names the tool each agent really gets", () => {
+    const { container } = renderNode(bakeOff(), "design");
+    tab("Inputs/outputs");
+    const output = (name: string) =>
+      container.querySelector(`[data-graph-port-editor="out:${name}"]`)!;
+    expect(output("brief").textContent).toContain("The agent submits it with submit_brief.");
+
+    // OpenCode puts its server's name in front, so it gets a long name shortened.
+    const long = "database_migration_plan_for_the_review";
+    const short = graphOutputToolNames(long, { short: true }).submit;
+    expect(short).not.toBe(`submit_${long}`);
+    const field = within(output("brief") as HTMLElement).getByLabelText("Name");
+    fireEvent.change(field, { target: { value: long } });
+    fireEvent.blur(field);
+    expect(output(long).textContent).toContain(
+      `The agent submits it with submit_${long}, or with ${short} on OpenCode.`,
+    );
   });
 
   test("Inputs/outputs: rename a port (edges follow), change its type, render mode and collect policy", () => {

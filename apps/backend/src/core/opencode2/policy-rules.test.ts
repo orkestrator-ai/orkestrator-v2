@@ -4,6 +4,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
+import {
+  KEY_INFORMATION_TOOL_NAMES,
+  PIPELINE_LONG_CHECK_TOOL_NAMES,
+} from "@orkestrator/protocol/pipeline-stage-tool-names";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
 import {
@@ -204,6 +208,12 @@ describe("openCodeUserMcpRules", () => {
 });
 
 const SERVER = "orkestrator_wr_0123456789ab";
+/** Allowed on every result turn; the server lists them only where they can work. */
+const STAGE_TOOLS: readonly string[] = [
+  ...AGENT_MAIL_TOOL_NAMES,
+  ...KEY_INFORMATION_TOOL_NAMES,
+  ...PIPELINE_LONG_CHECK_TOOL_NAMES,
+];
 const keyA = "graph-activation-a";
 const keyB = "graph-activation-b";
 const slots = [
@@ -216,9 +226,9 @@ describe("OpenCode workflow-result turn permissions", () => {
     openCodeWorkflowResultPermissionRules(SERVER, turn)
       .filter((rule) => rule.action === "allow")
       .map((rule) => rule.permission.slice(`${SERVER}_`.length))
-      .filter((tool) => !(AGENT_MAIL_TOOL_NAMES as readonly string[]).includes(tool));
+      .filter((tool) => !STAGE_TOOLS.includes(tool));
 
-  test("a turn gets its own result tools and mail, on its session's server alone", () => {
+  test("a turn gets its own result tools, mail and a stage's pipeline tools, on its session's server alone", () => {
     expect(allowed({ workflowResultTool: "submit_verification_result" })).toEqual([
       "submit_verification_result",
       "validate_workflow_result",
@@ -228,7 +238,7 @@ describe("OpenCode workflow-result turn permissions", () => {
     const rules = openCodeWorkflowResultPermissionRules(SERVER, {
       workflowResultTool: "submit_verification_result",
     });
-    expect(actionFor(rules, `${SERVER}_check_inbox`)).toBe("allow");
+    for (const tool of STAGE_TOOLS) expect(actionFor(rules, `${SERVER}_${tool}`)).toBe("allow");
     for (const rule of rules)
       if (rule.action === "allow") expect(rule.permission.startsWith(`${SERVER}_`)).toBe(true);
     expect(actionFor(rules, "orkestrator_ask_agents")).toBe("deny");

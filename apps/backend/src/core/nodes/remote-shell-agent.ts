@@ -1,6 +1,7 @@
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 import { defaultNativeAgentApprovalMode } from "@orkestrator/protocol/native-agent";
 
+import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import {
@@ -43,6 +44,66 @@ function restricted(turn?: { mode?: string; executionAgent?: string; subAgent?: 
   return turn?.mode === "plan" || (agent !== undefined && agent !== "build");
 }
 
+/** The one session of the caller's tab, or how many there are instead. */
+async function tabSession(storage: StorageService, { environmentId, tabId }: ShellCaller) {
+  const logicalSessionKey = `env-${environmentId}:${tabId}`;
+  const matches = (
+    await Promise.all(
+      AGENT_PLATFORMS.map((agent) =>
+        storage.getNativeAgentSession(
+          nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
+        ),
+      ),
+    )
+  ).filter((s) => s?.environmentId === environmentId && s.logicalSessionKey === logicalSessionKey);
+  return { session: matches[0], count: matches.length };
+}
+
+/** What a session keeps for life: one that is not an unrestricted interactive tab never becomes one. */
+function interactiveHostSession(
+  s: NonNullable<Awaited<ReturnType<typeof tabSession>>["session"]>,
+  projectId: string,
+) {
+  return (
+    s.origin === "interactive-native" &&
+    s.owner?.kind === "environment" &&
+    s.owner.projectId === projectId &&
+    !s.executionPolicy &&
+    unrestricted(s.policy)
+  );
+}
+
+function environmentUnrestricted(env: Environment) {
+  return unrestricted(
+    resolveNativeAgentExecutionPolicy(
+      env,
+      "interactive-native",
+      env.agentSettings?.executionPolicy,
+    ),
+  );
+}
+
+/**
+ * Whether the caller's tab could pass {@link shellAgent} at some point of its
+ * session. False for what never changes while it lives: a terminal tab, a
+ * container, a restricted or background session. Plan mode, another agent
+ * profile or approval mode and a stopped environment can change, so they
+ * leave the tool listed and its refusal says when it works.
+ */
+export async function couldUseShell(
+  storage: StorageService,
+  caller: ShellCaller,
+): Promise<boolean> {
+  if (caller.conversation === undefined) return false;
+  const env = await storage.getEnvironment(caller.environmentId);
+  if (!env || env.projectId !== caller.projectId || env.environmentType !== "local") return false;
+  const { session, count } = await tabSession(storage, caller);
+  // A new tab's tools are listed before its session is on the record; the
+  // session will take the environment's policy.
+  if (!session) return environmentUnrestricted(env);
+  return count === 1 && interactiveHostSession(session, caller.projectId);
+}
+
 // Only the credential supplies the tab. Check both the immutable session policy
 // and current settings. A shared credential, sandbox or plan turn cannot use
 // the backend's broader access to start or operate a remote terminal.
@@ -54,34 +115,14 @@ export async function shellAgent(storage: StorageService, caller: ShellCaller) {
     env.projectId !== projectId ||
     env.environmentType !== "local" ||
     env.status !== "running" ||
-    !unrestricted(
-      resolveNativeAgentExecutionPolicy(
-        env,
-        "interactive-native",
-        env.agentSettings?.executionPolicy,
-      ),
-    )
+    !environmentUnrestricted(env)
   )
     return null;
-  const logicalSessionKey = `env-${environmentId}:${tabId}`;
-  const matches = (
-    await Promise.all(
-      AGENT_PLATFORMS.map((agent) =>
-        storage.getNativeAgentSession(
-          nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
-        ),
-      ),
-    )
-  ).filter((s) => s?.environmentId === environmentId && s.logicalSessionKey === logicalSessionKey);
-  const s = matches[0];
+  const { session: s, count } = await tabSession(storage, caller);
   if (
-    matches.length !== 1 ||
+    count !== 1 ||
     !s ||
-    s.origin !== "interactive-native" ||
-    s.owner?.kind !== "environment" ||
-    s.owner.projectId !== projectId ||
-    s.executionPolicy ||
-    !unrestricted(s.policy) ||
+    !interactiveHostSession(s, projectId) ||
     s.controls?.executionProfileId ||
     // A prompt can override the tab's controls for its own turn, which may be
     // running from the moment it is sent. The strictest of what was asked for,

@@ -15,6 +15,7 @@
  */
 import { isExcusedValidationFailures } from "./excused-failures.js";
 import { sha256Hex } from "./graphs/sha256.js";
+import { ReviewValidationPlanError } from "./review-validation-plan.js";
 import { redactSecrets, redactShellSecrets } from "./secret-redaction.js";
 import type { WorkflowResultValidationIssue } from "./workflow-results.js";
 
@@ -250,6 +251,7 @@ export class FixReportBlockedError extends Error {
 /** The issues of a thrown refusal, or one issue at the root for any other error. */
 export function parserErrorIssues(error: unknown): WorkflowResultValidationIssue[] {
   if (error instanceof FixReportBlockedError) return error.issues;
+  if (error instanceof ReviewValidationPlanError) return [...error.issues];
   const message = error instanceof Error ? error.message : String(error);
   return [{ path: "$", code: "invalid_value", message: message.slice(0, 512) }];
 }

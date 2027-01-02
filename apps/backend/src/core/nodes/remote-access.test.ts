@@ -261,3 +261,63 @@ test("a tightened agent sandbox revokes a pending request and blocks future requ
   expect((await source.tool(caller, request)).error).toBeDefined();
   expect((await target.view()).sessions).toHaveLength(0);
 });
+
+test("only a tab that could use the remote shell is offered it, and a refused call says when it works", async () => {
+  const { source, target, local } = await pair();
+  await policy(source, "always");
+  await policy(target, "always");
+  const server = new AgentToolsServer(local, "127.0.0.1");
+  server.setRemoteAccess(source);
+  await server.start(0);
+  clean.push(() => server.stop());
+  const rpc = async (tabId: string, conversation: string | undefined, method: string) => {
+    const { url, token } = server.connection(
+      "env-1",
+      "project-1",
+      "host",
+      tabId,
+      undefined,
+      conversation,
+    );
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params:
+          method === "tools/call" ? { name: "remote_shell", arguments: { action: "list" } } : {},
+      }),
+    });
+    return response.text();
+  };
+  const offered = async (tabId: string, conversation?: string) =>
+    (await rpc(tabId, conversation, "tools/list")).includes('"name":"remote_shell"');
+
+  expect(await offered("tab-1", "test-tab-1")).toBe(true);
+  // The user can leave Plan mode, so the tool stays and its refusal says so.
+  expect(await offered("plan", "test-plan")).toBe(true);
+  expect(await rpc("plan", "test-plan", "tools/call")).toContain("not in Plan mode");
+  // A tab whose session is not on the record yet takes the environment's policy.
+  expect(await offered("new-tab", "test-new")).toBe(true);
+  // A terminal tab has no conversation to bind a shell to, and never gets one.
+  expect(await offered("tab-1")).toBe(false);
+
+  // Nothing these environments can do later makes the tool work in a new tab.
+  await local.updateEnvironment("env-1", {
+    agentSettings: { executionPolicy: { sandbox: "provider" } },
+  });
+  expect(await offered("new-tab", "test-new")).toBe(false);
+  await local.updateEnvironment("env-1", {
+    agentSettings: {},
+    environmentType: "containerized",
+  } as never);
+  expect(await offered("tab-1", "test-tab-1")).toBe(false);
+  // Only a command node has targets; the other end of the pair is not one.
+  expect(await target.offered(caller)).toBe(false);
+});

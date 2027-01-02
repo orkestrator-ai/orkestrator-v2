@@ -5,7 +5,7 @@ import {
   REVIEW_PR_RESULT_JSON_SCHEMA,
 } from "../review-results";
 import { reviewDiffArtifactPath, reviewDiffChunkArtifactPath } from "../review-artifacts";
-import { REVIEW_VALIDATION_PLAN_V1_SCHEMA } from "../review-workflow";
+import { REVIEW_VALIDATION_PLAN_V1_SCHEMA } from "../review-validation-plan";
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "../structured-review";
 import { graphTemplateExamples } from "./examples";
 import { graphSchemaAtPath, validateGraphSchemaSubset } from "./schema-subset";

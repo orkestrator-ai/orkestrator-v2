@@ -15,7 +15,12 @@ import type { NodeService } from "./node-service.js";
 import type { NodeLink } from "./node-link.js";
 import type { DiagnosticsLink } from "./diagnostics-link.js";
 import { destination, type ShellDestination, type ShellProcess } from "./remote-shell-process.js";
-import { shellAgent, type ShellCaller, type ShellToolInput } from "./remote-shell-agent.js";
+import {
+  couldUseShell,
+  shellAgent,
+  type ShellCaller,
+  type ShellToolInput,
+} from "./remote-shell-agent.js";
 
 const APPROVAL = 90_000,
   LIFETIME = 30 * 60_000,
@@ -83,7 +88,7 @@ interface Admission {
   revoked: boolean;
 }
 const INELIGIBLE =
-  "Remote shell requires an unrestricted interactive agent on a command node, in its current conversation.";
+  "Remote shell requires an unrestricted interactive agent on a command node, in its current conversation. In such a tab it works while the turn is not in Plan mode and the tab keeps its default agent and approval mode; no other tab can use it. Continue without it.";
 function blocked(policy: ShellPolicy, peer: string) {
   if (policy.disabled.includes(peer)) return "disabled";
   if (policy.mode === "off") return "off";
@@ -609,6 +614,10 @@ export class RemoteAccess {
       row.view.expiresAt > this.now() &&
       !blocked(p, row.view.targetId)
     );
+  }
+  /** Whether to list the tool: false where {@link tool} would refuse for as long as the tab lives. */
+  async offered(caller: ShellCaller): Promise<boolean> {
+    return this.nodes.mode() === "command" && couldUseShell(this.storage, caller);
   }
   /** The caller's agent, if this credential belongs to the tab's current conversation. */
   private async eligible(caller: ShellCaller) {

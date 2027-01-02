@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef } from "react";
+import { useEffect, useCallback, useRef, type RefObject } from "react";
 import { readImage, readText } from "@/lib/native/clipboard";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 import { resizeCanvasIfNeeded } from "@/lib/canvas-utils";
@@ -18,6 +18,8 @@ interface UseClipboardImagePasteOptions {
   /** Worktree path for local environments (alternative to containerId) */
   worktreePath?: string | null;
   isActive: boolean;
+  /** The terminal's own screen: only a paste made inside it is this terminal's. */
+  surfaceRef: RefObject<HTMLElement | null>;
   onImageSaved?: AsyncPasteCallback<string>;
   onError?: AsyncPasteCallback<string>;
 }
@@ -187,12 +189,16 @@ export async function processLocalClipboardPaste(
  * For keyboard shortcuts (Cmd+V / Ctrl+V), use xterm's attachCustomKeyEventHandler
  * and call processClipboardPaste directly.
  *
- * This hook only handles DOM paste events (right-click menu).
+ * This hook only handles DOM paste events (right-click menu), and of those only
+ * the ones made inside `surfaceRef`. Where the paste happens decides, not which
+ * tab is active: a terminal stays active behind the Coordinator, and every other
+ * input on the page owns its own pastes.
  */
 export function useClipboardImagePaste({
   containerId,
   worktreePath,
   isActive,
+  surfaceRef,
   onImageSaved,
   onError,
 }: UseClipboardImagePasteOptions) {
@@ -205,15 +211,13 @@ export function useClipboardImagePaste({
       // Only handle when active and a target is available (container or worktree)
       if (!isActive || (!containerId && !worktreePath)) return;
 
-      // A pane can stay active while its Find input owns the paste. Use the
-      // event target so a click back into xterm immediately restores paste.
-      if (event.target instanceof Element && event.target.closest('[role="search"]')) return;
-
-      // Don't process if focus is within a compose bar (it handles its own paste)
-      if (document.activeElement?.closest("[data-compose-bar]")) return;
-
-      // Don't process if focus is within a dialog (e.g., Kanban task dialog handles its own paste)
-      if (document.activeElement?.closest("[role='dialog']")) return;
+      // The listener is on the document, so it also hears pastes made elsewhere.
+      // A browser may aim the event at the body while xterm has the focus, so
+      // either one being inside counts.
+      const surface = surfaceRef.current;
+      const isInside = (node: EventTarget | null) =>
+        node instanceof Node && surface?.contains(node) === true;
+      if (!isInside(event.target) && !isInside(document.activeElement)) return;
 
       // Check for image in clipboard
       const imageBlob = getPastedImageBlob(event);
@@ -269,7 +273,7 @@ export function useClipboardImagePaste({
         isProcessingRef.current = false;
       }
     },
-    [containerId, worktreePath, isActive, onImageSaved, onError, nodeBackend],
+    [containerId, worktreePath, isActive, surfaceRef, onImageSaved, onError, nodeBackend],
   );
 
   useEffect(() => {

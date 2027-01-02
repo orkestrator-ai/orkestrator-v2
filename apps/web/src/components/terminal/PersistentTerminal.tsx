@@ -153,7 +153,7 @@ interface PersistentTerminalProps {
   /** Whether this environment is currently shown in the app */
   isEnvironmentVisible: boolean;
   isActive: boolean;
-  /** Whether this terminal is focused (active tab in the active pane) */
+  /** Whether this terminal can hold the focus (shown tab of the active environment) */
   isFocused?: boolean;
   isFirstTab: boolean;
   initialPrompt?: string;
@@ -455,6 +455,7 @@ export function PersistentTerminal({
     containerId,
     worktreePath,
     isActive: isFocused && !isComposeBarOpen,
+    surfaceRef: terminalRef,
     onImageSaved: handleImageSaved,
     onError: handleImageError,
   });

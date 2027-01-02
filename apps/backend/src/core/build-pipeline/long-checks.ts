@@ -60,6 +60,7 @@ import { probeReviewWorktreeOnce } from "../review/index.js";
 import type { PersistedBuildPipeline } from "../models.js";
 import {
   callerOwnsPipelineSession,
+  keyInformationAuthor,
   pipelineRecordForEnvironment,
   type KeyInformationScope,
 } from "./key-information.js";
@@ -123,10 +124,16 @@ export interface LongCheckView {
   checks: LongCheckSummary[];
 }
 
+/**
+ * What a caller is offered: both tools (`start`), or only the reader of checks
+ * an earlier stage ran (`read`). Part of the `tools/list` cache key.
+ */
+export type LongCheckOffer = "start" | "read";
+
 /** What the agent tools need from the build pipeline service. */
 export interface BuildPipelineLongCheckHost {
-  /** Whether a build pipeline owns the scope's environment. */
-  owns(scope: KeyInformationScope): Promise<boolean>;
+  /** Which of the two tools `scope` is offered; see {@link LongCheckOffer}. */
+  offer(scope: KeyInformationScope): Promise<LongCheckOffer | false>;
   start(scope: KeyInformationScope, input: StartLongCheckInput): Promise<LongCheckSummary>;
   list(scope: KeyInformationScope): Promise<LongCheckView>;
 }
@@ -211,6 +218,38 @@ export function longCheckOwnerSession(
     );
   }
   return session as PipelineSession & { phase: PipelineLongCheckPhase };
+}
+
+/**
+ * Whether `scope`'s session could ever start a long check, given that the
+ * environment's policy allows one: false where {@link longCheckOwnerSession}
+ * or the session's own policy refuses for as long as the session lives.
+ *
+ * Tools are listed before a new stage session is on the record, so a session
+ * is judged only once it is. A connection that names no caller is shared and
+ * outlives a stage, so only what no stage of this pipeline can do counts.
+ */
+function couldStartLongCheck(pipeline: BuildPipeline, scope: KeyInformationScope): boolean {
+  if (testsRunAfterFixes(pipeline)) return false;
+  if (!scope.tabId && !scope.workflowResultKey) return true;
+  const phase = pipeline.phase === "paused" ? pipeline.pausedFromPhase : pipeline.phase;
+  if (!phase || !isActiveBuildPhase(phase)) return false;
+  const stage = keyInformationAuthor(pipeline);
+  if (!(PIPELINE_LONG_CHECK_PHASES as readonly string[]).includes(stage)) return false;
+  const session = sessionForCurrentPhase(pipeline);
+  return !(
+    session?.status === "running" &&
+    callerOwnsPipelineSession(pipeline, session, scope) &&
+    session.detachedLongChecksAllowed !== true
+  );
+}
+
+/**
+ * Whether the pipeline's stages can start a long check at all: what the
+ * verification prompt says about one follows the same rule as the tools.
+ */
+export function longChecksAvailable(pipeline: BuildPipeline, policyAllows: boolean): boolean {
+  return policyAllows && !testsRunAfterFixes(pipeline);
 }
 
 function checkText(value: string | undefined, label: string, max: number): string | undefined {
@@ -503,8 +542,17 @@ export function createBuildPipelineLongCheckHost(deps: {
   const owner = async (scope: KeyInformationScope) =>
     pipelineRecordForEnvironment(await deps.listPipelines(scope), scope);
   return {
-    async owns(scope) {
-      return (await owner(scope)) !== null;
+    async offer(scope) {
+      const pipeline = await owner(scope);
+      if (!pipeline) return false;
+      const start =
+        couldStartLongCheck(pipeline, scope) &&
+        (await deps.assertExecutionAllowed(pipeline.environmentId).then(
+          () => true,
+          () => false,
+        ));
+      if (start) return "start";
+      return pipeline.longChecks?.length ? "read" : false;
     },
     async list(scope) {
       const pipeline = await owner(scope);

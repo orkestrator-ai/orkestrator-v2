@@ -1905,3 +1905,21 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain("source files under docs/ (such as .ts or .mdx) count as code");
   });
 });
+
+test("Verify is told of the long check tool only where the pipeline can run one", () => {
+  const withTool = verificationPrompt(pipeline(), "", "main");
+  expect(withTool).toContain("`start_long_check`");
+  const without = verificationPrompt(
+    pipeline(),
+    "",
+    "main",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+  );
+  expect(without).not.toContain("long_check");
+  expect(without).toContain("this pipeline cannot run a slow command outside your turn");
+  expect(without).toContain("Never mark a criterion passed on a check that has not finished");
+});

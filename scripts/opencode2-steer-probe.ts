@@ -332,6 +332,8 @@ export async function startOpenCode2Fixture(
   binary: string,
   options: {
     env?: Record<string, string>;
+    /** The model's context size. A prompt that does not fit is summarised instead of run. */
+    contextTokens?: number;
     /** 2.x native rules (`{ action, resource, effect }`), applied after the defaults below. */
     permissions?: Array<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>;
   } = {},
@@ -353,7 +355,12 @@ export async function startOpenCode2Fixture(
           npm: "@ai-sdk/openai-compatible",
           name: "Local fixture",
           options: { baseURL: `${modelUrl}/v1`, apiKey: "test-key" },
-          models: { fixture: { name: "Fixture", limit: { context: 16000, output: 2000 } } },
+          models: {
+            fixture: {
+              name: "Fixture",
+              limit: { context: options.contextTokens ?? 16_000, output: 2000 },
+            },
+          },
         },
       },
       model: "fixture/fixture",

@@ -42,6 +42,7 @@ type RpcResponse = {
   result?: {
     tools?: Array<{
       name: string;
+      description?: string;
       annotations?: Record<string, boolean>;
       inputSchema?: Record<string, unknown>;
     }>;
@@ -695,7 +696,7 @@ describe("agent Kanban tools", () => {
     await server.start();
     const admissions: unknown[] = [];
     server.setLongCheckToolHost({
-      owns: async ({ environmentId }) => environmentId === "env-1",
+      offer: async ({ environmentId }) => (environmentId === "env-1" ? "start" : false),
       list: async () => ({ pipelineId: "pipeline", checks: [] }),
       start: async (scope) => {
         admissions.push(scope);
@@ -1493,6 +1494,58 @@ describe("agent Kanban tools", () => {
     expect(instructions).toContain("pass it as tabId");
     expect(instructions).not.toContain("opencode-a");
     expect(directoryReads).toBe(0);
+  });
+
+  test("a tab is told to check its inbox only while it has a mailbox", async () => {
+    await addMessagingEnvironment("env-offer", "project-offer", [
+      "mailbox",
+      { id: "cannot-pull", platform: "antigravity" },
+      { id: "no-agent-yet", platform: undefined as never },
+    ]);
+    // A tab whose agent is still to be chosen can get a mailbox.
+    expect(await storage.agentMailTabState("env-offer", "no-agent-yet")).toBe("none");
+    const told = async (tabId: string) => {
+      const { url, token } = server.connection("env-offer", "project-offer", "host", tabId);
+      const initialized = await rpc(url, token, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "offer-test", version: "1.0.0" },
+      });
+      const tools = (await rpc(url, token, "tools/list")).body.result?.tools ?? [];
+      const inbox = await rpc(url, token, "tools/call", { name: "check_inbox", arguments: {} });
+      return {
+        instructions: String(initialized.body.result?.instructions),
+        names: tools.map(({ name }) => name),
+        mail: tools
+          .filter(({ name }) => (AGENT_MAIL_TOOL_NAMES as readonly string[]).includes(name))
+          .map(({ description }) => description),
+        inbox,
+      };
+    };
+
+    const open = await told("mailbox");
+    expect(open.instructions).toContain("Check your inbox at task start");
+    expect(open.names).toContain("check_inbox");
+    expect(open.inbox.body.result?.isError).not.toBe(true);
+
+    // No mailbox now: the tools stay, since the tab may get one, and say so.
+    const without = await told("no-mailbox");
+    expect(without.instructions).not.toContain("Check your inbox");
+    expect(without.instructions).toContain("do not check for mail");
+    expect(without.names).toContain("check_inbox");
+    for (const description of without.mail) {
+      expect(description).not.toContain("Check at task start");
+      expect(description).toContain("has no agent mailbox now");
+    }
+    expect(without.inbox.rawText).toContain(
+      "Agent mail works for an open agent tab whose agent has started",
+    );
+
+    // An agent that can never read mail is not offered it.
+    const never = await told("cannot-pull");
+    expect(never.instructions).not.toContain("inbox");
+    expect(never.instructions).not.toContain("mailbox");
+    for (const tool of AGENT_MAIL_TOOL_NAMES) expect(never.names).not.toContain(tool);
   });
 
   test("reads the mailbox directory only for requests whose answer carries instructions", async () => {

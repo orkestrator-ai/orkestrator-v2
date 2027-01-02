@@ -25,7 +25,10 @@ import {
 } from "@orkestrator/protocol/implementation-handover";
 import { validateGraphProvenance } from "@orkestrator/protocol/graphs/provenance";
 import { SUBORK_RESULT_KIND } from "@orkestrator/protocol/suborks";
-import { validateWorkflowJsonSchema } from "@orkestrator/protocol/workflow-json-schema";
+import {
+  validateWorkflowJsonSchema,
+  WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS,
+} from "@orkestrator/protocol/workflow-json-schema";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
   parseMultiReviewAddressFindingsResult,
@@ -71,7 +74,11 @@ import {
 
 const MAX_ISSUES = WORKFLOW_RESULT_MAX_ISSUES;
 function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
+  return {
+    path: path.slice(0, 256),
+    code,
+    message: message.slice(0, WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS),
+  };
 }
 
 function fromReviewIssue(value: ReviewContractValidationIssue): WorkflowResultValidationIssue {

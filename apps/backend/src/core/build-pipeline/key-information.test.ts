@@ -17,12 +17,14 @@ import {
   recordReviewIssuesInKeyInformation,
   recordVerdictInKeyInformation,
   type BuildPipelineKeyInformationHost,
+  type KeyInformationScope,
   type KeyInformationView,
 } from "./key-information.js";
 import { registerKeyInformationTools } from "./key-information-tools.js";
 import { keyInformationInstruction } from "./prompts.js";
 import { callToolInProcess, listToolsInProcess } from "../mcp-in-process.js";
 import type { PersistedBuildPipeline } from "../models.js";
+import type { ToolInput } from "../tool-schema.js";
 import { StorageService } from "../storage/service.js";
 
 const SCOPE = { environmentId: "env-1", projectId: "project-1" };
@@ -831,6 +833,147 @@ describe("the key information tools", () => {
     expect(neither.isError).toBe(true);
     expect(neither.text).toContain("Give the check a `status`");
     expect(host.patches).toHaveLength(0);
+  });
+
+  const stageView = (author: KeyInformationView["author"]): KeyInformationView => ({
+    ...view,
+    author,
+  });
+  const updateTool = async (
+    author: KeyInformationView["author"],
+    scope: KeyInformationScope = WORKER,
+  ) => {
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    const register = spyOn(server, "registerTool");
+    await registerKeyInformationTools(server, fixedHost(stageView(author)), scope);
+    const config = register.mock.calls.find(
+      ([name]) => name === "update_key_information",
+    )![1] as unknown as {
+      description: string;
+      inputSchema: ToolInput<unknown, unknown>;
+    };
+    const schema = config.inputSchema["~standard"].jsonSchema.input({ target: "draft-2020-12" });
+    return {
+      fields: Object.keys(schema.properties as object),
+      text: `${config.description} ${JSON.stringify(schema)}`,
+    };
+  };
+  const WORKER = { ...SCOPE, tabId: "worker-tab" };
+  const OUTCOME_FIELDS = ["continueReview", "stopKind", "stopReason"];
+
+  test("only Build is offered the choice whether review continues", async () => {
+    const build = await updateTool("build");
+    expect(build.fields).toEqual(expect.arrayContaining([...OUTCOME_FIELDS, "summary"]));
+    expect(build.text).toContain("`continueReview`");
+    for (const author of ["rework", "address-findings", "verify", "package-preparation"] as const) {
+      const stage = await updateTool(author);
+      for (const field of OUTCOME_FIELDS) expect(stage.text).not.toContain(field);
+      expect(stage.fields).toEqual(expect.arrayContaining(["tests", "issues", "verification"]));
+      expect(stage.fields.includes("summary")).toBe(
+        author === "rework" || author === "address-findings",
+      );
+    }
+    // A shared connection lists its tools once and then serves every stage.
+    expect((await updateTool("verify", SCOPE)).fields).toEqual(
+      expect.arrayContaining([...OUTCOME_FIELDS, "summary"]),
+    );
+  });
+
+  test("a stage that sends a field it was not offered gets the host's reason", async () => {
+    const calls: unknown[] = [];
+    const host: BuildPipelineKeyInformationHost = {
+      read: async () => stageView("verify"),
+      update: async (_scope, patch, outcome) => {
+        calls.push([patch, outcome]);
+        throw new Error("Only the running Build stage can report that.");
+      },
+    };
+    const refused = await callToolInProcess(
+      async () => {
+        const server = new McpServer({ name: "test", version: "1.0.0" });
+        await registerKeyInformationTools(server, host, WORKER);
+        return server;
+      },
+      "update_key_information",
+      { continueReview: true },
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("Only the running Build stage can report that.");
+    expect(calls).toEqual([[{}, { continueReview: true }]]);
+  });
+
+  test("tests and checks each take `name` or `check`", async () => {
+    const host = fixedHost(view);
+    const update = {
+      tests: [
+        { check: "bun test a", result: "passed" },
+        { name: "bun test b", result: "failed", details: "1 failed" },
+        { name: "kept", check: "ignored", result: "passed" },
+      ],
+      verification: {
+        summary: "s",
+        checks: [
+          { name: "Lint", status: "passed" },
+          { check: "Types", status: "passed" },
+        ],
+      },
+    };
+    const expected = {
+      tests: [
+        { name: "bun test a", result: "passed" },
+        { name: "bun test b", result: "failed", details: "1 failed" },
+        { name: "kept", result: "passed" },
+      ],
+      verification: {
+        summary: "s",
+        checks: [
+          { check: "Lint", status: "passed", passed: true },
+          { check: "Types", status: "passed", passed: true },
+        ],
+      },
+    };
+    for (const input of [
+      update,
+      { tests: JSON.stringify(update.tests), verification: JSON.stringify(update.verification) },
+    ])
+      expect(
+        (await callToolInProcess(toolFactory(host), "update_key_information", input)).isError,
+      ).toBe(false);
+    expect(host.patches).toEqual([expected, expected]);
+    // A client that checks arguments against the published schema lets both through.
+    const { text } = await updateTool("verify");
+    expect(text).toContain("Accepted in place of `name`.");
+    expect(text).toContain("Accepted in place of `check`.");
+  });
+
+  test("a refused section is answered with a valid update of that section", async () => {
+    const host = fixedHost(view);
+    const broken: Record<string, unknown> = {
+      workDone: "Did the work",
+      notDone: "Nothing",
+      decisions: [{ decision: "x" }],
+      tests: [{ result: "passed" }],
+      issues: [{ issue: "x", resolution: "y", status: "done" }],
+      verification: { summary: "s", checks: [{ status: "passed" }] },
+    };
+    for (const [section, value] of Object.entries(broken)) {
+      const refused = await callToolInProcess(toolFactory(host), "update_key_information", {
+        [section]: value,
+      });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain(section);
+      const example = refused.text.split(`Example ${section} update\n`)[1]!.split("\n")[0]!;
+      expect(
+        (
+          await callToolInProcess(
+            toolFactory(host),
+            "update_key_information",
+            JSON.parse(example) as Record<string, unknown>,
+          )
+        ).isError,
+      ).toBe(false);
+    }
+    expect(host.patches).toHaveLength(Object.keys(broken).length);
   });
 
   test("accept sections sent as JSON text, and point at where broken JSON text fails", async () => {

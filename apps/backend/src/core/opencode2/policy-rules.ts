@@ -33,6 +33,8 @@ import {
   COORDINATOR_CONTROL_TOOL_NAMES,
   HOME_CONTROL_TOOL_NAMES,
 } from "@orkestrator/protocol/coordinator";
+import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
+import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-long-checks";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
@@ -171,8 +173,11 @@ function parseTurn(options: OpenCodeWorkflowResultTurn) {
 /**
  * The result tools a turn may call on `server`, its session's own result
  * server: each slot's submission and validation tool, status, a reviewer's
- * `report_finding`, a graph activation's extra tools, and mail. Everything
- * else on that server stays denied by the session's isolation rules
+ * `report_finding`, a graph activation's extra tools, mail, and the key
+ * information and long check tools a build pipeline stage's prompt asks for.
+ * The server lists those last two only to a stage that can use them, so
+ * allowing them here offers nothing to any other turn. Everything else on
+ * that server stays denied by the session's isolation rules
  * (`permissions.ts`), which also cover every other session's server.
  */
 export function openCodeWorkflowResultPermissionRules(
@@ -194,7 +199,12 @@ export function openCodeWorkflowResultPermissionRules(
           },
         ]
       : []),
-    ...[...workflowResultTurnToolNames(parsed.turn), ...AGENT_MAIL_TOOL_NAMES].map((tool) => ({
+    ...[
+      ...workflowResultTurnToolNames(parsed.turn),
+      ...AGENT_MAIL_TOOL_NAMES,
+      ...KEY_INFORMATION_TOOL_NAMES,
+      ...PIPELINE_LONG_CHECK_TOOL_NAMES,
+    ].map((tool) => ({
       permission: `${server}_${tool}`,
       pattern: "*",
       action: "allow" as const,

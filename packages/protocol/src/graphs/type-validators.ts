@@ -28,6 +28,7 @@ import {
   structuredReviewReportBudgetIssues,
 } from "../structured-review.js";
 import { TICKET_SECTION_LIMITS } from "../ticket-sections.js";
+import { WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS } from "../workflow-json-schema.js";
 import type { WorkflowResultValidationIssue } from "../workflow-results.js";
 
 export const GRAPH_BUILT_IN_VALIDATOR_IDS = [
@@ -88,7 +89,11 @@ const SHA_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 export const GRAPH_PR_TITLE_MAX_CHARS = 256;
 
 function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
+  return {
+    path: path.slice(0, 256),
+    code,
+    message: message.slice(0, WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS),
+  };
 }
 
 function record(value: unknown): value is Record<string, unknown> {

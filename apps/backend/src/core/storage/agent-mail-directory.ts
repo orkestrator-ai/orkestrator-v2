@@ -430,6 +430,30 @@ export class AgentMailboxDirectory {
       .map((mailbox) => mailbox.tabId);
   }
 
+  /**
+   * Whether a tab's agent can use agent mail: `ready` with a live mailbox,
+   * `never` for a tab whose agent can receive none (`agentMailCapabilities`),
+   * and `none` for a tab without one now. A tab can still gain one, for
+   * example once its agent is chosen; a background session's tab never does,
+   * but nothing on record tells the two apart.
+   */
+  async agentMailTabState(
+    environmentId: string,
+    tabId: string,
+  ): Promise<"ready" | "none" | "never"> {
+    const mailbox = (await this.store.environmentMailboxes(environmentId)).find(
+      (entry) => entry.tabId === tabId && !entry.tombstonedAt,
+    );
+    if (!mailbox) return "none";
+    if (mailbox.pipelineWorker && pipelineWorkerEnded(mailbox.pipelineWorker.status)) return "none";
+    if (agentMailCapabilities(mailbox.tabType, mailbox.agent, mailbox.locked).canPull)
+      return "ready";
+    // An open native tab still has its agent to choose.
+    return mailbox.tabType !== "agent-native" || (mailbox.agent && mailbox.locked)
+      ? "never"
+      : "none";
+  }
+
   async synchronizeAgentMailboxes(): Promise<void> {
     const [projects, environments, layoutsResult, coordinatorSnapshot, config, pipelineWorkerSets] =
       await Promise.all([

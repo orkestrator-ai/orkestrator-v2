@@ -3,7 +3,13 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
+import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-long-checks";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
+import type { GraphTypeDefinition } from "@orkestrator/protocol/graphs/types";
+import { STRUCTURED_REVIEW_REPORT_EXAMPLE } from "@orkestrator/protocol/structured-review-example";
 import { SUBORK_RESULT_KIND } from "@orkestrator/protocol/suborks";
+import { workflowResultInstruction } from "@orkestrator/protocol/workflow-results";
 import {
   startOpenCode2Fixture,
   type OpenCode2Fixture,
@@ -15,7 +21,9 @@ import {
   TEST_SECRET,
 } from "../credentials/service-test-support.js";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { createDiscoveryPrompt } from "../review/prompts.js";
 import { StorageService } from "../storage/service.js";
+import { graphOutputSlotInput } from "../workflows/result-graph-output.js";
 import { WorkflowResultService } from "../workflows/result-service.js";
 import { OpenCode2Client } from "./client.js";
 import {
@@ -89,7 +97,8 @@ let client: OpenCode2Client | undefined;
 beforeAll(async () => {
   if (!live) return;
   mcp = startMcpServer();
-  fixture = await startOpenCode2Fixture(binary!);
+  // A whole review prompt must fit.
+  fixture = await startOpenCode2Fixture(binary!, { contextTokens: 200_000 });
   client = new OpenCode2Client({
     baseUrl: fixture.baseUrl,
     password: fixture.password,
@@ -120,6 +129,40 @@ async function settled(id: string, requestId: string, timeoutMs = 30_000) {
 /** The tool result the model was handed after its call in this turn. */
 function lastToolResult(): string {
   return fixture!.model.calls.findLast((call) => call.toolResult !== undefined)?.toolResult ?? "";
+}
+
+/** The real result server over its own data folder, stopped and removed after `run`. */
+async function withResultServer(
+  run: (results: WorkflowResultService, tools: AgentToolsServer) => Promise<void>,
+) {
+  const dataDir = await mkdtemp(join(tmpdir(), "opencode2-result-server-"));
+  const results = new WorkflowResultService(dataDir);
+  const storage = new StorageService(dataDir);
+  const tools = new AgentToolsServer(storage, "127.0.0.1", results);
+  try {
+    await tools.start();
+    await run(results, tools);
+  } finally {
+    await tools.stop();
+    results.closeStorage();
+    await storage.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
+
+const RESULT_SCOPE = { environmentId: "e1", projectId: "p1", provider: "opencode" } as const;
+
+/** Every prompt and instruction the model was given since call `from`, as one text. */
+function modelInput(from: number): string {
+  return JSON.stringify(
+    fixture!.model.calls
+      .slice(from)
+      .map(({ userTexts, systemTexts, lastUserContent }) => [
+        userTexts,
+        systemTexts,
+        lastUserContent,
+      ]),
+  );
 }
 
 const POLICY = () =>
@@ -228,11 +271,7 @@ liveTest(
 liveTest(
   "the real result server takes a session's result without a key and refuses its sub-agent and other sessions",
   async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "opencode2-result-session-"));
-    const results = new WorkflowResultService(dataDir);
-    const tools = new AgentToolsServer(new StorageService(dataDir), "127.0.0.1", results);
-    try {
-      await tools.start();
+    await withResultServer(async (results, tools) => {
       const p = provider!;
       const attempt = async () => {
         const resultKey = crypto.randomUUID();
@@ -279,10 +318,235 @@ liveTest(
         value: { answer: "mine" },
       });
       expect(await results.structured(other.resultKey)).toBeNull();
-    } finally {
-      await tools.stop();
-      await rm(dataDir, { recursive: true, force: true });
-    }
+    });
+  },
+  120_000,
+);
+
+liveTest(
+  "a read-only reviewer submits its report to the real result server, and its prompt holds no key or credential",
+  async () => {
+    await withResultServer(async (results, tools) => {
+      const p = provider!;
+      const resultKey = crypto.randomUUID();
+      await results.prepare({ ...RESULT_SCOPE, resultKey, kind: "review-report" });
+      const agentMcp = tools.workflowResultConnection("e1", "p1", "host", resultKey, "opencode");
+      const id = await p.createSession("review", "report", {
+        model: "fixture/fixture",
+        policy: POLICY(),
+        reviewerSession: true,
+      });
+      const server = openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
+      const review = createDiscoveryPrompt({
+        reviewPackage: {
+          kind: "file",
+          id: "package-1",
+          round: 1,
+          preparedAt: "2026-12-01T00:00:00.000Z",
+          targetBranch: "main",
+          baseRef: "a".repeat(40),
+          headRef: "b".repeat(40),
+          filePath: "package.json",
+          sha256: "c".repeat(64),
+          bytes: 2,
+          changedFileCount: 1,
+          limitations: [],
+        },
+      });
+      // As a review dispatches it: a session-bound connection's instruction names no key.
+      const prompt = `${review}\n\n${workflowResultInstruction("review-report", resultKey, {
+        keyless: agentMcp.sessionBound,
+        provisionalFindings: true,
+      })}`;
+      const from = fixture!.model.calls.length;
+      const turn = { agentMcp, workflowResultTool: "submit_review_report" };
+      const send = async (requestId: string, text: string, result: unknown) => {
+        await p.send(
+          id,
+          `${text}\nRUN_TOOL:${server}_submit_review_report ${JSON.stringify({ result })}`,
+          { requestId, readOnly: true, workflowResultKey: resultKey, ...turn },
+        );
+        await settled(id, requestId);
+      };
+      await p.prepareDispatch(id, turn);
+
+      // A wrong field comes back named, with what was expected and an example.
+      const { reviewScope } = STRUCTURED_REVIEW_REPORT_EXAMPLE;
+      await send("report-1", prompt, {
+        ...STRUCTURED_REVIEW_REPORT_EXAMPLE,
+        reviewScope: { ...reviewScope, commit: "b".repeat(40) },
+      });
+      expect(lastToolResult()).toContain("$.reviewScope.commit");
+      expect(lastToolResult()).toContain("Example: ");
+      expect(await results.structured(resultKey)).toBeNull();
+
+      await send("report-2", "Correct the report.", STRUCTURED_REVIEW_REPORT_EXAMPLE);
+      expect(await results.structured(resultKey)).toMatchObject({
+        ok: true,
+        value: { reviewSummary: STRUCTURED_REVIEW_REPORT_EXAMPLE.reviewSummary },
+      });
+
+      const given = modelInput(from);
+      expect(given).toContain("independent native code-review pass");
+      expect(given).not.toContain(resultKey);
+      for (const token of [agentMcp.token, agentMcp.sessionToken?.(id)])
+        expect(given).not.toContain(token!);
+      // Nor did the turn stop being read-only.
+      const offered = fixture!.model.calls.findLast((call) => call.lastRole === "user")!.tools;
+      expect(offered).not.toContain("write");
+      expect(offered).not.toContain("edit");
+    });
+  },
+  120_000,
+);
+
+const LONG_OUTPUT = "database_migration_plan_for_the_review_".padEnd(48, "a");
+const LONG_OUTPUT_TWIN = `${LONG_OUTPUT.slice(0, 47)}b`;
+const NOTE_TYPE: GraphTypeDefinition = {
+  ref: "note@1",
+  name: "note",
+  version: 1,
+  family: "unknown",
+  sources: [],
+  builtIn: false,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["note"],
+    properties: { note: { type: "string" } },
+  },
+  storage: "value",
+  budgets: { maxBytes: 4_096 },
+};
+
+for (const ports of [[LONG_OUTPUT], [LONG_OUTPUT, LONG_OUTPUT_TWIN]])
+  liveTest(
+    `${ports.length === 1 ? "a 48-character graph output is" : "two 48-character graph outputs that start the same are"} validated and submitted by short tool names`,
+    async () => {
+      await withResultServer(async (results, tools) => {
+        const p = provider!;
+        const slots = ports.map((name) => {
+          expect(name).toHaveLength(48);
+          const resultKey = crypto.randomUUID();
+          const slot = graphOutputSlotInput({ ...RESULT_SCOPE, resultKey }, { name }, NOTE_TYPE);
+          return { name, resultKey, slot, tools: graphOutputToolNames(name, { short: true }) };
+        });
+        for (const { slot } of slots) await results.prepare(slot);
+        const keys = slots.map(({ resultKey }) => resultKey);
+        const agentMcp =
+          keys.length === 1
+            ? tools.workflowResultConnection("e1", "p1", "host", keys[0]!, "opencode")
+            : tools.workflowResultActivationConnection("e1", "p1", "host", keys, "opencode");
+        const turn = {
+          agentMcp,
+          workflowResultTool: slots[0]!.tools.submit,
+          workflowResultSlots: slots.map(({ tools: names, resultKey }) => ({
+            tool: names.submit,
+            resultKey,
+          })),
+        };
+        const id = await p.createSession("build", "graph step", { model: "fixture/fixture" });
+        const server = openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
+        await p.prepareDispatch(id, turn);
+        const call = async (requestId: string, tool: string, note: string) => {
+          await p.send(id, `RUN_TOOL:${server}_${tool} ${JSON.stringify({ result: { note } })}`, {
+            requestId,
+            workflowResultKey: keys[0]!,
+            ...turn,
+          });
+          await settled(id, requestId);
+        };
+
+        for (const [index, { name, resultKey, tools: names }] of slots.entries()) {
+          await call(`validate-${index}`, names.validate, `for ${name}`);
+          expect(lastToolResult()).toContain("validatedDigest");
+          // A check accepts nothing.
+          expect(await results.structured(resultKey)).toBeNull();
+        }
+        const offered = fixture!.model.calls.findLast((entry) => entry.lastRole === "user")!.tools;
+        for (const { name, tools: names } of slots) {
+          expect(offered).toContain(`${server}_${names.submit}`);
+          expect(offered).toContain(`${server}_${names.validate}`);
+          expect(offered).not.toContain(`${server}_${graphOutputToolNames(name).submit}`);
+        }
+        for (const tool of offered) expect(tool.length).toBeLessThanOrEqual(64);
+
+        // Last output first, so a result that went to the wrong output shows.
+        for (const [index, { name, resultKey, tools: names }] of [...slots.entries()].reverse()) {
+          await call(`submit-${index}`, names.submit, `for ${name}`);
+          expect(await results.structured(resultKey)).toMatchObject({
+            ok: true,
+            value: { note: `for ${name}` },
+          });
+          for (const earlier of slots.slice(0, index))
+            expect(await results.structured(earlier.resultKey)).toBeNull();
+        }
+      });
+    },
+    120_000,
+  );
+
+liveTest(
+  "a pipeline stage's result turn can use the key information and long check tools its prompt names",
+  async () => {
+    await withResultServer(async (results, tools) => {
+      const p = provider!;
+      const updates: unknown[] = [];
+      const view = {
+        pipelineId: "pipeline",
+        taskTitle: "Fixture",
+        phase: "verifying" as const,
+        round: 1,
+        maxRounds: 1,
+        author: "verify" as const,
+        keyInformation: null,
+      };
+      tools.setKeyInformationToolHost({
+        read: async () => view,
+        update: async (_scope, patch) => {
+          updates.push(patch);
+          return view;
+        },
+      });
+      let offer: "start" | false = "start";
+      tools.setLongCheckToolHost({
+        offer: async () => offer,
+        list: async () => ({ pipelineId: "pipeline", checks: [] }),
+        start: async () => {
+          throw new Error("unexpected long check");
+        },
+      });
+      const id = await p.createSession("verify", "stage", { model: "fixture/fixture" });
+      const server = openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, id);
+      const call = async (requestId: string, tool: string, args: object) => {
+        const resultKey = crypto.randomUUID();
+        await results.prepare({ ...RESULT_SCOPE, resultKey, kind: "verification-result" });
+        const agentMcp = tools.workflowResultConnection("e1", "p1", "host", resultKey, "opencode");
+        const turn = { agentMcp, workflowResultTool: "submit_verification_result" };
+        await p.prepareDispatch(id, turn);
+        await p.send(id, `RUN_TOOL:${server}_${tool} ${JSON.stringify(args)}`, {
+          requestId,
+          workflowResultKey: resultKey,
+          ...turn,
+        });
+        await settled(id, requestId);
+        return fixture!.model.calls.findLast((entry) => entry.lastRole === "user")!.tools;
+      };
+
+      const offered = await call("stage-1", "update_key_information", { notDone: ["Nothing"] });
+      for (const tool of [...KEY_INFORMATION_TOOL_NAMES, ...PIPELINE_LONG_CHECK_TOOL_NAMES])
+        expect(offered).toContain(`${server}_${tool}`);
+      expect(updates).toHaveLength(1);
+      await call("stage-2", "get_long_checks", {});
+      expect(lastToolResult()).toContain('"checks":[]');
+
+      // Where a long check cannot run, the turn is not offered one.
+      offer = false;
+      const local = await call("stage-3", "get_key_information", {});
+      expect(local).toContain(`${server}_get_key_information`);
+      for (const tool of PIPELINE_LONG_CHECK_TOOL_NAMES)
+        expect(local).not.toContain(`${server}_${tool}`);
+    });
   },
   120_000,
 );

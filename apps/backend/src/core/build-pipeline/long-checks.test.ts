@@ -64,7 +64,7 @@ const scope = {
 };
 
 /** A fake worker: start and status answer from `state`, recording every call. */
-function fakeWorld(initial: BuildPipeline) {
+function fakeWorld(initial: BuildPipeline, policyAllows = true) {
   let current = structuredClone(initial);
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
   const state: { answer: (run: ReviewValidationRun) => unknown; fail?: string } = {
@@ -87,7 +87,9 @@ function fakeWorld(initial: BuildPipeline) {
       return current;
     },
     invoke,
-    assertExecutionAllowed: async () => {},
+    assertExecutionAllowed: async () => {
+      if (!policyAllows) throw new Error("Detached long checks require a container");
+    },
   });
   return {
     host,
@@ -99,6 +101,43 @@ function fakeWorld(initial: BuildPipeline) {
     },
   };
 }
+
+describe("which long check tools a caller is offered", () => {
+  const withSession = (session: Partial<PipelineSession>, rest: Partial<BuildPipeline> = {}) => {
+    const base = pipeline(rest);
+    return { ...base, sessions: [{ ...base.sessions[0]!, ...session }] };
+  };
+  const shared = { environmentId: scope.environmentId, projectId: scope.projectId };
+  const offer = (value: BuildPipeline, policyAllows = true, caller = scope as typeof shared) =>
+    fakeWorld(value, policyAllows).host.offer(caller);
+
+  test("a stage in a container that may run one is offered both", async () => {
+    expect(await offer(pipeline())).toBe("start");
+    expect(await offer(pipeline(), true, shared)).toBe("start");
+    // Tools are listed before a new stage's session is on the record.
+    expect(await offer(pipeline({ sessions: [], currentSessionIndex: -1 }))).toBe("start");
+  });
+
+  test("a local environment is offered nothing, or only the checks there are to read", async () => {
+    expect(await offer(pipeline(), false)).toBe(false);
+    expect(await offer(pipeline(), false, shared)).toBe(false);
+    const earlier = fakeWorld(pipeline());
+    await earlier.host.start(scope, { name: "parity", commands: [{ command: "true" }] });
+    expect(await offer(earlier.pipeline, false)).toBe("read");
+  });
+
+  test("a stage that can never start one is not offered it", async () => {
+    for (const phase of ["reviewing", "creating-pr", "preparing-package", "complete"] as const)
+      expect(await offer(pipeline({ phase }))).toBe(false);
+    expect(await offer(withSession({ detachedLongChecksAllowed: undefined }))).toBe(false);
+    // The shared connection lives on into stages that can.
+    expect(await offer(pipeline({ phase: "reviewing" }), true, shared)).toBe("start");
+  });
+
+  test("an environment no pipeline owns is offered nothing", async () => {
+    expect(await offer(pipeline({ environmentId: "other" }))).toBe(false);
+  });
+});
 
 function completed(run: ReviewValidationRun, status: "passed" | "failed"): ReviewValidationRun {
   return {

@@ -627,7 +627,10 @@ written:
   record a reason.
 
 `update_key_information` refuses an ill-formed call with what was wrong,
-the fields it expects, and a valid JSON verification example. A section sent
+the fields it expects, and a valid JSON example of each section at fault. A
+`verification` entry may name itself with `name` or `check` in both lists:
+`tests` stores it as `name` and `checks` as `check`, and an entry that sends
+both keeps its list's own. A section sent
 as JSON text is accepted if it decodes to the expected shape. For broken JSON,
 the refusal gives the character, line and column within that text and names the
 object or array the caller should send.
@@ -657,7 +660,13 @@ Stage agents keep it through two agent tools, `get_key_information` and
 `update_key_information` (`build-pipeline/key-information-tools.ts`). They are
 listed only to a credential whose environment a build pipeline owns, on the
 general agent server and on a stage turn's workflow-result server, so a stage
-reaches them on whichever connection its turn runs. Codex approves them
+reaches them on whichever connection its turn runs. OpenCode's result turns
+allow them by name ([agent-engines.md](agent-engines.md#opencode-result-connections)). The list
+offers a stage only the fields it can use (`keyInformationOffer`): Build gets
+them all, Rework and Address Findings get no `continueReview`, `stopKind` or
+`stopReason`, and the other stages get no `summary` either. A shared
+connection outlives a stage, so it lists every field. A call is still checked
+against all fields, so one sent anyway gets the reason below. Codex approves them
 without asking, as it does the mail and artifact tools: they write only the
 pipeline record. An update names the sections it replaces; `issues` and
 `verification` replace the current round's entries only. The backend records

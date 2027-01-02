@@ -14,6 +14,7 @@
  * a schema change that this template does not follow fails there first.
  */
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
+import { STRUCTURED_REVIEW_REPORT_EXAMPLE } from "@orkestrator/protocol/structured-review-example";
 import { CONSOLIDATION_SCOPE_LIST_FIELDS } from "./consolidation-scope.js";
 
 /** The source ID strings the template cites, for the test's trusted context. */
@@ -23,17 +24,13 @@ export const CONSOLIDATED_REVIEW_EXAMPLE_SOURCE_IDS = Object.freeze({
 });
 
 /**
- * The wire shape, as a submission carries it (nullable fields as `null`), not
- * the parsed `StructuredReviewReport`, which reads those as absent.
+ * The reviewers' own template (`structured-review/example.ts`) with what only
+ * a consolidation has: cited source IDs, and wording for merged reports.
  */
 export const CONSOLIDATED_REVIEW_EXAMPLE = {
+  ...STRUCTURED_REVIEW_REPORT_EXAMPLE,
   reviewScope: {
-    targetBranch: "<target branch>",
-    baseRef: "<base SHA>...<head SHA>",
-    commit: { sha: "<head SHA>", subject: "<head commit subject>" },
-    filesReviewed: ["<path/of/a/reviewed/file.ts>"],
-    filesSkipped: [{ file: "<path/of/a/skipped/file>", reason: "<why it was skipped>" }],
-    filesLeftUncommitted: [],
+    ...STRUCTURED_REVIEW_REPORT_EXAMPLE.reviewScope,
     commandsRun: [
       {
         command: "<command a reviewer ran>",
@@ -41,79 +38,17 @@ export const CONSOLIDATED_REVIEW_EXAMPLE = {
         summary: "<what it showed>",
       },
     ],
-    commandsNotRun: [{ command: "<command not run>", reason: "<why not>" }],
     limitations: ["<what the reviews could not cover>"],
-    outcome: "reviewed",
-    blockedReason: null,
   },
-  whatChanged: {
-    overview: "<two to four sentences: what the change does and why>",
-    before: "<the relevant behaviour before the change>",
-    after: "<the relevant behaviour after the change>",
-    keyCodeChanges: [
-      {
-        file: "<path/of/a/changed/file.ts>",
-        line: 42,
-        description: "<how this code change produces the behaviour>",
-      },
-    ],
-    userImpact: "<who or what is affected>",
-  },
-  riskProfile: {
-    changeTypes: ["bugfix"],
-    riskAreas: ["<an affected domain or hazard>"],
-    overallRisk: "medium",
-    reasoning: "<why the change carries that risk>",
-  },
-  testResults: {
-    total: 3,
-    passed: 2,
-    failed: 1,
-    notRun: 0,
-    failures: [
-      {
-        testName: "<failing test name>",
-        file: "<path/of/the/test.ts>",
-        errorMessage: "<its failure message>",
-      },
-    ],
-  },
-  strengths: [
-    {
-      description: "<a strength of the change>",
-      file: "<path/of/the/file.ts>",
-      line: null,
-    },
-  ],
-  issues: [
-    {
-      severity: "P1",
-      confidence: 90,
-      category: "correctness",
-      title: "<one-line title>",
-      file: "<path/of/the/file.ts>",
-      line: 17,
-      symbol: "<function or symbol name, or an empty string>",
-      description: "<what is wrong>",
-      evidence: "<the evidence the reviewers gave>",
-      suggestion: "<the recommended fix>",
-      verification: "<how to confirm the fix>",
-      alternativeFixes: ["<another fix>"],
-      reviewModels: null,
-      reviewSourceIds: [CONSOLIDATED_REVIEW_EXAMPLE_SOURCE_IDS.issue],
-    },
-  ],
-  testCoverageGaps: [
-    {
-      file: "<path/of/the/untested/file.ts>",
-      untestedBehavior: "<the behaviour no test covers>",
-      reviewModels: null,
-      reviewSourceIds: [CONSOLIDATED_REVIEW_EXAMPLE_SOURCE_IDS.coverageGap],
-    },
-  ],
-  verdict: { ready: "with-fixes", reasoning: "<why, citing the findings>" },
-  summaryOfChange: "<one paragraph on the change>",
-  reviewSummary: "<one paragraph on the review's conclusions>",
+  issues: STRUCTURED_REVIEW_REPORT_EXAMPLE.issues.map((issue) => ({
+    ...issue,
+    evidence: "<the evidence the reviewers gave>",
+    reviewSourceIds: [CONSOLIDATED_REVIEW_EXAMPLE_SOURCE_IDS.issue],
+  })),
+  testCoverageGaps: STRUCTURED_REVIEW_REPORT_EXAMPLE.testCoverageGaps.map((gap) => ({
+    ...gap,
+    reviewSourceIds: [CONSOLIDATED_REVIEW_EXAMPLE_SOURCE_IDS.coverageGap],
+  })),
 };
 
 /**
@@ -165,7 +100,7 @@ export function consolidatedReviewExampleSection(
     : "";
   return `## Consolidated report shape
 
-The JSON below has the exact shape the consolidated report must have: every required key at every level, the enum spellings, and \`null\` where a nullable field has no value. It is a shape template, not content. Replace every \`<...>\` string with content from the reviewer reports, use as many array entries as the reports need (including none), and copy real \`reviewSourceIds\` values from the source findings. Its authoritative JSON Schema is the result's own schema (the submission tool's input schema when a result tool is assigned).${filledNote}
+The JSON below has the exact shape the consolidated report must have: every required key at every level, the enum spellings, and \`null\` where a nullable field has no value. It is a shape template, not content. Replace every \`<...>\` string with content from the reviewer reports, use as many array entries as the reports need (including none), and copy real \`reviewSourceIds\` values from the source findings: an entry of \`issues\` cites only source issues, and an entry of \`testCoverageGaps\` only source coverage gaps. Its authoritative JSON Schema is the result's own schema (the submission tool's input schema when a result tool is assigned).${filledNote}
 
 \`\`\`json
 ${JSON.stringify(example, null, 2)}

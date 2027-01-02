@@ -18,6 +18,16 @@
  */
 import { McpServer } from "@modelcontextprotocol/server";
 import type { AgentToolScope } from "./agent-tools.js";
+import type { AgentMailOffer } from "./agent-tools-messaging.js";
+import type {
+  BuildPipelineKeyInformationHost,
+  BuildPipelineLongCheckHost,
+  LongCheckOffer,
+} from "./build-pipeline/index.js";
+import {
+  type KeyInformationOffer,
+  keyInformationOffer,
+} from "./build-pipeline/key-information-tools.js";
 
 /** Most lists kept. Each general-server list is about 53 KB serialized. */
 export const AGENT_TOOL_LIST_CACHE_MAX_ENTRIES = 128;
@@ -27,7 +37,8 @@ export const AGENT_TOOL_LIST_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 /** Every decision of the general server that changes its tool list. */
 export type AgentToolListGates = {
   remoteShell: boolean;
-  messaging: boolean;
+  /** Whether the tab has a mailbox, which the mail tools' texts say; false without them. */
+  messaging: AgentMailOffer | false;
   scheduling: boolean;
   /** Null without annotation tools; else whether the result diff is advertised. */
   annotations: boolean | null;
@@ -39,8 +50,9 @@ export type AgentToolListGates = {
   suborks: boolean;
   machine: boolean;
   schedules: boolean;
-  keyInformation: boolean;
-  longChecks: boolean;
+  /** Which of its fields and tools the caller is offered; false when none. */
+  keyInformation: KeyInformationOffer | false;
+  longChecks: LongCheckOffer | false;
   linearFiles: boolean;
 };
 
@@ -205,8 +217,8 @@ export async function lookUpToolList(
   scope: AgentToolScope,
   decided: Omit<AgentToolListGates, keyof HelperGates>,
   probes: {
-    keyInformation: { read(scope: GateProbe): Promise<unknown> } | null;
-    longChecks: { owns(scope: GateProbe): Promise<boolean> } | null;
+    keyInformation: Pick<BuildPipelineKeyInformationHost, "read"> | null;
+    longChecks: Pick<BuildPipelineLongCheckHost, "offer"> | null;
     linearFiles: { offered(scope: GateProbe): Promise<boolean> } | null;
   },
 ): Promise<{
@@ -214,9 +226,13 @@ export async function lookUpToolList(
   keep(server: McpServer): (registered: HelperGates) => void;
 }> {
   const probeScope = { environmentId: scope.environmentId, projectId: scope.projectId };
+  // A tab's stage decides what it is offered; see `keyInformationOffer`.
+  const caller = scope.tabId ? { ...probeScope, tabId: scope.tabId } : probeScope;
   const predicted: HelperGates = {
-    keyInformation: !!(await probes.keyInformation?.read(probeScope).catch(() => null)),
-    longChecks: !!(await probes.longChecks?.owns(probeScope).catch(() => false)),
+    keyInformation: probes.keyInformation
+      ? await keyInformationOffer(probes.keyInformation, caller)
+      : false,
+    longChecks: (await probes.longChecks?.offer(caller).catch(() => false as const)) ?? false,
     linearFiles: !!(await probes.linearFiles?.offered(probeScope).catch(() => false)),
   };
   const key = agentToolListKey(scope, { ...decided, ...predicted });

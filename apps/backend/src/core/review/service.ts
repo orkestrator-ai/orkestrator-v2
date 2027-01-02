@@ -53,6 +53,7 @@ import { recoveredDispatchAcceptance } from "../provider-dispatch-recovery.js";
 import {
   newReviewValidationRun,
   parseReviewValidationPlan,
+  ReviewValidationPlanError,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
 import {
@@ -690,7 +691,9 @@ class FixResultValidationError extends Error {
       errorMessage(error),
       "$",
       undefined,
-      error instanceof FixReportBlockedError ? error.issues : undefined,
+      error instanceof FixReportBlockedError || error instanceof ReviewValidationPlanError
+        ? error.issues
+        : undefined,
     );
   }
 }
@@ -5838,7 +5841,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             token,
             request,
             session,
-            new FixResultValidationError(errorMessage(error)),
+            FixResultValidationError.from(error),
           );
           return;
         }

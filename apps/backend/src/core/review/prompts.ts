@@ -3,7 +3,7 @@ import { REVIEW_RECONCILIATION_JSON_SCHEMA } from "@orkestrator/protocol/structu
 import {
   buildReviewAnalysisSections,
   buildReviewInstructionBlock,
-  buildStructuredReviewOutputGuide,
+  buildReviewerReportGuide,
   type PersistedReviewPackage,
   type ReviewPackageReference,
   type ReviewPackageContext,
@@ -281,7 +281,7 @@ ${buildReviewAnalysisSections({
   testCoverage: input.testCoverage,
 })}
 
-${buildStructuredReviewOutputGuide()}`;
+${buildReviewerReportGuide()}`;
 }
 
 /**

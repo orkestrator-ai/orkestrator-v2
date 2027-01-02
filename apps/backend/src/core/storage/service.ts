@@ -2256,6 +2256,10 @@ export class StorageService {
     return this.repos.agentMailboxes.listAgentMailPullTabIds(environmentId, options);
   }
 
+  agentMailTabState(environmentId: string, tabId: string): Promise<"ready" | "none" | "never"> {
+    return this.repos.agentMailboxes.agentMailTabState(environmentId, tabId);
+  }
+
   /** Whether a build pipeline's workers changed since the mailbox directory last synced. */
   agentMailPipelineWorkersStale(): Promise<boolean> {
     return this.repos.agentMailboxes.pipelineWorkerMailboxesStale();

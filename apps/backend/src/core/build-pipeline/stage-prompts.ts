@@ -38,6 +38,8 @@ import type { ReviewPackageReference } from "@orkestrator/protocol/review-workfl
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { sessionAgent, VERIFICATION_SCHEMA } from "./service-helpers.js";
+import { longChecksAvailable } from "./long-checks.js";
+import { detachedLongCheckPolicyAllows } from "../native-agent/index.js";
 import { forcePushExpectedHead, forcePushUpstream } from "./code-rewind.js";
 import {
   addressFindingsReportPrompt,
@@ -289,6 +291,10 @@ export class BuildPipelineStagePrompts {
           verificationAddressFindingsReport(pipeline),
           await this.validationAncestry(pipeline, worktree),
           roundAddressFindingsSession(pipeline)?.addressFindingsPreExistingFailures,
+          longChecksAvailable(
+            pipeline,
+            detachedLongCheckPolicyAllows(await this.ctx.executionPolicy(pipeline)),
+          ),
         ),
         schema: VERIFICATION_SCHEMA,
         images: pipeline.taskSnapshot.images,

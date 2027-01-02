@@ -434,6 +434,7 @@ describe("prompt contract edge cases", () => {
     expect(prompt).toContain("Read the review package");
     // Fixed instructions and the shared rubric only; the 850 KB package stays on disk.
     expect(prompt.length).toBeLessThan(15_000);
+    expect(prompt).toContain("This is a complete valid report.");
     expect(prompt).not.toContain("completeDiff");
     expect(prompt).toContain("Private ticket context");
     expect(prompt).toContain("immediately before dispatch");

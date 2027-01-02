@@ -224,8 +224,8 @@ describe("relaunchApplication", () => {
       install(): Promise<void>;
       /** Ends the app that the waiter watches. */
       quit(): Promise<void>;
-      /** How often the program was started. */
-      starts(): Promise<number>;
+      /** One entry for every start of the program: whether the lock was still there then. */
+      starts(): Promise<string[]>;
       finished(): Promise<unknown>;
     }) => Promise<void>,
   ) {
@@ -235,7 +235,11 @@ describe("relaunchApplication", () => {
     const lock = path.join(directory, "db.lck");
     const started = path.join(directory, "started");
     const install = () =>
-      writeFile(program, `#!/bin/sh\necho "$@" >> "${started}"\n`, { mode: 0o755 });
+      writeFile(
+        program,
+        `#!/bin/sh\nif [ -e "${lock}" ]; then echo "$@ locked" >> "${started}"; else echo "$@ free" >> "${started}"; fi\n`,
+        { mode: 0o755 },
+      );
     let waiter: ReturnType<typeof Bun.spawn> | undefined;
     try {
       await install();
@@ -266,8 +270,8 @@ describe("relaunchApplication", () => {
         },
         starts: async () =>
           (await Bun.file(started).exists())
-            ? (await readFile(started, "utf8")).split("--flag\n").length - 1
-            : 0,
+            ? (await readFile(started, "utf8")).split("\n").filter(Boolean)
+            : [],
         finished: () => waiter!.exited,
       });
     } finally {
@@ -290,10 +294,10 @@ describe("relaunchApplication", () => {
         // Back, but perhaps not complete while the lock is there.
         await install();
         await Bun.sleep(1_200);
-        expect(await starts()).toBe(0);
         await rm(lock);
         await finished();
-        expect(await starts()).toBe(1);
+        // Started once, and only after the lock had gone.
+        expect(await starts()).toEqual(["--flag free"]);
       }),
     30_000,
   );
@@ -305,7 +309,7 @@ describe("relaunchApplication", () => {
         await writeFile(lock, "");
         await quit();
         await finished();
-        expect(await starts()).toBe(1);
+        expect(await starts()).toEqual(["--flag locked"]);
       }),
     30_000,
   );

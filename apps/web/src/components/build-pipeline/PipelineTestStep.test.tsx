@@ -1,6 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ChangeTestItem, ChangeTestStopCause } from "@orkestrator/protocol/change-tests";
+import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
+import {
+  collectRefusedEntries,
+  KEPT_ENTRY_NOTE_PREFIX,
+  keepDroppedEntries,
+} from "@orkestrator/protocol/fix-report-entries";
 import { testResults } from "@orkestrator/protocol/test-results";
 import type { ReviewValidationTestSummary } from "@orkestrator/protocol/review-workflow";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
@@ -553,7 +559,10 @@ describe("the Test step in the pipeline tab", () => {
               summary: "Added the rounding rule.",
               filesChanged: ["src/totals.ts"],
               commandsRun: [],
-              notes: [],
+              notes: [
+                `${KEPT_ENTRY_NOTE_PREFIX}failed check \`bun run lint\` (2 errors.)`,
+                "Kept the old export.",
+              ],
               limitations: [],
             },
           }),
@@ -563,6 +572,57 @@ describe("the Test step in the pipeline tab", () => {
       }),
     );
     selectNode("Build");
-    expect(screen.getByTestId("pipeline-address-report").textContent).toContain("Build report");
+    const report = screen.getByTestId("pipeline-address-report");
+    expect(report.textContent).toContain("Build report");
+    // An entry left out after a refusal shows in the closed line and has its own section.
+    expect(report.querySelector("summary")!.textContent).toContain("1 left out");
+    const kept = within(report).getByTestId("kept-report-entries");
+    expect(kept.textContent).toContain("failed check `bun run lint` (2 errors.)");
+    expect(kept.textContent).not.toContain(KEPT_ENTRY_NOTE_PREFIX.trim());
+    expect(kept.textContent).not.toContain("Kept the old export.");
+    expect(report.querySelector('[aria-label="Notes"]')!.textContent).toBe(
+      "NotesKept the old export.",
+    );
+  });
+
+  test.each([
+    [7, 7],
+    [12, 12],
+    [30, 25],
+  ])("counts %i entries a report left out, in %i lines", (left, lines) => {
+    const report = {
+      complete: true,
+      summary: "Added the rounding rule.",
+      filesChanged: [],
+      commandsRun: [],
+      notes: ["Kept the old export."],
+      limitations: [] as string[],
+    };
+    const limitations = Array.from({ length: left }, (_, index) => `Case ${index} is not tested.`);
+    // Through the backend's own steps: many entries share a note.
+    const implementationReport = boundPipelineAddressFindingsResult(
+      keepDroppedEntries(report, collectRefusedEntries([], { ...report, limitations })),
+    );
+    renderPipelineTab(
+      testsLastBuild({
+        phase: "reviewing",
+        sessions: [
+          session("build", "b", 1, { implementationReport }),
+          session("review", "r", 60, { status: "running", completedAt: undefined }),
+        ],
+        currentSessionIndex: 1,
+      }),
+    );
+    selectNode("Build");
+    const shown = screen.getByTestId("pipeline-address-report");
+    expect(shown.querySelector("summary")!.textContent).toContain(`${left} left out`);
+    const items = within(shown).getByTestId("kept-report-entries").querySelectorAll("li");
+    expect(items).toHaveLength(lines);
+    expect(items[0]!.textContent).toBe("limitation: Case 0 is not tested.");
+    expect(items[lines - 1]!.textContent).toBe(
+      left === lines
+        ? `limitation: Case ${left - 1} is not tested.`
+        : `${left - lines + 1} more failed checks or limitations`,
+    );
   });
 });

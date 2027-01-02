@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { ProjectMachineNeeds } from "@orkestrator/protocol/contract/domains/projects";
+
 import { nodeEnvironment, qaRun } from "../../scripts/qa-command-nodes-support";
 import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
 import { enterPortableWorkerShell } from "../helpers/child-environment";
@@ -14,23 +16,72 @@ import { enterPortableWorkerShell } from "../helpers/child-environment";
 let restore = () => {};
 afterEach(() => restore());
 
-/** Runs one check over a command node that answers the read with `read`. */
+/**
+ * A command node that answers each command the tool asks as a real one does.
+ * The leaf behind it answers everything it is asked with `read`. The tool
+ * turns most errors into its own wording, so `assertKnown` names any command
+ * this stand-in has no answer for.
+ */
+function commandNode(read: () => unknown) {
+  const unknown: string[] = [];
+  const refuse = (command: string): never => {
+    unknown.push(command);
+    throw new Error(`Unknown command: ${command}`);
+  };
+  const leaf = (command: string): unknown => {
+    switch (command) {
+      case "get_node_diagnostics":
+      // What the tool asks a machine whose diagnostics it could not read.
+      case "get_host_maintenance":
+      case "get_github_cli_status":
+      case "get_agent_sign_in_status":
+        return read();
+      default:
+        return refuse(`invoke_on_node ${command}`);
+    }
+  };
+  const call = (async (command: string, args: Record<string, unknown> = {}) => {
+    switch (command) {
+      case "get_node_status":
+        return { nodeId: "bk_desk", mode: "command" };
+      case "get_project_machine_needs":
+        return { needs: [], checks: [], problem: null } satisfies ProjectMachineNeeds;
+      case "invoke_on_node":
+        return leaf(String(args.command));
+      default:
+        return refuse(command);
+    }
+  }) as Parameters<typeof diagnosticsTool>[0];
+  const assertKnown = () => {
+    if (unknown.length) throw new Error(`The stand-in has no answer for: ${unknown.join(", ")}`);
+  };
+  return { call, assertKnown };
+}
+
+/** Runs one check over a command node whose leaf answers the read with `read`. */
 async function printed(read: () => unknown): Promise<string> {
   const lines: string[] = [];
   const spy = spyOn(console, "log").mockImplementation((...args) => {
     lines.push(args.join(" "));
   });
   restore = () => spy.mockRestore();
-  const call = (async (command: string) =>
-    command === "get_node_status" ? { nodeId: "bk_desk", mode: "command" } : read()) as Parameters<
-    typeof diagnosticsTool
-  >[0];
+  const { call, assertKnown } = commandNode(read);
   const { check } = qaRun("test");
   await checkRead(check, diagnosticsTool(call), "bk_leaf", "now").catch((error: Error) =>
     lines.push(error.message),
   );
+  assertKnown();
   return lines.join("\n");
 }
+
+test("a command the stand-in does not know is named", async () => {
+  const { call, assertKnown } = commandNode(() => null);
+  await call("get_node_status");
+  expect(assertKnown).not.toThrow();
+  await call("get_new_thing").catch(() => {});
+  await call("invoke_on_node", { command: "get_leaf_thing" }).catch(() => {});
+  expect(assertKnown).toThrow("no answer for: get_new_thing, invoke_on_node get_leaf_thing");
+});
 
 test("a failed read prints the tool's reason and nothing the leaf said", async () => {
   const output = await printed(() => {

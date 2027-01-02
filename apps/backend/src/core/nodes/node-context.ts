@@ -41,7 +41,7 @@ export function coordinatorNodeContext(
  * login check on a machine whose Orkestrator could have answered.
  */
 const MACHINE_READ_RULE =
-  "Machine setup: read get_node_diagnostics before you ask the user to run a command on a machine or to restart it: how Orkestrator runs and restarts there, tools, sign-ins, failures. Leave nodeId out for this machine. Ask only about what it lists as unknown or missing.\n";
+  "Machine setup: read get_node_diagnostics before you ask the user to run a command on a machine or to restart it: how Orkestrator runs and restarts there, tools, sign-ins, failures. Leave nodeId out for this machine. Ask only about what it lists as unknown or missing. When the user asks for a restart of Orkestrator, use restart_nodes.\n";
 
 /**
  * `list_nodes` has the processor and memory only. A machine whose disk could

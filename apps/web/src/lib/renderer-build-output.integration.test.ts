@@ -95,6 +95,10 @@ describe("on-demand chunks (ticket 2022)", () => {
    * Features, the last of them the MCP contract leaving startup, took that to
    * 170 and 49; the small domain contracts now share one chunk
    * (`smallContractModules`): 167 and 45.
+   * Features took that to 169 and 47. Monaco's language features share one
+   * chunk (`monacoLanguageFeatureModules`), the action request dialog holds
+   * the watcher it always starts, and a row's Restart dialog loads with the
+   * shell features, which already had it: 162 and 42.
    */
   const CHUNK_BUDGET = 170;
   const SMALL_CHUNK_BUDGET = 60;
@@ -108,6 +112,7 @@ describe("on-demand chunks (ticket 2022)", () => {
     const names = Object.values(manifest).map((chunk) => chunk.name);
     for (const group of [
       "monaco-languages",
+      "monaco-language-features",
       "lazy-small-vendor",
       "lazy-small-app",
       "domain-contracts",
@@ -195,7 +200,9 @@ describe("a release renames only what it changed (ticket 3006)", () => {
     expect(comparison.changed.map(({ key }) => key)).toEqual(["_startup-app.js"]);
     const thirdParty = (chunk: { key: string; after: string }) =>
       chunk.key.includes("node_modules") ||
-      /(?:^|\/)(?:[\w.-]+-vendor|monaco-languages|editor\.api)-[\w-]{8}\.js$/.test(chunk.after);
+      /(?:^|\/)(?:[\w.-]+-vendor|monaco-languages|monaco-language-features|editor\.api)-[\w-]{8}\.js$/.test(
+        chunk.after,
+      );
     expect(comparison.renamedButEqual.filter(thirdParty)).toEqual([]);
     // The rest is first-party code that imports startup-app.
     expect(comparison.renamedButEqual.length).toBeGreaterThan(0);

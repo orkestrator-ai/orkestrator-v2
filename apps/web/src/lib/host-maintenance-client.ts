@@ -6,6 +6,7 @@ import type {
   HostUpdateDrain,
   HostUpdateJob,
 } from "@orkestrator/protocol/host-maintenance";
+import type { HostRestartJob } from "@orkestrator/protocol/host-restart";
 
 import { backendClientOver, NO_ARGS } from "@/lib/node-scope/domains/invoke-over";
 import { asSystemModel, systemApi } from "@/lib/node-scope/domains/system";
@@ -25,6 +26,14 @@ export interface HostMaintenanceClient {
   cancelHostUpdate(
     jobId?: string,
   ): Promise<{ job: HostUpdateJob; snapshot: HostMaintenanceSnapshot }>;
+  /** Restarts Orkestrator there. The same `requestId` again never restarts it twice. */
+  requestHostRestart(options: {
+    requestId: string;
+    drain: HostUpdateDrain;
+  }): Promise<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }>;
+  cancelHostRestart(
+    jobId: string,
+  ): Promise<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }>;
   startHostToolchainRepair(): Promise<HostTask>;
   startHostImageUpdate(): Promise<HostTask>;
   setHostUpdateChannel(channel: HostUpdateChannel): Promise<HostMaintenanceSnapshot>;
@@ -59,6 +68,14 @@ export function hostMaintenanceClient(call: MaintenanceInvoke): HostMaintenanceC
     cancelHostUpdate: (jobId) =>
       asSystemModel<{ job: HostUpdateJob; snapshot: HostMaintenanceSnapshot }>(
         system().cancel_host_update(jobId ? { jobId } : {}),
+      ),
+    requestHostRestart: ({ requestId, drain }) =>
+      asSystemModel<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }>(
+        system().request_host_restart({ requestId, drain }),
+      ),
+    cancelHostRestart: (jobId) =>
+      asSystemModel<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }>(
+        system().cancel_host_restart({ jobId }),
       ),
     startHostToolchainRepair: () =>
       asSystemModel<HostTask>(system().start_host_toolchain_repair(NO_ARGS)),

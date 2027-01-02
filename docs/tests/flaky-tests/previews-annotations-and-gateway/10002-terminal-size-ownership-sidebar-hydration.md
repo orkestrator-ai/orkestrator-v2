@@ -50,3 +50,111 @@ Base `575588b6d`, a 16-core x64 Linux machine, load average 20 to 50 from other 
   after more says "Could not load projects" with Retry. Why the read failed in
   the recorded run was not kept.
 - **Stress:** `terminal-size-ownership.spec.ts` passed 7 of 7 with 0 retries.
+
+## Reopened: the first command runs at 80 columns, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `c121c5aac9`.
+`mise run flaky:recurrence -- 10002` called it a real recurrence, so the case is
+open again. The test is the same; the symptom and cause differ from the empty
+sidebar above, which did not return.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS,
+three profiles side by side (1,042 s). The test failed at line 210,
+`expect(desktopSize!.cols).toBeGreaterThan(100)`, with 80 received. Its profile
+finished with 56 passed, 147 skipped and this one failed; the other two had no
+failure (23 and 18 passed). It was not rerun alone. The same command had passed this
+test twice on the branch that day, at `b6930b3880` and `b20e5906cb`. Only two
+files of this registry differ between `b20e5906cb` and the failing commit.
+
+**The trace shows the command reaching the shell before its size.** Times are
+milliseconds on the trace's clock. Requests are listed at their recorded time.
+
+| Time | Event |
+| --- | --- |
+| 744,364 | The desktop creates the terminal session with 80 columns and 24 rows. |
+| 744,428 | It sends its real size, 120 by 38. The answer is `delivered: false`, because the shell has not started. |
+| 744,495 | It starts the shell. That request takes 339 ms. |
+| 744,538 to 744,747 | The test clicks the terminal, types `echo DESKTOP-1; stty size` and presses Enter. |
+| 744,799 | The typed line is sent and delivered. |
+| 744,826 | The size is sent again and applied, 28 ms after the line. |
+| 744,937 | The output holds `24 80`. The line was echoed before the shell's first prompt. |
+
+**Cause.** `create_local_terminal_session` stores the size it was given, and
+`start_local_terminal_session` starts the shell with it. A resize that arrives in
+between finds no process and is dropped (`resizeTerminalSession` in
+`registry-terminal.ts`), so the shell starts at 80 by 24 until the renderer resizes
+it again. A command typed in that gap sees the old size. The test waits for the
+terminal to be visible, not for an applied resize.
+
+**Needed.** Decide where to close the gap. Keeping the size of a resize that arrives
+before the start, and starting the shell with it, would also help a user who types
+ahead. Waiting in the test for an applied `local_terminal_resize` would only hide it.
+
+**Not caused by the branch.** It changes how a refused Fix report is handled and
+shown. It changes no terminal code and not this browser test. No test was changed.
+
+## Same cause in the phone pane test, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `6dc0681505`.
+`mise run flaky:recurrence -- 10002` called the case open.
+
+- **Test:** `a shell in a hidden phone pane keeps working and its size while away, and shows the result on return`
+- **File:** `e2e/agent-testing/terminal-mobile-panes.spec.ts`
+
+The next Test step ran the same command (772 s). The shared terminal test passed, and
+this one failed at line 258, `expect(whileAway).toEqual(onScreen)`: the first size read
+was 80 by 24 and the later one 43 by 33. Its profile finished with 56 passed, 147
+skipped and this one failed. It was not rerun alone. It had passed in the three earlier
+runs on the branch that day, the last at `c121c5aac9`; only two files of this registry
+differ between that commit and the failing one.
+
+The later size is the right one. The first command ran before the shell had its size:
+
+| Time | Event |
+| --- | --- |
+| 489,662 | The page creates the terminal session with 80 columns and 24 rows. |
+| 489,852 | It sends the real size, 43 by 33. The answer is `delivered: false`. |
+| 490,281 | It starts the shell. That request takes 295 ms. |
+| 490,526 to 490,553 | The test types `echo PID=$$; stty size` and presses Enter. |
+| 490,576 | The typed line is sent and delivered. |
+| 490,618 | The size is sent again and applied, 42 ms after the line. |
+
+No resize was sent while the pane was hidden: the check for that, two lines earlier,
+passed. The cause and what is needed are those of the section above.
+
+**Not caused by the branch**, which changes no terminal code and not this browser test.
+No test was changed.
+
+## Resolution: a size sent before the shell starts is kept (2027-01-02)
+
+Base `d87c24b5b`, fix `2131d727c`, a 16-core x64 Linux machine, load average 20 to 39
+from other work.
+
+This closes the cause of the two 2027-01-01 sections above: the first command ran at
+80 by 24, in both tests.
+
+- **Root cause:** the page sends its real size after it creates the session and before
+  the shell runs. `resizeTerminalSession` found no process and dropped that size, so the
+  shell started at the 80 by 24 the session was created with. A command typed before the
+  next resize ran at that width.
+- **Fix:** the size is now kept, if the size owner allows it, and the shell starts with
+  the latest one. Container terminals lost an early size in the same way, and so did setup
+  terminals shown while their workspace is prepared; both are fixed by the same change.
+  Claude's tmux terminal already kept it. Neither browser test was changed.
+- **Reproduced:** yes. With a temporary change that applied any size reaching a shell in
+  its first 1.5 seconds 1.5 seconds late, the code before the fix failed both tests 3 of 3
+  times, at the recorded lines (210 and 258) with the recorded 80 by 24.
+- **Same condition with the fix:** the phone pane test passed 3 of 3, the shared terminal
+  test 2 of 3. The third got past line 210 and failed at line 271: the shell started at
+  123 by 40, and the page then sent 115 by 38 because the terminal font had loaded. The
+  temporary change held that new size back until after the command. Without it, the
+  backend applies that size at once; the page sent it 480 ms before the first key.
+- **Stress:** without the temporary change,
+  `mise run test:agent:browser:isolated -- <spec> --repeat-each 10` passed 10 of 10 for
+  `terminal-size-ownership.spec.ts` and 10 of 10 for `terminal-mobile-panes.spec.ts`, with
+  no retries. The two runs overlapped.
+- **Left open:** a font that loads only after the shell started still changes the size
+  once. A command that finishes before that runs at the earlier size, which is then also
+  the size on screen.

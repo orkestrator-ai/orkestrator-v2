@@ -1,5 +1,15 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { STORAGE_COLLECTION_MARKER } from "@orkestrator/protocol/node/storage-database";
+import {
+  collectRefusedEntries,
+  disownKeptEntryNotes,
+  droppedEntries,
+  type FixReportPolicy,
+  isRefusedReportEntries,
+  keepDroppedEntries,
+  mergeRefusedEntries,
+  type RefusedReportEntry,
+} from "@orkestrator/protocol/fix-report-entries";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StructuredOutputProvider } from "@orkestrator/protocol/structured-output";
 import {
@@ -43,6 +53,7 @@ import {
   WORKFLOW_RESULT_MAX_ISSUES as WORKFLOW_RESULT_ISSUE_LIMIT,
   WorkflowResultRegistry,
   completeWorkflowResult,
+  fixReportRules,
   workflowResultKindDefinition,
   type WorkflowResultAcceptanceCheck,
   type WorkflowResultAttempt,
@@ -151,6 +162,14 @@ interface StoredWorkflowResult extends WorkflowResultSlotInput {
   rejectedDigests: string[];
   /** First delivery attempt, used only for the acceptance-latency metric. */
   firstSubmissionAt?: string;
+  /**
+   * Fix reports only: the failed commands and limitations of refused reports
+   * that no accepted report accounts for. A superseded slot keeps them until
+   * the slot that takes its place is prepared and takes them over.
+   */
+  refusedEntries?: RefusedReportEntry[];
+  /** The slot, not prepared yet, that takes over this one's {@link refusedEntries}. */
+  refusedEntriesHeir?: string;
 }
 
 /** What a mutation needs to know about an entry without parsing its row. */
@@ -159,6 +178,7 @@ interface IndexedEntry {
   settled: boolean;
   updatedAt: number;
   bytes: number;
+  refusedEntriesHeir?: string;
 }
 
 /**
@@ -172,6 +192,20 @@ interface EntryIndex {
   revision: number;
   entries: Map<string, IndexedEntry>;
   bytes: number;
+}
+
+/** What one change of an entry returns: `entry` is the row to persist, if any. */
+interface EntryMutation<T> {
+  result: T;
+  entry?: StoredWorkflowResult;
+  removesContent?: boolean;
+}
+
+/** The slots that name `resultKey` as the heir of their refused entries. */
+function slotsLeavingTo(index: EntryIndex, resultKey: string): string[] {
+  return [...index.entries]
+    .filter(([, entry]) => entry.refusedEntriesHeir === resultKey)
+    .map(([key]) => key);
 }
 
 function invalidStore(): Error {
@@ -193,6 +227,7 @@ function indexedEntry(entry: StoredWorkflowResult, bytes: number): IndexedEntry 
     settled: isSettled(entry.lifecycle),
     updatedAt: Date.parse(entry.updatedAt),
     bytes,
+    ...(entry.refusedEntriesHeir ? { refusedEntriesHeir: entry.refusedEntriesHeir } : {}),
   };
 }
 
@@ -251,6 +286,29 @@ function completedResultSizeError(
     nextAction: "correct",
     message: `The result exceeds the ${WORKFLOW_RESULT_MAX_BYTES}-byte limit after the backend fills in the review scope. Shorten the text in your report and try again.`,
   };
+}
+
+/** Remembers what blocks a refused Fix report. Returns whether anything changed. */
+function rememberRefusedEntries(entry: StoredWorkflowResult, refused: unknown): boolean {
+  const rules = fixReportRules(entry.kind, entry);
+  if (!rules) return false;
+  const before = entry.refusedEntries ?? [];
+  const after = collectRefusedEntries(before, refused, rules);
+  if (serialize(before) === serialize(after)) return false;
+  entry.refusedEntries = after.length > 0 ? after : undefined;
+  return true;
+}
+
+/**
+ * The accepted value as it is stored: no note of the agent's reads as one of
+ * Orkestrator's, and the entries it dropped since a refusal are in its notes.
+ * Those notes are a bounded addition of the backend's, so the submission limit
+ * does not apply to them; a graph's artifact limit does (`maxBytes`).
+ */
+function withDroppedEntries(entry: StoredWorkflowResult, accepted: unknown): unknown {
+  const rules = fixReportRules(entry.kind, entry);
+  if (!rules) return accepted;
+  return keepDroppedEntries(disownKeptEntryNotes(accepted), entry.refusedEntries ?? [], rules);
 }
 
 /** Validates the completed value that will be stored. */
@@ -429,6 +487,8 @@ function validStoredEntry(key: string, value: unknown): value is StoredWorkflowR
     typeof entry.createdAt === "string" &&
     typeof entry.updatedAt === "string" &&
     (entry.firstSubmissionAt === undefined || typeof entry.firstSubmissionAt === "string") &&
+    (entry.refusedEntries === undefined || isRefusedReportEntries(entry.refusedEntries)) &&
+    (entry.refusedEntriesHeir === undefined || typeof entry.refusedEntriesHeir === "string") &&
     Array.isArray(entry.rejectedDigests) &&
     entry.rejectedDigests.every(
       (candidate) => typeof candidate === "string" && /^[a-f0-9]{64}$/.test(candidate),
@@ -864,7 +924,7 @@ export class WorkflowResultService {
       throw new Error("Only graph output slots name their own result tool");
     // Built-in kinds own their schema; a graph output slot persists its port's.
     const persisted = definition.prepareSlot?.(input) ?? {};
-    this.mutateEntry<void>(input.resultKey, (existing) => {
+    const bind = (existing: StoredWorkflowResult | undefined): EntryMutation<void> => {
       if (existing) {
         const renamed = usesFormerGraphToolName(existing, input, persisted.toolName);
         if (
@@ -922,6 +982,18 @@ export class WorkflowResultService {
         schemaVersion: WORKFLOW_RESULT_SCHEMA_VERSION,
       });
       return { result: undefined, entry };
+    };
+    this.commit((database, index) => {
+      const bound = this.mutateRow(database, index, input.resultKey, bind);
+      // In the same transaction, and also when the slot was there already: a
+      // slot that names this one as its heir may have been closed meanwhile.
+      this.handOverRefusedEntries(
+        database,
+        index,
+        slotsLeavingTo(index, input.resultKey),
+        input.resultKey,
+      );
+      return bound;
     });
   }
 
@@ -941,7 +1013,11 @@ export class WorkflowResultService {
       : "correcting";
   }
 
-  /** Validate one complete candidate without consuming its correction budget or changing state. */
+  /**
+   * Validate one complete candidate without consuming its correction budget or
+   * changing the slot's lifecycle. Only what blocks a refused Fix report is
+   * remembered ({@link rememberInvalidReport}).
+   */
   async validate(
     scope: WorkflowResultCallerScope,
     resultKey: string,
@@ -1039,6 +1115,7 @@ export class WorkflowResultService {
         }
         delivery.lastValidation = issues.length > 0 ? "invalid" : "valid";
         if (issues.length > 0) {
+          this.rememberInvalidReport(entry, completed);
           return {
             ok: false,
             error: {
@@ -1566,6 +1643,7 @@ export class WorkflowResultService {
             // A repeated delivery of the same invalid payload is one correction,
             // not two, so the budget and the metric both key on the digest.
             const distinctCorrection = !entry.rejectedDigests.includes(resultDigest);
+            rememberRefusedEntries(entry, completed);
             if (distinctCorrection) {
               entry.rejectedDigests.push(resultDigest);
               this.metrics.recordCorrection({ provider: entry.provider, kind: entry.kind });
@@ -1623,7 +1701,11 @@ export class WorkflowResultService {
             acceptedAt,
           };
           entry.lifecycle = "accepted";
-          entry.result = completed;
+          entry.result = withDroppedEntries(entry, completed);
+          // What it accounts for is settled; a slot that replaces this one
+          // before the result is read still owes the rest.
+          const dropped = droppedEntries(completed, entry.refusedEntries ?? []);
+          entry.refusedEntries = dropped.length > 0 ? dropped : undefined;
           entry.digest = resultDigest;
           entry.receipt = receipt;
           entry.updatedAt = acceptedAt;
@@ -1849,6 +1931,7 @@ export class WorkflowResultService {
         entry.expectedStoryId = undefined;
         entry.rejectedDigests = [];
         entry.firstSubmissionAt = undefined;
+        entry.refusedEntries = undefined;
         entry.updatedAt = consumedAt;
         this.metrics.recordConsumptionLatency(
           entry.kind,
@@ -1904,33 +1987,40 @@ export class WorkflowResultService {
     successorResultKey?: string,
   ): Promise<void> {
     const work = this.openWork.get(resultKey);
-    this.mutateEntry<void>(
-      resultKey,
-      (entry) => {
-        if (!entry || entry.lifecycle === "consumed") return { result: undefined };
-        // A slot closed while still open was never submitted to. That is the
-        // signal for a worker that finished without calling its tool, which is
-        // what the missing-submission counter exists to surface.
-        if (entry.lifecycle === "open" && !entry.firstSubmissionAt) {
-          this.metrics.recordMissingSubmission({
-            provider: entry.provider,
-            kind: entry.kind,
-            reason: lifecycle,
-          });
-        }
-        entry.lifecycle = lifecycle;
-        entry.result = undefined;
-        entry.context = undefined;
-        entry.schema = undefined;
-        entry.expectedStoryId = undefined;
-        entry.rejectedDigests = [];
-        entry.firstSubmissionAt = undefined;
-        entry.updatedAt = new Date().toISOString();
-        // The overwritten row may have held an accepted payload or context.
-        return { result: undefined, entry, removesContent: true };
+    this.commit(
+      (database, index) => {
+        const closed = this.mutateRow<void>(database, index, resultKey, (entry) => {
+          if (!entry || entry.lifecycle === "consumed") return { result: undefined };
+          // A slot closed while still open was never submitted to. That is the
+          // signal for a worker that finished without calling its tool, which is
+          // what the missing-submission counter exists to surface.
+          if (entry.lifecycle === "open" && !entry.firstSubmissionAt) {
+            this.metrics.recordMissingSubmission({
+              provider: entry.provider,
+              kind: entry.kind,
+              reason: lifecycle,
+            });
+          }
+          entry.lifecycle = lifecycle;
+          entry.result = undefined;
+          entry.context = undefined;
+          entry.schema = undefined;
+          entry.expectedStoryId = undefined;
+          entry.rejectedDigests = [];
+          entry.firstSubmissionAt = undefined;
+          if (lifecycle === "cancelled") entry.refusedEntries = undefined;
+          entry.updatedAt = new Date().toISOString();
+          // The overwritten row may have held an accepted payload or context.
+          return { result: undefined, entry, removesContent: true };
+        });
+        // With the retirement, so no crash or other connection comes between them.
+        if (lifecycle === "superseded" && successorResultKey)
+          this.linkSuccessor(database, index, resultKey, successorResultKey);
+        return closed;
       },
       {
         afterCommit: () => {
+          work?.controller.abort();
           const summary =
             lifecycle === "superseded" && successorResultKey
               ? this.deliverySummary(resultKey)
@@ -1944,6 +2034,130 @@ export class WorkflowResultService {
     );
     // Wait for already-started writes before returning from the close request.
     if (work) await Promise.allSettled(work.publications);
+  }
+
+  /**
+   * Hands a superseded slot's refused entries to the slot that replaces it in
+   * the same session, so ending a turn after a refusal does not lose them. The
+   * successor may not be prepared yet; then the old row names it as its heir.
+   * Does nothing for a slot that is still live or has none.
+   */
+  carryRefusedEntries(resultKey: string, successorResultKey: string): void {
+    this.commit((database, index) => {
+      this.linkSuccessor(database, index, resultKey, successorResultKey);
+      return { result: undefined };
+    });
+  }
+
+  private linkSuccessor(
+    database: StorageDatabase,
+    index: EntryIndex,
+    resultKey: string,
+    successorResultKey: string,
+  ): void {
+    const previous = this.readEntry(resultKey);
+    if (previous && previous.lifecycle !== "superseded") return;
+    // A slot replaced before it was prepared has no row: what older slots left
+    // to it goes on to its successor.
+    const sources = slotsLeavingTo(index, resultKey);
+    if (previous?.refusedEntries) sources.push(resultKey);
+    this.handOverRefusedEntries(database, index, sources, successorResultKey);
+  }
+
+  /**
+   * Moves the refused entries of `sources` to `heirKey`, or names it as their
+   * heir while it is not prepared. An entry moves once: one that the heir has
+   * settled since does not come back.
+   */
+  private handOverRefusedEntries(
+    database: StorageDatabase,
+    index: EntryIndex,
+    sources: readonly string[],
+    heirKey: string,
+  ): void {
+    if (sources.length === 0) return;
+    const heir = this.readEntry(heirKey);
+    // An heir that already reported has nothing left to compare.
+    if (heir && heir.lifecycle !== "open") return;
+    let handed: RefusedReportEntry[] = [];
+    for (const source of sources) {
+      this.mutateRow<void>(database, index, source, (entry) => {
+        if (!entry?.refusedEntries) return { result: undefined };
+        if (heir) {
+          handed = mergeRefusedEntries(handed, entry.refusedEntries);
+          entry.refusedEntries = undefined;
+          entry.refusedEntriesHeir = undefined;
+        } else entry.refusedEntriesHeir = heirKey;
+        return { result: undefined, entry };
+      });
+    }
+    if (handed.length === 0) return;
+    this.mutateRow<void>(database, index, heirKey, (entry) => {
+      if (!entry) return { result: undefined };
+      entry.refusedEntries = mergeRefusedEntries(handed, entry.refusedEntries ?? []);
+      return { result: undefined, entry };
+    });
+  }
+
+  /**
+   * Remembers what blocks a refused Fix report of a turn on the provider's
+   * structured output. Such a turn has no slot, so its owner keeps one closed
+   * row under a key of its own, which a restart before the repair turn leaves
+   * in place. Deleting the environment removes it, and so does
+   * {@link forgetRefusedReport}.
+   */
+  rememberRefusedReport(
+    resultKey: string,
+    owner: Pick<WorkflowResultSlotInput, "kind" | "environmentId" | "projectId" | "provider">,
+    refused: unknown,
+    policy: FixReportPolicy,
+  ): void {
+    this.mutateEntry<void>(resultKey, (existing) => {
+      const before = existing?.refusedEntries ?? [];
+      const after = collectRefusedEntries(before, refused, policy);
+      if (serialize(before) === serialize(after)) return { result: undefined };
+      const now = new Date().toISOString();
+      const entry: StoredWorkflowResult = existing ?? {
+        ...owner,
+        resultKey,
+        schemaVersion: WORKFLOW_RESULT_SCHEMA_VERSION,
+        lifecycle: "superseded",
+        createdAt: now,
+        updatedAt: now,
+        rejectedDigests: [],
+      };
+      entry.refusedEntries = after.length > 0 ? after : undefined;
+      entry.updatedAt = now;
+      return { result: undefined, entry };
+    });
+  }
+
+  /** What {@link rememberRefusedReport} keeps under a key. */
+  refusedReportEntries(resultKey: string): readonly RefusedReportEntry[] {
+    return this.readEntry(resultKey)?.refusedEntries ?? [];
+  }
+
+  /** Call once the accepted report, with what it dropped, is stored. */
+  forgetRefusedReport(resultKey: string): void {
+    if (!this.readEntry(resultKey)) return;
+    this.commit((database, index) => {
+      this.removeEntry(database, index, resultKey);
+      return { result: undefined, removesContent: true };
+    });
+  }
+
+  /**
+   * Remembers what a failed preflight listed: an agent that validates first and
+   * then drops an entry was refused all the same. Writes only when there is
+   * something new, and never changes the slot's lifecycle or its budget.
+   */
+  private rememberInvalidReport(seen: StoredWorkflowResult, refused: unknown): void {
+    if (!rememberRefusedEntries(seen, refused)) return;
+    this.mutateEntry<void>(seen.resultKey, (entry) =>
+      entry?.lifecycle === "open" && rememberRefusedEntries(entry, refused)
+        ? { result: undefined, entry }
+        : { result: undefined },
+    );
   }
 
   /**
@@ -2087,40 +2301,17 @@ export class WorkflowResultService {
    */
   private mutateEntry<T>(
     resultKey: string,
-    operation: (entry: StoredWorkflowResult | undefined) => {
-      result: T;
-      entry?: StoredWorkflowResult;
-      removesContent?: boolean;
-    },
+    operation: (entry: StoredWorkflowResult | undefined) => EntryMutation<T>,
     options: { afterCommit?: (result: T) => void } = {},
   ): T {
     let settled = false;
     return this.commit(
-      (database, index) => {
-        const outcome = database.updateStoreRow(
-          WORKFLOW_RESULTS_STORE,
-          resultKey,
-          (current) => {
-            if (current !== undefined && !validStoredEntry(resultKey, current))
-              throw invalidStore();
-            const outcome = operation(current as StoredWorkflowResult | undefined);
-            return outcome.entry === undefined
-              ? { result: outcome }
-              : { result: outcome, value: outcome.entry };
-          },
-          { collection: ENTRIES, unreadable: "throw" },
-        );
-        if (outcome.entry !== undefined) {
-          settled = outcome.entry.lifecycle !== "open";
-          const bytes = Buffer.byteLength(JSON.stringify(outcome.entry), "utf8");
-          index.bytes += bytes - (index.entries.get(resultKey)?.bytes ?? 0);
-          index.entries.set(resultKey, indexedEntry(outcome.entry, bytes));
-        }
-        return {
-          result: outcome.result,
-          removesContent: outcome.removesContent === true && outcome.entry !== undefined,
-        };
-      },
+      (database, index) =>
+        this.mutateRow(database, index, resultKey, (current) => {
+          const outcome = operation(current);
+          if (outcome.entry !== undefined) settled = outcome.entry.lifecycle !== "open";
+          return outcome;
+        }),
       {
         afterCommit: (result) => {
           if (settled) this.openWork.get(resultKey)?.controller.abort();
@@ -2128,6 +2319,36 @@ export class WorkflowResultService {
         },
       },
     );
+  }
+
+  /** {@link mutateEntry} inside a transaction that changes more than one row. */
+  private mutateRow<T>(
+    database: StorageDatabase,
+    index: EntryIndex,
+    resultKey: string,
+    operation: (entry: StoredWorkflowResult | undefined) => EntryMutation<T>,
+  ): { result: T; removesContent: boolean } {
+    const outcome = database.updateStoreRow(
+      WORKFLOW_RESULTS_STORE,
+      resultKey,
+      (current) => {
+        if (current !== undefined && !validStoredEntry(resultKey, current)) throw invalidStore();
+        const mutation = operation(current as StoredWorkflowResult | undefined);
+        return mutation.entry === undefined
+          ? { result: mutation }
+          : { result: mutation, value: mutation.entry };
+      },
+      { collection: ENTRIES, unreadable: "throw" },
+    );
+    if (outcome.entry !== undefined) {
+      const bytes = Buffer.byteLength(JSON.stringify(outcome.entry), "utf8");
+      index.bytes += bytes - (index.entries.get(resultKey)?.bytes ?? 0);
+      index.entries.set(resultKey, indexedEntry(outcome.entry, bytes));
+    }
+    return {
+      result: outcome.result,
+      removesContent: outcome.removesContent === true && outcome.entry !== undefined,
+    };
   }
 
   private removeEntry(database: StorageDatabase, index: EntryIndex, resultKey: string): void {

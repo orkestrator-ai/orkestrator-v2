@@ -35,7 +35,7 @@ import {
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
 import { coordinatorNodeTarget } from "./registry-coordinator-nodes.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import type { CommandRegistrar } from "./registry-types.js";
 
 const log = createLogger("coordinator");
@@ -319,6 +319,8 @@ export function registerCoordinatorReviewResume(register: CommandRegistrar): voi
           workflowId,
           step,
           phase: resumed.phase,
+          // Back at its report instead of going on: the reason, and what to do next.
+          ...(resumed.error ? { error: resumed.error } : {}),
           ...(remote ? { nodeId: remote.nodeId } : {}),
           followed: await followResumed(context, caller, review, receipt),
         };

@@ -2,7 +2,8 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { createLogger } from "@/lib/logger";
 import { parseActionRequestRow, type NodeActionRequestNotice } from "./action-request-rows";
-import { listNodeActionRequests, portalStore, type NodeActionRequestView } from "./portal-store";
+import { listNodeActionRequests } from "./action-request-calls";
+import { portalStore, type NodeActionRequestView } from "./portal-store";
 
 import { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 

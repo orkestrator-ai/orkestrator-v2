@@ -225,11 +225,6 @@ export function registerControlReviewActions(
       "Open or focus the saved Multi Review root tab",
     ],
     [
-      "open_multi_review_address_findings",
-      "open_coordinator_multi_review_fix",
-      "Open or focus the saved Multi Review Address Findings session",
-    ],
-    [
       "address_multi_review",
       "address_coordinator_multi_review_action",
       "Address findings and present the durable Address Findings handoff",
@@ -241,13 +236,16 @@ export function registerControlReviewActions(
         title,
         description:
           name === "address_multi_review"
-            ? "Complete Address Findings action: open the root review, persist an idempotent handoff, then publish Address Findings after dispatch. The foreground action selects Address Findings, while background retry or restart recovery preserves current focus. A pending result means queued, not delivered; inspect get_multi_review for addressPromptPending/presentationError and use open_multi_review_address_findings for presentation recovery. Adopt another conversation's associated workflow first; unassociated workflows in this project remain addressable."
+            ? "Complete Address Findings action: open the root review, persist an idempotent handoff, then publish Address Findings after dispatch. The foreground action selects Address Findings, while background retry or restart recovery preserves current focus. A pending result means queued, not delivered; inspect get_multi_review for addressPromptPending/presentationError and use open_multi_review with addressFindings for presentation recovery. Adopt another conversation's associated workflow first; unassociated workflows in this project remain addressable."
             : `${title}. Complete durable UI action; no workflow or turn is launched. Works in inactive environments and survives reload. Adopt workflows owned by another conversation first. Inspect outcome/ui/recovery for presentation failure.`,
         inputSchema: toolInput(
           strictObject({
             workflowId: str({ trim: true, min: 1, max: 200 }),
             ...(name === "open_multi_review"
               ? {
+                  addressFindings: Schema.optionalKey(
+                    describe(Schema.Boolean, "Open its Address Findings session instead."),
+                  ),
                   reviewerId: Schema.optionalKey(
                     describe(
                       str({ trim: true, min: 1, max: 200 }),
@@ -267,16 +265,22 @@ export function registerControlReviewActions(
         },
       },
       async ({ workflowId, nodeId: requestedNode, ...rest }) => {
-        const reviewerId = (rest as { reviewerId?: string }).reviewerId;
+        const { reviewerId, addressFindings } = rest as {
+          reviewerId?: string;
+          addressFindings?: boolean;
+        };
+        if (reviewerId && addressFindings) {
+          throw new Error("Name a reviewer or addressFindings, not both.");
+        }
         const node = await otherNode(requestedNode);
         const surface =
           name === "open_multi_review"
             ? reviewerId
               ? "reviewer"
-              : "root"
-            : name === "open_multi_review_address_findings"
-              ? "address-findings"
-              : "address";
+              : addressFindings
+                ? "address-findings"
+                : "root"
+            : "address";
         return response(
           node
             ? await invoke<MultiReviewActionResult>("coordinator_node_multi_review_surface", {
@@ -286,11 +290,14 @@ export function registerControlReviewActions(
                 surface,
                 ...(reviewerId ? { reviewerId } : {}),
               })
-            : await invoke<MultiReviewActionResult>(command, {
-                scope,
-                workflowId,
-                ...(reviewerId ? { reviewerId } : {}),
-              }),
+            : await invoke<MultiReviewActionResult>(
+                addressFindings ? "open_coordinator_multi_review_fix" : command,
+                {
+                  scope,
+                  workflowId,
+                  ...(reviewerId ? { reviewerId } : {}),
+                },
+              ),
           invoke,
           { startsWork: name === "address_multi_review", ...(node ? { nodeId: node } : {}) },
         );
@@ -334,7 +341,7 @@ export function registerControlReviewActions(
           ? await workflowStatusWakeResult(invoke)
           : {
               nextStep:
-                "The review goes on, but following it could not be saved, so no status update about it may arrive. Read it with get_multi_review.",
+                "The resume was accepted, but following the review could not be saved, so no status update about it may arrive. Read it with get_multi_review.",
             }),
       });
     },

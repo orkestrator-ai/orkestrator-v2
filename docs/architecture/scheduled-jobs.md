@@ -412,7 +412,8 @@ every fire:
 
 At creation the executor refuses what the owner could not run directly
 (`ScheduleAuthorityError`): a tool the owner's server does not list, a read,
-a schedule tool, an ungranted public action, input the action's own parser
+a schedule tool, `restart_nodes` (only the user's own message may ask for a
+restart), an ungranted public action, input the action's own parser
 refuses. An update that replaces the action runs the same check against the
 owner's current scope, and a new action that makes the schedule a
 self-timer gets the self-timer delay limit even when the time is unchanged.

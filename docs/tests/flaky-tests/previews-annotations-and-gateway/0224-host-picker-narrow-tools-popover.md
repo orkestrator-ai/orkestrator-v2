@@ -872,6 +872,59 @@ may belong in the app and not only in the test.
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
 
+## Same close again in a Test step, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `b20e5906cb`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS,
+three profiles side by side (919 s). This case failed at line 309:
+`locator.click: Timeout 15000ms exceeded`, waiting for **Repository settings** in the
+drawer. Its profile finished with 22 passed, 9 skipped and this one failed; the other
+two had no failure (57 and 18 passed). It was not rerun alone. The same command had
+passed on the branch's previous commit, `b6930b3880`, 28 minutes earlier (23 passed in
+this profile).
+
+**The trace shows the same order as the section above.** Times are milliseconds on the
+trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 28,029 to 28,115 | The test clicks the project in the drawer. The drawer closes. |
+| 28,111 | The app sends a command that takes 229 ms. The trace holds no request bodies, so that this is `ensure_project_home_environment` is inferred from its time and place. |
+| 28,271 | The test starts its click on **Open projects and environments**; the click is done at 28,486. |
+| 28,340 | The answer arrives, during that click. |
+| 28,529 | The page shows the drawer's **Open** button again, so the drawer is closed. The test waits for a button inside it until it times out. |
+
+**Not caused by the branch.** It changes how a refused Fix report is handled and shown.
+It touches neither `useProjectHomeActivation`, `MobileAppShellLayout` nor this browser
+test, and no Fix report was open on this page. No test was changed.
+
+## Third close that day, with the command named, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `6dc0681505`.
+`mise run flaky:recurrence -- 0224` called the case open.
+
+The next Test step but one ran the same command (772 s). This case failed at line 309
+with the same timeout. Its profile finished with 22 passed, 9 skipped and this one
+failed. It was not rerun alone. The run in between passed it at `c121c5aac9`; only two
+files of this registry differ between that commit and the failing one.
+
+This trace holds the request bodies, so the command is read here and not inferred.
+Times are milliseconds on the trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 45,427 to 45,574 | The test clicks the project in the drawer. The drawer closes. |
+| 45,522 | The app sends `ensure_project_home_environment`, which takes 477 ms. |
+| 45,693 to 45,758 | The test clicks **Open projects and environments**. At 45,813 the page shows the drawer open. |
+| 45,999 | The answer arrives. The app reads the project's Home environment from 46,067 on. |
+| 60,833 | The click on **Repository settings** times out. The page then shows the **Open** button, so the drawer is closed. |
+
+**Not caused by the branch**, for the reasons of the section above. No test was changed.
+
 ## Recurrence on the new module route — 2027-01-01
 
 In `mise run test:agent:browser:isolated` (one worker per profile) on a Linux host,
@@ -889,7 +942,8 @@ The trace rules out a slow page this time. In order:
   drawer closed and the project's Coordinator loaded.
 
 So the drawer was closed again, or never stayed open, after the test reopened it.
-That fits the cause read from the trace in the section above: the project's Home is
+That fits the cause read from the trace in
+"Home selection closes the reopened drawer" above: the project's Home is
 selected late and closes the drawer a second time. What closed it in this run is not
 proved. No test was changed.
 
@@ -916,28 +970,44 @@ enabled, which an `agent-test` profile such as this one never starts
 (`apps/backend/src/main.ts`). In the renderer it changes only a provider's tool section
 and one sentence in Settings. No test was changed.
 
-## Resolution (2027-01-01)
+## Resolution (2027-01-02)
 
-- **Root cause:** an app fault. On a phone-width page, choosing a project closes the
-  drawer and asks for the project's Home. `MobileAppShellLayout` closed the drawer (and the
-  tools) on every change of selection, so the Home that arrived later closed a drawer the
-  user had opened again meanwhile. The table above is that sequence, read from a trace.
-  The October failures with the tools popover fit the same sequence; they left no trace.
-- **Fix:** a selection that only fills in the Home of the project already chosen leaves open
-  what was opened since that choice. Every other change of selection, and choosing the same
-  project again, still closes it. This case is unchanged.
-- **Reproduced:** yes. `e2e/agent-testing/mobile-drawer-home.spec.ts` holds the
-  `ensure_project_home_environment` answer, reopens the drawer, then lets the answer
-  through. On the app before the fix the drawer closed and the case failed; after it, the
-  case passes. The narrow picker case itself could not repeat the failure on a profile whose
-  project already has its Home (6 of 6 passed before the fix), which is why the new case
-  makes its own project each time. `mise run test:prove` proved the component tests in
-  `MobileAppShellLayout.test.tsx` and `AppShell.test.tsx`.
-- **Stress:** with the suite's current module route, on four cores shared with 24 busy
-  processes, each in its own session (load average 63 at the end, on 16 cores), one worker:
-  `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts --workers=1 --repeat-each=8 browser-gateway.spec.ts mobile-drawer-home.spec.ts -g "fullscreen settings \(narrow\)|drawer"`
-  passed 16 of 16. The picker case took 18 to 26 s.
-- **Still catches its own fault:** with the picker put back on the ordinary dialog layer,
-  the case failed at the layer check (50, expected above 60).
-- **Not shown:** the slow start of 2026-12-31 (the drawer toggle not clickable within 15 s)
-  did not recur in these runs. It was recorded with the old module route and left no trace.
+**Root cause.** Choosing a project changes the phone layout's selection twice: first
+to the project, which closes the drawer, and then to the project's Home, when
+`ensure_project_home_environment` has answered. `MobileAppShellLayout` closed the
+drawer and the tools on both changes, so whatever the user had opened in between was
+closed too. The traces of 2027-01-01 show this for the drawer, and the first
+record's tools popover closed the same way when this was reproduced.
+
+**Fix.** In the app; the test is unchanged. The layout ignores a change that only adds
+the chosen project's Home (same node, same project, nothing or a Home selected before).
+`AppShell` tells it which environment is a Home. The button in the drawer that opens a
+Home now closes the drawer itself. See "Settings from the projects drawer" in
+[narrow-layout.md](../../../architecture/narrow-layout.md#settings-from-the-projects-drawer).
+
+**Reproduced:** yes. A temporary copy of this case added a new project for each repeat
+and held the answer to `ensure_project_home_environment` until the drawer was open
+again. Without the fix it failed 4 of 4 with the recorded error, `locator.click: Timeout
+15000ms exceeded` on **Repository settings**. With the fix it passed 12 of 12.
+
+**A plain repeat hardly tests this.** Once a project has its Home, choosing it selects
+the Home at once and there is no gap. Only the first narrow run on a profile can fail,
+so `--repeat-each` on one profile passes without the fix as well.
+
+**Stress.** Linux, 16 cores, load average 15 to 36, on one credential-free
+`--fixture --headless --agent-platforms codex` profile, the narrow case only:
+
+| Run | Result |
+| --- | --- |
+| The unchanged case, `--repeat-each=12`, with the fix (the first repeat could race) | 12 of 12 passed |
+| A new project for each repeat, answer not held, with the fix | 8 of 8 passed |
+| A new project for each repeat, answer not held, without the fix | 3 of 3 passed, so the race did not occur by chance |
+| The whole unchanged owning file on its own new profile, with the fix | 16 passed, 9 opt-in skips, the narrow case among the passes |
+
+The failure of 2026-12-31, a toggle that could not be clicked during a slow start, has
+another cause, which is likely and not proved: the suite's old module route. All runs
+above used the new route on a busy host and none showed it. If it returns, reopen this
+case for that failure.
+
+**Browser test.** `e2e/agent-testing/mobile-drawer-home.spec.ts` keeps this order on every
+run: it holds the Home's answer until the drawer is open again.

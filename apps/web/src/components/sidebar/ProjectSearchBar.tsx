@@ -27,7 +27,7 @@ import { useConfigStore } from "@/stores/configStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { useUIStore } from "@/stores/uiStore";
-import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
+import { MOBILE_SHELL_MEDIA_QUERY, noteDrawerNavigation } from "@/lib/mobile-shell";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { formatCompactRelativeTime } from "@/lib/format-relative-time";
 import { ALL_MACHINES, environmentCountText, type MachineView } from "@/lib/federation/aggregate";
@@ -705,6 +705,7 @@ export function ProjectSearchBar({
           other.backendId === selfId,
           commandHasCopy,
         );
+        noteDrawerNavigation();
         openMachineWorkspace({
           connectionId: other.connectionId,
           projectId: hit.project.id,

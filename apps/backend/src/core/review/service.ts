@@ -16,6 +16,7 @@ import {
   MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING,
   type PipelineWorkerMailbox,
   resolveFastMode,
+  FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
   structuredReportRepairPrompt,
   observeUnattendedSession,
   workerMailTurnFor,
@@ -111,6 +112,12 @@ import {
   type PipelineTestOrder,
 } from "@orkestrator/protocol/pipeline-test-order";
 import { handOverTests } from "@orkestrator/protocol/change-tests";
+import {
+  disownKeptEntryNotes,
+  FixReportBlockedError,
+  keepDroppedEntries,
+  KEPT_ENTRY_NOTE_PREFIX,
+} from "@orkestrator/protocol/fix-report-entries";
 import {
   IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
   parseImplementationHandover,
@@ -458,8 +465,31 @@ function clearReviewSession(workflow: MultiReviewWorkflow): void {
   }
 }
 
+/** Most request ids a stored session may list (`isMultiReviewWorkflow`). */
+const MAX_SESSION_REQUEST_IDS = 256;
+
+/** Adds a request to its session, dropping the oldest: a longer list makes the record invalid. */
+function recordSessionRequest(session: MultiReviewAddressFindingsSession, requestId: string): void {
+  session.requestIds = [...session.requestIds.slice(1 - MAX_SESSION_REQUEST_IDS), requestId];
+}
+
 function rotatedSessionKey(base: string): string {
   return `${base}:restart:${randomUUID()}`;
+}
+
+/**
+ * Ends a resume of Address Findings whose session is gone: back to the report,
+ * with the reason. Dropping the session makes the next Address Findings open a
+ * new one, which gets the whole report.
+ */
+function returnToReportWithoutSession(workflow: MultiReviewWorkflow): void {
+  delete workflow.addressFindingsSession;
+  workflow.addressFindingsSessionKey = rotatedSessionKey(addressFindingsSessionKey(workflow.id));
+  workflow.phase = "ready";
+  workflow.error =
+    "Address Findings cannot go on, because the agent session it was paused in no longer exists. " +
+    "The findings are kept. Choose Address Findings to address them in a new session, " +
+    "or abandon this review and start a new one.";
 }
 
 /**
@@ -664,12 +694,40 @@ function resetReviewerForRestart(
 class FixResultValidationError extends Error {
   readonly issues: readonly ReviewContractValidationIssue[];
 
-  constructor(message: string, path = "$", details?: Record<string, unknown>) {
+  constructor(
+    message: string,
+    path = "$",
+    details?: Record<string, unknown>,
+    issues?: readonly ReviewContractValidationIssue[],
+  ) {
     const detailText = details ? ` Provider validation details: ${JSON.stringify(details)}` : "";
     super(`${message}${detailText}`);
     this.name = "FixResultValidationError";
-    this.issues = [{ path, code: "invalid_value", message: this.message }];
+    this.issues = issues ?? [{ path, code: "invalid_value", message: this.message }];
   }
+
+  /** A parser's error, with each entry it names as its own issue. */
+  static from(error: unknown): FixResultValidationError {
+    if (error instanceof FixResultValidationError) return error;
+    return new FixResultValidationError(
+      errorMessage(error),
+      "$",
+      undefined,
+      error instanceof FixReportBlockedError ? error.issues : undefined,
+    );
+  }
+}
+
+/**
+ * The key under which the refused Fix reports of one session's turns without a
+ * result slot are remembered (`rememberRefusedReport`).
+ */
+function refusedReportKey(
+  workflow: MultiReviewWorkflow,
+  session: Pick<MultiReviewAddressFindingsSession, "sessionKey">,
+  kind: MultiReviewStepKind,
+): string {
+  return `refused-report:${workflow.id}:${session.sessionKey}:${kind}`;
 }
 
 function stepForPausablePhase(phase: MultiReviewPhase): MultiReviewStepKind | null {
@@ -2092,7 +2150,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             delete reviewer.completedAt;
           }
           workflow.phase = "reviewing";
-        } else if (workflow.consolidatedReport && reviewSession(workflow)) {
+        } else if (workflow.consolidatedReport) {
+          // With or without its session: Address Findings opens a new one from the
+          // report, and consolidating again would replace the findings.
           workflow.phase = "ready";
           // A failed Address Findings may have superseded the clean report's pending PR.
           // Restoring that report restores its intent under the same request id.
@@ -2100,7 +2160,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             workflow,
             await this.cleanReviewValidationNeedsAttention(workflow),
           );
-          reviewSession(workflow)!.status = "idle";
+          const session = reviewSession(workflow);
+          if (session) session.status = "idle";
           delete workflow.addressPromptPending;
           delete workflow.addressPromptAttempts;
           clearPendingAddressFindingsIdentity(workflow);
@@ -2919,10 +2980,27 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           // The run's own node asks again, and finds the test run in its journal.
           await this.resumeGraphRun(workflow);
         } else forgetUnread(workflow.validationRun);
-        workflow.phase = workflow.pausedFromPhase;
+        const resumedPhase = workflow.pausedFromPhase;
         delete workflow.pausedFromPhase;
         delete workflow.pausedStep;
         delete workflow.error;
+        if (resumedPhase === "addressing-findings") {
+          // Only a review saved by an older version pauses here: Address
+          // Findings is interactive now and cannot be paused.
+          const session = await this.resumableAddressFindingsSession(workflow, token);
+          if (!session) {
+            returnToReportWithoutSession(workflow);
+            return await this.save(workflow, token);
+          }
+          // This phase is only valid with its request, so both are saved together.
+          await this.beginStepRequest(
+            workflow,
+            session,
+            "address-findings",
+            workflow.addressFindingsModel.agent,
+          );
+        }
+        workflow.phase = resumedPhase;
         const saved = await this.save(workflow, token);
         handedToSupervisor = true;
         void this.advanceNow(workflowId);
@@ -2931,6 +3009,28 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         if (!handedToSupervisor) await this.release(workflow, token);
       }
     });
+  }
+
+  /**
+   * The session a paused structured Address Findings goes on in, or undefined
+   * when it is proven gone. A provider that cannot be asked proves nothing: the
+   * supervisor then meets the same fault and reports it.
+   */
+  private async resumableAddressFindingsSession(
+    workflow: MultiReviewWorkflow,
+    token: string,
+  ): Promise<MultiReviewAddressFindingsSession | undefined> {
+    const session = workflow.addressFindingsSession;
+    if (!session) return undefined;
+    try {
+      const provider = await this.provider(workflow, session);
+      const { status } = await readProviderStatus(provider, session.providerSessionId);
+      if (status === "missing") return undefined;
+    } catch (error) {
+      log.warn("fix-session.read-failed", { error: formatLogError(error) });
+    }
+    await this.assertFence(workflow.id, token);
+    return session;
   }
 
   /** Abort a wedged turn, then continue in the same reviewer session. */
@@ -5097,6 +5197,48 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     await this.save(workflow, token);
   }
 
+  /** Journals a step's next request in `session`, ready to dispatch; the caller saves it. */
+  private async beginStepRequest(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+    agent: MultiReviewModelSelection["agent"],
+  ): Promise<void> {
+    const requestId = randomUUID();
+    await this.workflowRollout.refresh();
+    // An unattended Address Findings turn takes the setting as it starts.
+    if (kind === "address-findings") {
+      recordAddressFindingsPreExistingFailures(
+        workflow,
+        requestId,
+        await this.addressFindingsPreExistingFailures(),
+      );
+    }
+    const usesTool = this.workflowToolEnabled(agent, this.stepResultKind(workflow, kind));
+    workflow.activeRequest = {
+      kind,
+      requestId,
+      state: "prepared",
+      resultTransport: usesTool ? "tool-v1" : "structured-output-v1",
+      ...(usesTool ? { resultSubmission: "preparing" as const } : {}),
+      createdAt: nowIso(),
+    };
+    const previousRequestId = session.requestIds.at(-1);
+    recordSessionRequest(session, requestId);
+    session.status = "running";
+    session.startedAt = nowIso();
+    delete session.completedAt;
+    delete session.progressAt;
+    delete session.progressDigest;
+    delete session.stalledSince;
+    beginStepRuntime(workflow, kind, session);
+    // A resumed session reports again: what a refusal listed before the pause
+    // still counts. Before the save, so a crash between the two loses nothing:
+    // the next resume names its own request instead.
+    if (previousRequestId && usesTool)
+      this.options.workflowResults?.carryRefusedEntries(previousRequestId, requestId);
+  }
+
   private async advanceAddressFindingsModel(
     workflow: MultiReviewWorkflow,
     token: string,
@@ -5262,47 +5404,15 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     if (runtimeBackfilled) await this.save(workflow, token);
     if (!workflow.activeRequest) {
-      const requestId = randomUUID();
       const kind = preparing
         ? "prepare"
         : workflow.phase === "addressing-findings"
           ? "address-findings"
           : "consolidate";
-      await this.workflowRollout.refresh();
-      // An unattended Address Findings turn takes the setting as it starts.
-      if (kind === "address-findings") {
-        recordAddressFindingsPreExistingFailures(
-          workflow,
-          requestId,
-          await this.addressFindingsPreExistingFailures(),
-        );
-      }
-      workflow.activeRequest = {
-        kind,
-        requestId,
-        state: "prepared",
-        resultTransport: this.workflowToolEnabled(
-          selection.agent,
-          this.stepResultKind(workflow, kind),
-        )
-          ? "tool-v1"
-          : "structured-output-v1",
-        ...(this.workflowToolEnabled(selection.agent, this.stepResultKind(workflow, kind))
-          ? { resultSubmission: "preparing" as const }
-          : {}),
-        createdAt: nowIso(),
-      };
-      session.requestIds.push(requestId);
-      session.status = "running";
-      session.startedAt = nowIso();
-      delete session.completedAt;
-      delete session.progressAt;
-      delete session.progressDigest;
-      delete session.stalledSince;
-      beginStepRuntime(workflow, kind, session);
+      await this.beginStepRequest(workflow, session, kind, selection.agent);
       await this.save(workflow, token);
     }
-    const request = workflow.activeRequest;
+    const request = workflow.activeRequest!;
     const modelLabel = stepModelLabel(request.kind);
     const resultLabel = stepResultLabel(request.kind);
     if (request.state === "prepared") {
@@ -5919,19 +6029,17 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       }
       fixed = parseMultiReviewAddressFindingsResult(result.value);
     } catch (error) {
-      const diagnostic =
-        error instanceof FixResultValidationError
-          ? error
-          : new FixResultValidationError(errorMessage(error));
+      if (result.ok) this.rememberRefusedReport(workflow, session, request.kind, result.value);
       await this.prepareAddressFindingsSessionSchemaRepair(
         workflow,
         token,
         request,
         session,
-        diagnostic,
+        FixResultValidationError.from(error),
       );
       return;
     }
+    fixed = this.withDroppedEntries(workflow, session, request, fixed);
     workflow.addressFindingsResult = fixed;
     session.completedAt = nowIso();
     settleStepRuntime(workflow, "address-findings");
@@ -5947,6 +6055,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     this.stageWorkflowResultConsumption(workflow, request);
     await this.save(workflow, token);
+    this.forgetRefusedReport(workflow, session, request.kind);
     await this.consumePendingResults(workflow, token);
     await this.release(workflow, token);
   }
@@ -6031,21 +6140,78 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       if (!result.ok) throw new Error(result.error.message);
       handover = parseImplementationHandover(result.value);
     } catch (error) {
+      if (result.ok) this.rememberRefusedReport(workflow, session, request.kind, result.value);
       await this.prepareAddressFindingsSessionSchemaRepair(
         workflow,
         token,
         request,
         session,
-        new FixResultValidationError(errorMessage(error)),
+        FixResultValidationError.from(error),
       );
       return;
     }
+    const report = this.withDroppedEntries(workflow, session, request, handover.result);
     workflow.testing!.tests = handOverTests(workflow.testing!.tests, "prepare", handover.testList);
     await this.openReviewWithoutValidation(workflow, token, request, session, {
       validation: [],
       uncommittedFiles: [],
-      limitations: [MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION, ...handover.result.limitations],
+      limitations: [
+        MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION,
+        ...report.limitations,
+        // Preparation keeps no notes, and a dropped entry has to stay visible.
+        ...report.notes.filter((note) => note.startsWith(KEPT_ENTRY_NOTE_PREFIX)),
+      ],
     });
+    this.forgetRefusedReport(workflow, session, request.kind);
+  }
+
+  /**
+   * Remembers what blocks a refused Fix report of a turn on the provider's
+   * structured output; a result slot remembers its own.
+   */
+  private rememberRefusedReport(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+    report: unknown,
+  ): void {
+    this.options.workflowResults?.rememberRefusedReport(
+      refusedReportKey(workflow, session, kind),
+      {
+        kind: this.stepResultKind(workflow, kind),
+        environmentId: workflow.environmentId,
+        projectId: workflow.projectId,
+        provider: session.agent,
+      },
+      report,
+      // A pipeline-style hand-over takes no excuses; Address Findings does.
+      { allowExcuses: kind === "address-findings" },
+    );
+  }
+
+  /** The accepted report with what it dropped since a refusal without a slot. */
+  private withDroppedEntries<T>(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    request: NonNullable<MultiReviewWorkflow["activeRequest"]>,
+    report: T,
+  ): T {
+    const remembered =
+      this.options.workflowResults?.refusedReportEntries(
+        refusedReportKey(workflow, session, request.kind),
+      ) ?? [];
+    // A slot already did this to its own value, and its notes are Orkestrator's.
+    const own = request.resultTransport === "tool-v1" ? report : disownKeptEntryNotes(report);
+    return keepDroppedEntries(own, remembered);
+  }
+
+  /** Only once the workflow that holds the accepted report is saved. */
+  private forgetRefusedReport(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+  ): void {
+    this.options.workflowResults?.forgetRefusedReport(refusedReportKey(workflow, session, kind));
   }
 
   private async prepareAddressFindingsSessionSchemaRepair(
@@ -6080,31 +6246,38 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       error.issues,
       attempt,
       MAX_SCHEMA_REPAIR_ATTEMPTS,
-      request.kind === "prepare"
+      request.kind === "prepare" && workflow.testing
         ? {
-            schema: REVIEW_VALIDATION_PLAN_SCHEMA,
-            resultLabel: "validation discovery plan",
-            workLabel: "discovery work",
-            stageLabel: "discovery stage",
-            preserveInstruction:
-              "Do not run validation, create another commit, or modify artifacts. Correct only the command plan using the current repository requirements already discovered. The backend executes the commands.",
+            schema: IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+            resultLabel: "implementation hand-over",
+            workLabel: "preparation work",
+            stageLabel: "preparation stage",
+            preserveInstruction: FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
           }
-        : request.kind === "address-findings"
+        : request.kind === "prepare"
           ? {
-              schema: MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
-              resultLabel: "Address Findings result",
-              workLabel: "fix work",
-              stageLabel: "Address Findings stage",
+              schema: REVIEW_VALIDATION_PLAN_SCHEMA,
+              resultLabel: "validation discovery plan",
+              workLabel: "discovery work",
+              stageLabel: "discovery stage",
               preserveInstruction:
-                "Do not repeat the fix, re-run validation, or edit any file. Keep the files changed, commands run, notes, and limitations you already established, and change only what the errors above require.",
+                "Do not run validation, create another commit, or modify artifacts. Correct only the command plan using the current repository requirements already discovered. The backend executes the commands.",
             }
-          : request.resultTransport === "tool-v1" &&
-              consolidationScopeFilledByBackend(workflow.reviewers, workflow.validationRun?.plan)
-            ? { schema: CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA }
-            : undefined,
+          : request.kind === "address-findings"
+            ? {
+                schema: MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
+                resultLabel: "Address Findings result",
+                workLabel: "fix work",
+                stageLabel: "Address Findings stage",
+                preserveInstruction: FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
+              }
+            : request.resultTransport === "tool-v1" &&
+                consolidationScopeFilledByBackend(workflow.reviewers, workflow.validationRun?.plan)
+              ? { schema: CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA }
+              : undefined,
     );
     delete request.idleResultPolls;
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     if (previousTransport === "tool-v1") {
       await this.options.workflowResults?.close(previousRequestId, "superseded", requestId);
     }
@@ -6162,7 +6335,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     if (request.resultTransport === "tool-v1") request.resultSubmission = "preparing";
     delete request.idleResultPolls;
     this.pollGate.clear(`${workflow.id}\0${previousRequestId}\0idle`);
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     // The follow-up is a new turn; the stall clock measures it, not the wait
     // before it.
     session.progressAt = nowIso();

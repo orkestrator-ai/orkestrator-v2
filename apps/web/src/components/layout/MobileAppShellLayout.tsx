@@ -62,13 +62,8 @@ interface MobileAppShellLayoutProps {
   onToolsHostChange?: (host: MobileToolsHost | null) => void;
   selectedProjectId: string | null;
   selectedEnvironmentId: string | null;
-  /** The selected environment is its project's home, which the app selects by itself. */
+  /** The selected environment is its project's Home, which the app selects by itself. */
   selectedEnvironmentIsHome?: boolean;
-  /**
-   * Changes with every navigation, also one to what is already selected. A
-   * selection the app completes by itself leaves it alone.
-   */
-  navigationRevision?: number;
   title: string;
   /** The environment the title ends with, so its name alone can shimmer. */
   titleEnvironmentName?: string | null;
@@ -100,7 +95,6 @@ export function MobileAppShellLayout({
   selectedProjectId,
   selectedEnvironmentId,
   selectedEnvironmentIsHome = false,
-  navigationRevision,
   title,
   titleEnvironmentName = null,
   titleNameSignal = null,
@@ -125,10 +119,8 @@ export function MobileAppShellLayout({
     selectedNodeId,
     selectedEnvironmentId,
     selectedProjectId,
-    navigationRevision,
+    selectedEnvironmentIsHome,
   });
-  /** The user opened the drawer or the tools after the last navigation. */
-  const openedSinceNavigationRef = useRef(false);
   const titlePointerTypeRef = useRef<string | null>(null);
   const titleTooltipWasOpenOnPointerDownRef = useRef(false);
   const tooltipPointerTypeRef = useRef<string | null>(null);
@@ -143,8 +135,9 @@ export function MobileAppShellLayout({
   const titleUsesNativeDragRegion = usesNativeWindowDragRegion();
 
   const handleSidebarOpenChange = (open: boolean) => {
-    if (open) openedSinceNavigationRef.current = true;
-    else restoreSidebarFocusRef.current = true;
+    if (!open) {
+      restoreSidebarFocusRef.current = true;
+    }
     setSidebarOpen(open);
   };
 
@@ -186,28 +179,25 @@ export function MobileAppShellLayout({
       selectedNodeId,
       selectedEnvironmentId,
       selectedProjectId,
-      navigationRevision,
+      selectedEnvironmentIsHome,
     };
     const sameProject =
       previousSelection.selectedNodeId === selectedNodeId &&
-      previousSelection.selectedProjectId === selectedProjectId &&
-      // A revision that goes away was only tidied up, not a navigation.
-      (navigationRevision === undefined ||
-        previousSelection.navigationRevision === navigationRevision);
+      previousSelection.selectedProjectId === selectedProjectId;
     if (sameProject && previousSelection.selectedEnvironmentId === selectedEnvironmentId) return;
-    // Opening a project selects its home once the node has it ready, which can
-    // be after the user opened the drawer or the tools again (flake 0224). That
-    // only completes their earlier choice, so what they opened since stays.
+    // The chosen project's Home is selected when the backend answers
+    // (`useProjectHomeActivation`). The choice itself already closed the
+    // drawer and the tools, so one that is open now was opened since. A project
+    // or Home picked in the drawer closes it through `noteDrawerNavigation`.
     if (
       sameProject &&
-      previousSelection.selectedEnvironmentId === null &&
       selectedEnvironmentIsHome &&
-      openedSinceNavigationRef.current
+      (previousSelection.selectedEnvironmentId === null ||
+        previousSelection.selectedEnvironmentIsHome)
     ) {
       return;
     }
 
-    openedSinceNavigationRef.current = false;
     restoreSidebarFocusRef.current = false;
     restoreToolsFocusRef.current = false;
     setSidebarOpen(false);
@@ -215,16 +205,11 @@ export function MobileAppShellLayout({
     setTitleTooltipOpen(false);
     titlePointerTypeRef.current = null;
     titleTooltipWasOpenOnPointerDownRef.current = false;
-  }, [
-    selectedNodeId,
-    selectedEnvironmentId,
-    selectedProjectId,
-    selectedEnvironmentIsHome,
-    navigationRevision,
-  ]);
+  }, [selectedNodeId, selectedEnvironmentId, selectedProjectId, selectedEnvironmentIsHome]);
 
-  // Choosing the environment already shown changes no selection; the drawer
-  // still gives way to it (a reload restores the selection, plan item 3006).
+  // Choosing the environment already shown, or the project still loading,
+  // changes no selection; the drawer still gives way to it (a reload restores
+  // the selection, plan item 3006).
   useEffect(
     () =>
       onDrawerNavigation(() => {
@@ -495,10 +480,7 @@ export function MobileAppShellLayout({
             size="icon"
             className="h-9 w-9"
             style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-            onClick={() => {
-              if (!toolsOpen) openedSinceNavigationRef.current = true;
-              setToolsOpen(!toolsOpen);
-            }}
+            onClick={() => setToolsOpen((open) => !open)}
             aria-label={toolsOpen ? "Close tools" : MOBILE_TOOLS_TRIGGER_LABEL}
             aria-expanded={toolsOpen}
             aria-haspopup="dialog"

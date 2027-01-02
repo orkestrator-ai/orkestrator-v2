@@ -32,6 +32,12 @@ function fixtureServerIdentity(): Plugin {
   };
 }
 
+// Vite keeps the lock that refuses a second build or preview of one project in
+// its cache directory, by default one per checkout. A caller that may run
+// beside another in the same checkout names a private directory here, as for
+// the renderer (`vite.config.ts`).
+const viteCacheDir = process.env.ORKESTRATOR_VITE_CACHE_DIR;
+
 /**
  * The component suite's fixture page (`e2e/fixture`), which the suite builds
  * once per run (once per mobile shell CI job) and serves statically
@@ -66,6 +72,7 @@ export default defineConfig(async () => ({
       "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
+  ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
   clearScreen: false,
   logLevel: "warn" as const,
   // As in the renderer build (network-bytes ticket 2023): an ES worker keeps

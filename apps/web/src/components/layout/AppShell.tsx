@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useStore } from "zustand";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
 import { Sidebar } from "./Sidebar";
@@ -8,7 +7,7 @@ import { ActionBar } from "./ActionBar";
 import { OpenFileDialog } from "./OpenFileDialog";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
 import { AlertsButton, LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
-import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
@@ -108,7 +107,6 @@ export function AppShell({ children }: AppShellProps) {
   // scope's (plan item 5002).
   const shownInTree = useShownInTreeNode(remoteWorkspace?.nodeId ?? null);
   const inTreeShown = shownInTree !== null;
-  const { windowScope, scope: commandScope } = useScopesWithCommandFallback();
   const [centralColumn, setCentralColumn] = useState<HTMLDivElement | null>(null);
   const [mobileContent, setMobileContent] = useState<HTMLDivElement | null>(null);
   const [mobileToolsHost, setMobileToolsHost] = useState<MobileToolsHost | null>(null);
@@ -155,21 +153,10 @@ export function AppShell({ children }: AppShellProps) {
         null)
       : null,
   );
-  // Read from the shown node's own store: it has a new home before the home is
-  // selected, and before the node's summary lists it.
-  const shownEnvironmentId = remoteWorkspace
-    ? remoteWorkspace.environmentId
-    : selectedEnvironmentId;
-  const shownEnvironmentIsHome = useStore(
-    (shownInTree?.scope ?? commandScope).store(environmentStore),
-    (state) =>
-      state.environments.some(
-        (environment) => environment.id === shownEnvironmentId && environment.projectHome === true,
-      ),
-  );
-  const localNavigation = useUIStore((state) => state.projectSelectionRevision);
-  const remoteNavigation = useRemoteWorkspaceStore((state) =>
-    state.active ? state.requests[state.active.nodeId]?.seq : undefined,
+  const localHomeSelected = useEnvironmentStore((state) =>
+    state.environments.some(
+      (environment) => environment.id === selectedEnvironmentId && environment.projectHome === true,
+    ),
   );
   const localNameSignal = useEnvironmentIdNameSignal(selectedEnvironmentId);
   const centralPanelThemeVars = useCentralPanelThemeVars();
@@ -196,6 +183,7 @@ export function AppShell({ children }: AppShellProps) {
   useStartupIdlePreloads();
   // One key router for every node the window shows in its tree: a workspace's
   // shortcut (⌘T) goes to the workspace on show (plan item 5003).
+  const { windowScope } = useScopesWithCommandFallback();
   useEffect(() => setShownAppShortcutWorkspace(() => shownNodeScope(windowScope)), [windowScope]);
   useEffect(() => {
     // ⌘K with the sidebar hidden shows it, with the search open. The phone
@@ -236,9 +224,12 @@ export function AppShell({ children }: AppShellProps) {
         <MobileAppShellLayout
           selectedNodeId={remoteWorkspace?.nodeId}
           selectedProjectId={remoteWorkspace ? remoteWorkspace.projectId : selectedProjectId}
-          selectedEnvironmentId={shownEnvironmentId}
-          selectedEnvironmentIsHome={shownEnvironmentIsHome}
-          navigationRevision={remoteWorkspace ? remoteNavigation : localNavigation}
+          selectedEnvironmentId={
+            remoteWorkspace ? remoteWorkspace.environmentId : selectedEnvironmentId
+          }
+          selectedEnvironmentIsHome={
+            remoteWorkspace ? remoteWorkspace.projectHome === true : localHomeSelected
+          }
           title={windowTitle}
           titleEnvironmentName={remoteNames ? remoteNames.environmentName : activeEnvironmentName}
           titleNameSignal={

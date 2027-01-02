@@ -12,14 +12,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
+import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 import { actionKey } from "@/lib/portal/action-request-key";
-import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unavailable";
-import type {
-  ActionQueueSnapshot,
-  ActionRequestDecision,
-  ActionRequestNotice,
-  ActionRequestWatcher,
+import {
+  watchActionRequests,
+  type ActionQueueSnapshot,
+  type ActionRequestDecision,
+  type ActionRequestNotice,
+  type ActionRequestWatcher,
 } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
@@ -40,7 +41,8 @@ type EditorKind =
   | "apply-root-changes"
   | "update-agents-md"
   | "answer-worker-question"
-  | "message-project-home";
+  | "message-project-home"
+  | "restart-machines";
 
 // Listen at startup, but load an editor only when it has a request to show.
 // The small ones share a chunk (`action-request-editors.ts`).
@@ -54,6 +56,8 @@ const EDITOR_LOADERS: Record<EditorKind, () => Promise<ComponentType<EditorProps
     (await import("./action-request-editors")).WorkerQuestionApprovalDialog,
   "message-project-home": async () =>
     (await import("./action-request-editors")).ProjectHomeMessageApprovalDialog,
+  "restart-machines": async () =>
+    (await import("./action-request-editors")).MachineRestartApprovalDialog,
 };
 
 const editors = new Map<EditorKind, PreloadableLazy<ComponentType<EditorProps>>>();
@@ -108,7 +112,9 @@ function targetLabel(request: NodeActionRequestView): string {
                 ? `the question “${target.environmentName ?? target.environmentId}” is waiting on`
                 : request.kind === "message-project-home"
                   ? `a message to the project home “${target.environmentName ?? target.environmentId}”`
-                  : `${(target.files ?? []).join(", ")}${target.keys?.length ? ` (${target.keys.join(", ")})` : ""} on ${target.nodeName}`,
+                  : request.kind === "restart-machines"
+                    ? target.nodeName
+                    : `${(target.files ?? []).join(", ")}${target.keys?.length ? ` (${target.keys.join(", ")})` : ""} on ${target.nodeName}`,
     )
     .join(", ");
 }
@@ -122,6 +128,7 @@ const TITLES: Record<Exclude<RequestKind, DeletionKind>, string> = {
   "switch-agent-account": "Switch",
   "answer-worker-question": "Answer",
   "message-project-home": "Send",
+  "restart-machines": "Restart Orkestrator on",
 };
 
 function updatePending(
@@ -199,7 +206,7 @@ function EditorLoadFailed({
  * secret value, copy the checkout's uncommitted changes into a worker, save
  * decisions to the project's AGENTS.md through a pull request, switch the
  * active provider account on a machine, answer a question a worker waits on,
- * message the project home). Pending deletions share one review
+ * message the project home, restart machines while work runs there). Pending deletions share one review
  * (`DeletionRequestsDialog`); every other request has its own.
  * Nothing happens until the user approves here; the dialog names every node
  * and environment involved.
@@ -219,26 +226,15 @@ export function NodeActionRequestsDialog() {
   const watcher = useRef<ActionRequestWatcher | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    let stopped = false;
-    let subscription: ActionRequestWatcher | null = null;
-    // The watcher and its row parsers load after first paint
+    // This dialog and the watcher load together after first paint
     // (startup-closure.test.ts); pending requests are read when it starts.
-    void import("@/lib/portal/action-requests").then(
-      ({ watchActionRequests }) => {
-        if (stopped) return;
-        subscription = watchActionRequests((snapshot) => {
-          setQueue((current) => updatePending(current, snapshot));
-        });
-        watcher.current = subscription;
-      },
-      () => {
-        if (!stopped) approvalRequestsUnavailable();
-      },
-    );
+    const subscription = watchActionRequests((snapshot) => {
+      setQueue((current) => updatePending(current, snapshot));
+    });
+    watcher.current = subscription;
     return () => {
-      stopped = true;
       watcher.current = null;
-      subscription?.stop();
+      subscription.stop();
     };
   }, [kind]);
 

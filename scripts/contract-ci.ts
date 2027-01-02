@@ -43,7 +43,8 @@
  *    fails; no domain is below an in-window release's version.
  * 5. **Schema store:** every defined command's argument schema (current
  *    manifest and in-window releases) is stored (`scripts/contract-ci-schemas.ts`),
- *    so stage 2 has the older schemas when it is turned on.
+ *    so stage 2 has the older schemas. For a missing one that only a release
+ *    uses, the failure names the file and the command that restores it from Git.
  * 6. **Retirements** (plan item 7013, `scripts/contract-ci-retirements.ts`):
  *    an adapter whose version no in-window peer speaks any more (the floor
  *    has passed the first Stable release that advertises the domain at
@@ -781,7 +782,11 @@ export async function runContractCi(options: ContractCiOptions = {}): Promise<nu
   ]);
   sections.push([
     "Argument schema store",
-    checkSchemaStore(contractsDirectory, neededArgumentDigests(window, manifest)),
+    checkSchemaStore(
+      contractsDirectory,
+      neededArgumentDigests(window, manifest),
+      new Set(neededArgumentDigests([], manifest).keys()),
+    ),
   ]);
   sections.push([
     "Retirements",

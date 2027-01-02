@@ -1300,7 +1300,7 @@ union, so a bump that adds a row id fails the typecheck until it is placed.
    such a tool belongs in the capability translation in `read-only-policy.ts`.
    The other platforms' coordinator skills have their own checks: on a Codex
    bump run `live-coordinator-skills.test.ts` with `RUN_LIVE_CODEX_APP_SERVER=1`
-   (no credits); a Pi or Cursor SDK bump re-runs that bridge's
+   (no credits), on a Mac too, where it also checks the coordinator's Git; a Pi or Cursor SDK bump re-runs that bridge's
    `coordinator-skills.test.ts`, and a Grok bump re-checks whether `GROK_CONFIG`
    now accepts a `skills` section. At 1.0.88 it still does not: with a
    throwaway `HOME` and `GROK_HOME`, `grok inspect --json` lists no skill from

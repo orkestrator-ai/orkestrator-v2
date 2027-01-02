@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
   omitMultiReviewListDetail,
@@ -3110,6 +3111,47 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     ).toBeTruthy();
   });
 
+  test("resuming a paused Address Findings that cannot go on shows why and offers its findings", async () => {
+    const ready = readyWorkflow();
+    const paused: MultiReviewWorkflow = {
+      ...ready,
+      phase: "paused",
+      pausedFromPhase: "addressing-findings",
+      pausedStep: "address-findings",
+    };
+    const ended: MultiReviewWorkflow = {
+      ...ready,
+      addressFindingsSession: undefined,
+      error: "Address Findings cannot go on, because its session no longer exists.",
+    };
+    appCommandStore(multiReviewStore).getState().replaceWorkflow(paused);
+    const address = mock(async () => ended);
+    const resumeStep = mock(async (_workflowId: string, _kind: MultiReviewStepKind) => ended);
+
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: paused.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={mock(async () => paused)}
+        commands={{
+          address,
+          retry: mock(async () => ended),
+          cancel: mock(async () => ended),
+          stopReviewer: mock(async () => ended),
+          resumeStep,
+        }}
+      />,
+    );
+
+    fireEvent.contextMenu(flowNode("Address Findings"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Resume" }));
+    await waitFor(() => expect(resumeStep).toHaveBeenCalledWith(paused.id, "address-findings"));
+    expect(await screen.findByText(ended.error!)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Abandon" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Address Findings" }));
+    await waitFor(() => expect(address).toHaveBeenCalledTimes(1));
+  });
+
   test("does not offer Pause for an interactive Address Findings session", async () => {
     const workflow = readyWorkflow();
     workflow.phase = "interactive";
@@ -4574,6 +4616,35 @@ describe("MultiReviewTab pipeline step cards", () => {
     );
     selectFlowNode("Address Findings,");
     expect(inspector().getByTestId("multi-review-inspector-status").textContent).toBe(label);
+  });
+
+  test("shows what Address Findings left out of its accepted report", () => {
+    const ready = readyWorkflow();
+    const workflow: MultiReviewWorkflow = {
+      ...ready,
+      phase: "completed",
+      addressFindingsSession: { ...ready.addressFindingsSession!, status: "idle" },
+      addressFindingsResult: {
+        complete: true,
+        summary: "Fixed both findings",
+        filesChanged: [],
+        commandsRun: [],
+        notes: ["Own remark", `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`],
+        limitations: [],
+      },
+    };
+    appCommandStore(multiReviewStore).getState().replaceWorkflow(workflow);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={mock(async () => workflow)}
+      />,
+    );
+    selectFlowNode("Address Findings,");
+    const kept = inspector().getByTestId("kept-report-entries").textContent;
+    expect(kept).toContain("limitation: Not tested on Windows.");
+    expect(kept).not.toContain("Own remark");
   });
 
   test("warns on the card owning the stalled turn", () => {

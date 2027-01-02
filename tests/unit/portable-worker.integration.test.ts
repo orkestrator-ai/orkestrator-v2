@@ -9,17 +9,9 @@ const checkWorker = workerChecks();
 // Exercise curl | sh with a controlling terminal of its own making. The fixture
 // owns PATH, HOME and every Docker response. The PTYs and shell processes put
 // this in the slow tier. The parts of check.sh are spread over this file and its
-// four neighbours, portable-worker-*.integration.test.ts, so that they run side
-// by side and each file ends well before a rerun of it alone is stopped.
-test.each([
-  "setup",
-  "setup-relaxed",
-  "setup-options",
-  "updates",
-  "update-channels",
-  "rollbacks",
-  "failures",
-])(
+// neighbours, portable-worker-*.integration.test.ts, so that they run side by side
+// and each file ends well before a rerun of it alone is stopped.
+test.each(["setup", "setup-relaxed", "setup-options"])(
   "ork-worker works against a fake engine: %s",
   (part) => checkWorker(part, "sh"),
   limit + cleanup,
@@ -42,6 +34,7 @@ test.skipIf(!shellcheck && !process.env.CI)(
       "docker/portable/helper-live.sh",
       "tests/unit/portable-worker/check.sh",
       "tests/unit/portable-worker/update-helpers.sh",
+      "tests/unit/portable-worker/assertion-checks.sh",
       "tests/unit/portable-worker/setup-checks.sh",
       "tests/unit/portable-worker/setup-relaxed-checks.sh",
       "tests/unit/portable-worker/setup-option-checks.sh",

@@ -135,16 +135,19 @@ export function registerReviewWorkflowCommands(
         lookFor,
       ),
   );
-  register(scanChangeTestsCommand, ({ environmentId, targetBranch, listed, since }, context) =>
-    scanEnvironmentTests(
-      environmentId,
-      {
-        targetBranch,
-        listed: [...listed],
-        since: since.map((entry) => ({ headRef: entry.headRef, tests: [...entry.tests] })),
-      },
-      context,
-    ),
+  register(
+    scanChangeTestsCommand,
+    ({ environmentId, targetBranch, listed, since, parts }, context) =>
+      scanEnvironmentTests(
+        environmentId,
+        {
+          targetBranch,
+          listed: [...listed],
+          since: since.map((entry) => ({ headRef: entry.headRef, tests: [...entry.tests] })),
+          ...(parts ? { parts: [...parts] } : {}),
+        },
+        context,
+      ),
   );
   register(listChangeTestsCommand, ({ environmentId, commands }, context) =>
     listEnvironmentTests(environmentId, commands, context),

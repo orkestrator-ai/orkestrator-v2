@@ -399,7 +399,19 @@ test("MultiReviewService keeps an entry refused before a pause when the resumed 
     commandsRun: [],
     notes: [],
     limitations: [] as string[],
-    testList: testList(["src/app.test.ts"], { fullSuiteRequest: null, cannotRunHere: [] }),
+    // Every field the submission tool requires, those with nothing to say included.
+    testList: {
+      ...testList([], { noTestsReason: null, fullSuiteRequest: null, cannotRunHere: [] }),
+      tests: [
+        {
+          kind: "file",
+          target: "src/app.test.ts",
+          reason: "Covers the change.",
+          tests: null,
+          section: null,
+        },
+      ],
+    },
   };
   const repo = new FakeRepository();
   const pr = autoPrInvoker();

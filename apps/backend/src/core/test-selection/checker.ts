@@ -27,7 +27,9 @@
 import {
   CHANGE_TEST_LIMITS,
   CHANGE_TEST_SOURCE_LABELS,
+  changeTestPart,
   isChangeTestHandoverStep,
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isRefusedTicketCheck,
   isSkippedTestFile,
@@ -36,6 +38,7 @@ import {
   type ChangeTestSource,
   type ChangeTestState,
   type LeftOutTest,
+  type SubmittedTest,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
 import { recordGap } from "./gaps.js";
@@ -61,6 +64,7 @@ import {
 import { leftOutSuiteNote, MAX_TIMED_OUT_RUNS, suiteFailureReason } from "./settle.js";
 import { mergeSuiteForms, nameForm, separateForms, strengthOf } from "./suite-forms.js";
 import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
+import { joinPart, runWhole, widenParts } from "./test-parts.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
 import { insideRepository, isRoutineTestCommand } from "./ticket-trust.js";
 import { freeWordsOf, unwrapped } from "./wrappers.js";
@@ -140,6 +144,10 @@ function runAgain(item: ChangeTestItem, rerunReason: string): ChangeTestItem {
     continued: _continued,
     ...rest
   } = item;
+  if (rest.part) {
+    const { passed: _passed, owed: _owed, ...part } = rest.part;
+    rest.part = part;
+  }
   return { ...rest, status: "pending", rerunReason: clip(rerunReason, CHANGE_TEST_LIMITS.reason) };
 }
 
@@ -180,7 +188,9 @@ function carryResults(
     ) {
       return again("Parts of it had not run when it was ended for its failure.");
     }
-    if (item.status === "unfinished") return again(`It did not finish at ${short(item.headRef)}.`);
+    // A part that passed has its result, for as long as nothing it uses changes.
+    if (item.status === "unfinished" && !isPassedPart(item))
+      return again(`It did not finish at ${short(item.headRef)}.`);
     if (item.status === "failed" && !isPreExistingChangeTestFailure(item)) {
       return item.headRef === scan.head
         ? item
@@ -797,7 +807,13 @@ export function checkTestList(input: {
     const waivedBefore = !baseConfig || runnerFor(file, baseConfig)?.command === null;
     return runnable(file) && !(waived && waivedBefore);
   };
-  const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
+  /** `asked` is the entry of a step that names a part of the file; nobody else asks for one. */
+  const addFile = (
+    file: string,
+    addedBy: ChangeTestSource,
+    reason: string,
+    asked?: SubmittedTest,
+  ): void => {
     if (isNoTest(file, addedBy, reason)) return;
     const forbidden = unrunnableReason(file);
     if (forbidden) {
@@ -812,7 +828,11 @@ export function checkTestList(input: {
         return;
       }
     }
-    add("file", file, addedBy, reason);
+    const isNew = !known.has(keyOf("file", file));
+    const who = isChangeTestHandoverStep(addedBy)
+      ? `${CHANGE_TEST_SOURCE_LABELS[addedBy]} asked for the whole file.`
+      : `${addedBy === "orkestrator" ? "Orkestrator" : "A rule of the project"} asks for the whole file: ${reason}`;
+    joinPart(add("file", file, addedBy, reason), asked, isNew, who);
   };
 
   /** The entry of the full suite, when somebody asked for it and it has yet to run. */
@@ -936,6 +956,8 @@ export function checkTestList(input: {
     const found = new Set<string>();
     for (const item of items) {
       if (item.kind !== "file") continue;
+      // A part is not the whole test, which Orkestrator may find as well.
+      if (changeTestPart(item)) continue;
       const own = item.addedBy === "orkestrator" && item.ticket !== true;
       (own ? found : requestedFiles).add(item.target);
     }
@@ -1118,7 +1140,7 @@ export function checkTestList(input: {
         } else if (directories.has(test.target)) {
           for (const file of directories.get(test.target)!) addFile(file, by, test.reason);
         } else if (!deleted.has(test.target)) {
-          addFile(test.target.replace(/\/+$/, ""), by, test.reason);
+          addFile(test.target.replace(/\/+$/, ""), by, test.reason, test);
         }
       }
     }
@@ -1265,7 +1287,13 @@ export function checkTestList(input: {
   }
 
   const unlisted = shortenLongList(items, notCovered);
+  widenParts(items, input.state, scan);
   coverByCommands(items, described, config, isFullSuite);
+  for (const item of items) {
+    if (!item.coveredBy || !changeTestPart(item)) continue;
+    const command = items.find((entry) => entry.id === item.coveredBy);
+    runWhole(item, `\`${clip(command?.target ?? "A listed command", 200)}\` runs all of it.`);
+  }
 
   for (const item of items) {
     if (item.kind !== "file" || !missing.has(item.target)) continue;
@@ -1276,6 +1304,7 @@ export function checkTestList(input: {
     item.status = "unfinished";
     item.headRef = scan.head;
     item.detail = "There is no such file in the repository.";
+    delete item.part?.passed;
     // A Fix took the failing file away and names it no more. No other Fix can
     // make it pass, so it is reported instead of going round again.
     if (

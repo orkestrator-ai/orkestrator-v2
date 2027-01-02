@@ -6,17 +6,20 @@ import {
   CHANGE_TEST_STOP_CAUSES,
   changeTestFailuresForFix,
   changeTestHoldWords,
+  changeTestPartText,
   changeTestSizeText,
   changeTestStopWords,
   countChangeTests,
   forgetFixAsked,
   handOverTests,
   isChangeTestState,
+  isPassedPart,
   isRefusedTicketCheck,
   needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
   parseSubmittedTestList,
+  partNamesText,
   requiresChangeTests,
   silentTestRunner,
   splitSuiteDetail,
@@ -132,6 +135,51 @@ describe("a handed-over test list", () => {
       ).toThrow("repository root");
     }
     expect(() => parseSubmittedTestList(list({ testFilesCommand: "bun test" }))).toThrow("{files}");
+  });
+
+  describe("a part of a test file", () => {
+    const entry = (extra: Record<string, unknown>) =>
+      parseSubmittedTestList({
+        ...list(),
+        tests: [{ kind: "file", target: "src/a.test.ts", reason: "", ...extra }],
+      }).tests[0]!;
+
+    test("is named by full test names, a section or both", () => {
+      expect(entry({ tests: [" a > b ", "c", "c"], section: null }).tests).toEqual(["a > b", "c"]);
+      expect(entry({ tests: null, section: " orders " }).section).toBe("orders");
+      const { properties, required } = SUBMITTED_TEST_LIST_JSON_SCHEMA.properties.tests.items;
+      expect([...required].sort()).toEqual(Object.keys(properties).sort());
+    });
+
+    test("a list without one stays word for word what it was", () => {
+      const plain = { kind: "file", target: "src/a.test.ts", reason: "" } as const;
+      for (const extra of [{}, { tests: null, section: null }, { tests: [], section: " " }]) {
+        expect(entry(extra)).toEqual(plain);
+      }
+    });
+
+    test("is refused with what to correct", () => {
+      expect(() => entry({ tests: "a" })).toThrow("testList.tests[0].tests must be null or");
+      expect(() => entry({ tests: [""] })).toThrow("full names of tests");
+      expect(() => entry({ tests: ["x".repeat(501)] })).toThrow("at most 500 characters");
+      expect(() => entry({ section: 4 })).toThrow("testList.tests[0].section must be null or");
+      expect(() => entry({ tests: Array.from({ length: 201 }, (_, i) => `t ${i}`) })).toThrow(
+        "at most 200 tests",
+      );
+      // A command says itself what it runs.
+      for (const part of [{ tests: ["a"] }, { section: "a" }]) {
+        expect(() => entry({ kind: "command", target: "npm test", ...part })).toThrow(
+          "is a command, which runs as written",
+        );
+      }
+      const many = Array.from({ length: 11 }, (_, file) => ({
+        kind: "file" as const,
+        target: `src/${file}.test.ts`,
+        reason: "",
+        tests: Array.from({ length: 200 }, (_, index) => `t ${index}`),
+      }));
+      expect(() => parseSubmittedTestList(list({ tests: many }))).toThrow("2000 are the most");
+    });
   });
 
   test("an empty list needs a reason to be handed over at all", () => {
@@ -567,6 +615,77 @@ describe("a change's test state", () => {
     expect(isRefusedTicketCheck(item)).toBe(true);
     expect(isRefusedTicketCheck({ ...item, runId: "run-1" })).toBe(false);
     expect(isRefusedTicketCheck({ ...item, ticket: undefined })).toBe(false);
+  });
+
+  describe("a file of which a part passed", () => {
+    const passedPart = (overrides: Partial<ChangeTestItem> = {}): ChangeTestItem => ({
+      id: "item-1",
+      kind: "file",
+      target: "src/shop/objects.test.ts",
+      addedBy: "build",
+      reason: "",
+      status: "unfinished",
+      runId: "run-1",
+      commandId: "test-01",
+      part: {
+        tests: ["a"],
+        sections: [],
+        size: { tests: 12, total: 1_750 },
+        passed: { runId: "run-1", commandId: "test-01", passed: 12, skipped: 0 },
+      },
+      ...overrides,
+    });
+    const stateOf = (item: ChangeTestItem): ChangeTestState => ({
+      ...newChangeTestState("required"),
+      status: "finished",
+      items: [item],
+    });
+
+    test("is neither open nor a pass", () => {
+      const state = stateOf(passedPart());
+      expect(isChangeTestState(state)).toBe(true);
+      expect(isPassedPart(state.items[0]!)).toBe(true);
+      expect(openChangeTests(state)).toEqual([]);
+      expect(suitePassedWhole(state, state.items[0]!)).toBe(false);
+      expect(countChangeTests(state)).toMatchObject({ files: 1, passed: 0, parts: 1 });
+    });
+
+    test("a version that does not know parts sees a file without a result", () => {
+      const { part: _unknown, ...item } = passedPart();
+      expect(unsettledChangeTests(stateOf(item))).toHaveLength(1);
+      expect(countChangeTests(stateOf(item))).toMatchObject({ passed: 0, unsettled: 1 });
+    });
+
+    test("does not hold for another run, a gap, or once the whole file is asked for", () => {
+      const { part } = passedPart();
+      expect(isPassedPart(passedPart({ runId: "run-2" }))).toBe(false);
+      expect(isPassedPart(passedPart({ status: "pending" }))).toBe(false);
+      expect(isPassedPart(passedPart({ gap: { kind: "unfinished", note: "x" } as never }))).toBe(
+        false,
+      );
+      expect(isPassedPart(passedPart({ part: { ...part!, whole: "Asked for." } }))).toBe(false);
+    });
+
+    test("says how much ran, in the words of the file or of its package", () => {
+      const named = (target: string, size = { tests: 12, total: 1_750 }) =>
+        changeTestPartText(passedPart({ target, part: { tests: [], sections: ["s"], size } }));
+      expect(named("src/shop/objects.test.ts")).toBe("12 of 1,750 tests in objects");
+      expect(named("tests/test_objects.py")).toBe("12 of 1,750 tests in objects");
+      expect(named("crates/shop/src/objects.rs")).toBe("12 of 1,750 tests in objects");
+      expect(
+        named("crates/shop/src/objects.rs", { tests: 12, total: 1_750, package: true } as never),
+      ).toBe("12 of 1,750 tests in its package");
+      expect(changeTestPartText(passedPart({ part: undefined }))).toBeUndefined();
+    });
+  });
+
+  test("the names of a part are cut after twenty, with how many more it has", () => {
+    const tests = Array.from({ length: 1_020 }, (_, index) => `adds ${index + 1}`);
+    expect(partNamesText({ sections: ["orders"], tests: ["adds"] })).toBe("orders, adds");
+    expect(partNamesText({ sections: [], tests: tests.slice(0, 20) })).toEndWith(", adds 20");
+    const cut = partNamesText({ sections: ["orders"], tests });
+    expect(cut).toStartWith("orders, adds 1, ");
+    expect(cut).toEndWith(", adds 19 and 1,001 more");
   });
 
   test("states its size against the whole suite", () => {

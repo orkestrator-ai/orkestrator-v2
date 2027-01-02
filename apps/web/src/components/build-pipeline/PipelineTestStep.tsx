@@ -1,11 +1,14 @@
 import { useMemo, useState } from "react";
 import {
   CHANGE_TEST_SOURCE_LABELS,
+  changeTestPartText,
   changeTestSizeText,
   countChangeTests,
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   isUnrepairedCheck,
+  partNamesText,
   silentTestRunner,
   type ChangeTestItem,
   type ChangeTestState,
@@ -46,6 +49,8 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
   if (isPreExistingChangeTestFailure(item)) {
     return { text: "already broken", tone: "text-amber-500", order: 2 };
   }
+  // Not the word of a whole file's pass, and not its place in the list either.
+  if (isPassedPart(item)) return { text: "part passed", tone: "text-success", order: 4 };
   // One command settles many files, whose own results say more than its count.
   const empty = item.kind === "command" && result !== undefined && ranWithoutTests(result) === true;
   switch (item.status) {
@@ -91,6 +96,7 @@ function entryFacts(state: ChangeTestState): string {
   const counts = countChangeTests(state);
   return [
     `${counts.passed} passed`,
+    counts.parts ? `${counts.parts} passed in part` : "",
     counts.failed ? `${counts.failed} failed` : "",
     counts.preExisting ? `${counts.preExisting} already broken` : "",
     counts.skipped ? `${counts.skipped} not needed` : "",
@@ -100,6 +106,17 @@ function entryFacts(state: ChangeTestState): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Which part of its file an entry runs, or why all of it runs although a step named a part. */
+function partNote(item: ChangeTestItem): string | undefined {
+  // What it gave already says how much ran.
+  if (!item.part || isPassedPart(item)) return undefined;
+  if (item.part.whole) {
+    const verb = item.status === "pending" ? "runs" : "ran";
+    return `All of it ${verb}, not only a part: ${item.part.whole}`;
+  }
+  return `Only a part of it runs: ${changeTestPartText(item) ?? partNamesText(item.part)}`;
 }
 
 function TestEntry({
@@ -115,6 +132,7 @@ function TestEntry({
   coveredBy: string | undefined;
 }) {
   const ran = item.attempts && item.attempts > 1 ? `Ran ${item.attempts} times` : "";
+  const part = partNote(item);
   return (
     <li className="grid grid-cols-[6.5rem_minmax(0,1fr)_auto] gap-x-3 py-1.5">
       <span className={cn("font-medium", status.tone)}>{status.text}</span>
@@ -126,6 +144,7 @@ function TestEntry({
         <p className="break-words text-muted-foreground">
           {CHANGE_TEST_SOURCE_LABELS[item.addedBy]}: {item.reason}
         </p>
+        {part ? <p className="break-words text-muted-foreground">{part}</p> : null}
         {item.rerunReason ? (
           <p className="break-words text-muted-foreground">
             {ran ? `${ran}: ` : "Runs again: "}
@@ -142,7 +161,7 @@ function TestEntry({
               "break-words whitespace-pre-wrap",
               item.gap ||
                 item.status === "failed" ||
-                item.status === "unfinished" ||
+                (item.status === "unfinished" && !isPassedPart(item)) ||
                 isSkippedTestFile(item)
                 ? "text-foreground"
                 : "text-muted-foreground",

@@ -12,6 +12,7 @@
  */
 import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
 import {
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   suitePassedWhole,
@@ -180,6 +181,8 @@ export interface TestResults {
   emptySuites: number;
   /** Files whose every test skipped itself. */
   skippedFiles: number;
+  /** Files of which only a part ran, and passed. Absent without any. */
+  parts?: number;
   /** Results this version has no word of its own for, by status. */
   other: Record<string, number>;
   /** Running time of the commands that gave these results. */
@@ -297,6 +300,28 @@ function continuedCount(
   return { result: { ...result, testSummary: { ...summary, files } }, count };
 }
 
+/**
+ * What a command gave that held only a part of its file. That is the part's own account: a
+ * runner may report what it was not asked for as skipped, and a list of a whole package.
+ */
+function partCount(
+  result: TestCommandResult,
+  target: string,
+  { passed, skipped }: { passed: number; skipped: number },
+): Pick<Counted, "result" | "count"> {
+  const count = { kind: "counted", passed, skipped, failed: 0, atLeast: false } as const;
+  const summary = result.testSummary;
+  if (!summary?.files) return { result, count: { ...count } };
+  // As in `continuedCount`, a later run of the file takes out what is counted here.
+  const names = summary.files.map(([file]) => file);
+  const [own] = reportedFile(names, target) ?? [];
+  const { filesOmitted: _omitted, ...rest } = summary;
+  const files: typeof summary.files = [
+    [own === undefined ? target : names[own]!, passed, 0, skipped],
+  ];
+  return { result: { ...result, testSummary: { ...rest, files } }, count: { ...count } };
+}
+
 /** What the runs behind a list's results ran, each test counted once. */
 export function testResults(state: ChangeTestState, runs: readonly RecordedTestRun[]): TestResults {
   const order = new Map<string, number>();
@@ -344,6 +369,11 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     }
     results.durationMs += result.durationMs;
     if (item.kind === "check") continue;
+    if (isPassedPart(item)) {
+      const own = partCount(result, item.target, item.part!.passed!);
+      counted.push({ runIndex, suite: false, ...own });
+      continue;
+    }
     if (item.continued) {
       const joined = continuedCount(result, item.continued);
       if (joined) counted.push({ runIndex, suite: false, ...joined });
@@ -385,6 +415,10 @@ function tally(
 ): void {
   // Neither a pass nor something still open, whatever its status.
   if (item.gap) return;
+  if (isPassedPart(item)) {
+    results.parts = (results.parts ?? 0) + 1;
+    return;
+  }
   if (isPreExistingChangeTestFailure(item)) results.preExisting++;
   switch (item.status) {
     case "passed":
@@ -516,6 +550,9 @@ export function testResultsFacts(results: TestResults): string[] {
       : "",
     results.skippedFiles
       ? `${count(results.skippedFiles, "test file")} skipped ${results.skippedFiles === 1 ? "itself" : "themselves"}.`
+      : "",
+    results.parts
+      ? `${count(results.parts, "test file")} ran only in part, which is no pass of the whole file.`
       : "",
     unexplained ? `${unexplained} without a result.` : "",
     machineProblems ? `${machineProblems} stopped by a problem on this machine.` : "",

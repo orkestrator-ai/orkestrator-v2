@@ -53,6 +53,7 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     (value.setup === undefined || entries(value.setup, "file")) &&
     (value.indirect === undefined || entries(value.indirect, "file")) &&
     (value.quotes === undefined || entries(value.quotes, "text")) &&
+    (value.parts === undefined || entries(value.parts, "file")) &&
     (value.dependencyFiles === undefined || strings(value.dependencyFiles)) &&
     (value.unread === undefined || strings(value.unread)) &&
     (value.traced === undefined || strings(value.traced)) &&
@@ -64,7 +65,9 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
 
 export async function scanEnvironmentTests(
   environmentId: string,
-  input: Pick<ChangeTestScanInput, "listed" | "since" | "quotes"> & { targetBranch: string },
+  input: Pick<ChangeTestScanInput, "listed" | "since" | "quotes" | "parts"> & {
+    targetBranch: string;
+  },
   context: CommandContext,
 ): Promise<ChangeTestScan> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -81,6 +84,7 @@ export async function scanEnvironmentTests(
       listed: input.listed,
       since: input.since,
       ...(input.quotes?.length ? { quotes: input.quotes } : {}),
+      ...(input.parts?.length ? { parts: input.parts } : {}),
     }),
     process.env,
     { maxOutputBytes: MAX_SCAN_OUTPUT_BYTES },

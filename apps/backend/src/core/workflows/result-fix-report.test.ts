@@ -33,7 +33,15 @@ const blocked = {
 };
 const KEPT = [`failed check \`${COMMAND}\` (3 tests failed.)`, `limitation: ${LIMITATION}`];
 const testList = {
-  tests: [{ kind: "file", target: "src/a.test.ts", reason: "Covers the fix." }],
+  tests: [
+    {
+      kind: "file",
+      target: "src/a.test.ts",
+      reason: "Covers the fix.",
+      tests: null,
+      section: null,
+    },
+  ],
   checks: [],
   testFilesCommand: null,
   fullSuiteCommand: null,

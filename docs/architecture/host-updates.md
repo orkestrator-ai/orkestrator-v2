@@ -504,9 +504,10 @@ The updater fetches only the matching archive from
 `https://github.com/oven-sh/bun/releases/download/bun-v<version>/<filename>`.
 It verifies the SHA-256 before extracting the executable, checks that
 `bun --version` reports the exact pin and installs it at
-`<dataDir>/backend/bun/<version>/bun`. An executable already published there
-that still reports the pin is reused without a download, so a retry after a
-cancelled or failed job does not depend on GitHub. Each release install
+`<dataDir>/backend/bun/<version>/bun`. The website's `install.sh` puts its Bun
+at the same path when the host's own is too old. An executable already published
+there that still reports the pin is reused without a download, so a retry after
+a cancelled or failed job does not depend on GitHub. Each release install
 stages in its own temporary directories, so a cancelled job that is still
 unwinding cannot remove a retry's files. A missing or inconsistent pin,
 unsupported host, failed download, bad checksum or failed probe stops the job

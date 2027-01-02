@@ -99,6 +99,8 @@ const HANDOVER_RESULT = {
         kind: "command",
         target: "git rev-parse HEAD",
         reason: "A scripted fake model listed one read-only command.",
+        tests: null,
+        section: null,
       },
     ],
     checks: [],

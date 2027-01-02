@@ -4,7 +4,11 @@ import {
   isVerificationVerdict,
   parseAutoPipelineResult,
 } from "@orkestrator/protocol/build-pipeline";
-import { parseImplementationHandover } from "@orkestrator/protocol/implementation-handover";
+import {
+  IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+  parseImplementationHandover,
+} from "@orkestrator/protocol/implementation-handover";
+import { validateWorkflowJsonSchema } from "@orkestrator/protocol/workflow-json-schema";
 import { workflowResultInstruction } from "@orkestrator/protocol/workflow-results";
 import {
   FAKE_DRAFT,
@@ -85,6 +89,10 @@ describe("Auto-pipeline fake model script", () => {
       tools: tools("submit_implementation_handover"),
     });
     if (turn.step.kind !== "tool") throw new Error("The step did not hand over");
+    // The submission tool refuses one that leaves out a field, which the reader below allows.
+    expect(
+      validateWorkflowJsonSchema(IMPLEMENTATION_HANDOVER_JSON_SCHEMA, turn.step.input.result),
+    ).toEqual([]);
     const { result, testList } = parseImplementationHandover(turn.step.input.result);
     expect(result.complete).toBe(true);
     expect(testList.tests).toMatchObject([{ kind: "command", target: "git rev-parse HEAD" }]);

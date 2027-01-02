@@ -30,6 +30,19 @@ export interface ChangeTestRunner {
   command: string | null;
   /** Why they cannot run here. */
   reason?: string;
+  /**
+   * How to run only some tests of a file, and how to list all of them, for a runner
+   * without an adapter (`ruled-runner.ts`). Keys of their own, because a version that
+   * does not know them still has to run `command` as it is.
+   */
+  tests?: ChangeTestNamedRunner;
+}
+
+export interface ChangeTestNamedRunner {
+  /** Holds `{files}` and `{tests}`; each test's full name becomes one argument. */
+  command: string;
+  /** Holds `{files}`; prints the full name of each test on a line of its own. */
+  list: string;
 }
 
 export interface ChangeTestSuiteRule {
@@ -103,6 +116,26 @@ function words(value: unknown, name: string, max = 200): string[] {
 function section(value: unknown, name: string): Record<string, unknown> {
   if (!record(value)) throw new Error(`${name} must be an object`);
   return value;
+}
+
+/** A runner rule's commands for some tests of a file. One of them alone could not be used. */
+function namedRunner(
+  { command, testsCommand, listCommand }: Record<string, unknown>,
+  name: string,
+): ChangeTestNamedRunner | undefined {
+  if (testsCommand === undefined && listCommand === undefined) return undefined;
+  if (command === null) throw new Error(`${name} needs a command beside its testsCommand`);
+  if (!word(testsCommand) || !testsCommand.includes("{files}")) {
+    throw new Error(`${name}.testsCommand must contain {files} and {tests}`);
+  }
+  // In quotes, or joined to other text, the names would not stay one argument each.
+  if (!/^(?:(?!\{tests\}).)*\s\{tests\}(?=\s|$)(?:(?!\{tests\}).)*$/s.test(testsCommand)) {
+    throw new Error(`${name}.testsCommand must contain {tests} once, with a space on each side`);
+  }
+  if (!word(listCommand) || !listCommand.includes("{files}")) {
+    throw new Error(`${name}.listCommand must contain {files}, and goes with testsCommand`);
+  }
+  return { command: testsCommand, list: listCommand };
 }
 
 /** Suites whose `onDemand.when` rule may match, and every command with such a rule. */
@@ -209,9 +242,11 @@ function readRules(sources: ChangeTestConfigSources): ChangeTestConfig {
       if (entry.command !== null && !(word(entry.command) && entry.command.includes("{files}"))) {
         throw new Error(`${name}.command must contain {files}, or be null`);
       }
+      const tests = namedRunner(entry, name);
       return {
         files: words(entry.files, `${name}.files`),
         command: entry.command as string | null,
+        ...(tests ? { tests } : {}),
         ...(word(entry.reason) ? { reason: entry.reason } : {}),
       };
     });

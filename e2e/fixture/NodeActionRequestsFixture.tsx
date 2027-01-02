@@ -236,13 +236,16 @@ export function installNodeActionRequestsFixture() {
   window.addEventListener(OBSERVER_CRASH, (event) => {
     observerCrashed = (event as CustomEvent<boolean>).detail;
   });
-  window.addEventListener(SSH_PROMPT, () =>
-    emit("ssh-auth-prompt", {
-      promptId: "ssh",
-      kind: "passphrase",
-      message: "Enter passphrase for key id_ed25519",
-    }),
-  );
+  const sshPrompt = {
+    promptId: "ssh",
+    kind: "passphrase",
+    message: "Enter passphrase for key id_ed25519",
+  };
+  let sshAsked = false;
+  window.addEventListener(SSH_PROMPT, () => {
+    sshAsked = true;
+    emit("ssh-auth-prompt", sshPrompt);
+  });
   window.addEventListener(REACHABILITY_BLOCKED, () =>
     emit(CONTAINER_HOST_REACHABILITY_CHANGED_EVENT, {
       ...initialContainerHostReachability(),
@@ -290,7 +293,6 @@ export function installNodeActionRequestsFixture() {
     ...native,
     ...(SSH && {
       connections: {
-        ...native.connections,
         answerSshPrompt: (promptId: string, answer: string | null) =>
           sessionStorage.setItem(`decision:${promptId}`, JSON.stringify(answer)),
       } as NonNullable<typeof native.connections>,
@@ -300,6 +302,8 @@ export function installNodeActionRequestsFixture() {
       const own = event === NODE_ACTION_REQUESTS_CHANGED_EVENT ? listeners : others.get(event);
       if (!own) return () => {};
       own.add(listener);
+      // A spec can ask before the page has mounted the dialog that listens.
+      if (event === "ssh-auth-prompt" && sshAsked) listener(sshPrompt as never);
       return () => own.delete(listener);
     },
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {

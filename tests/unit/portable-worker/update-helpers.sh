@@ -63,17 +63,18 @@ on_release() {
   holds c.ork-worker running
   holds c.ork-worker "$repo@$on_image"
   holds "$config/settings" "$on_image"
-  read -r on_backend <backend
+  IFS= read -r on_backend <backend
   [ "$on_backend" = "$2" ] || abort "backend is $on_backend, not $2"
 }
 kept_access() {
   cmp -s token token.before || abort 'the gateway token changed'
   if [ ! -f signin ] || [ ! -f paired ]; then abort 'the sign-in or pairing was lost'; fi
 }
-# Exactly these two, in either order.
+# Exactly these two, in either order. Byte for byte, as a padded ID names another
+# environment.
 environments_run() {
   inner_1='' inner_2='' inner_3=''
-  { read -r inner_1 && read -r inner_2 && ! read -r inner_3; } <inner || inner_3=another
+  { IFS= read -r inner_1 && IFS= read -r inner_2 && ! IFS= read -r inner_3; } <inner || inner_3=another
   case "$inner_1 $inner_2$inner_3" in
     'env-a env-b'|'env-b env-a') ;;
     *) abort 'environments not running' ;;
@@ -140,6 +141,28 @@ finish_beside() {
   kill "$counter"
   wait "$counter" 2>/dev/null || :
   rm "$fixture/rounds"
+}
+# Runs that share the Docker calls to kill at write a line for each of their rounds
+# to one file: the number of the call, and then how the recovery went, "forward" or
+# "back", or "none" when there was no such call to kill at.
+# every_call FILE GROUPS: that they left out no call, took none twice and went on
+# to the end. In each of GROUPS, which take the calls in turn, some recovery must
+# have finished the change and some must have rolled it back.
+every_call() {
+  wrong=$(awk -v groups="$2" '
+    $2 == "none" { none[$1 + 0] = 1; next }
+    { times[$1 + 0]++; went[($1 - 1) % groups + 1, $2] = 1; if ($1 + 0 > last) last = $1 + 0 }
+    END {
+      for (call = 1; call <= last; call++)
+        if (times[call] != 1) { print "call " call " was killed " times[call] + 0 " times"; exit }
+      if (!((last + 1) in none)) { print "no round tried call " last + 1; exit }
+      for (group = 1; group <= groups; group++)
+        if (!((group, "forward") in went) || !((group, "back") in went)) {
+          print "group " group " of " groups " never both finished and rolled back"
+          exit
+        }
+    }' "$fixture/$1") || wrong='no record of the rounds'
+  [ -z "$wrong" ] || abort "$1: $wrong"
 }
 # The live processes of group $1.
 alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }

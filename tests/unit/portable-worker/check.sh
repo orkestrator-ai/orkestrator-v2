@@ -15,6 +15,7 @@
 # is stopped. The parts `hang`, `hang-background` and `hang-stubborn` only hang,
 # for the tests of that: in a command that outlives the first signal, in one like
 # it that is waited for in the background, and in one that ignores the signal.
+# The part `assertions` shows what the checks after a kill must refuse.
 # The part `slow` starts with four silent seconds, as on a busy machine, and then
 # prints for four more, for the same tests. The parts `stuck`, `broken` and
 # `broken-host` fail: in a wait that comes after one that makes slow progress, in a
@@ -417,6 +418,11 @@ if [ "$part" = slow ]; then
     /bin/sleep 0.1
   done
   echo 'ok - slow'
+  exit 0
+fi
+if [ "$part" = assertions ]; then
+  # shellcheck source=tests/unit/portable-worker/assertion-checks.sh
+  . "$checks/assertion-checks.sh"
   exit 0
 fi
 if [ "$part" = endless ]; then

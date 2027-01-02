@@ -34,6 +34,7 @@ test.skipIf(!shellcheck && !process.env.CI)(
       "docker/portable/helper-live.sh",
       "tests/unit/portable-worker/check.sh",
       "tests/unit/portable-worker/update-helpers.sh",
+      "tests/unit/portable-worker/assertion-checks.sh",
       "tests/unit/portable-worker/setup-checks.sh",
       "tests/unit/portable-worker/setup-relaxed-checks.sh",
       "tests/unit/portable-worker/setup-option-checks.sh",

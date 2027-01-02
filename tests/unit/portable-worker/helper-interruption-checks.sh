@@ -51,14 +51,14 @@ helper_killed() {
     # shellcheck disable=SC2317,SC2329 # Called by await.
     done_with() { reported one succeeded || reported one failed; }
     await done_with
-    read -r saved <"$config/settings"
+    IFS= read -r saved <"$config/settings"
     case $saved in *"$new_image"*) new=2 ;; *) new=1 ;; esac
     await one_helper "$new"
     [ ! -e c.ork-worker-previous ] || abort "two workers $when call $at"
     kept_access
     environments_run
     settled
-    { read -r _ && read -r result; } <runtime/helper/status
+    { read -r _ && IFS= read -r result; } <runtime/helper/status
     case $new:$result in
       2:succeeded) on_release 2 2.43.1-beta; outcome=forward ;;
       1:failed) on_release 1 2.43.0-beta; outcome=back ;;
@@ -66,9 +66,10 @@ helper_killed() {
     esac
     cmp -s "$command" "cmd.$(printf '%064d' "$new")" || abort "stale command $when call $at"
     stop_here
-    : >"$fixture/helper-$when-$then-went-$outcome"
+    echo "$at $outcome" >>"$fixture/rounds-helper-$when-$then"
     at=$((at + shards))
   done
+  echo "$at none" >>"$fixture/rounds-helper-$when-$then"
   stop_here
 }
 stop_here() {
@@ -85,11 +86,12 @@ new_image=$(image 2)
 count_rounds
 # Each run mostly waits, so every one takes a sixth of the calls.
 shards=6
+starts=$(seq "$shards")
 # Many helpers run side by side here. Polling less leaves them the processors.
 export HELPER_PAUSE=0.1
 for when in $phases; do
   for then in $recoveries; do
-    for at in 1 2 3 4 5 6; do
+    for at in $starts; do
       shard=$when-$then-$at
       PATH=$host_path cp -R "$start" "$start-$shard"
       beside "helper-$shard" helper_killed "$when" "$then" "$at"
@@ -98,11 +100,9 @@ for when in $phases; do
 done
 finish_beside
 unset HELPER_PAUSE
+# Both outcomes must show up in every third of the calls, so that one which no
+# longer finishes, or no longer rolls back, is not hidden by the others.
 for when in $phases; do
-  for then in $recoveries; do
-    if [ ! -f "$fixture/helper-$when-$then-went-forward" ] || [ ! -f "$fixture/helper-$when-$then-went-back" ]; then
-      give_up "the helper never both finished and rolled back, killed $when a call, then $then"
-    fi
-  done
+  for then in $recoveries; do every_call "rounds-helper-$when-$then" 3; done
 done
 echo 'ok - a helper killed around any Docker call of its update leaves one worker and one helper'

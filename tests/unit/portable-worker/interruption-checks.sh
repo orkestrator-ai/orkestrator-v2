@@ -44,9 +44,9 @@ interrupted() {
         fi ;;
       *)
         kept_access
-        read -r saved <"$config/settings"
+        IFS= read -r saved <"$config/settings"
         case $saved in *"$new_image"*) new=2 ;; *) new=1 ;; esac
-        read -r on_backend <backend
+        IFS= read -r on_backend <backend
         case $scenario:$new:$on_backend in
           full:2:2.43.1-beta|relaxed:2:2.43.1-beta|backend:1:2.43.0-beta)
             # The command follows whatever is committed, also when the run
@@ -68,10 +68,11 @@ interrupted() {
         fi ;;
     esac
     sound
-    : >"$fixture/$scenario-$when-went-$outcome"
+    echo "$at $outcome" >>"$fixture/rounds-$scenario-$when"
     at=$((at + shards))
   done
   [ "$status" = 0 ] || abort "uninterrupted $scenario"
+  echo "$at none" >>"$fixture/rounds-$scenario-$when"
 }
 start=$HOME
 new_image=$(image 2)
@@ -79,6 +80,7 @@ new_image=$(image 2)
 # start. So every run takes a third of the calls, and a part needs less time on a
 # machine that is busy with something else.
 shards=3
+starts=$(seq "$shards")
 for scenario in $scenarios; do
   installed 2.43.0-beta
   publish release 1 '2.43.0-beta full'
@@ -97,21 +99,17 @@ for scenario in $scenarios; do
   # any path may bring it back.
   echo true >live-ssh
   for when in $phases; do
-    for at in 1 2 3; do PATH=$host_path cp -R "$start" "$start-$scenario-$when-$at"; done
+    for at in $starts; do PATH=$host_path cp -R "$start" "$start-$scenario-$when-$at"; done
   done
 done
 count_rounds
 for scenario in $scenarios; do
   for when in $phases; do
-    for at in 1 2 3; do beside "$scenario-$when-$at" interrupted "$scenario" "$when" "$at"; done
+    for at in $starts; do beside "$scenario-$when-$at" interrupted "$scenario" "$when" "$at"; done
   done
 done
 finish_beside
 for scenario in $scenarios; do
-  for when in $phases; do
-    if [ ! -f "$fixture/$scenario-$when-went-forward" ] || [ ! -f "$fixture/$scenario-$when-went-back" ]; then
-      give_up "$scenario never both finished and rolled back, killed $when a call"
-    fi
-  done
+  for when in $phases; do every_call "rounds-$scenario-$when" 1; done
 done
 echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

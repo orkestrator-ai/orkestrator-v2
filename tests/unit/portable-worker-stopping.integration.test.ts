@@ -180,6 +180,16 @@ test("of an output without end, the start and the end are kept", () => {
   expect(long.text().length).toBeLessThan(80);
 });
 
+// A round that is left out, or an assertion that lets everything pass, looks like
+// success in the interruption checks.
+for (const shell of shells) {
+  test.skipIf(missing(shell))(
+    `the checks after a kill under ${shell[0]} refuse missed calls, missing outcomes and padded IDs`,
+    () => workerChecks()("assertions", ...shell),
+    limit + cleanup,
+  );
+}
+
 // Only bash runs the EXIT trap of its parent in a subshell that a signal hits early,
 // but check.sh tells a subshell from its owner in the same way under every shell.
 for (const shell of shells) {

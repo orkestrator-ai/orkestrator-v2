@@ -50,7 +50,12 @@ const DATA_DIR_OPTION = {
 const DEFAULT_READY_WAIT_MS = 3 * 60 * 1000;
 
 /** Flags the launcher owns; the service passes its own. */
-const RESERVED_SERVE_FLAGS = new Set(["--data-dir", "--standalone-updater", "--desktop-updater"]);
+const RESERVED_SERVE_FLAGS = new Set([
+  "--data-dir",
+  "--standalone-updater",
+  "--desktop-updater",
+  "--desktop-restarter",
+]);
 
 function dataDirectory(context: CommandContext, parsed: ParsedCommand): string {
   return path.resolve(

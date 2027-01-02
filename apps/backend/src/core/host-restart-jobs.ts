@@ -34,7 +34,7 @@ export interface HostRestartFacts {
 const MANUAL_REASON =
   "Orkestrator was started by hand on this machine and nothing would start it again, so it keeps running.";
 const DESKTOP_REASON =
-  "This Orkestrator app cannot restart itself, so it keeps running. Only the macOS app and the Linux AppImage can.";
+  "This Orkestrator app cannot restart itself, so it keeps running. Only an installed release can: the macOS app or the Linux AppImage with updates switched on, or the pacman package.";
 const SERVICE_REASON =
   "Nothing on this machine is known to start Orkestrator again, so it keeps running.";
 const PENDING_REASON =
@@ -42,23 +42,24 @@ const PENDING_REASON =
 
 function unavailableReason(
   facts: HostRestartFacts,
-  updater: HostUpdaterKind,
+  restarter: HostUpdaterKind,
   executorReady: boolean,
 ): string | null {
-  // The updater is also what restarts: the app, or the service's launcher.
-  if (updater !== "none") return executorReady ? null : PENDING_REASON;
+  // The app, or the service's launcher.
+  if (restarter !== "none") return executorReady ? null : PENDING_REASON;
   if (facts.runsAs === "manual") return MANUAL_REASON;
   return facts.runsAs === "desktop" ? DESKTOP_REASON : SERVICE_REASON;
 }
 
 export function restartStatus(input: {
   facts: HostRestartFacts;
-  updater: HostUpdaterKind;
+  /** What carries out a restart here. */
+  restarter: HostUpdaterKind;
   executorReady: boolean;
   startedAt: string;
   job: HostRestartJob | null;
 }): HostRestartStatus {
-  const reason = unavailableReason(input.facts, input.updater, input.executorReady);
+  const reason = unavailableReason(input.facts, input.restarter, input.executorReady);
   return {
     available: reason === null,
     reason,

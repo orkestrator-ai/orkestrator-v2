@@ -16,7 +16,10 @@ const log = createLogger("desktop");
  * `icudtl.dat` and stops itself with a breakpoint trap (SIGTRAP at startup).
  *
  * For an AppImage, a shell outside the mount waits for this process to exit and
- * then starts the image file itself, which mounts afresh. The environment loses
+ * then starts the image file itself, which mounts afresh. An app that pacman
+ * installed takes the same way with its own program, so that its restart
+ * outlives the systemd unit the desktop session started it in, and starts
+ * whatever version pacman has put there by then. The environment loses
  * every entry that points into an AppImage mount: the runtime adds its own
  * again, and inherited ones would name directories that no longer exist.
  */
@@ -98,9 +101,10 @@ export function appImageRelaunchEnvironment(env: NodeJS.ProcessEnv): NodeJS.Proc
 export function relaunchApplication(
   app: Pick<Electron.App, "relaunch">,
   context: RelaunchContext = defaultContext(),
-  image = context.env.APPIMAGE,
+  /** What to start: the AppImage's file, or the program pacman installed. */
+  executable = context.env.APPIMAGE,
 ): void {
-  if (context.platform !== "linux" || !image) {
+  if (context.platform !== "linux" || !executable) {
     app.relaunch();
     return;
   }
@@ -110,7 +114,7 @@ export function relaunchApplication(
     WAIT_THEN_EXEC,
     "orkestrator-relaunch",
     String(context.pid),
-    image,
+    executable,
     ...context.argv.slice(1),
   ];
   // setsid/detached does not leave the app's cgroup. A transient service does,
@@ -150,7 +154,7 @@ export function relaunchApplication(
   // Electron's relauncher is the better fallback than no relaunch at all.
   waiter.once("error", (error) => {
     log.error("relaunch.schedule-failed", { error: formatLogError(error) });
-    app.relaunch({ execPath: image, args: context.argv.slice(1) });
+    app.relaunch({ execPath: executable, args: context.argv.slice(1) });
   });
   waiter.unref();
 }

@@ -19,9 +19,14 @@ async function waitForFile(file: string) {
   }
 }
 
-for (const kind of ["scope", "service"] as const) {
+for (const [app, kind] of [
+  ["AppImage", "scope"],
+  ["AppImage", "service"],
+  // Started at login by the desktop session.
+  ["pacman app", "service"],
+] as const) {
   test.skipIf(!hasUserManager)(
-    `AppImage restart survives systemd stopping its original ${kind}`,
+    `${app} restart survives systemd stopping its original ${kind}`,
     async () => {
       const root = await mkdtemp(path.join(tmpdir(), "ork-systemd-relaunch-"));
       const unit = `app-ork-relaunch-test-${randomUUID()}.${kind}`;
@@ -46,10 +51,14 @@ for (const kind of ["scope", "service"] as const) {
         `
 import { relaunchApplication } from ${JSON.stringify(moduleUrl)};
 import { writeFileSync } from "node:fs";
-process.env.APPIMAGE = ${JSON.stringify(image)};
+${app === "AppImage" ? `process.env.APPIMAGE = ${JSON.stringify(image)};` : "delete process.env.APPIMAGE;"}
 process.env.OWD = ${JSON.stringify(owd)};
 process.argv = ["/tmp/.mount_old/orkestrator", "--flag", "$literal%"];
-relaunchApplication({ relaunch() { writeFileSync(${JSON.stringify(fallback)}, "fallback"); } });
+relaunchApplication(
+  { relaunch() { writeFileSync(${JSON.stringify(fallback)}, "fallback"); } },
+  undefined,
+  ${app === "AppImage" ? "undefined" : JSON.stringify(image)},
+);
 writeFileSync(${JSON.stringify(scheduled)}, "scheduled");
 setInterval(() => {}, 1000);
 `,

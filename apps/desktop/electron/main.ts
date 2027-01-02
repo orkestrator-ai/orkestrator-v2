@@ -160,6 +160,7 @@ import {
   readRemoteRelaunchMarker,
   writeRemoteRelaunchMarker,
 } from "./remote-relaunch.js";
+import { assertPacmanAppCanStart, pacmanExecutable } from "./pacman-install.js";
 import { relaunchApplication } from "./relaunch.js";
 import { showRestartPrompt } from "./restart-prompt.js";
 import {
@@ -270,6 +271,15 @@ const writeClipboardText = createClipboardTextWriter(clipboard, (error) =>
 );
 const runtimeProfile = runtimeProfileFromEnvironment();
 const runtimeFlavor = runtimeProfile?.flavor ?? (isDev ? "development" : "production");
+/** Set when pacman installed this app: it restarts itself, and pacman updates it. */
+const pacmanProgram = pacmanExecutable({
+  isPackaged: app.isPackaged,
+  runtimeFlavor,
+  platform: process.platform,
+  env: process.env,
+  resourcesPath: process.resourcesPath,
+  execPath: process.execPath,
+});
 const productName = runtimeProfile?.electronTitle ?? PRODUCT_NAME;
 
 app.setName(productName);
@@ -451,7 +461,8 @@ const windowAllClosedQuit = registerWindowAllClosedQuit({
 // AppImage-aware launcher so they never start from the temporary mount.
 const relaunchingApp = {
   relaunch: () => {
-    if (!essentialShutdown?.updatePending()) relaunchApplication(app);
+    if (!essentialShutdown?.updatePending())
+      relaunchApplication(app, undefined, pacmanProgram ?? undefined);
   },
   quit: () => app.quit(),
 };
@@ -925,10 +936,12 @@ function autoUpdateSupported(): boolean {
     platform: process.platform,
     env: process.env,
     resourcesPath: process.resourcesPath,
+    packageManaged: pacmanProgram !== null,
   });
 }
 
 async function startAutoUpdate(): Promise<void> {
+  if (pacmanProgram && !backendProcess.serviceManaged) startHostUpdates(null);
   if (!autoUpdateSupported()) return;
   try {
     const { default: electronUpdater } = await import("electron-updater");
@@ -972,8 +985,8 @@ async function startAutoUpdate(): Promise<void> {
   }
 }
 
-/** Applies update requests from remote clients of the Local backend. */
-function startHostUpdates(engine: AutoUpdateController): void {
+/** Applies update and restart requests from remote clients of the Local backend. */
+function startHostUpdates(engine: AutoUpdateController | null): void {
   const local = backend;
   if (!local) return;
   hostUpdates = createHostUpdateExecutor({
@@ -985,6 +998,7 @@ function startHostUpdates(engine: AutoUpdateController): void {
     beforeInstall: ({ jobId, version }) =>
       writeRemoteRelaunchMarker(app.getPath("userData"), { jobId, version }),
     restartApp: async ({ jobId }) => {
+      if (pacmanProgram) assertPacmanAppCanStart(pacmanProgram);
       await writeRemoteRelaunchMarker(app.getPath("userData"), {
         jobId,
         version: app.getVersion(),
@@ -996,7 +1010,7 @@ function startHostUpdates(engine: AutoUpdateController): void {
           title: `${productName} is restarting`,
           body: "A restart was requested from another device or by a coordinator.",
         }).show();
-      if (await engine.restartIntoStaged()) return;
+      if (await engine?.restartIntoStaged()) return;
       quitReopen.scheduleRelaunch();
       app.quit();
     },
@@ -1784,6 +1798,7 @@ async function startApplication(): Promise<void> {
       allowNonTailscaleBind: runtimeFlavor === "agent-test",
       desktopWebClient: runtimeFlavor !== "agent-test",
       desktopUpdater: autoUpdateSupported(),
+      desktopRestarter: pacmanProgram !== null,
       runtimeFlavor,
       runtimeProfileId: runtimeProfile?.id,
       worktreeDir: runtimeProfile?.worktreeDir,

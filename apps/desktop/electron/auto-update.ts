@@ -71,6 +71,8 @@ export type AutoUpdateEnvironment = {
   /** Directory holding the `app-update.yml` that electron-builder embeds. */
   resourcesPath: string;
   fileExists?: (filePath: string) => boolean;
+  /** Installed by a package manager, which then also updates it. */
+  packageManaged?: boolean;
 };
 
 /**
@@ -81,11 +83,14 @@ export type AutoUpdateEnvironment = {
  * runs, agent-test profiles and the ad-hoc signed `package:mac` install, whose
  * signature could never satisfy an update signed with the Developer ID.
  * On Linux only the AppImage can replace itself without elevation; a pacman
- * install is updated by the package manager.
+ * install is updated by the package manager, also when another program's
+ * `APPIMAGE` reached its environment. It can still restart itself
+ * (`pacman-install.ts`).
  */
 export function isAutoUpdateSupported(environment: AutoUpdateEnvironment): boolean {
   if (environment.env[DISABLE_AUTO_UPDATE_ENV] === "1") return false;
   if (!environment.isPackaged || environment.runtimeFlavor !== "production") return false;
+  if (environment.packageManaged) return false;
   if (environment.platform === "linux" && !environment.env.APPIMAGE) return false;
   const fileExists = environment.fileExists ?? existsSync;
   return fileExists(path.join(environment.resourcesPath, "app-update.yml"));

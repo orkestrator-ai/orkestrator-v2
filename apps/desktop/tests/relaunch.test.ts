@@ -79,6 +79,18 @@ describe("relaunchApplication", () => {
     expect(spawned[0]!.args.slice(3)).toEqual(["4242", updated, "orkestrator://open"]);
   });
 
+  test("starts the program pacman installed, not an AppImage named in its environment", () => {
+    const program = "/opt/OrkestratorV2/orkestrator-v2";
+    const app = { relaunch: mock(() => undefined) };
+    for (const env of [{ HOME: "/home/user" }, context().value.env]) {
+      const { value, spawned } = context({ env, argv: [program, "--flag"] });
+      relaunchApplication(app, value, program);
+      expect(spawned[0]!.args.slice(3)).toEqual(["4242", program, "--flag"]);
+      expect(spawned[0]!.options.env).not.toHaveProperty("APPIMAGE");
+    }
+    expect(app.relaunch).not.toHaveBeenCalled();
+  });
+
   test("never starts from a working directory inside a mount", () => {
     const { value, spawned } = context();
     value.env.OWD = `${MOUNT}/resources`;

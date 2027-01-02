@@ -1,7 +1,7 @@
 # Host picker (narrow): "Repository settings" never became visible after "Open tools" (`e2e/agent-testing/browser-gateway.spec.ts`)
 
 - **ID:** 0224
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-15
 - **Test:** `host path browsing › host picker creates and browses folders through the authenticated gateway above fullscreen settings (narrow)`
 - **Owning file:** `e2e/agent-testing/browser-gateway.spec.ts:147`
@@ -969,3 +969,42 @@ from "Home selection closes the reopened drawer" above.
 enabled, which an `agent-test` profile such as this one never starts
 (`apps/backend/src/main.ts`). In the renderer it changes only a provider's tool section
 and one sentence in Settings. No test was changed.
+
+## Resolution (2027-01-02)
+
+**Root cause.** Choosing a project changes the phone layout's selection twice: first
+to the project, which closes the drawer, and then to the project's Home, when
+`ensure_project_home_environment` has answered. `MobileAppShellLayout` closed the
+drawer and the tools on both changes, so whatever the user had opened in between was
+closed too. The traces of 2027-01-01 show this for the drawer, and the first
+record's tools popover closed the same way when this was reproduced.
+
+**Fix.** In the app; the test is unchanged. The layout ignores a change that only adds
+the chosen project's Home (same node, same project, nothing or a Home selected before).
+`AppShell` tells it which environment is a Home. The button in the drawer that opens a
+Home now closes the drawer itself. See "Settings from the projects drawer" in
+[narrow-layout.md](../../../architecture/narrow-layout.md#settings-from-the-projects-drawer).
+
+**Reproduced:** yes. A temporary copy of this case added a new project for each repeat
+and held the answer to `ensure_project_home_environment` until the drawer was open
+again. Without the fix it failed 4 of 4 with the recorded error, `locator.click: Timeout
+15000ms exceeded` on **Repository settings**. With the fix it passed 12 of 12.
+
+**A plain repeat hardly tests this.** Once a project has its Home, choosing it selects
+the Home at once and there is no gap. Only the first narrow run on a profile can fail,
+so `--repeat-each` on one profile passes without the fix as well.
+
+**Stress.** Linux, 16 cores, load average 15 to 36, on one credential-free
+`--fixture --headless --agent-platforms codex` profile, the narrow case only:
+
+| Run | Result |
+| --- | --- |
+| The unchanged case, `--repeat-each=12`, with the fix (the first repeat could race) | 12 of 12 passed |
+| A new project for each repeat, answer not held, with the fix | 8 of 8 passed |
+| A new project for each repeat, answer not held, without the fix | 3 of 3 passed, so the race did not occur by chance |
+| The whole unchanged owning file on its own new profile, with the fix | 16 passed, 9 opt-in skips, the narrow case among the passes |
+
+The failure of 2026-12-31, a toggle that could not be clicked during a slow start, has
+another cause, which is likely and not proved: the suite's old module route. All runs
+above used the new route on a busy host and none showed it. If it returns, reopen this
+case for that failure.

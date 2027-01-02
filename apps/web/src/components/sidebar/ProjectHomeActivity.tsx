@@ -11,6 +11,7 @@ import { environmentAttentionParts } from "@/components/environments/environment
 import { unreadFailureWords } from "@/lib/attention-words";
 import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
+import { noteDrawerNavigation } from "@/lib/mobile-shell";
 import { useAgentActivityStore } from "@/stores/agentActivityStore";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -96,7 +97,11 @@ export function ProjectHomeActivityButton({
           ? "shrink-0 rounded-md p-1 text-amber-400 hover:bg-hover"
           : "mx-3 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-hover"
       }
-      onClick={() => onOpen(target?.tabId, target?.pending.interactionId, failures)}
+      onClick={() => {
+        // The phone drawer stays open when a Home is selected by itself, so say this one was chosen.
+        noteDrawerNavigation();
+        onOpen(target?.tabId, target?.pending.interactionId, failures);
+      }}
     >
       {status.working ? (
         <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />

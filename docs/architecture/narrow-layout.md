@@ -164,6 +164,15 @@ gets `display: none` or the `hidden` attribute.
   and keeps Tab and Shift+Tab inside the layer. Radix layers opened from inside
   it (selects, menus, alert dialogs) share Radix's focus-scope stack, so they
   pause the trap while they are open.
+- Choosing a project or environment closes the drawer and the tools once.
+  A project's Home is selected later, when the backend answers
+  (`useProjectHomeActivation`), and that change closes neither: whatever is
+  open by then was opened since. `AppShell` tells the layout that the selected
+  environment is a Home (`selectedEnvironmentIsHome`), for this node and for
+  another. A control in the drawer that opens a project or a Home calls
+  `noteDrawerNavigation` (`apps/web/src/lib/mobile-shell.ts`), because the
+  selection alone does not always close the drawer: choosing a project that is
+  still loading changes no selection, and its Home's arrival is ignored.
 - The drawer backdrop has no click handler of its own. Radix closes the drawer
   on a press outside it, and only while the drawer is the top layer, so a
   press outside a row's open menu closes only the menu.

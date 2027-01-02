@@ -62,6 +62,8 @@ interface MobileAppShellLayoutProps {
   onToolsHostChange?: (host: MobileToolsHost | null) => void;
   selectedProjectId: string | null;
   selectedEnvironmentId: string | null;
+  /** The selected environment is its project's Home, which the app selects by itself. */
+  selectedEnvironmentIsHome?: boolean;
   title: string;
   /** The environment the title ends with, so its name alone can shimmer. */
   titleEnvironmentName?: string | null;
@@ -92,6 +94,7 @@ export function MobileAppShellLayout({
   onToolsHostChange,
   selectedProjectId,
   selectedEnvironmentId,
+  selectedEnvironmentIsHome = false,
   title,
   titleEnvironmentName = null,
   titleNameSignal = null,
@@ -112,7 +115,12 @@ export function MobileAppShellLayout({
   const nameSignalDescriptionId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [titleTooltipOpen, setTitleTooltipOpen] = useState(false);
-  const previousSelectionRef = useRef({ selectedNodeId, selectedEnvironmentId, selectedProjectId });
+  const previousSelectionRef = useRef({
+    selectedNodeId,
+    selectedEnvironmentId,
+    selectedProjectId,
+    selectedEnvironmentIsHome,
+  });
   const titlePointerTypeRef = useRef<string | null>(null);
   const titleTooltipWasOpenOnPointerDownRef = useRef(false);
   const tooltipPointerTypeRef = useRef<string | null>(null);
@@ -167,11 +175,25 @@ export function MobileAppShellLayout({
 
   useEffect(() => {
     const previousSelection = previousSelectionRef.current;
-    previousSelectionRef.current = { selectedNodeId, selectedEnvironmentId, selectedProjectId };
-    if (
+    previousSelectionRef.current = {
+      selectedNodeId,
+      selectedEnvironmentId,
+      selectedProjectId,
+      selectedEnvironmentIsHome,
+    };
+    const sameProject =
       previousSelection.selectedNodeId === selectedNodeId &&
-      previousSelection.selectedEnvironmentId === selectedEnvironmentId &&
-      previousSelection.selectedProjectId === selectedProjectId
+      previousSelection.selectedProjectId === selectedProjectId;
+    if (sameProject && previousSelection.selectedEnvironmentId === selectedEnvironmentId) return;
+    // The chosen project's Home is selected when the backend answers
+    // (`useProjectHomeActivation`). The choice itself already closed the
+    // drawer and the tools, so one that is open now was opened since. A project
+    // or Home picked in the drawer closes it through `noteDrawerNavigation`.
+    if (
+      sameProject &&
+      selectedEnvironmentIsHome &&
+      (previousSelection.selectedEnvironmentId === null ||
+        previousSelection.selectedEnvironmentIsHome)
     ) {
       return;
     }
@@ -183,10 +205,11 @@ export function MobileAppShellLayout({
     setTitleTooltipOpen(false);
     titlePointerTypeRef.current = null;
     titleTooltipWasOpenOnPointerDownRef.current = false;
-  }, [selectedNodeId, selectedEnvironmentId, selectedProjectId]);
+  }, [selectedNodeId, selectedEnvironmentId, selectedProjectId, selectedEnvironmentIsHome]);
 
-  // Choosing the environment already shown changes no selection; the drawer
-  // still gives way to it (a reload restores the selection, plan item 3006).
+  // Choosing the environment already shown, or the project still loading,
+  // changes no selection; the drawer still gives way to it (a reload restores
+  // the selection, plan item 3006).
   useEffect(
     () =>
       onDrawerNavigation(() => {

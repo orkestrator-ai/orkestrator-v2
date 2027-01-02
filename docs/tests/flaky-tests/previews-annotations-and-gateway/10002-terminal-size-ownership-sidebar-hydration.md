@@ -1,7 +1,7 @@
 # The shared terminal browser check can start with an empty project sidebar
 
 - **ID:** 10002
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-19 on `terminal-dimensions-cbc4f770a47d-r1`, base
   `0007f0e669b0f9ac0c1abc215ff466c17c3bfc07`, tested fix `665a5aaa0`.
 - **Test:** `the client the user last interacted with sets a shared terminal's size, and both see its output`
@@ -126,3 +126,35 @@ passed. The cause and what is needed are those of the section above.
 
 **Not caused by the branch**, which changes no terminal code and not this browser test.
 No test was changed.
+
+## Resolution: a size sent before the shell starts is kept (2027-01-02)
+
+Base `d87c24b5b`, fix `2131d727c`, a 16-core x64 Linux machine, load average 20 to 39
+from other work.
+
+This closes the cause of the two 2027-01-01 sections above: the first command ran at
+80 by 24, in both tests.
+
+- **Root cause:** the page sends its real size after it creates the session and before
+  the shell runs. `resizeTerminalSession` found no process and dropped that size, so the
+  shell started at the 80 by 24 the session was created with. A command typed before the
+  next resize ran at that width.
+- **Fix:** the size is now kept, if the size owner allows it, and the shell starts with
+  the latest one. Container terminals lost an early size in the same way, and so did setup
+  terminals shown while their workspace is prepared; both are fixed by the same change.
+  Claude's tmux terminal already kept it. Neither browser test was changed.
+- **Reproduced:** yes. With a temporary change that applied any size reaching a shell in
+  its first 1.5 seconds 1.5 seconds late, the code before the fix failed both tests 3 of 3
+  times, at the recorded lines (210 and 258) with the recorded 80 by 24.
+- **Same condition with the fix:** the phone pane test passed 3 of 3, the shared terminal
+  test 2 of 3. The third got past line 210 and failed at line 271: the shell started at
+  123 by 40, and the page then sent 115 by 38 because the terminal font had loaded. The
+  temporary change held that new size back until after the command. Without it, the
+  backend applies that size at once; the page sent it 480 ms before the first key.
+- **Stress:** without the temporary change,
+  `mise run test:agent:browser:isolated -- <spec> --repeat-each 10` passed 10 of 10 for
+  `terminal-size-ownership.spec.ts` and 10 of 10 for `terminal-mobile-panes.spec.ts`, with
+  no retries. The two runs overlapped.
+- **Left open:** a font that loads only after the shell started still changes the size
+  once. A command that finishes before that runs at the earlier size, which is then also
+  the size on screen.

@@ -20,7 +20,12 @@ import {
 import { containerIdMatches } from "../commands/review.js";
 import type { PtyProcess } from "../pty.js";
 import { TerminalHistory, type TerminalHistoryOptions, type TerminalScreen } from "./history.js";
-import { TerminalSizeOwnership, type TerminalSizeOwnershipOptions } from "./size-ownership.js";
+import {
+  MAX_TRACKED_TERMINAL_SIZE_OWNERS,
+  TerminalSizeOwnership,
+  type TerminalSize,
+  type TerminalSizeOwnershipOptions,
+} from "./size-ownership.js";
 import type { ContainerTerminalShell } from "../containers/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -128,6 +133,8 @@ export class TerminalRuntime {
   readonly sizeOwnership: TerminalSizeOwnership;
   private readonly processes = new Map<string, PtyProcess>();
   private readonly sessionConfigs = new Map<string, TerminalSessionConfig>();
+  /** Sizes accepted while a session had no shell (`keepStartSize`). */
+  private readonly startSizes = new Map<string, TerminalSize>();
   private readonly pendingBootstraps = new Map<string, PendingTerminalBootstrap>();
   private readonly outputBuffers = new Map<string, TerminalOutputBuffer>();
   private readonly outputRevisions = new Map<string, number>();
@@ -228,6 +235,43 @@ export class TerminalRuntime {
 
   registerProcess(id: string, process: PtyProcess): void {
     this.processes.set(id, process);
+    this.startSizes.delete(id);
+  }
+
+  /**
+   * Keeps a size that arrived while the session's shell was not running, so its
+   * next shell starts with it instead of the size the session was created with.
+   * The caller has already asked the size owner. Capped like the owners, oldest
+   * first: a legacy container terminal that never starts has no session whose
+   * cleanup would drop its size.
+   */
+  keepStartSize(id: string, size: TerminalSize): void {
+    this.startSizes.delete(id);
+    this.startSizes.set(id, size);
+    while (this.startSizes.size > MAX_TRACKED_TERMINAL_SIZE_OWNERS) {
+      const oldest = this.startSizes.keys().next().value;
+      if (oldest === undefined) break;
+      this.startSizes.delete(oldest);
+    }
+  }
+
+  /** The kept size the session's next shell starts with, if one arrived. */
+  startSize(id: string): TerminalSize | undefined {
+    return this.startSizes.get(id);
+  }
+
+  /** Follows a PTY's size in its durable history, best effort. */
+  resizeHistory(id: string, cols: number, rows: number): void {
+    try {
+      this.history.resize(id, cols, rows);
+    } catch {
+      // History is an optional recovery surface. If its emulator rejects an
+      // unusual geometry, release that collector without failing a PTY resize
+      // that has already succeeded.
+      void Promise.resolve()
+        .then(() => this.history.dispose(id))
+        .catch(() => undefined);
+    }
   }
 
   /**
@@ -647,6 +691,7 @@ export class TerminalRuntime {
     this.processes.delete(id);
     // A replacement PTY starts unowned, whichever client sized the old one.
     this.sizeOwnership.forget(id);
+    this.startSizes.delete(id);
     this.closeContainerShell(id);
     for (const key of Array.from(this.accountHomes.keys())) {
       if (key.startsWith(`${id}:`)) this.accountHomes.delete(key);
@@ -1006,6 +1051,7 @@ export class TerminalRuntime {
     for (const controller of this.containerShellCloses) controller.abort();
     this.containerShellCloses.clear();
     this.sizeOwnership.clear();
+    this.startSizes.clear();
     this.history.shutdown();
   }
 }

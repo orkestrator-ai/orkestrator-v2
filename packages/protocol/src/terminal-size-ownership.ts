@@ -16,6 +16,9 @@
  *   owns the size, or when nobody does, in which case the caller becomes the
  *   owner.
  *
+ * Both also count before the session's shell runs: the shell then starts with
+ * the last size the rule let through.
+ *
  * Every client still receives the terminal's output; only the PTY's geometry
  * is owned. A client identifies itself with an opaque `clientId` that it keeps
  * for the life of its window. A resize without one comes from an older client:

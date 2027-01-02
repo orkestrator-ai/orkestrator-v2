@@ -64,7 +64,7 @@ async function expectOnlyOwnPaste(page: Page, tab: string, input: Locator) {
 }
 
 // Side-by-side panes and the Coordinator over Home are the desktop layout.
-test.beforeEach(({}, testInfo) => {
+test.beforeEach(({ page: _page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chromium", "desktop layout only");
 });
 

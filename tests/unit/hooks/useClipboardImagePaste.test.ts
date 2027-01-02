@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, render, waitFor } from "@testing-library/react";
-import { createElement, useRef } from "react";
+import { createElement, useState } from "react";
 
 // Use shared clipboard mocks registered centrally in tests/setup.ts.
 // Do NOT call mock.module() for @/lib/native/clipboard here.
@@ -443,7 +443,8 @@ function HookHarness({
   onImageSaved,
   onError,
 }: HookHarnessProps) {
-  const surfaceRef = useRef<HTMLDivElement>(null);
+  // A plain object React fills in as the screen mounts; kept in state so it is not read as a ref.
+  const [surfaceRef] = useState<{ current: HTMLDivElement | null }>(() => ({ current: null }));
   useClipboardImagePaste({
     containerId,
     worktreePath,

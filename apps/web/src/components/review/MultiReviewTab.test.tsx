@@ -3111,6 +3111,47 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     ).toBeTruthy();
   });
 
+  test("resuming a paused Address Findings that cannot go on shows why and offers its findings", async () => {
+    const ready = readyWorkflow();
+    const paused: MultiReviewWorkflow = {
+      ...ready,
+      phase: "paused",
+      pausedFromPhase: "addressing-findings",
+      pausedStep: "address-findings",
+    };
+    const ended: MultiReviewWorkflow = {
+      ...ready,
+      addressFindingsSession: undefined,
+      error: "Address Findings cannot go on, because its session no longer exists.",
+    };
+    appCommandStore(multiReviewStore).getState().replaceWorkflow(paused);
+    const address = mock(async () => ended);
+    const resumeStep = mock(async (_workflowId: string, _kind: MultiReviewStepKind) => ended);
+
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: paused.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={mock(async () => paused)}
+        commands={{
+          address,
+          retry: mock(async () => ended),
+          cancel: mock(async () => ended),
+          stopReviewer: mock(async () => ended),
+          resumeStep,
+        }}
+      />,
+    );
+
+    fireEvent.contextMenu(flowNode("Address Findings"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Resume" }));
+    await waitFor(() => expect(resumeStep).toHaveBeenCalledWith(paused.id, "address-findings"));
+    expect(await screen.findByText(ended.error!)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Abandon" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Address Findings" }));
+    await waitFor(() => expect(address).toHaveBeenCalledTimes(1));
+  });
+
   test("does not offer Pause for an interactive Address Findings session", async () => {
     const workflow = readyWorkflow();
     workflow.phase = "interactive";

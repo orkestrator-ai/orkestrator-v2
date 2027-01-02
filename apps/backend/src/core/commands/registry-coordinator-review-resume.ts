@@ -319,6 +319,8 @@ export function registerCoordinatorReviewResume(register: CommandRegistrar): voi
           workflowId,
           step,
           phase: resumed.phase,
+          // Back at its report instead of going on: the reason, and what to do next.
+          ...(resumed.error ? { error: resumed.error } : {}),
           ...(remote ? { nodeId: remote.nodeId } : {}),
           followed: await followResumed(context, caller, review, receipt),
         };

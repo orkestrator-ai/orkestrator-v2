@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, render, waitFor } from "@testing-library/react";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 
 // Use shared clipboard mocks registered centrally in tests/setup.ts.
 // Do NOT call mock.module() for @/lib/native/clipboard here.
@@ -443,14 +443,29 @@ function HookHarness({
   onImageSaved,
   onError,
 }: HookHarnessProps) {
+  // A plain object React fills in as the screen mounts; kept in state so it is not read as a ref.
+  const [surfaceRef] = useState<{ current: HTMLDivElement | null }>(() => ({ current: null }));
   useClipboardImagePaste({
     containerId,
     worktreePath,
     isActive,
+    surfaceRef,
     onImageSaved,
     onError,
   });
-  return null;
+  // The terminal's screen; a test dispatches its paste events from inside it.
+  return createElement(
+    "div",
+    { ref: surfaceRef, "data-testid": "terminal-surface" },
+    createElement("textarea", { "data-testid": "terminal-input" }),
+  );
+}
+
+/** Where a paste made in the terminal starts, and where its focus is. */
+function inTerminal(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
+  const input = view.getByTestId("terminal-input");
+  setActiveElement(input);
+  return input;
 }
 
 describe("useClipboardImagePaste", () => {
@@ -479,7 +494,7 @@ describe("useClipboardImagePaste", () => {
 
   test("claims an image paste and saves it to the container", async () => {
     const onImageSaved = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onImageSaved,
@@ -489,7 +504,7 @@ describe("useClipboardImagePaste", () => {
     const stopPropagation = mock(() => {});
     event.stopPropagation = stopPropagation;
 
-    document.dispatchEvent(event);
+    inTerminal(view).dispatchEvent(event);
 
     expect(event.defaultPrevented).toBe(true);
     expect(stopPropagation).toHaveBeenCalledTimes(1);
@@ -504,7 +519,7 @@ describe("useClipboardImagePaste", () => {
 
   test("uses WebKit file-list payloads and saves them to a local worktree", async () => {
     const onImageSaved = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: null,
         worktreePath: "/tmp/worktrees/env",
@@ -513,7 +528,7 @@ describe("useClipboardImagePaste", () => {
     );
     const event = imagePasteEvent(new File(["jpeg"], "photo.jpg", { type: "image/jpeg" }), "files");
 
-    document.dispatchEvent(event);
+    inTerminal(view).dispatchEvent(event);
 
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(mockWriteLocalFile).toHaveBeenCalledTimes(1));
@@ -533,14 +548,14 @@ describe("useClipboardImagePaste", () => {
       }),
     );
     const inactiveEvent = imagePasteEvent(new File(["png"], "inactive.png", { type: "image/png" }));
-    document.dispatchEvent(inactiveEvent);
+    inTerminal(inactive).dispatchEvent(inactiveEvent);
     inactive.unmount();
 
-    render(createElement(HookHarness, { containerId: null }));
+    const noTarget = render(createElement(HookHarness, { containerId: null }));
     const noTargetEvent = imagePasteEvent(
       new File(["png"], "no-target.png", { type: "image/png" }),
     );
-    document.dispatchEvent(noTargetEvent);
+    inTerminal(noTarget).dispatchEvent(noTargetEvent);
     await Promise.resolve();
 
     expect(inactiveEvent.defaultPrevented).toBe(false);
@@ -549,64 +564,69 @@ describe("useClipboardImagePaste", () => {
     expect(mockWriteLocalFile).not.toHaveBeenCalled();
   });
 
-  test("ignores an image pasted into Find and still handles paste back in xterm", async () => {
+  test("takes only an image pasted inside the terminal, whatever else is on the page", async () => {
     const onImageSaved = mock(() => {});
-    render(createElement(HookHarness, { containerId: "container-1", onImageSaved }));
-    const bar = document.createElement("div");
-    bar.setAttribute("role", "search");
-    const input = document.createElement("input");
-    bar.append(input);
-    document.body.append(bar);
+    const view = render(createElement(HookHarness, { containerId: "container-1", onImageSaved }));
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const others: [string, HTMLElement][] = [
+      ["a search box", document.createElement("input")],
+      ["a compose bar", document.createElement("textarea")],
+      ["a dialog", document.createElement("input")],
+      ["the chat", document.createElement("div")],
+      ["the body", document.body],
+    ];
+    others[0]![1].setAttribute("role", "search");
+    others[1]![1].dataset.composeBar = "true";
+    others[2]![1].setAttribute("role", "dialog");
+    others[3]![1].contentEditable = "true";
+    for (const [, element] of others) {
+      if (element !== document.body) document.body.append(element);
+    }
     try {
-      setActiveElement(input);
-      const file = new File(["png"], "find.png", { type: "image/png" });
-      const event = imagePasteEvent(file);
-      input.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(false);
-      expect(document.activeElement === input).toBe(true);
+      for (const [name, element] of others) {
+        setActiveElement(element);
+        const event = imagePasteEvent(file);
+        element.dispatchEvent(event);
+        expect(event.defaultPrevented, name).toBe(false);
+      }
+      await Promise.resolve();
       expect(mockWriteContainerFile).not.toHaveBeenCalled();
-      expect(mockWriteLocalFile).not.toHaveBeenCalled();
       expect(onImageSaved).not.toHaveBeenCalled();
 
-      setActiveElement(document.body);
-      document.body.dispatchEvent(imagePasteEvent(file));
+      const event = imagePasteEvent(file);
+      inTerminal(view).dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
       await waitFor(() => expect(onImageSaved).toHaveBeenCalledTimes(1));
       expect(mockWriteContainerFile).toHaveBeenCalledTimes(1);
     } finally {
-      bar.remove();
+      for (const [, element] of others) {
+        if (element !== document.body) element.remove();
+      }
     }
   });
 
-  test("leaves compose-bar and dialog paste events to their local handlers", async () => {
-    render(createElement(HookHarness, { containerId: "container-1" }));
-    const composeInput = document.createElement("textarea");
-    const compose = document.createElement("div");
-    compose.dataset.composeBar = "true";
-    compose.append(composeInput);
-    document.body.append(compose);
-    setActiveElement(composeInput);
-    const composeEvent = imagePasteEvent(new File(["png"], "compose.png", { type: "image/png" }));
-    document.dispatchEvent(composeEvent);
+  test("takes a paste aimed at the page while the terminal holds the focus", async () => {
+    // A browser can aim a paste at the page, but the focus is what says where the user is.
+    const view = render(createElement(HookHarness, { containerId: "container-1" }));
+    inTerminal(view);
+    const event = imagePasteEvent(new File(["png"], "shot.png", { type: "image/png" }));
+    document.body.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
+  });
 
-    const dialogInput = document.createElement("input");
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.append(dialogInput);
-    document.body.append(dialog);
-    setActiveElement(dialogInput);
-    const dialogEvent = imagePasteEvent(new File(["png"], "dialog.png", { type: "image/png" }));
-    document.dispatchEvent(dialogEvent);
-    await Promise.resolve();
-
-    expect(composeEvent.defaultPrevented).toBe(false);
-    expect(dialogEvent.defaultPrevented).toBe(false);
-    expect(mockWriteContainerFile).not.toHaveBeenCalled();
-    compose.remove();
-    dialog.remove();
+  test("takes a paste aimed at the terminal while the page holds the focus", async () => {
+    const view = render(createElement(HookHarness, { containerId: "container-1" }));
+    // Not inTerminal(): the focus stays on the body, so only the event's target is inside.
+    expect(document.activeElement).toBe(document.body);
+    const event = imagePasteEvent(new File(["png"], "shot.png", { type: "image/png" }));
+    view.getByTestId("terminal-input").dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
   });
 
   test("allows non-image clipboard data to continue normally", async () => {
-    render(createElement(HookHarness, { containerId: "container-1" }));
+    const view = render(createElement(HookHarness, { containerId: "container-1" }));
     const event = new Event("paste", {
       bubbles: true,
       cancelable: true,
@@ -618,7 +638,7 @@ describe("useClipboardImagePaste", () => {
       },
     });
 
-    document.dispatchEvent(event);
+    inTerminal(view).dispatchEvent(event);
     await Promise.resolve();
 
     expect(event.defaultPrevented).toBe(false);
@@ -627,7 +647,7 @@ describe("useClipboardImagePaste", () => {
 
   test("rejects oversized files before reading or writing them", async () => {
     const onError = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onError,
@@ -639,7 +659,7 @@ describe("useClipboardImagePaste", () => {
       }),
     );
 
-    document.dispatchEvent(event);
+    inTerminal(view).dispatchEvent(event);
 
     await waitFor(() =>
       expect(onError).toHaveBeenCalledWith(expect.stringContaining("Image too large")),
@@ -658,14 +678,16 @@ describe("useClipboardImagePaste", () => {
     }
     globalThis.FileReader = InvalidDataUrlReader as unknown as typeof FileReader;
     const onError = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onError,
       }),
     );
 
-    document.dispatchEvent(imagePasteEvent(new File(["png"], "bad.png", { type: "image/png" })));
+    inTerminal(view).dispatchEvent(
+      imagePasteEvent(new File(["png"], "bad.png", { type: "image/png" })),
+    );
 
     await waitFor(() => expect(onError).toHaveBeenCalledWith("Invalid data URL format"));
     expect(mockWriteContainerFile).not.toHaveBeenCalled();
@@ -682,7 +704,7 @@ describe("useClipboardImagePaste", () => {
     }
     globalThis.FileReader = FailingReader as unknown as typeof FileReader;
     const onError = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onError,
@@ -690,11 +712,11 @@ describe("useClipboardImagePaste", () => {
     );
     const file = new File(["png"], "failed.png", { type: "image/png" });
 
-    document.dispatchEvent(imagePasteEvent(file));
+    inTerminal(view).dispatchEvent(imagePasteEvent(file));
     await waitFor(() => expect(onError).toHaveBeenCalledWith("Failed to save image"));
 
     globalThis.FileReader = originalFileReader;
-    document.dispatchEvent(imagePasteEvent(file));
+    inTerminal(view).dispatchEvent(imagePasteEvent(file));
     await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
   });
 
@@ -707,7 +729,7 @@ describe("useClipboardImagePaste", () => {
         }),
     );
     const onImageSaved = mock(() => {});
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onImageSaved,
@@ -715,10 +737,10 @@ describe("useClipboardImagePaste", () => {
     );
     const file = new File(["png"], "shot.png", { type: "image/png" });
 
-    document.dispatchEvent(imagePasteEvent(file));
+    inTerminal(view).dispatchEvent(imagePasteEvent(file));
     await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
     const duplicateEvent = imagePasteEvent(file);
-    document.dispatchEvent(duplicateEvent);
+    inTerminal(view).dispatchEvent(duplicateEvent);
 
     expect(duplicateEvent.defaultPrevented).toBe(true);
     expect(mockWriteContainerFile).toHaveBeenCalledTimes(1);
@@ -731,7 +753,7 @@ describe("useClipboardImagePaste", () => {
     const onImageSaved = mock(async () => {
       throw new Error("attachment rejected");
     });
-    render(
+    const view = render(
       createElement(HookHarness, {
         containerId: "container-1",
         onImageSaved,
@@ -739,7 +761,9 @@ describe("useClipboardImagePaste", () => {
       }),
     );
 
-    document.dispatchEvent(imagePasteEvent(new File(["png"], "shot.png", { type: "image/png" })));
+    inTerminal(view).dispatchEvent(
+      imagePasteEvent(new File(["png"], "shot.png", { type: "image/png" })),
+    );
 
     await waitFor(() => expect(onError).toHaveBeenCalledWith("attachment rejected"));
     expect(mockWriteContainerFile).toHaveBeenCalledTimes(1);

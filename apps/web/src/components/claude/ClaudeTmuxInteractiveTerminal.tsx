@@ -139,6 +139,7 @@ export function ClaudeTmuxInteractiveTerminal({
     containerId: containerId ?? null,
     worktreePath,
     isActive,
+    surfaceRef: terminalHostRef,
     onImageSaved: handleImageSaved,
     onError: handleImageError,
   });

@@ -9,6 +9,8 @@ import {
   hostUpdateJobFixture as updateJob,
 } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { invoke } from "@/lib/native/backend";
+import { portalStore, REFRESH_DEBOUNCE_MS } from "@/lib/portal/portal-store";
+import { installControlledTimeout } from "../../../../../../tests/helpers/controlled-timeout";
 import { describeMachineRestart, MachineRestartSection } from "./MachineRestartSection";
 import type { MachineEntry } from "./machine-list";
 
@@ -36,12 +38,36 @@ const idle = {
   measuredAt: "t",
 };
 
-afterEach(() => {
+/**
+ * What the portal reads again 100 ms after a restart was requested or
+ * cancelled, because such a write changed that machine. The section does not
+ * send these, so they are answered with nothing and not recorded as asked.
+ */
+const PORTAL_READS = new Set(["get_node_status", "get_node_summaries"]);
+/** Commands `host()` does not know. The caller may swallow its error, so `endTest` tells too. */
+let unknownCommands: string[] = [];
+
+/** Runs after each test; fails it when the stand-in was sent a command it does not know. */
+function endTest(): void {
   cleanup();
   mock.restore();
+  // The read a test's last write scheduled must not land in the next test.
+  portalStore.cancelScheduledRefresh();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
-});
+  const unknown = unknownCommands;
+  unknownCommands = [];
+  if (unknown.length > 0) {
+    throw new Error(`The stand-in was sent commands it does not know: ${unknown.join(", ")}.`);
+  }
+}
+
+afterEach(endTest);
+
+function refuse(command: string): never {
+  unknownCommands.push(command);
+  throw new Error(`The stand-in does not know the command ${command}.`);
+}
 
 /** A machine whose state is `current`, and what it was asked. */
 function host(
@@ -51,7 +77,9 @@ function host(
 ) {
   const state = { current };
   const asked: Array<[string, Record<string, unknown>]> = [];
-  invokeMock.mockImplementation(async (_command: string, routed: Record<string, unknown>) => {
+  invokeMock.mockImplementation(async (name: string, routed: Record<string, unknown>) => {
+    if (PORTAL_READS.has(name)) return undefined;
+    if (name !== "invoke_on_node") refuse(name);
     const command = String(routed.command);
     const args = (routed.args ?? {}) as Record<string, unknown>;
     if (command === "get_host_maintenance") return { outcome: "ok", result: state.current };
@@ -59,6 +87,7 @@ function host(
       if (impact instanceof Error) throw impact;
       return { outcome: "ok", result: impact };
     }
+    if (command !== "request_host_restart" && command !== "cancel_host_restart") refuse(command);
     asked.push([command, args]);
     const job = restartJob(answer(command, args));
     state.current = {
@@ -194,7 +223,7 @@ test("the other choice asks for nothing more when the lost one has already resta
   await dialog.findByRole("alert");
   await press(dialog.getByRole("button", { name: "Restart now" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
-  expect(asked).toHaveLength(1);
+  expect(asked.map(([command]) => command)).toEqual(["request_host_restart"]);
   expect(screen.getByRole("status").textContent).toContain("It is back");
 });
 
@@ -213,15 +242,21 @@ test("the dialog opened anew is a new request, whatever became of a lost one", a
   await press(screen.getByRole("button", { name: "Restart Orkestrator on Leaf" }));
   const again = within(await screen.findByRole("alertdialog"));
   await press(await again.findByRole("button", { name: "Restart" }));
-  await waitFor(() => expect(asked).toHaveLength(2));
+  await waitFor(() =>
+    expect(asked.map(([command]) => command)).toEqual([
+      "request_host_restart",
+      "request_host_restart",
+    ]),
+  );
   expect(asked[1]![1].requestId).not.toBe(asked[0]![1].requestId as string);
 });
 
 test("a machine that runs only host servers says that they restart", async () => {
-  host(snapshot({ restart: restartStatus() }), { ...idle, hostServers: 1 });
+  const { asked } = host(snapshot({ restart: restartStatus() }), { ...idle, hostServers: 1 });
   const dialog = await open();
   await dialog.findByText("1 host server (it restarts too)");
   expect(dialog.queryByRole("button", { name: "Restart now" }) === null).toBe(true);
+  expect(asked).toEqual([]);
 });
 
 test("an idle machine has one button, which still never interrupts work that began since", async () => {
@@ -230,15 +265,19 @@ test("an idle machine has one button, which still never interrupts work that beg
   const button = await dialog.findByRole("button", { name: "Restart" });
   expect(dialog.queryByRole("button", { name: "Restart now" }) === null).toBe(true);
   await press(button);
-  await waitFor(() => expect(asked).toHaveLength(1));
-  expect(asked[0]![1].drain).toBe("when-idle");
+  await waitFor(() =>
+    expect(asked.map(([command, args]) => [command, args.drain])).toEqual([
+      ["request_host_restart", "when-idle"],
+    ]),
+  );
 });
 
 test("work that cannot be read is treated as running", async () => {
-  host(snapshot({ restart: restartStatus() }), new Error("no answer"));
+  const { asked } = host(snapshot({ restart: restartStatus() }), new Error("no answer"));
   const dialog = await open();
   await dialog.findByText(/Work may be running/);
   expect(dialog.getByRole("button", { name: "Restart now" })).toBeTruthy();
+  expect(asked).toEqual([]);
 });
 
 test("a waiting restart can be cancelled", async () => {
@@ -252,6 +291,50 @@ test("a waiting restart can be cancelled", async () => {
   await press(await screen.findByRole("button", { name: "Cancel restart" }));
   await waitFor(() => expect(asked).toEqual([["cancel_host_restart", { jobId: waiting.id }]]));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("cancelled"));
+});
+
+test("what the portal reads again after a restart was cancelled is not taken for a request", async () => {
+  const waiting = restartJob({ state: "waiting-for-idle", drain: "when-idle" });
+  const { asked } = host(snapshot({ restart: restartStatus({ job: waiting }) }), idle, () => ({
+    state: "cancelled",
+  }));
+  // Only after its first read does the portal read one machine by name.
+  await portalStore.refresh();
+  await show();
+  await press(await screen.findByRole("button", { name: "Cancel restart" }));
+  // On a busy host this read lands in the middle of a test.
+  await waitFor(() =>
+    expect(invokeMock).toHaveBeenCalledWith("get_node_summaries", { nodeIds: ["bk_leaf"] }),
+  );
+  expect(asked).toEqual([["cancel_host_restart", { jobId: waiting.id }]]);
+  expect(screen.getByRole("status").textContent).toContain("cancelled");
+});
+
+test("the read a cancelled restart scheduled ends with its test", async () => {
+  const clock = installControlledTimeout(REFRESH_DEBOUNCE_MS, { label: "the portal's read" });
+  try {
+    const waiting = restartJob({ state: "waiting-for-idle", drain: "when-idle" });
+    host(snapshot({ restart: restartStatus({ job: waiting }) }), idle, () => ({
+      state: "cancelled",
+    }));
+    await show();
+    await press(await screen.findByRole("button", { name: "Cancel restart" }));
+    await waitFor(() => expect(clock.pendingCount()).toBe(1));
+    endTest();
+    expect(clock.pendingCount()).toBe(0);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a command the stand-in does not know fails the test by name, even when its error is swallowed", async () => {
+  const { asked } = host(snapshot({ restart: restartStatus() }));
+  await expect(invokeMock("made_up_read")).rejects.toThrow("made_up_read");
+  await invokeMock("invoke_on_node", { command: "made_up_write" }).catch(() => {});
+  expect(asked).toEqual([]);
+  expect(endTest).toThrow("made_up_read, made_up_write");
+  // Told once: the next test starts clean.
+  expect(endTest).not.toThrow();
 });
 
 test("a machine that does not come back says so, with how to restart it by hand", async () => {
@@ -306,12 +389,13 @@ test.each([
     `It is not connected, so it cannot be restarted from here. To restart it by hand: ${BY_HAND}`,
   ],
 ])("a machine that is %s says why and offers nothing", async (_name, current, reachable, text) => {
-  host(current);
+  const { asked } = host(current);
   await show(current, { ...machine, maintenance: reachable });
   expect(screen.getByTestId("machine-restart-unavailable").textContent).toContain(text);
   expect(
     screen.getByRole("button", { name: "Restart Orkestrator on Leaf" }).hasAttribute("disabled"),
   ).toBe(true);
+  expect(asked).toEqual([]);
 });
 
 const at = (job: Partial<HostRestartJob>, startedAt?: string) =>

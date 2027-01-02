@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { environmentStore } from "@/stores/environmentStore";
@@ -8,6 +8,7 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { clientEnvironmentFixture } from "@/test/environments-results";
 import { uiStore } from "@/stores/uiStore";
+import { onDrawerNavigation } from "@/lib/mobile-shell";
 import type { Environment } from "@/types";
 import { ProjectHomeActivity } from "./ProjectHomeActivity";
 import { appCommandStore } from "@/test/app-command-store";
@@ -47,7 +48,12 @@ test.each(["deletionError", "cleanupAfterMergeError"] as const)(
       name: "Project home needs attention",
     });
     expect(activity.getAttribute("title")).toBe("Open project home — needs attention");
+    // The phone's drawer closes for this choice, not for the Home's selection.
+    const navigated = mock(() => {});
+    const stop = onDrawerNavigation(navigated);
     fireEvent.click(activity);
+    stop();
+    expect(navigated).toHaveBeenCalledTimes(1);
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("home");
     const failed = { ...home, deletionRequestedAt: "2026-11-05T12:00:00Z", [field]: "failed" };
     act(() => {

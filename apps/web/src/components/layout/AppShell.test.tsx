@@ -1251,6 +1251,38 @@ describe("AppShell", () => {
     expect(chain[2]).toBe(mobile.container.firstElementChild!);
   });
 
+  test.each(["this", "another"])(
+    "a project of %s node keeps its reopened mobile drawer when its Home is selected",
+    (node) => {
+      const shell = <AppShell>Workspace</AppShell>;
+      const { rerender } = renderInAppCommandScope(shell);
+      const select = (projectId: string, environmentId: string | null) => {
+        const projectHome = environmentId === "environment-1";
+        if (node === "this") {
+          selectedProjectId = projectId;
+          selectedEnvironmentId = environmentId;
+          selectedEnvironmentPr = { projectHome };
+        } else {
+          act(() =>
+            useRemoteWorkspaceStore.setState({
+              active: { nodeId: "bk_other", projectId, environmentId, projectHome },
+            }),
+          );
+        }
+        rerender(<AppShell>Workspace</AppShell>);
+      };
+      const drawer = () => screen.queryByRole("dialog", { name: "Projects and environments" });
+
+      select("project-2", null);
+      expect(drawer() === null).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+      select("project-2", "environment-1");
+      expect(drawer()).toBeTruthy();
+      select("project-2", "worker");
+      expect(drawer() === null).toBe(true);
+    },
+  );
+
   test("opens the mobile drawer only on a phone-sized first load", () => {
     renderInAppCommandScope(<AppShell>Workspace</AppShell>);
     expect(screen.getByRole("dialog", { name: "Projects and environments" })).toBeTruthy();

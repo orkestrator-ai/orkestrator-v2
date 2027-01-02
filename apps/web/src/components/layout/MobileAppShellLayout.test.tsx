@@ -943,6 +943,50 @@ describe("MobileAppShellLayout", () => {
     expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
   });
 
+  // `useProjectHomeActivation.test.tsx` runs this with the real selection.
+  test("keeps a reopened drawer and the tools open when the chosen project's Home is selected", () => {
+    const { rerender, props } = renderLayout();
+    const show = (selection: Partial<typeof props>) =>
+      rerender(<MobileAppShellLayout {...props} {...selection} />);
+    const drawer = () => screen.queryByRole("dialog", { name: "Projects and environments" });
+    const openDrawer = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+    const loading = { selectedProjectId: "project-2", selectedEnvironmentId: null };
+    const home = {
+      selectedProjectId: "project-2",
+      selectedEnvironmentId: "home-2",
+      selectedEnvironmentIsHome: true,
+    };
+
+    openDrawer();
+    show(loading);
+    expect(drawer() === null).toBe(true);
+    openDrawer();
+    show(home);
+    expect(drawer()).toBeTruthy();
+    // The backend may answer with another record for the same Home.
+    show({ ...home, selectedEnvironmentId: "home-2b" });
+    expect(drawer()).toBeTruthy();
+
+    // Every other change is somebody's choice: a worker, the worker's project
+    // in one step, another project's Home, another machine's.
+    for (const next of [
+      { selectedProjectId: "project-2", selectedEnvironmentId: "worker" },
+      home,
+      { ...home, selectedProjectId: "project-3", selectedEnvironmentId: "home-3" },
+      { ...home, selectedNodeId: "bk_b", selectedProjectId: "project-3" },
+    ]) {
+      if (!drawer()) openDrawer();
+      show(next);
+      expect(drawer() === null).toBe(true);
+    }
+
+    show(loading);
+    fireEvent.click(screen.getByRole("button", { name: "Open tools" }));
+    show(home);
+    expect(screen.getByRole("dialog", { name: "Tools" })).toBeTruthy();
+  });
+
   test("closes the drawer when the environment already shown is chosen again (restored after a reload)", () => {
     // A reload restores the selection (plan item 3006) and the drawer opens on
     // first load; choosing that row changes no selection (4006 smoke regression).

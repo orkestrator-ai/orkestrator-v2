@@ -153,6 +153,11 @@ export function AppShell({ children }: AppShellProps) {
         null)
       : null,
   );
+  const localHomeSelected = useEnvironmentStore((state) =>
+    state.environments.some(
+      (environment) => environment.id === selectedEnvironmentId && environment.projectHome === true,
+    ),
+  );
   const localNameSignal = useEnvironmentIdNameSignal(selectedEnvironmentId);
   const centralPanelThemeVars = useCentralPanelThemeVars();
 
@@ -221,6 +226,9 @@ export function AppShell({ children }: AppShellProps) {
           selectedProjectId={remoteWorkspace ? remoteWorkspace.projectId : selectedProjectId}
           selectedEnvironmentId={
             remoteWorkspace ? remoteWorkspace.environmentId : selectedEnvironmentId
+          }
+          selectedEnvironmentIsHome={
+            remoteWorkspace ? remoteWorkspace.projectHome === true : localHomeSelected
           }
           title={windowTitle}
           titleEnvironmentName={remoteNames ? remoteNames.environmentName : activeEnvironmentName}

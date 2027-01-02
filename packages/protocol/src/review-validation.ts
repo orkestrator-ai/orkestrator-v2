@@ -69,61 +69,22 @@ export interface ReviewValidationPlan {
   limitations: string[];
 }
 
-function validationPlanSchema(withScope: boolean): Record<string, unknown> {
-  return {
-    type: "object",
-    additionalProperties: false,
-    required: ["headRef", "commands", "limitations"],
-    properties: {
-      headRef: { type: "string" },
-      commands: {
-        type: "array",
-        items: {
-          type: "object",
-          additionalProperties: false,
-          required: [
-            "id",
-            "command",
-            "cwd",
-            "dependsOn",
-            "resources",
-            "weight",
-            "timeoutMs",
-            ...(withScope ? ["scope"] : []),
-          ],
-          properties: {
-            id: { type: "string" },
-            command: { type: "string" },
-            cwd: { type: "string" },
-            dependsOn: { type: "array", items: { type: "string" } },
-            resources: { type: "array", items: { type: "string" } },
-            weight: { type: "integer", enum: [1, 2] },
-            timeoutMs: { type: "integer" },
-            ...(withScope
-              ? { scope: { type: "string", enum: [...REVIEW_VALIDATION_SCOPES] } }
-              : {}),
-          },
-        },
-      },
-      limitations: { type: "array", items: { type: "string" } },
-    },
-  };
-}
-
-/**
- * Provider-facing schema review preparation's discovery turn answers with:
- * every command names its {@link ReviewValidationScope}.
- * {@link parseReviewValidationPlan} adds the domain checks.
- */
-export const REVIEW_VALIDATION_PLAN_SCHEMA: Record<string, unknown> = validationPlanSchema(true);
-
-/**
- * The plan shape before scopes, frozen as graph type `validation-plan@1`: a
- * versioned graph type never gains a required field, or its existing values
- * and producers would stop validating.
- */
-export const REVIEW_VALIDATION_PLAN_V1_SCHEMA: Record<string, unknown> =
-  validationPlanSchema(false);
+export const REVIEW_VALIDATION_PLAN_EXPECTS = {
+  headRef: "the full 40-character lowercase SHA of the current HEAD (`git rev-parse HEAD`)",
+  id: '1 to 64 letters, digits, "_" or "-"',
+  timeoutMs: `whole milliseconds from 1000 to ${REVIEW_VALIDATION_MAX_TIMEOUT_MS}`,
+};
+export const REVIEW_VALIDATION_PLAN_COMMAND = {
+  id: "typecheck",
+  command: "<command>",
+  cwd: ".",
+  dependsOn: [],
+  resources: [],
+  weight: 1,
+  timeoutMs: 600_000,
+  scope: "general",
+};
+const PLAN_COMMAND_EXAMPLE = JSON.stringify(REVIEW_VALIDATION_PLAN_COMMAND);
 
 export interface ReviewValidationResult {
   id: string;
@@ -298,54 +259,164 @@ const digest = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v)
 const date = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
 const uint = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
 
-export function isReviewValidationPlan(value: unknown): value is ReviewValidationPlan {
-  if (
-    !object(value) ||
-    new TextEncoder().encode(JSON.stringify(value)).byteLength > 24000 ||
-    !sha(value.headRef) ||
-    !strings(value.limitations) ||
-    !Array.isArray(value.commands) ||
-    value.commands.length > 32 ||
-    (value.commands.length === 0 && value.limitations.length === 0)
-  )
-    return false;
+/** One wrong field of a plan. */
+export interface ReviewValidationPlanIssue {
+  /** `$.commands[2].dependsOn[0]`. */
+  path: string;
+  code: "invalid_value";
+  /** What is wrong, what is expected and, where it helps, an example. */
+  message: string;
+}
+
+const PLAN_MAX_BYTES = 24_000;
+const PLAN_MAX_COMMANDS = 32;
+const PLAN_MAX_LIST = 32;
+/** Issues one refusal names. */
+const PLAN_MAX_ISSUES = 32;
+
+const quoted = (v: unknown): string => {
+  const json = JSON.stringify(v) ?? typeof v;
+  return json.length > 80 ? `${json.slice(0, 80)}…` : json;
+};
+
+/** Everything wrong with a plan, entry by entry. The only check of a plan. */
+export function reviewValidationPlanIssues(value: unknown): ReviewValidationPlanIssue[] {
+  const issues: ReviewValidationPlanIssue[] = [];
+  const refuse = (path: string, message: string) =>
+    void issues.push({ path, code: "invalid_value", message });
+  if (!object(value)) {
+    refuse("$", "Expected an object { headRef, commands, limitations }.");
+    return issues;
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  if (bytes > PLAN_MAX_BYTES)
+    refuse(
+      "$",
+      `The plan is ${bytes} bytes; at most ${PLAN_MAX_BYTES} are allowed. Shorten commands, for example by calling a script of the repository.`,
+    );
+  if (!sha(value.headRef))
+    refuse(
+      "$.headRef",
+      `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.headRef}, received ${quoted(value.headRef)}.`,
+    );
+  const list = (entries: unknown, path: string): entries is string[] => {
+    if (!Array.isArray(entries)) {
+      refuse(path, "Expected a list of strings; use [] for none.");
+      return false;
+    }
+    if (entries.length > PLAN_MAX_LIST)
+      refuse(path, `Has ${entries.length} entries; at most ${PLAN_MAX_LIST} are allowed.`);
+    let valid = entries.length <= PLAN_MAX_LIST;
+    entries.forEach((entry, index) => {
+      if (text(entry)) return;
+      valid = false;
+      refuse(`${path}[${index}]`, "Expected non-empty text of at most 4096 characters.");
+    });
+    return valid;
+  };
+  const limitations: unknown = value.limitations;
+  const withoutLimitations = list(limitations, "$.limitations") && limitations.length === 0;
+  if (!Array.isArray(value.commands)) {
+    refuse("$.commands", `Expected a list of commands. Example: [${PLAN_COMMAND_EXAMPLE}]`);
+    return issues.slice(0, PLAN_MAX_ISSUES);
+  }
+  if (value.commands.length > PLAN_MAX_COMMANDS)
+    refuse(
+      "$.commands",
+      `Has ${value.commands.length} commands; at most ${PLAN_MAX_COMMANDS} are allowed.`,
+    );
+  if (value.commands.length === 0 && withoutLimitations)
+    refuse(
+      "$.commands",
+      "A plan without commands must say why in `limitations`. List at least one command, or one limitation.",
+    );
   const ids = new Set<string>();
-  for (const cmd of value.commands) {
+  const later = new Set(value.commands.map((cmd) => (object(cmd) ? cmd.id : undefined)));
+  for (const [index, cmd] of value.commands.entries()) {
+    if (issues.length >= PLAN_MAX_ISSUES) break;
+    const at = `$.commands[${index}]`;
+    if (!object(cmd)) {
+      refuse(at, `Expected a command object. Example: ${PLAN_COMMAND_EXAMPLE}`);
+      continue;
+    }
+    if (!text(cmd.id, 64) || !/^[a-zA-Z0-9_-]+$/.test(cmd.id))
+      refuse(
+        `${at}.id`,
+        `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.id}, received ${quoted(cmd.id)}. Example: "unit-tests"`,
+      );
+    else if (ids.has(cmd.id))
+      refuse(
+        `${at}.id`,
+        `The id ${quoted(cmd.id)} is already used by an earlier command; every command needs its own.`,
+      );
+    if (!text(cmd.command, 8192))
+      refuse(`${at}.command`, "Expected a shell command of 1 to 8192 characters.");
     if (
-      !object(cmd) ||
-      !text(cmd.id, 64) ||
-      !/^[a-zA-Z0-9_-]+$/.test(cmd.id) ||
-      ids.has(cmd.id) ||
-      !text(cmd.command, 8192) ||
       !text(cmd.cwd, 1024) ||
       cmd.cwd.startsWith("/") ||
       cmd.cwd.includes("\\") ||
-      cmd.cwd.split("/").includes("..") ||
-      !strings(cmd.dependsOn) ||
-      new Set(cmd.dependsOn).size !== cmd.dependsOn.length ||
-      !cmd.dependsOn.every((id) => ids.has(id)) ||
-      !strings(cmd.resources) ||
-      (cmd.weight !== 1 && cmd.weight !== 2) ||
+      cmd.cwd.split("/").includes("..")
+    )
+      refuse(
+        `${at}.cwd`,
+        `Expected a folder relative to the repository root, without ".." or "\\", received ${quoted(cmd.cwd)}. Example: "." or "packages/core"`,
+      );
+    if (list(cmd.dependsOn, `${at}.dependsOn`)) {
+      const seen = new Set<string>();
+      cmd.dependsOn.forEach((id, position) => {
+        const where = `${at}.dependsOn[${position}]`;
+        if (seen.has(id)) refuse(where, `Lists ${quoted(id)} twice; name each command once.`);
+        else if (id === cmd.id) refuse(where, "A command cannot depend on itself.");
+        else if (!ids.has(id))
+          refuse(
+            where,
+            later.has(id)
+              ? `The command ${quoted(id)} comes later in the list. List a command after every command it depends on.`
+              : `No command has the id ${quoted(id)}. ${
+                  ids.size > 0
+                    ? `Ids listed before this command: ${[...ids]
+                        .map((known) => quoted(known))
+                        .join(", ")
+                        .slice(0, 300)}.`
+                    : "No command is listed before this one, so use []."
+                }`,
+          );
+        seen.add(id);
+      });
+    }
+    list(cmd.resources, `${at}.resources`);
+    if (cmd.weight !== 1 && cmd.weight !== 2)
+      refuse(
+        `${at}.weight`,
+        `Expected 1, or 2 for an internally parallel or memory-heavy command, received ${quoted(cmd.weight)}.`,
+      );
+    if (
       !Number.isSafeInteger(cmd.timeoutMs) ||
       (cmd.timeoutMs as number) < 1000 ||
-      (cmd.timeoutMs as number) > REVIEW_VALIDATION_MAX_TIMEOUT_MS ||
-      (cmd.scope !== undefined &&
-        !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)) ||
-      (cmd.always !== undefined && cmd.always !== true) ||
-      (cmd.endsForFailure !== undefined && cmd.endsForFailure !== true)
+      (cmd.timeoutMs as number) > REVIEW_VALIDATION_MAX_TIMEOUT_MS
     )
-      return false;
-    ids.add(cmd.id);
+      refuse(
+        `${at}.timeoutMs`,
+        `Expected ${REVIEW_VALIDATION_PLAN_EXPECTS.timeoutMs}, received ${quoted(cmd.timeoutMs)}. Example: ${REVIEW_VALIDATION_PLAN_COMMAND.timeoutMs}`,
+      );
+    if (
+      cmd.scope !== undefined &&
+      !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)
+    )
+      refuse(
+        `${at}.scope`,
+        `Expected one of ${REVIEW_VALIDATION_SCOPES.join(", ")}, received ${quoted(cmd.scope)}.`,
+      );
+    for (const flag of ["always", "endsForFailure"] as const)
+      if (cmd[flag] !== undefined && cmd[flag] !== true)
+        refuse(`${at}.${flag}`, "Expected true; leave the field out otherwise.");
+    if (typeof cmd.id === "string") ids.add(cmd.id);
   }
-  return true;
+  return issues.slice(0, PLAN_MAX_ISSUES);
 }
 
-export function parseReviewValidationPlan(value: unknown): ReviewValidationPlan {
-  if (!isReviewValidationPlan(value))
-    throw new Error(
-      "Invalid validation plan: use at most 32 commands in dependency order, relative working directories, bounded timeouts, and the current full HEAD SHA",
-    );
-  return value;
+export function isReviewValidationPlan(value: unknown): value is ReviewValidationPlan {
+  return reviewValidationPlanIssues(value).length === 0;
 }
 
 const isUnread = (v: unknown): v is ReviewValidationUnread =>

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { AgentToolsServer } from "./agent-tools.js";
 import { StorageService } from "./storage/service.js";
 
@@ -64,6 +65,30 @@ beforeEach(async () => {
     environmentType: "local",
     worktreePath: dataDir,
   } as never);
+  // A tab with a mailbox: its mail tools carry the longer texts.
+  await storage.savePaneLayout(
+    "env-1",
+    {
+      version: PANE_LAYOUT_VERSION,
+      containerId: null,
+      activePaneId: "pane",
+      root: {
+        kind: "leaf",
+        id: "pane",
+        tabs: [
+          {
+            id: "tab-1",
+            type: "agent-native",
+            displayTitle: "Worker",
+            nativeAgentData: { environmentId: "env-1", platform: "claude" },
+          },
+        ],
+        activeTabId: "tab-1",
+      },
+    },
+    0,
+  );
+  await storage.synchronizeAgentMailboxes();
   const config = await storage.loadConfig();
   await storage.updateGlobalConfig({
     ...config.global,

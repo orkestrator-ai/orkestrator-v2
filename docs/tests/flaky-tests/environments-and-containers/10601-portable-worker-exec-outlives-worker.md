@@ -3,7 +3,8 @@
 - **ID:** 10601
 - **Status:** resolved
 - **Test:** `ork-worker works against a fake engine under dash: helper-recovery`
-- **File:** `tests/unit/portable-worker-helper.integration.test.ts`
+- **File:** `tests/unit/portable-worker-helper-dash.integration.test.ts`, until
+  2027-01-02 `tests/unit/portable-worker-helper.integration.test.ts`
   (`tests/unit/portable-worker/helper-recovery-checks.sh`)
 
 ## Observation (2026-12-28)

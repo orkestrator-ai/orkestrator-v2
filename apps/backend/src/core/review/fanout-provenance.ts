@@ -19,6 +19,7 @@ import {
   type ReviewContractValidationIssue,
   type StructuredReviewReport,
 } from "@orkestrator/protocol/structured-review";
+import { graphCitationRefusal } from "@orkestrator/protocol/graphs/provenance";
 import type { ConsolidationScopeLists } from "@orkestrator/protocol/workflow-results";
 import type { createMultiReviewConsolidationPrompt } from "./multi-review-prompts.js";
 import { consolidationScopeLists } from "./consolidation-scope.js";
@@ -206,6 +207,7 @@ export function deriveConsolidatedProvenance(
     };
   }
   const sources = provenanceSources(reviewers);
+  const listedKinds = new Set<string>();
   const inspect = (
     reviewModels: string[] | undefined,
     reviewSourceIds: string[] | undefined,
@@ -234,7 +236,13 @@ export function deriveConsolidatedProvenance(
         issues.push({
           path: `${path}.reviewSourceIds[${index}]`,
           code: "invalid_value",
-          message: `Source finding ${JSON.stringify(sourceId)} does not identify a ${kind} in the supplied reviewer reports.`,
+          message: graphCitationRefusal(
+            sourceId,
+            Object.fromEntries([...sources].map(([id, entry]) => [id, entry.kind])),
+            kind,
+            "the supplied reviewer reports",
+            listedKinds,
+          ),
         });
       } else if (!models.includes(source.model)) {
         models.push(source.model);

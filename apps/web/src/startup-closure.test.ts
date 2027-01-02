@@ -390,12 +390,19 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * bytes, over the bytes: checking a stored review pulled in all the handling of
  * refused reports. Keeping the one check it needs in `excused-failures.ts` left
  * 804 modules and 6,945,027 bytes, under the unchanged budget.
+ * The branch that shows agents the exact report formats measured 801 modules
+ * and 6,965,397 bytes, over the bytes. Keeping the validation plan's schema,
+ * its hints and its refusal error in `review-validation-plan.ts`, which only
+ * a backend reads, and trimming comments left 800 modules and 6,949,964
+ * bytes, under the unchanged budget.
  * Main at d87c24b5b measured 799 modules and 6,946,626 bytes, 3,374 bytes
  * under. Moving the calls that list and answer action requests out of
  * `portal-store.ts` into `action-request-calls.ts`, which only the approval
  * dialogs import, took them and the `node-mail` contract (30 KB) off the
  * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
  * Merged with main at d9e39125f it measures 795 modules and 6,914,163 bytes.
+ * The exact report formats branch merged with main at 229fc3ad6 measures 797
+ * modules and 6,931,867 bytes.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

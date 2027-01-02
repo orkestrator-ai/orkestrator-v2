@@ -277,7 +277,8 @@ describe("build pipeline long checks", () => {
           }),
         });
         expect(response.status).toBe(200);
-        expect(await response.text()).toContain("Detached long checks require a container");
+        // A local stage is never offered the tool, so the call names an unknown tool.
+        expect(await response.text()).toContain("Tool start_long_check not found");
         expect((await read(started.id)).longChecks ?? []).toHaveLength(0);
         expect(commands).not.toContain("start_review_validation");
       } finally {
@@ -287,15 +288,18 @@ describe("build pipeline long checks", () => {
   });
 
   test("Verify's prompt tells it to hand slow checks to the pipeline", async () => {
-    await withPipeline(async ({ service, provider, read }) => {
-      const started = await service.start(startInput());
-      await advanceUntil(service, read, started.id, "verifying");
-      const verify = provider.sent.find((entry) =>
-        entry.prompt.includes("Verify the committed branch"),
-      );
-      expect(verify?.prompt).toContain("`start_long_check`");
-      expect(verify?.prompt).toContain("without polling");
-    });
+    await withPipeline(
+      async ({ service, provider, read }) => {
+        const started = await service.start({ ...startInput(), environmentType: "containerized" });
+        await advanceUntil(service, read, started.id, "verifying");
+        const verify = provider.sent.find((entry) =>
+          entry.prompt.includes("Verify the committed branch"),
+        );
+        expect(verify?.prompt).toContain("`start_long_check`");
+        expect(verify?.prompt).toContain("without polling");
+      },
+      { environmentType: "containerized" },
+    );
   });
 
   test("cancelling the pipeline cancels its running long check", async () => {

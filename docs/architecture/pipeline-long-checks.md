@@ -24,7 +24,13 @@ pipeline owns it from then on.
 `PIPELINE_LONG_CHECK_TOOL_NAMES`) are listed on the same connections as the key
 information tools: to a credential whose environment a build pipeline owns, on
 the general agent server and a stage turn's
-workflow-result server (not on graph-output or subork turns).
+workflow-result server (not on graph-output or subork turns). They are listed
+only where they can work (`BuildPipelineLongCheckHost.offer`):
+`start_long_check` for the worker of a stage that may start a check in an
+environment that can run one, never for an ordinary tab, and `get_long_checks`
+there and wherever the pipeline has a check to read. Review turns, and result
+turns that are no stage of the pipeline, get neither. A shared connection outlives a stage, so there the environment alone
+decides. Starting one is checked again on every call.
 
 - **`start_long_check`** takes a `name`, an optional `criterion` ID from the ticket snapshot,
   and one to eight `commands` (`command`, optional `cwd` relative to the
@@ -133,8 +139,10 @@ outcome is kept across the results turn unless that turn reports again.
 
 Verify's prompt (`VERIFICATION_LONG_CHECK_INSTRUCTION`) tells it to use the
 tool for anything that may run longer than a few minutes, to list the narrow
-changed run first, and to end its turn rather than poll. A graph's Verify node
-has no long check tools and does not carry the instruction.
+changed run first, and to end its turn rather than poll. Where a check cannot
+run (a local or provider-sandboxed environment), the prompt does not name the
+tool (`VERIFICATION_NO_LONG_CHECK_INSTRUCTION`). A graph's Verify node
+has no long check tools and carries neither instruction.
 
 ## Bounds
 

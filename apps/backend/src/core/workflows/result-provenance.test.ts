@@ -29,7 +29,8 @@ type Draft = any;
 /**
  * The consolidation context check exactly as it was before the registry
  * (`workflows/result-contracts.ts` at the 004 merge), kept here as the oracle
- * the generic provenance validator must reproduce.
+ * the generic provenance validator must reproduce: what is refused and where.
+ * Only the wording of a refused citation has changed since ({@link withoutCitationWording}).
  */
 function legacyConsolidationContext(
   value: Record<string, unknown>,
@@ -82,6 +83,13 @@ function legacyConsolidationContext(
   inspect(value.issues, "issue", "$.issues");
   inspect(value.testCoverageGaps, "coverage-gap", "$.testCoverageGaps");
   return issues.slice(0, 32);
+}
+
+/** Issues without the text of a refused citation, which now names the allowed IDs. */
+function withoutCitationWording(issues: WorkflowResultValidationIssue[]) {
+  return issues.map((issue) =>
+    /\.reviewSourceIds\[\d+\]$/.test(issue.path) ? { ...issue, message: "" } : issue,
+  );
 }
 
 function generic(value: Record<string, unknown>, context: ConsolidationContext) {
@@ -160,14 +168,17 @@ describe("review consolidation runs through the generic provenance validator", (
   const corpus = evaluationCorpus();
 
   test.each(corpus.map((entry) => [entry.id, entry] as const))(
-    "%s: every variant gets the legacy diagnostics, message for message",
+    "%s: every variant gets the legacy refusals at the same places",
     (_id, entry) => {
       const context = consolidationResultContext(entry.reviewers);
       const reference = referenceConsolidation(entry);
       let compared = 0;
       for (const [label, value] of variants(reference, context)) {
         const expected = legacyConsolidationContext(value, context);
-        expect({ label, issues: generic(value, context) }).toEqual({ label, issues: expected });
+        expect({ label, issues: withoutCitationWording(generic(value, context)) }).toEqual({
+          label,
+          issues: withoutCitationWording(expected),
+        });
         compared += expected.length;
       }
       // The variants exercise the check, not just the clean path.
@@ -186,8 +197,10 @@ describe("review consolidation runs through the generic provenance validator", (
             : [...report, ...legacyConsolidationContext(value, context)].slice(0, 32);
         expect({
           label,
-          issues: validateWorkflowResult("consolidated-review", value, undefined, context),
-        }).toEqual({ label, issues: expected });
+          issues: withoutCitationWording(
+            validateWorkflowResult("consolidated-review", value, undefined, context),
+          ),
+        }).toEqual({ label, issues: withoutCitationWording(expected) });
       }
     }
   });
@@ -200,12 +213,43 @@ describe("review consolidation runs through the generic provenance validator", (
     const entry = corpus[0]!;
     const value: Draft = structuredClone(referenceConsolidation(entry));
     value.issues = [{ ...value.issues[0], reviewSourceIds: ["reviewer-9:4", "reviewer-4095:0"] }];
-    expect(generic(value, context)).toEqual(legacyConsolidationContext(value, context));
+    const issues = generic(value, context);
+    expect(withoutCitationWording(issues)).toEqual(
+      withoutCitationWording(legacyConsolidationContext(value, context)),
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      path: "$.issues[0].reviewSourceIds[0]",
+      code: "invalid_value",
+      message: expect.stringContaining(
+        '"reviewer-9:4" does not identify an item in the supplied reviewer reports. Allowed issue source IDs: reviewer-0:0, ',
+      ),
+    });
+    expect(issues[0]!.message).toMatch(/ and \d+ more\.$/);
+  });
+
+  test("an issue that cites a coverage gap is told what it cited and which sources it may cite", () => {
+    const context: ConsolidationContext = {
+      type: "consolidated-review",
+      sources: { "a:issue:0": "issue", "b:issue:0": "issue", "a:gap:0": "coverage-gap" },
+    };
+    const value: Draft = structuredClone(referenceConsolidation(corpus[0]!));
+    value.issues = [{ ...value.issues[0], reviewSourceIds: ["a:issue:0", "a:gap:0"] }];
+    value.testCoverageGaps = [
+      { file: "a.ts", untestedBehavior: "x", reviewModels: null, reviewSourceIds: ["b:issue:0"] },
+    ];
     expect(generic(value, context)).toEqual([
       {
-        path: "$.issues[0].reviewSourceIds[0]",
+        path: "$.issues[0].reviewSourceIds[1]",
         code: "invalid_value",
-        message: "The source does not identify a issue in the supplied reviewer reports.",
+        message:
+          '"a:gap:0" is a coverage-gap source, and this list cites only issue sources. Allowed issue source IDs: a:issue:0, b:issue:0.',
+      },
+      {
+        path: "$.testCoverageGaps[0].reviewSourceIds[0]",
+        code: "invalid_value",
+        message:
+          '"b:issue:0" is an issue source, and this list cites only coverage-gap sources. Allowed coverage-gap source IDs: a:gap:0.',
       },
     ]);
   });
@@ -255,7 +299,8 @@ describe("provenance on a non-review custom type", () => {
       {
         path: "$.options[0].sources[1]",
         code: "invalid_value",
-        message: "The source does not identify an item in the node's inputs.",
+        message:
+          '"brief-3/option-1" does not identify an item in the node\'s inputs. Allowed source IDs: brief-1/option-1, brief-2/option-1.',
       },
     ]);
     invented.options[0]!.sources.pop();

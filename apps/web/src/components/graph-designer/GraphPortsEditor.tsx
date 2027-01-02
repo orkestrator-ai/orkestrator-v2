@@ -5,6 +5,7 @@ import {
   isGraphKey,
   parseGraphTypeRef,
 } from "@orkestrator/protocol/graphs/grammar";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import {
   GRAPH_COLLECT_WAITS,
   GRAPH_PROVENANCE_MODES,
@@ -402,6 +403,18 @@ export function GraphInputsEditor({
 
 const isDecision = isGraphDecisionType;
 
+/**
+ * The tool an agent submits the output with. Which agent runs the node is
+ * chosen per run, and OpenCode shortens a long name, so both are named then.
+ */
+export function graphOutputToolHint(port: string): string {
+  const { submit } = graphOutputToolNames(port);
+  const short = graphOutputToolNames(port, { short: true }).submit;
+  return submit === short
+    ? `The agent submits it with ${submit}.`
+    : `The agent submits it with ${submit}, or with ${short} on OpenCode.`;
+}
+
 export function GraphOutputsEditor({ node }: { node: GraphNodeSpec }) {
   const { library, edit } = useGraphEditor();
   // Gates and human nodes route through outlets instead.
@@ -464,11 +477,7 @@ export function GraphOutputsEditor({ node }: { node: GraphNodeSpec }) {
               <CommitField
                 label="Name"
                 value={port.name}
-                hint={
-                  node.kind === "agent"
-                    ? `The agent submits it with submit_${port.name}.`
-                    : undefined
-                }
+                hint={node.kind === "agent" ? graphOutputToolHint(port.name) : undefined}
                 validate={(name) =>
                   !isGraphKey(name)
                     ? "Letters, digits and _; start with a lower-case letter"

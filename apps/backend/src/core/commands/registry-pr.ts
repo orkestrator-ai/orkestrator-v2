@@ -29,10 +29,8 @@ import {
   setEnvironmentAutoMergeCommand,
   verifyReviewPackageCommand,
 } from "@orkestrator/protocol/contract/domains/pull-requests";
-import {
-  isReviewPackageReference,
-  parseReviewValidationPlan,
-} from "@orkestrator/protocol/review-workflow";
+import { isReviewPackageReference } from "@orkestrator/protocol/review-workflow";
+import { parseReviewValidationPlan } from "@orkestrator/protocol/review-validation-plan";
 import {
   isAgentBridgeKind,
   isStructuredCommandError,

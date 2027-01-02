@@ -117,12 +117,14 @@ describe("cite", () => {
       {
         path: "$.options[0].sources[1]",
         code: "invalid_value",
-        message: "The source does not identify an item in the node's inputs.",
+        message:
+          '"brief-9/option-1" does not identify an item in the node\'s inputs. Allowed source IDs: brief-1/option-1, brief-1/option-2, brief-2/option-1.',
       },
       {
         path: "$.options[2].sources[0]",
         code: "invalid_value",
-        message: "The source does not identify an item in the node's inputs.",
+        message:
+          "Expected a source ID as text. The first such refusal lists the allowed source IDs.",
       },
     ]);
   });
@@ -175,7 +177,8 @@ describe("cite", () => {
       {
         path: "$.options[1].sources[1]",
         code: "invalid_value",
-        message: "The source does not identify a option@1 in the node's inputs.",
+        message:
+          '"ticket/criterion-1" is a criterion@1 source, and this list cites only option@1 sources. Allowed option@1 source IDs: brief-1/option-1, brief-1/option-2, brief-2/option-1.',
       },
       {
         path: "$.options[2].sources",
@@ -202,9 +205,26 @@ describe("cite", () => {
       {
         path: "$.evidence[0]",
         code: "invalid_value",
-        message: "The source does not identify an item in the node's inputs.",
+        message:
+          '"brief-9/option-1" does not identify an item in the node\'s inputs. Allowed source IDs: brief-1/option-1, brief-1/option-2, brief-2/option-1.',
       },
     ]);
+  });
+
+  test("a long list of allowed sources is cut to what fits, and given once", () => {
+    const sources = Object.fromEntries(
+      Array.from({ length: 200 }, (_, index) => [`brief-${index}/option-1`, "option@1"]),
+    );
+    const value = { options: [{ title: "A", sources: ["x".repeat(5_000), "unknown"] }] };
+    const [first, second] = validateGraphProvenance(value, cite(), sources);
+    expect(first!.message).toMatch(/Allowed source IDs: brief-0\/option-1, .* and \d+ more\.$/);
+    expect(first!.message.length).toBeLessThan(800);
+    expect(second!.message).toBe(
+      '"unknown" does not identify an item in the node\'s inputs. The first such refusal lists the allowed source IDs.',
+    );
+    expect(validateGraphProvenance(value, cite(), {})[0]!.message).toEndWith(
+      "There is no source to cite.",
+    );
   });
 
   test("non-objects yield nothing and issues stop at the cap", () => {

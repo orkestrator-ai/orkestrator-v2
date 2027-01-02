@@ -16,7 +16,6 @@ helper_killed() {
   sed "s|^$start/|$HOME/|" "$config/helper" >edited
   mv edited "$config/helper"
   PATH=$host_path cp -R "$HOME" "$HOME.start"
-  forward=0 back=0
   while :; do
     round "$when call $at"
     PATH=$host_path find "$HOME" -mindepth 1 -delete
@@ -52,22 +51,25 @@ helper_killed() {
     # shellcheck disable=SC2317,SC2329 # Called by await.
     done_with() { reported one succeeded || reported one failed; }
     await done_with
-    if grep -qF "$(image 2)" "$config/settings"; then new=2; else new=1; fi
+    IFS= read -r saved <"$config/settings"
+    case $saved in *"$new_image"*) new=2 ;; *) new=1 ;; esac
     await one_helper "$new"
     [ ! -e c.ork-worker-previous ] || abort "two workers $when call $at"
     kept_access
     environments_run
     settled
-    case $new:$(sed -n 2p runtime/helper/status) in
-      2:succeeded) on_release 2 2.43.1-beta; forward=1 ;;
-      1:failed) on_release 1 2.43.0-beta; back=1 ;;
+    { read -r _ && IFS= read -r result; } <runtime/helper/status
+    case $new:$result in
+      2:succeeded) on_release 2 2.43.1-beta; outcome=forward ;;
+      1:failed) on_release 1 2.43.0-beta; outcome=back ;;
       *) abort "wrong result $when call $at" ;;
     esac
     cmp -s "$command" "cmd.$(printf '%064d' "$new")" || abort "stale command $when call $at"
     stop_here
+    echo "$at $outcome" >>"$fixture/rounds-helper-$when-$then"
     at=$((at + shards))
   done
-  [ "$forward$back" = 11 ] || abort 'the helper never both finished and rolled back'
+  echo "$at none" >>"$fixture/rounds-helper-$when-$then"
   stop_here
 }
 stop_here() {
@@ -80,14 +82,16 @@ ask one no
 await_ready one
 stop_here
 start=$HOME
+new_image=$(image 2)
 count_rounds
-# Each run mostly waits, so every one takes a third of the calls.
-shards=3
+# Each run mostly waits, so every one takes a sixth of the calls.
+shards=6
+starts=$(seq "$shards")
 # Many helpers run side by side here. Polling less leaves them the processors.
 export HELPER_PAUSE=0.1
 for when in $phases; do
   for then in $recoveries; do
-    for at in 1 2 3; do
+    for at in $starts; do
       shard=$when-$then-$at
       PATH=$host_path cp -R "$start" "$start-$shard"
       beside "helper-$shard" helper_killed "$when" "$then" "$at"
@@ -96,4 +100,9 @@ for when in $phases; do
 done
 finish_beside
 unset HELPER_PAUSE
+# Both outcomes must show up in every third of the calls, so that one which no
+# longer finishes, or no longer rolls back, is not hidden by the others.
+for when in $phases; do
+  for then in $recoveries; do every_call "rounds-helper-$when-$then" 3; done
+done
 echo 'ok - a helper killed around any Docker call of its update leaves one worker and one helper'

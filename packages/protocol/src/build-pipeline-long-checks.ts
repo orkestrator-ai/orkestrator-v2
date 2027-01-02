@@ -19,12 +19,6 @@ import {
   type ReviewValidationScope,
 } from "./review-validation.js";
 
-/** The agent tools that start and read long checks. */
-export const PIPELINE_LONG_CHECK_TOOL_NAMES = Object.freeze([
-  "start_long_check",
-  "get_long_checks",
-] as const);
-
 /** The stages that may start a long check. Review runs read-only; later stages run none. */
 export const PIPELINE_LONG_CHECK_PHASES = Object.freeze([
   "build",

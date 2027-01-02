@@ -944,7 +944,7 @@ has not said which mailbox it is, with `identity: null`, no `self` row and
 an `identityHint`, because it is how such a caller finds out. A claim that
 is wrong still fails there.
 
-Tools (always the same set; enforcement is at call time):
+Tools (enforcement is at call time):
 
 | Tool | Role |
 | --- | --- |
@@ -960,7 +960,18 @@ Tools (always the same set; enforcement is at call time):
 
 If the resolved mailbox has `canPull: false`, every tool returns
 `capability-denied`. Connecting the HTTP MCP server is not the same as
-having a working mailbox.
+having a working mailbox, so a tab's own connection offers mail by what
+`agentMailTabState` says about the tab (`agentMailOffer`):
+
+- **`ready`**: the tools and instructions give its address and ask it to check
+  its inbox.
+- **`none`**: no mailbox now. The tab may still get one, for example once its
+  agent is chosen, so the tools stay listed. They and the instructions say not
+  to check for mail, and a refusal says when mail works. A tab whose layout was
+  saved a moment ago has no mailbox row yet, so the directory is brought up to
+  date before this is the answer.
+- **`never`**: its agent cannot read mail. The mail tools and instructions are
+  left out.
 
 #### Which machine an agent is on
 

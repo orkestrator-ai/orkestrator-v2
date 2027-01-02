@@ -32,6 +32,7 @@ import type {
 } from "@orkestrator/protocol/build-pipeline";
 import { MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION } from "@orkestrator/protocol/multi-review";
 import { PR_CHECK_CLAIMS_RULE, RESOLVE_BUILD_INSTRUCTION } from "@orkestrator/protocol/pr-prompt";
+import { withJsonSchemaHints } from "@orkestrator/protocol/json-schema-hint";
 import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
@@ -536,7 +537,13 @@ function boundedContractIssue(issue: ReviewContractValidationIssue): {
   shortened: boolean;
 } {
   const pathBytes = jsonFrameStringBytes(issue.path);
-  const messageBytes = jsonFrameStringBytes(issue.message);
+  let messageBytes = jsonFrameStringBytes(issue.message);
+  // What is wrong matters more than the example after it.
+  const example = issue.message.indexOf(" Example: ");
+  if (messageBytes > MAX_REPORTED_CONTRACT_ISSUE_MESSAGE_BYTES && example > 0) {
+    issue = { ...issue, message: issue.message.slice(0, example) };
+    messageBytes = jsonFrameStringBytes(issue.message);
+  }
   const pathFits = pathBytes <= MAX_REPORTED_CONTRACT_ISSUE_PATH_BYTES;
   const messageFits = messageBytes <= MAX_REPORTED_CONTRACT_ISSUE_MESSAGE_BYTES;
   return {
@@ -592,7 +599,8 @@ function selectReportedContractIssues(
  * express — cross-field totals, duplicate ids, enum values — so the model has no
  * way to learn about them except by being told. Every issue the validator raised
  * is listed, because fixing only the first one produces another rejected report
- * and burns another attempt.
+ * and burns another attempt. Each also says what the schema expects at its path
+ * and shows a short valid example, where the check that raised it did not.
  *
  * The errors go out as an untrusted frame rather than as instruction prose:
  * validator messages quote field names and values lifted straight from the
@@ -618,7 +626,7 @@ export function structuredReportRepairPrompt(
   const workLabel = options.workLabel ?? "review analysis";
   const stageLabel = options.stageLabel ?? "review stage";
   const completeResultLabel = options.resultLabel ? "complete result" : "complete report";
-  const selected = selectReportedContractIssues(issues);
+  const selected = withJsonSchemaHints(selectReportedContractIssues(issues), schema);
   const bounded = selected.map(boundedContractIssue);
   const shown = bounded.map((entry) => entry.issue);
   const omitted = issues.length - shown.length;
@@ -1121,6 +1129,8 @@ export function verificationPrompt(
   addressFindingsReport?: VerificationAddressFindingsReport,
   validationAncestry?: ValidationAncestry,
   addressFindingsPreExisting?: AddressFindingsPreExistingFailurePolicy,
+  /** Whether this pipeline's Verify is offered `start_long_check` (`longChecksAvailable`). */
+  longChecks = true,
 ): string {
   const task = verificationTaskPrompt({
     task: pipeline.taskSnapshot,
@@ -1132,7 +1142,7 @@ export function verificationPrompt(
     validationAncestry,
     ...(addressFindingsPreExisting ? { addressFindingsPreExisting } : {}),
   });
-  return `${task}\n\n${VERIFICATION_LONG_CHECK_INSTRUCTION}\n\n${VERIFICATION_OUTPUT_CONTRACT}`;
+  return `${task}\n\n${longChecks ? VERIFICATION_LONG_CHECK_INSTRUCTION : VERIFICATION_NO_LONG_CHECK_INSTRUCTION}\n\n${VERIFICATION_OUTPUT_CONTRACT}`;
 }
 
 /**
@@ -1141,7 +1151,11 @@ export function verificationPrompt(
  * own Verify carries it: a graph's Verify node has no long check tools.
  */
 export const VERIFICATION_LONG_CHECK_INSTRUCTION =
-  "**Long checks**: when the only way to settle a criterion is a command that may run for more than a few minutes (a corpus or parity comparison, a byte-identity run, a full browser, test or performance suite), do not run it in this turn, in the background or under a monitor. Start it with the Orkestrator `start_long_check` tool: one call holding every command it needs, the narrowest run over what this change touched first with scope `changed`, and the criterion ID it settles. In an eligible container the pipeline runs it outside your turn and sends it to you in a new turn when it finishes. Keep HEAD and the checked files unchanged. If the tool refuses the execution policy, record the criterion as not checked unless you can establish it safely in your session. Then end your turn without polling; you may submit your verdict once you have the result. Never mark a criterion passed on a check that has not finished or did not complete.";
+  "**Long checks**: when the only way to settle a criterion is a command that may run for more than a few minutes (a corpus or parity comparison, a byte-identity run, a full browser, test or performance suite), do not run it in this turn, in the background or under a monitor. Start it with the Orkestrator `start_long_check` tool: one call holding every command it needs, the narrowest run over what this change touched first with scope `changed`, and the criterion ID it settles. The pipeline runs it outside your turn and sends it to you in a new turn when it finishes. Keep HEAD and the checked files unchanged. If the tool refuses, record the criterion as not checked unless you can establish it safely in your session. Then end your turn without polling; you may submit your verdict once you have the result. Never mark a criterion passed on a check that has not finished or did not complete.";
+
+/** The same rule where no stage can start one: a local environment, or tests that run in the Test step. */
+export const VERIFICATION_NO_LONG_CHECK_INSTRUCTION =
+  "**Long checks**: this pipeline cannot run a slow command outside your turn. When only a command that may run for more than a few minutes would settle a criterion, do not start it. Where the Verify rules let you run a check, run the narrowest one that covers this change; when that is not allowed or does not settle the criterion, mark it not-checked, name the command and say why it was not run. Never mark a criterion passed on a check that has not finished or did not complete.";
 
 /**
  * {@link verificationPrompt} from its parts and without
@@ -1529,7 +1543,7 @@ const KEY_INFORMATION_STAGE_GUIDANCE: Partial<Record<PipelineSessionPhase, strin
   build:
     "Record `summary` (the change as a whole and its impact). " +
     PIPELINE_SUMMARY_GUIDANCE +
-    ' Also record `framing` (`problem` when the ticket fixes something that is wrong, which is the default, or `objective` when it adds or changes something that was not broken); `statement` (the problem or the objective); `context`; `solution` (in `statement`, `context` and `solution` too, separate paragraphs with a blank line and use `- ` bullet lines for lists); `workDone` (what you did); `decisions` (material technical decisions the user should know about: the chosen option, relevant alternatives with their engineering pros and cons, and a brief justification tied to requirements, code, constraints or tests); `notDone` (what was not done or needs further work); and `tests` (each test or check you ran and its result). On a shared connection, pass the signed workflow or worker-mail capability from your trusted turn instructions as `capability` when reporting an outcome or writing `summary`. Also set `continueReview`: `true` when there is work ready for the rest of the pipeline (package preparation, validation, review, fixes, verification and the pull request), or `false` when none of that should run, with `stopKind` and `stopReason`. Use `stopKind: "no-work-needed"` when the ticket needs no change (the behaviour already exists, or your investigation shows nothing to change): the pipeline completes without review or a pull request. Use `stopKind: "blocked"` when you had to stop before the work is done and only the user can unblock it: the pipeline pauses for them. `stopReason` says why, in a sentence or two the user can act on. Never stop the pipeline for work you could still do, or to skip review of changes you made.',
+    ' Also record `framing` (`problem` when the ticket fixes something that is wrong, which is the default, or `objective` when it adds or changes something that was not broken); `statement` (the problem or the objective); `context`; `solution` (in `statement`, `context` and `solution` too, separate paragraphs with a blank line and use `- ` bullet lines for lists); `workDone` (what you did); `decisions` (material technical decisions the user should know about: the chosen option, relevant alternatives with their engineering pros and cons, and a brief justification tied to requirements, code, constraints or tests); `notDone` (what was not done or needs further work); and `tests` (each test or check you ran and its result, for example `{"name":"bun test retry.test.ts","result":"passed"}`). On a shared connection, pass the signed workflow or worker-mail capability from your trusted turn instructions as `capability` when reporting an outcome or writing `summary`. Also set `continueReview`: `true` when there is work ready for the rest of the pipeline (package preparation, validation, review, fixes, verification and the pull request), or `false` when none of that should run, with `stopKind` and `stopReason`. Use `stopKind: "no-work-needed"` when the ticket needs no change (the behaviour already exists, or your investigation shows nothing to change): the pipeline completes without review or a pull request. Use `stopKind: "blocked"` when you had to stop before the work is done and only the user can unblock it: the pipeline pauses for them. `stopReason` says why, in a sentence or two the user can act on. Never stop the pipeline for work you could still do, or to skip review of changes you made.',
   rework:
     "Update `solution`, `workDone`, `decisions`, `notDone` and `tests` where your fix affects them. " +
     FIX_SUMMARY_GUIDANCE,
@@ -1537,7 +1551,7 @@ const KEY_INFORMATION_STAGE_GUIDANCE: Partial<Record<PipelineSessionPhase, strin
     `Record \`issues\`: every issue the review reported for this round, how you solved it (or why you did not) and its status. Update \`workDone\`, \`decisions\`, \`notDone\` and \`tests\` where your changes affect them, and put checks you left unrun because a recorded command stopped early in \`notDone\`, as one entry with the total count first and at most ${KEY_INFORMATION_LIMITS.itemLength} characters. ` +
     FIX_SUMMARY_GUIDANCE,
   verify:
-    "Record `verification` for this round: each check with its `status`: `passed`, `failed` with what failed in `details`, or `not-checked` with why in `details` for a check you did not or could not run (never record an unrun check as `failed`). Set `passed` to your verdict. Pass `verification` as a JSON object, not a string. Put the verdict and evidence for this round in `verification.summary` and `verification.checks`. Omit the top-level `summary`. Leave the other sections alone unless one is now wrong.",
+    'Record `verification` for this round: each check with its `status`: `passed`, `failed` with what failed in `details`, or `not-checked` with why in `details` for a check you did not or could not run (never record an unrun check as `failed`). Set `passed` to your verdict. Pass `verification` as a JSON object, not a string, for example `{"summary":"…","checks":[{"check":"bun test retry.test.ts","status":"passed"}]}`. Put the verdict and evidence for this round in `verification.summary` and `verification.checks`. Omit the top-level `summary`. Leave the other sections alone unless one is now wrong.',
 };
 
 /**

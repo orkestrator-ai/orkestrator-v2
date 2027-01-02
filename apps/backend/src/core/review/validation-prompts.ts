@@ -5,7 +5,7 @@ import {
 } from "@orkestrator/protocol/review-evidence-frames";
 
 // The schema lives with the plan's parser in the protocol, shared with graph types.
-export { REVIEW_VALIDATION_PLAN_SCHEMA } from "@orkestrator/protocol/review-workflow";
+export { REVIEW_VALIDATION_PLAN_SCHEMA } from "@orkestrator/protocol/review-validation-plan";
 
 export function reviewValidationDiscoveryPrompt(targetBranch: string): string {
   return `${REVIEW_PACKAGE_PREPARATION_USER_INSTRUCTION}\n\n${wrapSystemInstructions(

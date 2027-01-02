@@ -649,9 +649,10 @@ export function toolInput<S extends Schema.Top>(
     ) => { readonly value: unknown } | { readonly issues: ReadonlyArray<StandardIssue> };
     /**
      * Appended to every refusal as a last issue, so the model reads what the
-     * tool expects next to what was wrong (for example an example call).
+     * tool expects next to what was wrong (for example an example call). A
+     * function picks the note for the fields at fault.
      */
-    readonly refusalNote?: string;
+    readonly refusalNote?: string | ((issues: ReadonlyArray<StandardIssue>) => string);
     /**
      * The schema `tools/list` publishes, when it is narrower than the one
      * that validates: an update tool can name a field without repeating the
@@ -663,7 +664,9 @@ export function toolInput<S extends Schema.Top>(
   } = {},
 ): ToolInput<S["Encoded"], S["Type"]> {
   const refuse = (value: unknown, found: ReadonlyArray<StandardIssue>) => {
-    const issues = options.refusalNote ? [...found, { message: options.refusalNote }] : found;
+    const note =
+      typeof options.refusalNote === "function" ? options.refusalNote(found) : options.refusalNote;
+    const issues = note ? [...found, { message: note }] : found;
     try {
       options.onRefused?.(value, issues);
     } catch {

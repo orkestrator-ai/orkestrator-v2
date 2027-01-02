@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildReviewBody,
   buildReviewInstructionBlock,
+  buildReviewerReportGuide,
   buildStructuredReviewOutputGuide,
   DEFAULT_REVIEW_INSTRUCTION,
   isLegacyReviewPackage,
@@ -120,6 +121,20 @@ describe("review workflow contract", () => {
     expect(guide).toContain("Remove a finding below 75");
     expect(guide).toContain("never raise its confidence merely to satisfy");
     expect(guide).toContain("Do not emit a near-match and rely on repair");
+  });
+
+  test("gives a reviewer the same rules with a complete report instead of the key lists", () => {
+    const guide = buildReviewerReportGuide();
+    const shared = buildStructuredReviewOutputGuide().split("\n");
+    for (const rule of shared.filter((line) =>
+      /^(  )?- (Closed|`risk|`issues|`reviewScope|Every `line|Do not)/.test(line),
+    ))
+      expect(guide).toContain(rule);
+    expect(guide).not.toContain("Required nested fields are");
+    const example = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(guide)![1]!);
+    expect(Object.keys(example).sort()).toEqual(
+      [...STRUCTURED_REVIEW_REPORT_JSON_SCHEMA.required].sort(),
+    );
   });
 
   test("rejects prompt-unsafe target branches", () => {

@@ -14,6 +14,36 @@ export async function slowEveryFrame(page: Page) {
   });
 }
 
+/**
+ * Runs the page's frame callbacks once every `ms` from here on, and leaves its
+ * timers on time: a busy host whose frames come late, without the work.
+ */
+export async function holdFramesBack(page: Page, ms: number) {
+  await page.evaluate((ms) => {
+    const nextFrame = window.requestAnimationFrame.bind(window);
+    const waiting = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    window.requestAnimationFrame = (callback) => {
+      waiting.set(++id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = (asked) => {
+      waiting.delete(asked);
+    };
+    setInterval(() => {
+      nextFrame((time) => {
+        // What a callback asks for comes with the next frame.
+        const last = id;
+        for (const [asked, callback] of waiting) {
+          if (asked > last) break;
+          waiting.delete(asked);
+          callback(time);
+        }
+      });
+    }, ms);
+  }, ms);
+}
+
 /** Lets `count` frames run: slow ones take as long as the host needs. */
 export async function waitForFrames(page: Page, count: number) {
   await page.evaluate(async (count) => {

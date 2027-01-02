@@ -7,6 +7,13 @@
  * owns, on the general agent server and on a stage turn's workflow-result
  * server, so the Build, Fix, Address and Verify turns can reach them whichever
  * connection their turn runs on. They write only to the pipeline record.
+ *
+ * A caller is offered the fields it can use (`keyInformationOffer`): only
+ * the Build worker decides whether the review continues, and only the running
+ * Build, Rework or Address Findings worker writes the top-level summary. A
+ * Review turn, and a result turn that is no stage of the pipeline, gets
+ * neither tool. A call is still checked against the whole schema, so a field
+ * sent anyway gets the host's reason.
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
@@ -18,12 +25,12 @@ import {
   KEY_INFORMATION_ISSUE_STATUSES,
   KEY_INFORMATION_LIMITS,
   KEY_INFORMATION_TEST_RESULTS,
-  KEY_INFORMATION_TOOL_NAMES,
   PIPELINE_SUMMARY_GUIDANCE,
   type KeyInformationCheck,
   type KeyInformationCheckStatus,
   type KeyInformationPatch,
 } from "@orkestrator/protocol/build-pipeline-key-information";
+import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/pipeline-stage-tool-names";
 import {
   MAX_PIPELINE_BUILD_STOP_REASON_LENGTH,
   PIPELINE_BUILD_STOP_KINDS,
@@ -31,6 +38,7 @@ import {
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
 import type {
   BuildPipelineKeyInformationHost,
+  KeyInformationOffer,
   KeyInformationScope,
   KeyInformationView,
 } from "./key-information.js";
@@ -45,9 +53,52 @@ const INPUT_SLACK = 4;
 const text = (limit: number) => str({ max: limit * INPUT_SLACK });
 const textList = (items: number, limit: number) => list(text(limit), { max: items * INPUT_SLACK });
 
-function updateInputSchema() {
+/** The current round's verification; `label` is how a check is named. */
+function verificationSchema<const Label extends Schema.Struct.Fields>(label: Label) {
   const limits = KEY_INFORMATION_LIMITS;
-  return Schema.Struct({
+  return describe(
+    Schema.Struct({
+      passed: Schema.optionalKey(Schema.Boolean),
+      summary: describe(
+        text(limits.summaryLength),
+        "Use verification.summary for this round's verdict and supporting evidence. Keep the top-level summary about the ticket's outcome.",
+      ),
+      checks: list(
+        Schema.Struct({
+          ...label,
+          status: Schema.optionalKey(
+            describe(
+              Schema.Literals(KEY_INFORMATION_CHECK_STATUSES),
+              "`passed`, `failed`, or `not-checked` for a check you did not or could not run (it needs a live provider, another platform, credentials or a person). Never record a check you did not run as `failed`.",
+            ),
+          ),
+          passed: Schema.optionalKey(
+            describe(
+              Schema.Boolean,
+              "Older form of `status`: true is passed, false is failed. Prefer `status`.",
+            ),
+          ),
+          details: Schema.optionalKey(
+            describe(
+              text(limits.itemLength),
+              "What failed; for `not-checked`, required: why it was not checked.",
+            ),
+          ),
+        }).check(
+          Schema.makeFilter((check) => checkInputProblem(check as unknown as CheckInput) ?? true, {
+            toJsonSchema: () => ({}),
+          }),
+        ),
+        { max: limits.checks * INPUT_SLACK },
+      ),
+    }),
+    "The current round's verification: each check with its status (`passed`, `failed` or `not-checked`), what failed, and why a not-checked check was not run. Replaces this round's entry only.",
+  );
+}
+
+function updateInputFields() {
+  const limits = KEY_INFORMATION_LIMITS;
+  return {
     framing: Schema.optionalKey(
       describe(
         Schema.Literals(KEY_INFORMATION_FRAMINGS),
@@ -147,46 +198,7 @@ function updateInputSchema() {
         "The current round's review issues and how each was handled. Replaces this round's issues only; earlier rounds are kept.",
       ),
     ),
-    verification: Schema.optionalKey(
-      describe(
-        Schema.Struct({
-          passed: Schema.optionalKey(Schema.Boolean),
-          summary: describe(
-            text(limits.summaryLength),
-            "Use verification.summary for this round's verdict and supporting evidence. Keep the top-level summary about the ticket's outcome.",
-          ),
-          checks: list(
-            Schema.Struct({
-              check: text(limits.checkLength),
-              status: Schema.optionalKey(
-                describe(
-                  Schema.Literals(KEY_INFORMATION_CHECK_STATUSES),
-                  "`passed`, `failed`, or `not-checked` for a check you did not or could not run (it needs a live provider, another platform, credentials or a person). Never record a check you did not run as `failed`.",
-                ),
-              ),
-              passed: Schema.optionalKey(
-                describe(
-                  Schema.Boolean,
-                  "Older form of `status`: true is passed, false is failed. Prefer `status`.",
-                ),
-              ),
-              details: Schema.optionalKey(
-                describe(
-                  text(limits.itemLength),
-                  "What failed; for `not-checked`, required: why it was not checked.",
-                ),
-              ),
-            }).check(
-              Schema.makeFilter((check) => checkInputProblem(check) ?? true, {
-                toJsonSchema: () => ({}),
-              }),
-            ),
-            { max: limits.checks * INPUT_SLACK },
-          ),
-        }),
-        "The current round's verification: each check with its status (`passed`, `failed` or `not-checked`), what failed, and why a not-checked check was not run. Replaces this round's entry only.",
-      ),
-    ),
+    verification: Schema.optionalKey(verificationSchema({ check: text(limits.checkLength) })),
     capability: Schema.optionalKey(
       describe(
         str({ max: 4096 }),
@@ -211,6 +223,46 @@ function updateInputSchema() {
         "Required with `continueReview: false`: why the pipeline stops, in a sentence or two the user can act on.",
       ),
     ),
+  };
+}
+
+/**
+ * The published form of a list entry's label. `tests` calls it `name` and
+ * `checks` calls it `check`; agents mix them up, so each takes either
+ * ({@link prepareKeyInformationInput} fills in the entry's own). Both are
+ * optional here so that a client which checks arguments itself lets either
+ * through; the backend's schema requires one.
+ */
+function labelFields(limit: number, own: "name" | "check", other: "name" | "check", what: string) {
+  return {
+    [own]: Schema.optionalKey(describe(text(limit), `Required. ${what}`)),
+    [other]: Schema.optionalKey(describe(text(limit), `Accepted in place of \`${own}\`.`)),
+  };
+}
+
+/** The published update schema for `offer`; calls are checked against {@link updateInputFields}. */
+function publishedUpdateSchema(offer: KeyInformationOffer) {
+  const limits = KEY_INFORMATION_LIMITS;
+  const { continueReview, stopKind, stopReason, summary, ...fields } = updateInputFields();
+  return Schema.Struct({
+    ...(offer === "report" ? {} : { summary }),
+    ...fields,
+    tests: Schema.optionalKey(
+      describe(
+        list(
+          Schema.Struct({
+            ...labelFields(limits.testNameLength, "name", "check", "The command or test that ran."),
+            result: Schema.Literals(KEY_INFORMATION_TEST_RESULTS),
+            details: Schema.optionalKey(text(limits.itemLength)),
+          }),
+        ),
+        "The tests and checks that were run, with their result.",
+      ),
+    ),
+    verification: Schema.optionalKey(
+      verificationSchema(labelFields(limits.checkLength, "check", "name", "What was checked.")),
+    ),
+    ...(offer === "build" ? { continueReview, stopKind, stopReason } : {}),
   });
 }
 
@@ -250,19 +302,75 @@ function toCheck(input: CheckInput): KeyInformationCheck {
   };
 }
 
-/**
- * Appended to every refusal of `update_key_information`: the arguments it
- * takes, so a model that sent a malformed call can repair it in one step.
- */
+const BUILD_STOP_EXAMPLE =
+  '{"continueReview":false,"stopKind":"no-work-needed","stopReason":"The fix is already on the main branch"}';
+
+/** One valid update per field, for the refusal of a call that got it wrong. */
+const FIELD_EXAMPLES: Readonly<Record<string, string>> = {
+  framing: '{"framing":"objective"}',
+  summary: '{"summary":"Uploads now stop after three failed tries and say why."}',
+  statement: '{"statement":"A failed upload was retried forever."}',
+  context: '{"context":"Uploads run in the background, so nobody saw the retries."}',
+  solution: '{"solution":"An upload stops after three tries and shows the last error."}',
+  workDone: '{"workDone":["Added the retry limit"]}',
+  notDone: '{"notDone":["Live sign-in was not checked"]}',
+  decisions:
+    '{"decisions":[{"decision":"Where to keep the limit","options":[{"option":"Settings","pros":["Users can change it"],"cons":["One more setting"]}],"chosen":"Settings"}]}',
+  tests: '{"tests":[{"name":"bun test retry.test.ts","result":"passed"}]}',
+  issues:
+    '{"issues":[{"issue":"Retry never stops","resolution":"Added a limit","status":"resolved"}]}',
+  verification:
+    '{"verification":{"summary":"Live sign-in could not run","checks":[{"check":"Live sign-in","status":"not-checked","details":"No test account was available"}]}}',
+  // Going on is the safe value to copy: a stop must be meant.
+  continueReview: '{"continueReview":true}',
+  stopKind: BUILD_STOP_EXAMPLE,
+  stopReason: BUILD_STOP_EXAMPLE,
+};
+
+/** The fields `offer` leaves out, which a refusal must not suggest either. */
+const FIELDS_NOT_OFFERED: Readonly<Record<KeyInformationOffer, readonly string[]>> = {
+  build: [],
+  summary: ["continueReview", "stopKind", "stopReason"],
+  report: ["continueReview", "stopKind", "stopReason", "summary"],
+};
+
+/** The arguments `update_key_information` takes, so a model can repair a malformed call in one step. */
 const KEY_INFORMATION_UPDATE_SHAPE = [
   "Expected arguments are one JSON object. Include only sections you want to replace. Send structured fields as arrays or objects directly.",
   `Use ${KEY_INFORMATION_FRAMINGS.join(" or ")} for framing. Use strings for summary, statement, context and solution, and arrays of strings for workDone and notDone.`,
   "Each decisions entry needs decision, options (entries with option, pros and cons), and chosen. You may add rationale.",
-  `Each tests entry needs name and result (${KEY_INFORMATION_TEST_RESULTS.join(", ")}). You may add details.`,
+  `Each tests entry needs name (or check) and result (${KEY_INFORMATION_TEST_RESULTS.join(", ")}). You may add details.`,
   `Each issues entry needs issue, resolution and status (${KEY_INFORMATION_ISSUE_STATUSES.join(", ")}). You may add severity.`,
-  `A verification needs summary and a checks array. You may add a round-level passed boolean. Each check entry needs check and status (${KEY_INFORMATION_CHECK_STATUSES.join(", ")}). Use details to explain a failed check or give the required reason for a not-checked check. Older calls may use a passed boolean for each check.`,
-  'Example verification update\n{"verification":{"summary":"Live sign-in could not run","checks":[{"check":"Live sign-in","status":"not-checked","details":"No test account was available"}]}}',
+  `A verification needs summary and a checks array. You may add a round-level passed boolean. Each check entry needs check (or name) and status (${KEY_INFORMATION_CHECK_STATUSES.join(", ")}). Use details to explain a failed check or give the required reason for a not-checked check. Older calls may use a passed boolean for each check.`,
 ].join("\n");
+
+/**
+ * Appended to every refusal: the whole shape, and a valid update of each
+ * offered field the refusal names, or of `verification` when it names none.
+ */
+function keyInformationRefusalNote(
+  offer: KeyInformationOffer,
+  issues: ReadonlyArray<{ readonly path?: ReadonlyArray<unknown> | undefined }> = [],
+): string {
+  const fields = new Set(
+    issues.flatMap((issue) => {
+      const first = issue.path?.[0];
+      if (first === undefined) return [];
+      return String(
+        typeof first === "object" && first !== null && "key" in first ? first.key : first,
+      );
+    }),
+  );
+  const named = Object.keys(FIELD_EXAMPLES).filter(
+    (field) => fields.has(field) && !FIELDS_NOT_OFFERED[offer].includes(field),
+  );
+  return [
+    KEY_INFORMATION_UPDATE_SHAPE,
+    ...(fields.size > 0 ? named : ["verification"]).map(
+      (field) => `Example ${field} update\n${FIELD_EXAMPLES[field]}`,
+    ),
+  ].join("\n");
+}
 
 /** The fields a model may send as a string of JSON instead of the value. */
 const JSON_TEXT_FIELDS = [
@@ -314,10 +422,22 @@ function parseJsonTextField(
   }
 }
 
+/** Entries labelled with `other` in place of their `own` key, labelled with `own`. */
+function withOwnLabel(entries: unknown, own: "name" | "check", other: "name" | "check"): unknown {
+  if (!Array.isArray(entries)) return entries;
+  return entries.map((entry: unknown) => {
+    if (!isRecord(entry) || entry[own] !== undefined || entry[other] === undefined) return entry;
+    const { [other]: label, ...rest } = entry;
+    return { ...rest, [own]: label };
+  });
+}
+
 /**
  * Accepts the structured fields sent as JSON text, as some models do: valid
  * text is used as the value it encodes, and invalid text is refused with
  * where it breaks rather than with "expected an array, received a string".
+ * A test may say `check` for its `name`, and a check `name` for its `check`;
+ * an entry with both keeps its own.
  */
 export function prepareKeyInformationInput(input: unknown): PreparedInput {
   if (!isRecord(input)) return { value: input };
@@ -336,6 +456,13 @@ export function prepareKeyInformationInput(input: unknown): PreparedInput {
     if (parsed.ok) next.verification = { ...verification, checks: parsed.value };
     else issues.push(parsed.issue);
   }
+  next.tests = withOwnLabel(next.tests, "name", "check");
+  if (next.tests === undefined) delete next.tests;
+  if (isRecord(next.verification))
+    next.verification = {
+      ...next.verification,
+      checks: withOwnLabel(next.verification.checks, "check", "name"),
+    };
   return issues.length > 0 ? { issues } : { value: next };
 }
 
@@ -392,18 +519,31 @@ function viewResult(view: KeyInformationView) {
   };
 }
 
+/** Who may write the top-level summary, as far as it concerns this caller. */
+const SUMMARY_NOTES: Readonly<Record<KeyInformationOffer, string>> = {
+  build:
+    "Only the running Build, Rework or Address Findings stage's own worker can write `summary` (what changed for users and its impact, or the finding of an investigation); on a shared connection pass its signed `capability`. Other stages and callers must omit it. A summary-only update from them is refused and a mixed update applies only the other fields. ",
+  summary:
+    "Write `summary` only when the recorded one no longer describes the whole ticket: what changed for users and its impact. ",
+  report: "",
+};
+
 /**
- * Registers both tools when a build pipeline owns the scope's environment.
- * Resolves whether it registered them.
+ * Registers both tools when a build pipeline owns the scope's environment and
+ * `caller` may use them. Resolves what it offered (`keyInformationOffer`), or false.
+ *
+ * `caller` is the connection's own identity, when it has one: it decides which
+ * fields are offered, while `scope` stays the one an unidentified call acts as.
  */
 export async function registerKeyInformationTools(
   server: McpServer,
   host: BuildPipelineKeyInformationHost,
   scope: KeyInformationScope,
   resolveOutcomeScope?: (capability: string | undefined) => Promise<KeyInformationScope>,
-): Promise<boolean> {
-  const owner = await host.read(scope).catch(() => null);
-  if (!owner) return false;
+  caller: KeyInformationScope = scope,
+): Promise<KeyInformationOffer | false> {
+  const offer = await host.offer(caller).catch(() => false as const);
+  if (!offer) return false;
   server.registerTool(
     GET_TOOL,
     {
@@ -428,11 +568,11 @@ export async function registerKeyInformationTools(
     UPDATE_TOOL,
     {
       title: "Update the pipeline's key information",
-      description:
-        "Update the key information the user reads in the build pipeline header. Each field replaces its whole section, so keep the entries that still apply. Only the running Build, Rework or Address Findings stage's own worker can write `summary` (what changed for users and its impact, or the finding of an investigation); on a shared connection pass its signed `capability`. Other stages and callers must omit it. A summary-only update from them is refused and a mixed update applies only the other fields. `issues` and `verification` apply to the current round only. The Build stage also says here whether the rest of the pipeline should run (`continueReview`, with `stopKind` and `stopReason` when it should not). Write for a reader who has not seen the transcript: short, specific and accurate. Record observable work and concise engineering decision summaries only. Do not perform reasoning extraction: do not disclose, reconstruct or request private internal reasoning, hidden deliberations or chain of thought.",
-      inputSchema: toolInput(updateInputSchema(), {
+      description: `Update the key information the user reads in the build pipeline header. Each field replaces its whole section, so keep the entries that still apply. ${SUMMARY_NOTES[offer]}\`issues\` and \`verification\` apply to the current round only. ${offer === "build" ? "The Build stage also says here whether the rest of the pipeline should run (`continueReview`, with `stopKind` and `stopReason` when it should not). " : ""}Write for a reader who has not seen the transcript: short, specific and accurate. Record observable work and concise engineering decision summaries only. Do not perform reasoning extraction: do not disclose, reconstruct or request private internal reasoning, hidden deliberations or chain of thought.`,
+      inputSchema: toolInput(Schema.Struct(updateInputFields()), {
         prepare: prepareKeyInformationInput,
-        refusalNote: KEY_INFORMATION_UPDATE_SHAPE,
+        published: publishedUpdateSchema(offer),
+        refusalNote: (issues) => keyInformationRefusalNote(offer, issues),
       }),
       annotations: {
         readOnlyHint: false,
@@ -445,7 +585,7 @@ export async function registerKeyInformationTools(
       const { patch, outcome } = splitKeyInformationUpdate(input as UpdateInput);
       if (!outcome && Object.values(patch).every((value) => value === undefined)) {
         throw new Error(
-          `Provide at least one key information section to update. ${KEY_INFORMATION_UPDATE_SHAPE}`,
+          `Provide at least one key information section to update. ${keyInformationRefusalNote(offer)}`,
         );
       }
       // An outcome and the top-level summary both belong to the running
@@ -454,15 +594,15 @@ export async function registerKeyInformationTools(
       // identified is still sent with the connection's scope: the host then
       // refuses it, or applies the rest of a mixed update without it.
       const capability = (input as UpdateInput).capability;
-      const caller = !resolveOutcomeScope
+      const author = !resolveOutcomeScope
         ? scope
         : outcome
           ? await resolveOutcomeScope(capability)
           : patch.summary !== undefined
             ? await resolveOutcomeScope(capability).catch(() => scope)
             : scope;
-      return viewResult(await host.update(caller, patch, outcome));
+      return viewResult(await host.update(author, patch, outcome));
     },
   );
-  return true;
+  return offer;
 }

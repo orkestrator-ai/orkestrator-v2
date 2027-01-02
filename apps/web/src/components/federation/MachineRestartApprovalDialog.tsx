@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { describeRestartImpact } from "@/components/settings/restart-impact";
 import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import type { NodeActionRequestView } from "@/lib/portal/portal-store";
@@ -59,7 +60,13 @@ export function MachineRestartApprovalDialog({
   return (
     // Like the other coordinator requests, it stays until approved or declined.
     <Dialog open>
-      <DialogContent size="lg" data-testid="machine-restart-request" showCloseButton={false}>
+      <DialogContent
+        size="lg"
+        data-testid="machine-restart-request"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+        showCloseButton={false}
+      >
         <DialogHeader>
           <DialogTitle>
             Restart Orkestrator now on {one ? one.nodeName : `${request.targets.length} machines`}?

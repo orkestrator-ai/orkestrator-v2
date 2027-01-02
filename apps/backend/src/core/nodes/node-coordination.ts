@@ -236,7 +236,7 @@ export class NodeCoordination {
   /** Leaf: images on synced tickets that this machine waits for its command node to deliver. */
   readonly ticketImages: LeafTicketImageWants;
   readonly actions: NodeActionRequests;
-  /** The user's Repair link for a leaf that refuses this command node's link proof. */
+  /** Repair link for a leaf that refuses this command node's link proof: the user's, and by itself. */
   readonly linkRepair: NodeLinkRepair;
   readonly files: NodeFiles;
   readonly projectFiles: NodeProjectFiles;
@@ -264,6 +264,7 @@ export class NodeCoordination {
   private unsubscribeKanban: (() => void) | undefined;
   private unsubscribeLocations: (() => void) | undefined;
   private unsubscribeProjects: (() => void) | undefined;
+  private unsubscribeLinks: (() => void) | undefined;
   private ticketSyncTimer: ReturnType<typeof setInterval> | undefined;
   private readonly pollSchedule: NodePollSchedule;
   private coordinatorNotices: NodeCoordinatorNotices | null = null;
@@ -448,6 +449,7 @@ export class NodeCoordination {
     this.unfollowTransferLimit?.();
     this.unsubscribeKanban?.();
     this.unsubscribeProjects?.();
+    this.unsubscribeLinks?.();
     this.unsubscribeLocations?.();
     this.collector.dispose();
     this.ticketSync.dispose();
@@ -572,7 +574,11 @@ export class NodeCoordination {
       ticketChangesQueued: (link) => this.ticketSync.changesQueued(link),
       holdTicketSync: (nodeId, timeoutMs) => this.ticketSync.hold(nodeId, timeoutMs),
       collectMail: (nodeId) => this.collector.collect(nodeId),
+      repairedByItself: (nodeId) => nodes.noteLinkRepaired(nodeId),
     });
+    this.unsubscribeLinks = nodes.onLinkChange?.(
+      (link) => void this.linkRepair.repairByItself(link),
+    );
     this.linearSync = new NodeLinearSync({
       selfId: () => nodes.selfIdentity(),
       link: (nodeId) => (isBackendId(nodeId) ? nodes.link(nodeId) : null),

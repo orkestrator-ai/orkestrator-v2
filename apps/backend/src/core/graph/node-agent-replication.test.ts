@@ -291,7 +291,7 @@ describe("replicated agent nodes", () => {
         issues: [
           {
             path: "$.issues[0].reviewSourceIds[0]",
-            message: "The source does not identify an item in the node's inputs.",
+            message: `"review/panel.9/issue-1" does not identify an item in the node's inputs. Allowed source IDs: ${expected.join(", ")}.`,
           },
         ],
       },

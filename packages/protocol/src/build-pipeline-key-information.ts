@@ -647,9 +647,3 @@ export function hasKeyInformation(value: BuildPipelineKeyInformation | undefined
       value.verifications.length),
   );
 }
-
-/** The agent tools that read and update a pipeline's key information. */
-export const KEY_INFORMATION_TOOL_NAMES = Object.freeze([
-  "get_key_information",
-  "update_key_information",
-] as const);

@@ -97,6 +97,8 @@ function nodeRecord(value: unknown): NodeRecord | null {
     }
     const lastConnectedAt = timestamp(entry.lastConnectedAt);
     if (lastConnectedAt) node.lastConnectedAt = lastConnectedAt;
+    const linkRepairedAt = timestamp(entry.linkRepairedAt);
+    if (linkRepairedAt) node.linkRepairedAt = linkRepairedAt;
     const importedFrom = shortText(entry.importedFrom, 200);
     if (importedFrom) node.importedFrom = importedFrom;
     const cache = record(entry.profileCache);

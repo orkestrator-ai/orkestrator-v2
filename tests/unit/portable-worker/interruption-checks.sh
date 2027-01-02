@@ -2,20 +2,18 @@
 # Sourced by check.sh, which owns the fixture, after update-helpers.sh.
 # shellcheck disable=SC2154 # command, config, phases, scenarios and host_path are its own.
 
-# Kill ork-worker around every single Docker call, then run it once more.
+# Kill ork-worker around every single Docker call from number $3 on that is this
+# run's share, then run it once more.
 # shellcheck disable=SC2317,SC2329 # Called by beside.
 interrupted() {
-  scenario=$1 when=$2
-  HOME=$HOME-$scenario-$when
+  scenario=$1 when=$2 at=$3
+  HOME=$HOME-$scenario-$when-$at
   export HOME
   cd "$HOME" || exit 1
   command=$HOME/.local/bin/ork-worker
   config=$HOME/.config/ork-worker
   PATH=$host_path cp -R "$HOME" "$HOME.start"
-  at=0
-  forward=0 back=0
   while :; do
-    at=$((at + 1))
     round "$when call $at"
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
@@ -31,7 +29,7 @@ interrupted() {
     [ "$status" -gt 128 ] || abort "$scenario was not killed $when call $at"
     "$command" >output 2>&1 || abort "no recovery of $scenario $when call $at"
     [ ! -e c.ork-worker-previous ] || abort "two workers, $scenario $when call $at"
-    has c.ork-worker running
+    holds c.ork-worker running
     settled
     environments_run
     safe
@@ -39,27 +37,29 @@ interrupted() {
       reset)
         if cmp -s token token.before; then
           kept_access
-          back=1
+          outcome=back
         else
           if [ -f signin ] || [ -f paired ]; then abort "half a reset $when call $at"; fi
-          forward=1
+          outcome=forward
         fi ;;
       *)
         kept_access
-        if grep -qF "$(image 2)" "$config/settings"; then new=2; else new=1; fi
-        case $scenario:$new:$(cat backend) in
+        IFS= read -r saved <"$config/settings"
+        case $saved in *"$new_image"*) new=2 ;; *) new=1 ;; esac
+        IFS= read -r on_backend <backend
+        case $scenario:$new:$on_backend in
           full:2:2.43.1-beta|relaxed:2:2.43.1-beta|backend:1:2.43.0-beta)
             # The command follows whatever is committed, also when the run
             # stopped right before it would have been replaced.
             cmp -s "$command" "cmd.$(printf '%064d' "$new")" || abort "stale command, $scenario $when call $at"
-            forward=1 ;;
+            outcome=forward ;;
           full:1:2.43.0-beta|relaxed:1:2.43.0-beta|backend:1:2.42.0-beta)
             cmp -s "$command" command.before || abort "command of no committed update, $scenario $when call $at"
-            back=1 ;;
-          limits:1:2.43.0-beta) if grep -q ' 2 4g 4096 ' "$config/settings"; then forward=1; else back=1; fi ;;
+            outcome=back ;;
+          limits:1:2.43.0-beta) case $saved in *' 2 4g 4096 '*) outcome=forward ;; *) outcome=back ;; esac ;;
           *) abort "mixed releases, $scenario $when call $at" ;;
         esac
-        on_release "$new" "$(cat backend)"
+        on_release "$new" "$on_backend"
         # A later recreation uses the policy of the image that is saved now.
         if [ "$scenario" = relaxed ]; then
           has "$config/seccomp.json" "$(printf '%064d' "$new")"
@@ -68,11 +68,19 @@ interrupted() {
         fi ;;
     esac
     sound
+    echo "$at $outcome" >>"$fixture/rounds-$scenario-$when"
+    at=$((at + shards))
   done
   [ "$status" = 0 ] || abort "uninterrupted $scenario"
-  [ "$forward$back" = 11 ] || abort "$scenario never both finished and rolled back"
+  echo "$at none" >>"$fixture/rounds-$scenario-$when"
 }
 start=$HOME
+new_image=$(image 2)
+# The rounds of one run come one after the other, each after a process that has to
+# start. So every run takes a third of the calls, and a part needs less time on a
+# machine that is busy with something else.
+shards=3
+starts=$(seq "$shards")
 for scenario in $scenarios; do
   installed 2.43.0-beta
   publish release 1 '2.43.0-beta full'
@@ -90,13 +98,18 @@ for scenario in $scenarios; do
   # The daemon still has SSH on from a live change that failed. No start on
   # any path may bring it back.
   echo true >live-ssh
-  for when in $phases; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
+  for when in $phases; do
+    for at in $starts; do PATH=$host_path cp -R "$start" "$start-$scenario-$when-$at"; done
+  done
 done
 count_rounds
 for scenario in $scenarios; do
   for when in $phases; do
-    beside "$scenario-$when" interrupted "$scenario" "$when"
+    for at in $starts; do beside "$scenario-$when-$at" interrupted "$scenario" "$when" "$at"; done
   done
 done
 finish_beside
+for scenario in $scenarios; do
+  for when in $phases; do every_call "rounds-$scenario-$when" 1; done
+done
 echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

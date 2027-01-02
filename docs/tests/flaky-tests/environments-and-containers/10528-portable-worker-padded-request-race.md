@@ -6,7 +6,7 @@
 - **File:** `tests/unit/portable-worker.integration.test.ts`
   (`tests/unit/portable-worker/helper-checks.sh`). Since 2026-12-28 the check is
   the part `helper-requests`, in
-  `tests/unit/portable-worker-helper.integration.test.ts`
+  `tests/unit/portable-worker-helper-dash.integration.test.ts`
   (`tests/unit/portable-worker/helper-request-checks.sh`)
 
 ## Observation (2026-12-22)

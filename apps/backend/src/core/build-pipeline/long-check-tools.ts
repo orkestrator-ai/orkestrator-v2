@@ -3,21 +3,25 @@
  * slow command to the pipeline instead of running it in its own turn
  * (`long-checks.ts`).
  *
- * Listed only to a credential whose environment a build pipeline owns, on the
- * same servers as the key information tools. Starting a check is refused
- * unless the caller is the running Build, Rework, Address Findings or Verify
- * stage's own worker or dispatch.
+ * On the same servers as the key information tools, and only where they can
+ * work (`BuildPipelineLongCheckHost.offer`): `start_long_check` needs a
+ * container whose policy allows a detached command and a stage that may start
+ * one, and `get_long_checks` needs that or a check to read. Starting one is
+ * refused unless the caller is the running Build, Rework, Address Findings or
+ * Verify stage's own worker or dispatch.
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
-import {
-  PIPELINE_LONG_CHECK_LIMITS,
-  PIPELINE_LONG_CHECK_TOOL_NAMES,
-} from "@orkestrator/protocol/build-pipeline-long-checks";
+import { PIPELINE_LONG_CHECK_LIMITS } from "@orkestrator/protocol/build-pipeline-long-checks";
+import { PIPELINE_LONG_CHECK_TOOL_NAMES } from "@orkestrator/protocol/pipeline-stage-tool-names";
 import { REVIEW_VALIDATION_SCOPES } from "@orkestrator/protocol/review-workflow";
 import { describe, list, num, str, toolInput } from "../tool-schema.js";
 import type { KeyInformationScope } from "./key-information.js";
-import type { BuildPipelineLongCheckHost, StartLongCheckInput } from "./long-checks.js";
+import type {
+  BuildPipelineLongCheckHost,
+  LongCheckOffer,
+  StartLongCheckInput,
+} from "./long-checks.js";
 
 const [START_TOOL, LIST_TOOL] = PIPELINE_LONG_CHECK_TOOL_NAMES;
 
@@ -85,16 +89,44 @@ export const LONG_CHECK_STARTED_NOTE =
   "The pipeline now owns this check and runs it in the background, outside your turn: it survives tool and monitor timeouts and backend restarts. Do not poll `get_long_checks`, sleep or wait on it. End your turn. Keep HEAD and the checked files unchanged until the result arrives; the pipeline holds this stage until the check finishes, attaches its result to the Kanban ticket when available, and sends you the result in a new turn. Do not mark a criterion it settles as passed before then.";
 
 /**
- * Registers both tools when a build pipeline owns the scope's environment.
- * Resolves whether it registered them.
+ * Registers what the host offers `caller` (the connection's own identity, when
+ * it has one) and resolves it, or false when that is nothing.
  */
 export async function registerLongCheckTools(
   server: McpServer,
   host: BuildPipelineLongCheckHost,
   scope: KeyInformationScope,
   resolveCallerScope?: (capability: string | undefined) => Promise<KeyInformationScope>,
-): Promise<boolean> {
-  if (!(await host.owns(scope).catch(() => false))) return false;
+  caller: KeyInformationScope = scope,
+): Promise<LongCheckOffer | false> {
+  const offer = await host.offer(caller).catch(() => false as const);
+  if (!offer) return false;
+  if (offer === "start") registerStartTool(server, host, scope, resolveCallerScope);
+  server.registerTool(
+    LIST_TOOL,
+    {
+      title: "Read the pipeline's long checks",
+      description:
+        "Read the build pipeline's long checks: each one's status, elapsed time and per-command progress (output byte counts and artifact paths, never output). You do not need this to receive a result: the pipeline sends it to your stage when the check finishes. Use it to see what an earlier stage or attempt ran.",
+      inputSchema: toolInput(Schema.Struct({})),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => jsonResult(await host.list(scope)),
+  );
+  return offer;
+}
+
+function registerStartTool(
+  server: McpServer,
+  host: BuildPipelineLongCheckHost,
+  scope: KeyInformationScope,
+  resolveCallerScope?: (capability: string | undefined) => Promise<KeyInformationScope>,
+): void {
   server.registerTool(
     START_TOOL,
     {
@@ -124,21 +156,4 @@ export async function registerLongCheckTools(
       return jsonResult({ check, note: LONG_CHECK_STARTED_NOTE });
     },
   );
-  server.registerTool(
-    LIST_TOOL,
-    {
-      title: "Read the pipeline's long checks",
-      description:
-        "Read the build pipeline's long checks: each one's status, elapsed time and per-command progress (output byte counts and artifact paths, never output). You do not need this to receive a result: the pipeline sends it to your stage when the check finishes. Use it to see what an earlier stage or attempt ran.",
-      inputSchema: toolInput(Schema.Struct({})),
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async () => jsonResult(await host.list(scope)),
-  );
-  return true;
 }

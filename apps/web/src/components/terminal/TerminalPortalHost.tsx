@@ -62,9 +62,8 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
   const currentEnvState = usePaneLayoutStore((state) => state.environments.get(environmentId));
   const activeEnvironmentId = usePaneLayoutStore((state) => state.activeEnvironmentId);
 
-  // Get THIS environment's root and active pane (not the global active environment's)
+  // Get THIS environment's root (not the global active environment's)
   const root = currentEnvState?.root ?? DEFAULT_ROOT;
-  const activePaneId = currentEnvState?.activePaneId ?? "default";
 
   // Both maps participate in rendering. In particular, a pane host can mount
   // after its terminal already exists; selecting only the stable getter would
@@ -185,9 +184,6 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
     const isActive =
       paneLeaf !== undefined &&
       presentedPaneTabs(paneLeaf, environmentId, pendingAgentCloses).activeTabId === tabId;
-    // Terminal is focused if it's the active tab in the active pane of the ACTIVE environment.
-    // This prevents clipboard paste handlers from firing across multiple environments.
-    const isFocused = isActive && paneId === activePaneId && environmentId === activeEnvironmentId;
 
     portalElements.push(
       createPortal(
@@ -203,7 +199,6 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
             environmentId={environmentId}
             isEnvironmentVisible={environmentId === activeEnvironmentId}
             isActive={isActive}
-            isFocused={isFocused}
             isFirstTab={tabId === "default" && paneId === "default"}
             initialCommands={tab.isSetupTab ? tab.initialCommands : undefined}
             isReviewTab={tab.isReviewTab}

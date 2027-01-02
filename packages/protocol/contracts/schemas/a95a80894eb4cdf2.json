@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a95a80894eb4cdf28340346cc0497bd8fbcc1598c2e190ac39a095d6bb48276f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {},
+        "endTrustedKey": {},
+        "linkDigest": {},
+        "linkOnly": {},
+        "unmarkedOnly": {}
+      },
+      "type": "object"
+    }
+  }
+}

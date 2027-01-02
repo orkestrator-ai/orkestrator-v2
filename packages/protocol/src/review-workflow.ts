@@ -10,6 +10,7 @@ import { isReviewValidationPlan, type ReviewValidationPlan } from "./review-vali
  */
 
 import { getReviewInstructionValidationError } from "./review-prompt.js";
+import { structuredReviewExampleText } from "./structured-review/example.js";
 import {
   reviewDiffArtifactPath,
   reviewDiffChunkArtifactPath,
@@ -716,6 +717,22 @@ function inlineCodeList(values: readonly string[]): string {
   return values.map((value) => `\`${value}\``).join(", ");
 }
 
+function structuredReportRules(): string {
+  return `- Closed enum vocabularies are exact and are not interchangeable:
+  - \`riskProfile.changeTypes[]\`: ${inlineCodeList(REVIEW_CHANGE_TYPES)}.
+  - \`issues[].category\`: ${inlineCodeList(REVIEW_ISSUE_CATEGORIES)}.
+  - \`issues[].severity\`: ${inlineCodeList(REVIEW_SEVERITIES)}; \`riskProfile.overallRisk\`: ${inlineCodeList(REVIEW_OVERALL_RISKS)}; \`verdict.ready\`: ${inlineCodeList(REVIEW_VERDICTS)}.
+- \`riskProfile.riskAreas[]\` is the open-ended field for affected domains and hazards such as \`concurrency\` or \`auth\`; a risk area is not thereby a closed enum member: use only the schema-derived enum lists above. If no \`changeTypes\` value accurately applies, omit that label; never invent a synonym.`;
+}
+
+const REPORT_VALUE_RULES = `- \`reviewScope.outcome\` is ${inlineCodeList(REVIEW_SCOPE_OUTCOMES)}: \`reviewed\` when you examined the change, \`blocked\` only when you could not review it at all (no command ran, or no file could be read). \`reviewScope.blockedReason\` says what stopped you when blocked and is \`null\` otherwise. A blocked report counts as a failed reviewer, never as a clean review.
+- Every \`line\` is a positive integer or \`null\`. Report an issue only when it has earned an integer confidence from 75 through 100. Remove a finding below 75; never raise its confidence merely to satisfy this reporting policy. \`testResults.total\` must equal \`passed + failed + notRun\`, and the number of \`failures\` entries must equal \`failed\`.
+- Do not emit a near-match and rely on repair. Check every enum member, required key, null, count, and additional-properties constraint before sending the result.`;
+
+const REPORT_GUIDE_HEADING = `## Structured report structural preflight
+
+The provider-enforced JSON Schema is authoritative. Silently check the complete result against these rules immediately before emitting it:`;
+
 /**
  * Compact prose companion to the provider schema.
  *
@@ -724,6 +741,7 @@ function inlineCodeList(values: readonly string[]): string {
  * as an issue category). Deriving every list from the schema and enum constants
  * keeps this human-readable preflight from becoming a second, drifting
  * contract.
+ * A reviewer gets {@link buildReviewerReportGuide}.
  */
 export function buildStructuredReviewOutputGuide(
   reviewScopeRequired: readonly string[] = STRUCTURED_REVIEW_REPORT_JSON_SCHEMA.properties
@@ -736,21 +754,24 @@ export function buildStructuredReviewOutputGuide(
       : [],
   );
 
-  return `## Structured report structural preflight
-
-The provider-enforced JSON Schema is authoritative. Silently check the complete result against these rules immediately before emitting it:
+  return `${REPORT_GUIDE_HEADING}
 
 - Return exactly one complete object. Its required top-level fields are: ${inlineCodeList(schema.required)}. Do not omit an object or array because it is empty, and do not add fields outside the schema.
 - Required nested fields are: ${requiredObjects.map(([name, fields]) => `\`${name}\` { ${fields.join(", ")} }`).join("; ")}.
-- Closed enum vocabularies are exact and are not interchangeable:
-  - \`riskProfile.changeTypes[]\`: ${inlineCodeList(REVIEW_CHANGE_TYPES)}.
-  - \`issues[].category\`: ${inlineCodeList(REVIEW_ISSUE_CATEGORIES)}.
-  - \`issues[].severity\`: ${inlineCodeList(REVIEW_SEVERITIES)}; \`riskProfile.overallRisk\`: ${inlineCodeList(REVIEW_OVERALL_RISKS)}; \`verdict.ready\`: ${inlineCodeList(REVIEW_VERDICTS)}.
-- \`riskProfile.riskAreas[]\` is the open-ended field for affected domains and hazards such as \`concurrency\`, \`auth\`, or \`architecture\`. A value's suitability as a risk area does not make it a member of a neighbouring closed enum; use only the schema-derived enum lists above. If no \`changeTypes\` value accurately applies, omit that label from the array; never invent a synonym.
+${structuredReportRules()}
 - Every issue object must include all schema-required keys, including \`reviewModels\`, \`reviewSourceIds\`, and \`alternativeFixes\`. Every coverage-gap object must include \`reviewModels\` and \`reviewSourceIds\`. Use \`null\` for inapplicable nullable values unless a consolidation instruction explicitly requires source IDs.
-- \`reviewScope.outcome\` is ${inlineCodeList(REVIEW_SCOPE_OUTCOMES)}: \`reviewed\` when you examined the change, \`blocked\` only when you could not review it at all (for example no command would run or the files could not be read). \`reviewScope.blockedReason\` says what stopped you when blocked and is \`null\` otherwise. A blocked report counts as a failed reviewer, never as a clean review.
-- Every \`line\` is a positive integer or \`null\`. Report an issue only when it has earned an integer confidence from 75 through 100. Remove a finding below 75; never raise its confidence merely to satisfy this reporting policy. \`testResults.total\` must equal \`passed + failed + notRun\`, and the number of \`failures\` entries must equal \`failed\`.
-- Do not emit a near-match and rely on repair. Check every enum member, required key, null, count, and additional-properties constraint before sending the result.`;
+${REPORT_VALUE_RULES}`;
+}
+
+/** The guide with a complete valid report in place of the lists of required keys. */
+export function buildReviewerReportGuide(): string {
+  return `${REPORT_GUIDE_HEADING}
+
+${structuredReportRules()}
+- \`reviewModels\` and \`reviewSourceIds\` stay \`null\`: the backend fills them in.
+${REPORT_VALUE_RULES}
+
+${structuredReviewExampleText()}`;
 }
 
 export type ReviewAnalysisOptions = {
@@ -907,7 +928,7 @@ The provider enforces the structured review schema on your final message and may
 - Never emit a partial or provisional structured report.
 - After every validation command, tool call, and subagent has finished, make the final assistant message the one authoritative provider-enforced structured report. Populate every field from reviewed evidence, use empty arrays where appropriate, and never invent commands, results, files, or line references.
 
-${buildStructuredReviewOutputGuide()}`
+${buildReviewerReportGuide()}`
       : `## Output Format
 
 Produce the report below in this exact section order. Use Markdown headers so it renders cleanly in any terminal. Every named \`##\` section is required; do not omit, merge, or rename one, even when there are no issues.

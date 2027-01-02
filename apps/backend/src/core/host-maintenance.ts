@@ -313,6 +313,11 @@ export class HostMaintenanceService {
     private readonly options: {
       dataDir: string;
       updater: HostUpdaterKind;
+      /**
+       * What carries out restarts: the updater, unless the app that started
+       * this backend can restart itself and leaves updates to a package manager.
+       */
+      restarter?: HostUpdaterKind;
       version: string;
       emit: BackendEmit;
       now?: () => number;
@@ -333,7 +338,7 @@ export class HostMaintenanceService {
     this.readers = options.readers ?? {};
     this.startedAt = options.startedAt ?? new Date(this.now()).toISOString();
     // The desktop executor announces itself; nothing else needs to.
-    this.executorReady = options.updater !== "desktop";
+    this.executorReady = this.restarter !== "desktop";
   }
 
   /** In-process executors (the standalone self-updater) follow changes here. */
@@ -349,6 +354,10 @@ export class HostMaintenanceService {
 
   get updaterKind(): HostUpdaterKind {
     return this.options.updater;
+  }
+
+  private get restarter(): HostUpdaterKind {
+    return this.options.restarter ?? this.options.updater;
   }
 
   get version(): string {
@@ -627,7 +636,7 @@ export class HostMaintenanceService {
         ? {
             restart: restartStatus({
               facts: this.options.restart,
-              updater,
+              restarter: this.restarter,
               executorReady: this.executorReady,
               startedAt: this.startedAt,
               job: document.restarts[0] ?? null,

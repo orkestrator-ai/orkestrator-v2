@@ -60,7 +60,11 @@ process stopped, the row stays, says so and offers **Retry stop** (see
 
 Ask an agent in an unrestricted interactive local Native Mode tab on the
 command node to inspect the other machine. The agent uses the
-`remote_shell` tool with these actions.
+`remote_shell` tool with the actions below. Only a tab that could use it is
+offered it (`RemoteAccess.offered`): not a terminal tab, a container, a
+restricted or background session, or a tab on a machine that is not a command
+node. A tab in Plan mode or with another agent profile keeps the tool, because
+the user can change that, and its refusal says when it works.
 
 1. `list` shows eligible connected HTTPS destinations on the source. A leaf
    can still refuse. A missing command on an older peer fails as **Unsupported

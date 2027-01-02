@@ -294,6 +294,9 @@ const TerminalFindFixture = lazy(async () => ({
   default: (await import("./TerminalFindFixture")).TerminalFindFixture,
 }));
 
+const TerminalImagePasteFixture = lazy(async () => ({
+  default: (await import("./TerminalImagePasteFixture")).TerminalImagePasteFixture,
+}));
 const TerminalLinksFixture = lazy(async () => ({
   default: (await import("./TerminalLinksFixture")).TerminalLinksFixture,
 }));
@@ -2440,6 +2443,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <StartupShapeFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/terminal-image-paste") {
+    return (
+      <Suspense fallback={null}>
+        <TerminalImagePasteFixture />
       </Suspense>
     );
   }

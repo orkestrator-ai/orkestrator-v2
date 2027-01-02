@@ -166,7 +166,7 @@ describe("what each kind of agent can do", () => {
       server.setMachineToolHost({} as never);
       server.setWebAnnotationToolHost({} as never);
       server.setAutoPipelineToolHost({ offered: async () => true } as never);
-      server.setRemoteAccess({} as never);
+      server.setRemoteAccess({ offered: async () => true } as never);
       await server.start();
       const { url, token } = server.connection("env-1", "project-1", "host", "tab-1");
       const response = await fetch(url, {

@@ -20,6 +20,32 @@ describe("workflow result kind registry", () => {
     expect(registeredWorkflowResultKinds()).toEqual([...WORKFLOW_RESULT_KINDS]);
   });
 
+  test("a validation plan repaired with the refusal's own example is accepted", () => {
+    const command = {
+      id: "unit",
+      command: "true",
+      cwd: ".",
+      dependsOn: [],
+      resources: [],
+      weight: 1,
+      scope: "general",
+    };
+    const plan = (entry: unknown) => ({
+      headRef: "a".repeat(40),
+      commands: [entry],
+      limitations: [],
+    });
+    const exampleFor = (entry: unknown, path: string) => {
+      const [issue] = validateWorkflowResult("validation-plan", plan(entry));
+      expect(issue!.path).toBe(path);
+      return JSON.parse(issue!.message.split("Example: ")[1]!) as unknown;
+    };
+    const timeoutMs = exampleFor(command, "$.commands[0].timeoutMs");
+    expect(validateWorkflowResult("validation-plan", plan({ ...command, timeoutMs }))).toEqual([]);
+    const whole = exampleFor("bun test", "$.commands[0]");
+    expect(validateWorkflowResult("validation-plan", plan(whole))).toEqual([]);
+  });
+
   test("a kind registers once", () => {
     expect(() => registerWorkflowResultKind(workflowResultKindDefinition("pr-result"))).toThrow(
       "already registered",

@@ -8,7 +8,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
-  readlink,
+  realpath,
   rm,
   stat,
   truncate,
@@ -448,28 +448,60 @@ describe("traces over the in-memory limits", () => {
     expect(bytesOf("resources/1.png")).toEqual(screenshot);
   });
 
-  test("does not write through a link in the archive", async () => {
-    const root = await makeRoot();
-    const outside = path.join(await makeRoot(), "outside.txt");
-    await writeFile(outside, "unchanged");
-    const archive = path.join(root, "trace.zip");
-    const link = "1-trace.trace.slim";
+  // Apple's `unzip` refuses a link, with exit code 2, when its target is absolute
+  // or leads out of the folder at the moment the link is made. It restores one
+  // that goes through a name still missing then, which a later link can supply.
+  // Linux's `unzip` restores them all.
+  test.each([
+    ["that every unzip restores", () => "later/../../../../outside.txt", true],
+    ["that Apple's unzip refuses", (outside: string) => outside, process.platform !== "darwin"],
+  ])("does not write through a link in the archive, %s", async (_, targetOf, restored) => {
+    const parent = await makeRoot();
+    const outside = path.join(parent, "outside.txt");
+    // Holds what the cleaning would redact, and differs from the trace's own log,
+    // so either one written through a link shows.
+    const untouched = jsonLines([{ ...click, callId: "outside", cookie }]);
+    await writeFile(outside, untouched);
+    // The cleaning handles event logs and other files separately: one link of each.
+    const links = ["1-trace.trace.slim", "2-trace.trace"];
     const bytes = zipArchive([
-      { name: "1-trace.trace", data: jsonLines([click]) },
-      { name: link, data: Buffer.from(outside) },
+      { name: "1-trace.trace", data: jsonLines([{ ...click, cookie }]) },
+      { name: "resources/reply.json", data: Buffer.from("{}") },
+      ...links.map((name) => ({ name, data: Buffer.from(targetOf(outside)) })),
+      { name: "later", data: Buffer.from("resources") },
     ]);
     // The file mode is 8 bytes before the name in the archive's directory, which
-    // follows all the files. This one makes `unzip` restore a symbolic link.
-    bytes.writeUInt32LE(0o120777 * 0x10000, bytes.lastIndexOf(link) - 8);
+    // follows all the files. This one marks the entry as a symbolic link.
+    for (const link of [...links, "later"])
+      bytes.writeUInt32LE(0o120777 * 0x10000, bytes.lastIndexOf(link) - 8);
+    const root = path.join(parent, "run");
+    await mkdir(root);
+    const archive = path.join(root, "trace.zip");
     await writeFile(archive, bytes);
-    const check = path.join(await makeRoot(), "check");
-    expect(spawnSync("unzip", ["-qq", archive, "-d", check]).status).toBe(0);
-    expect(await readlink(path.join(check, link))).toBe(outside);
+    // As deep below `parent` as the cleaning unpacks, so the links lead to the same file.
+    const check = path.join(parent, "check", "staging", "trace");
+    await mkdir(path.dirname(check), { recursive: true });
+    expect(spawnSync("unzip", ["-qq", archive, "-d", check]).status).toBe(restored ? 0 : 2);
+    for (const link of links) {
+      const reached = await realpath(path.join(check, link)).catch(() => null);
+      expect(reached).toBe(restored ? await realpath(outside) : null);
+    }
 
-    await sanitizeAgentTestingArtifacts(root, []);
+    const failure = await sanitizeAgentTestingArtifacts(root, []).catch((error: Error) => error);
 
-    expect(await readFile(outside, "utf8")).toBe("unchanged");
-    expect(members(archive)).toEqual(["1-trace.trace"]);
+    expect(await readFile(outside)).toEqual(untouched);
+    if (restored) {
+      expect(failure).toBeUndefined();
+      expect(await readdir(root)).toEqual(["trace.zip"]);
+      expect(members(archive)).toEqual(["1-trace.trace", "resources/reply.json"]);
+      expect(read(archive, "1-trace.trace")).toBe(
+        jsonLines([{ ...click, cookie: "orkestrator_gateway_auth=[REDACTED]" }]).toString(),
+      );
+    } else {
+      // What `unzip` could not fully unpack is removed, not kept uncleaned.
+      expect(await readdir(root)).toEqual([]);
+      expect(failure?.message).toBe("Unable to unpack an agent-test trace for redaction");
+    }
   });
 
   test("destroys a trace when there is no place to unpack it", async () => {

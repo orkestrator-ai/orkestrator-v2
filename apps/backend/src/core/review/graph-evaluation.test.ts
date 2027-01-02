@@ -549,6 +549,25 @@ function toGraphIds(report: Draft, fixture: CaseRun): Draft {
   return value;
 }
 
+/**
+ * A refusal's message names the allowed source IDs as the run knows them. The
+ * graph run's IDs are translated back, so the message can be compared with
+ * the bespoke contract's, which names the same sources by its own IDs.
+ */
+function inBespokeIds(
+  issues: WorkflowResultValidationIssue[],
+  fixture: CaseRun,
+): WorkflowResultValidationIssue[] {
+  const pairs = [...fixture.toGraph.entries()].sort((a, b) => b[1].length - a[1].length);
+  return issues.map((entry) => ({
+    ...entry,
+    message: pairs.reduce(
+      (text, [bespoke, graph]) => text.split(graph).join(bespoke),
+      entry.message,
+    ),
+  }));
+}
+
 /** The consolidate node's output slot, validated as the agent executor validates a submission. */
 function graphSlotIssues(fixture: CaseRun, value: unknown): WorkflowResultValidationIssue[] {
   const results = new GraphAgentResults({
@@ -688,7 +707,10 @@ describe("graph consolidation provenance matches the bespoke contract", () => {
       let rejected = 0;
       for (const [label, value] of answers(entry)) {
         const expected = bespokeIssues(entry, value);
-        expect({ label, issues: graphSlotIssues(fixture, toGraphIds(value, fixture)) }).toEqual({
+        expect({
+          label,
+          issues: inBespokeIds(graphSlotIssues(fixture, toGraphIds(value, fixture)), fixture),
+        }).toEqual({
           label,
           issues: expected,
         });

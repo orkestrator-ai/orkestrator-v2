@@ -15,6 +15,8 @@ and the controls are the same in both.
 Manual multi-review and pipeline review preparation use the same three stages:
 
 1. An agent commits the relevant safe changes and discovers a validation plan.
+   A refused plan names each wrong entry and why (`reviewValidationPlanIssues`),
+   for example `$.commands[2].dependsOn[0]`.
 2. An environment-owned worker executes that plan and captures evidence.
 3. The backend seals one package, then gives every reviewer its reference.
 

@@ -954,7 +954,7 @@ full updates and reset against a fake Docker client and fake Tailscale, run
 `update-channels`, `rollbacks`, `failures`, `interruptions`, `helper`,
 `helper-requests`, `helper-failures`, `helper-recovery`, `helper-releases` or
 `helper-interruptions` for one part, and then `dash` or `bash` to run it under
-this shell instead of `/bin/sh`). The test suite runs the parts from five files,
+this shell instead of `/bin/sh`). The test suite runs the parts from several files,
 `tests/unit/portable-worker*.integration.test.ts`, so that they can go side by
 side, and stops one that has been silent for a minute or has run for two and a
 half. One that has not ended 25 seconds after that is killed. After it stopped one, the rest of that file gets only what is left of four
@@ -965,7 +965,7 @@ runs every part that kills processes under both shells and without a terminal:
 `sh` is dash on Debian, Ubuntu and in the worker image. A host
 without dash or ShellCheck skips those tests. There, run
 `mise run test:logged -- --name worker-shell-container -- sh tests/unit/portable-worker/in-container.sh`,
-which needs only Docker and runs all five files with both installed.
+which needs only Docker and runs all of these files with both installed.
 `check.sh` also kills `ork-worker` around
 every Docker call of an update (also in relaxed mode), a limits change and a
 reset, and checks that the next run recovers to one worker with the command and

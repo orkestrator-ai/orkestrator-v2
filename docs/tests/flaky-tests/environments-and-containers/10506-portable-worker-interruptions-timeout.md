@@ -1,7 +1,7 @@
 # Portable worker interruptions check exceeds its 60 s budget under load
 
 - **ID:** 10506
-- **Status:** open
+- **Status:** resolved
 - **Test:** `ork-worker works against a fake engine: interruptions`
 - **File:** `tests/unit/portable-worker.integration.test.ts`, since 2026-12-28 also
   its neighbours `tests/unit/portable-worker-*.integration.test.ts`
@@ -190,3 +190,144 @@ and the later checks of its file then got too little time or did not run:
   limit cut them off.
 - **Needed:** the time of these parts on a busy Mac without the limit, then smaller
   parts or a limit above it. Nothing in the tests changed here.
+
+## Recurrence (2027-01-02, macOS, nightly full run)
+
+Reported in the ticket for the fix below, at `229fc3ad6`, macOS arm64 with 18
+cores. `under bash: helper-interruptions-before-host` was stopped at 150 s while
+it still printed rounds, and `-after-restart` and `-after-host` had no time left.
+The runner's rerun of the file was cut off at five minutes without a verdict. Alone
+with a longer limit, 8 of 8 passed in 170 s, and the stopped check took 34 s. The
+load average (1 min) during the night was 20 to 97.
+
+## Resolution (2027-01-02, macOS)
+
+Measured on Mac A (Apple M5 Pro, 18 cores, 64 GiB), base `229fc3ad6`, with bash
+5.3 from Homebrew and the system's dash. Other work ran on the machine all the
+time and is part of every load average below.
+
+- **Root cause:** starved, as in 2026-12-28. What is different on a Mac is what a
+  process costs, and that the rounds of a part waited for each other.
+  - Starting Homebrew's bash took 8.9 ms, dash 2.2 ms and a small tool such as
+    `cat` about 2 ms (medians of 15, one at a time). The fake `docker` and the other
+    commands of the fixture ran under the shell under test, so under bash each of
+    thousands of calls paid that.
+  - The machine as a whole started at most about 900 processes a second under dash
+    and 650 under bash, however many loops asked for them. So a part competes with
+    everything else that starts processes, such as the other test suites.
+  - `interruptions-before-updates` was two runs of about 35 rounds, one round after
+    the other. Under load each process of such a run waits for its turn.
+  - One file held the parts under both shells, so it could not be run again in five
+    minutes.
+- **Fix:** in `tests/unit/portable-worker/` and the test files only. No limit
+  changed: 60 s of silence, 150 s for a check, and 265 s for a file once a check was
+  stopped.
+  - The fixture's own commands run under dash where it is installed. `check.sh`,
+    `ork-worker` and what that runs in a container keep the shell under test.
+  - The fake `docker` and the checks after each round read files of one line in the
+    shell instead of starting a process for each.
+  - The rounds of `interruptions` go in three runs side by side for each scenario,
+    and those of `helper-interruptions` in six instead of three.
+  - The parts under dash have files of their own, `portable-worker-*-dash`, and
+    `updates`, `update-channels`, `rollbacks` and `failures` moved to
+    `portable-worker-updates`.
+- **The same checks:** a list of every round, from copies of the old and the new
+  scripts under dash, has the same 354 interruption points, none missing and none
+  new. The tests now check this themselves: each run records its rounds, and the part
+  fails when a call was left out or taken twice, or when no round went past the last
+  one. Each scenario of `ork-worker` must both finish and roll back over its runs
+  together. For the helper, each third of the calls must do both, as in the three
+  runs that it had before. The part `assertions` shows that these checks fail when
+  they should.
+- **Reproduced:** yes, with 36 busy loops and 108 loops that only start
+  `/usr/bin/true`:
+
+  ```sh
+  bun scripts/test-under-contention.ts --burners 36 -- sh storm.sh 108 <command>
+  ```
+
+  `storm.sh` is not in the repository. It is this, and its loops end with it:
+
+  ```sh
+  k=$1; shift; me=$$; pids=
+  while [ "$k" -gt 0 ]; do
+    k=$((k - 1))
+    ( while kill -0 "$me" 2>/dev/null; do i=0; while [ $i -lt 50 ]; do i=$((i+1)); /usr/bin/true; done; done ) &
+    pids="$pids $!"
+  done
+  "$@" & cmd=$!
+  trap 'kill $cmd $pids 2>/dev/null' INT TERM
+  wait $cmd; c=$?
+  kill $pids 2>/dev/null; wait 2>/dev/null
+  exit $c
+  ```
+
+  It brought the load average to 170 to 270, about twice that of the night. With
+  `interruptions-before-updates` and `helper-interruptions-before-host` under bash
+  side by side, the old files stopped both at the limit (150,474 and 150,766 ms,
+  `FAILED: stopped by a signal, such as at the time limit`). The new ones passed both,
+  in 72.8 s for the whole run.
+- **Each part, before and after:** `229fc3ad6` and this fix (`7f2b1ca4e` on its
+  branch), with `check.sh` run directly and without a limit, all under one
+  uninterrupted load of that kind. More other work ran on the machine this time: the
+  load average was 216 to 534, and the times are longer than those above. Two parts
+  ran side by side: `interruptions-before-updates` with
+  `helper-interruptions-before-host`, `-before-rest` with `-before-restart`,
+  `-after-updates` with `-after-host`, and `-after-rest` with `-after-restart`. The new
+  version of a pair ran right after the old one. All of these runs passed. The
+  silence is the longest time without output, from the start of a part to its end.
+
+  The forks are from separate runs of the same commits under the same load (load
+  average 207 to 245), four parts side by side. A library that was loaded into every
+  shell counted them (`DYLD_INSERT_LIBRARIES`). macOS does not load one into its own
+  dash, so these runs used a copy of it that was signed again. Forks vary a little
+  with the load, because what waits for the helper polls.
+
+  | Part | Shell | Old time | New time | Old silence | New silence | Old forks | New forks |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `interruptions-before-updates` | bash | 243.4 s | 82.9 s | 8.7 s | 6.7 s | 12,312 | 10,894 |
+  | `interruptions-before-rest` | bash | 145.9 s | 40.5 s | 5.2 s | 2.8 s | 10,790 | 9,556 |
+  | `interruptions-after-updates` | bash | 149.0 s | 41.3 s | 9.0 s | 4.4 s | 8,681 | 7,867 |
+  | `interruptions-after-rest` | bash | 81.7 s | 28.4 s | 5.4 s | 2.5 s | 6,828 | 6,268 |
+  | `helper-interruptions-before-restart` | bash | 178.6 s | 67.5 s | 11.3 s | 5.7 s | 30,731 | 25,535 |
+  | `helper-interruptions-before-host` | bash | 195.8 s | 99.1 s | 12.3 s | 6.8 s | 26,274 | 22,099 |
+  | `helper-interruptions-after-restart` | bash | 98.6 s | 44.0 s | 6.9 s | 5.3 s | 20,384 | 17,903 |
+  | `helper-interruptions-after-host` | bash | 121.4 s | 44.0 s | 7.0 s | 4.8 s | 17,461 | 15,627 |
+  | `interruptions-before-updates` | dash | 101.3 s | 41.9 s | 3.1 s | 3.2 s | 10,383 | 9,005 |
+  | `interruptions-before-rest` | dash | 68.8 s | 28.7 s | 3.1 s | 2.3 s | 9,079 | 7,835 |
+  | `interruptions-after-updates` | dash | 82.8 s | 35.0 s | 4.3 s | 3.2 s | 7,348 | 6,536 |
+  | `interruptions-after-rest` | dash | 54.2 s | 24.6 s | 4.2 s | 2.6 s | 5,782 | 5,182 |
+  | `helper-interruptions-before-restart` | dash | 98.6 s | 54.2 s | 5.2 s | 4.8 s | 28,216 | 24,492 |
+  | `helper-interruptions-before-host` | dash | 88.8 s | 53.6 s | 5.2 s | 5.2 s | 23,987 | 20,766 |
+  | `helper-interruptions-after-restart` | dash | 76.1 s | 45.1 s | 7.4 s | 5.8 s | 18,716 | 17,080 |
+  | `helper-interruptions-after-host` | dash | 70.2 s | 42.6 s | 4.6 s | 5.8 s | 15,904 | 14,741 |
+
+  The part that failed in the night, `helper-interruptions-before-host` under bash,
+  is now the longest one. It took 99.1 of its 150 s, and its silence of 6.8 of 60 s is
+  the longest of the new ones too.
+
+  Most forks are those of `ork-worker` and the helper themselves, which did not
+  change, and each run ends with a round that is not interrupted. So there are only
+  7% to 17% fewer. Most of the gain is from the cheaper shell of the fixture and from
+  the runs side by side.
+- **Stress:** the four interruption files under that load, two at a time
+  (`bun test <the four files> --parallel=2`): 16 of 16 passed, the longest check in
+  80.9 s. The load average was 181 to 268. This and the next run were before the tests
+  recorded their rounds.
+
+  | File | Time |
+  | --- | --- |
+  | `portable-worker-helper-interruptions` | 269 s, and 228 s alone |
+  | `portable-worker-helper-interruptions-dash` | 225 s |
+  | `portable-worker-interruptions` | 187 s |
+  | `portable-worker-interruptions-dash` | 140 s |
+
+  The others with 36 loops instead of 108 (load average 105 to 117), two at a time:
+  45 of 45 passed. `portable-worker-helper` took 189 s, its dash file 152 s,
+  `portable-worker-stopping` 210 s, and `portable-worker` 253 s, before its update
+  parts moved.
+- **A check that hangs** is still stopped and reported as failed: the cases of
+  `portable-worker-stopping` passed under that load, under both shells.
+- **Not tested:** a nightly run with this change, Linux, a Mac without dash, and the
+  old versions of the files other than the interruption ones under the same load. A
+  load that is heavier still can bring the slowest file past five minutes.

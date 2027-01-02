@@ -293,7 +293,9 @@ turn" below.
   - **Fix:** the test waits until the list has not scrolled for 250 ms
     (`correctionsOver` in `e2e/scroll-quiet.ts`) before it scrolls down. Every
     scroll starts that wait again. The wait for measured rows stays; no check was
-    loosened.
+    loosened. Since flake
+    [11178](../native-agents-and-transcripts/11178-scroll-tests-turn-before-the-list-settles.md)
+    it also needs five frames without a scroll.
   - **After:** 80 of 80 passed in Chromium with one worker, at a load average of
     12 to 18. The old test beside them failed 1 of 20, 185 ms after the last
     `scrollBy`. In the 40 new runs that were timed the gap was 434 to 572 ms, so

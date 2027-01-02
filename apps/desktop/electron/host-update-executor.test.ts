@@ -40,6 +40,8 @@ function createHarness(
     impacts?: Array<Partial<HostRestartImpact>>;
     realClock?: boolean;
     restartApp?: (input: { jobId: string }) => Promise<void>;
+    /** An app that a package manager updates. */
+    restartsOnly?: boolean;
     confirmRestart?: (input: {
       version: string;
       restartAt: number;
@@ -103,7 +105,7 @@ function createHarness(
   const beforeInstall = mock(async (_input: { jobId: string; version: string }) => undefined);
   const executor = createHostUpdateExecutor({
     channel,
-    engine,
+    engine: options.restartsOnly ? null : engine,
     confirmRestart,
     beforeInstall,
     ...(options.realClock ? {} : { now: () => Date.parse("2026-10-16T12:00:00.000Z") }),
@@ -206,6 +208,39 @@ describe("a restart that is not an update", () => {
       error: expect.stringContaining("still running"),
     });
     expect((await harness.channel.snapshot()).restart?.job?.state).toBe("failed");
+  });
+
+  test("an app that cannot update itself restarts, and leaves updates alone", async () => {
+    const restartApp = mock(async (_input: { jobId: string }) => {
+      throw new Error("pacman is changing packages");
+    });
+    const harness = createHarness({
+      initial: {
+        ...withRestart(),
+        job: job(),
+        checkRequest: { id: "check-1", requestedAt: "2026-10-16T12:00:00.000Z" },
+      },
+      restartApp,
+      restartsOnly: true,
+      realClock: true,
+    });
+    await harness.executor.start();
+    await until(() => states(harness.reports).includes("failed"));
+    expect(restartApp.mock.calls).toEqual([[{ jobId: "restart-1" }]]);
+    // It says why it is still there.
+    expect(harness.reports).toEqual([
+      { type: "ready" },
+      { type: "restart", jobId: "restart-1", state: "restarting" },
+      {
+        type: "restart",
+        jobId: "restart-1",
+        state: "failed",
+        error: "pacman is changing packages",
+      },
+    ]);
+    expect(harness.engine.setChannel).not.toHaveBeenCalled();
+    expect(harness.engine.checkSilently).not.toHaveBeenCalled();
+    expect(harness.engine.stageForRemote).not.toHaveBeenCalled();
   });
 
   test("a cancelled one does not restart the app", async () => {

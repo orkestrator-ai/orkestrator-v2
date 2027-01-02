@@ -184,6 +184,8 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   "remote_shell_exchange",
   // Ends what the other machine's user trusted, so only the user starts it.
   "repair_node_link",
+  // What the user has yet to be told is theirs to take.
+  "take_node_link_repair_notice",
   // A coordinator saves its project's notes only through
   // `save_coordinator_project_notes`, which checks who asked.
   "commit_project_notes",

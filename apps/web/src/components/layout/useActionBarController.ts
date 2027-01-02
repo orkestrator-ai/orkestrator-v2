@@ -49,7 +49,7 @@ import { backendForScope } from "@/lib/backend/scope-backend";
 import { getEnvironmentBrowserUrl, getEnvironmentPortAddress } from "@/lib/environment-address";
 import { isBackendOnAnotherDevice, isGatewayBrowserPreviewSupported } from "@/lib/gateway-url";
 import { showTabLimitReachedToast } from "@/lib/tab-limit-toast";
-import { onAppShortcut } from "@/lib/app-shortcuts";
+import { isModalDialogOpen, onAppShortcut } from "@/lib/app-shortcuts";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { beginTabLaunch, claimTabLaunch } from "@/lib/tab-launch";
 import type { TabLaunchSurface } from "@/stores/tabLaunchStore";
@@ -1654,7 +1654,7 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
 
       if (!openDialog) return;
       event.preventDefault();
-      openDialog();
+      if (!isModalDialogOpen()) openDialog();
     };
 
     window.addEventListener("keydown", handleConfigureShortcut);

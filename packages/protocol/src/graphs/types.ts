@@ -20,17 +20,18 @@ import {
   taskSnapshotCriteria,
 } from "../build-pipeline.js";
 import type { GitHubPullRequestChecksState } from "../github-pull-requests.js";
+import { cloneJsonSchema } from "../json-schema-hint.js";
 import { reviewPackageArtifactPath } from "../review-artifacts.js";
 import {
   GRAPH_ADDRESS_FINDINGS_RESULT_V2_SCHEMA,
   REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
   REVIEW_PR_RESULT_JSON_SCHEMA,
 } from "../review-results.js";
+import { REVIEW_PACKAGE_MAX_DIFF_CHUNKS } from "../review-workflow.js";
 import {
-  REVIEW_PACKAGE_MAX_DIFF_CHUNKS,
   REVIEW_VALIDATION_PLAN_SCHEMA,
   REVIEW_VALIDATION_PLAN_V1_SCHEMA,
-} from "../review-workflow.js";
+} from "../review-validation-plan.js";
 import {
   backfillLegacyReviewOutcome,
   STRUCTURED_REVIEW_MAX_FILES_REVIEWED,
@@ -976,7 +977,7 @@ function builtInDefinition(spec: BuiltInSpec): GraphBuiltInTypeDefinition {
     label: spec.label,
     description: spec.description,
     family: spec.family,
-    schema: structuredClone(spec.schema),
+    schema: cloneJsonSchema(spec.schema),
     storage: spec.storage ?? "value",
     budgets: { ...spec.budgets },
     ...(spec.items ? { items: { ...spec.items } } : {}),

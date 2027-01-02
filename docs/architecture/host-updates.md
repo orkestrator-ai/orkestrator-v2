@@ -62,7 +62,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
 
   | Updater | Who it is | How it reports |
   | --- | --- | --- |
-  | `desktop` | The Electron main process ([`host-update-executor.ts`](../../apps/desktop/electron/host-update-executor.ts)). Electron starts the backend with `--desktop-updater` when `isAutoUpdateSupported` holds. | `/__orkestrator/host-updater` (GET the snapshot with the restart impact, POST a report). Only the loopback control listener serves it; the browser listener answers 404. |
+  | `desktop` | The Electron main process ([`host-update-executor.ts`](../../apps/desktop/electron/host-update-executor.ts)). Electron starts the backend with `--desktop-updater` when `isAutoUpdateSupported` holds. An app that pacman installed starts it with `--desktop-restarter` instead: the same executor then carries out [restarts](#restarting-without-an-update) only, and for updates the host counts as `none`. | `/__orkestrator/host-updater` (GET the snapshot with the restart impact, POST a report). Only the loopback control listener serves it; the browser listener answers 404. |
   | `standalone` | The backend itself ([`host-standalone-updater.ts`](../../apps/backend/src/host-standalone-updater.ts)). The service launcher passes `--standalone-updater <dataDir>/backend`. | In process: it subscribes to the service. |
 
   Anything else is `none`. It explains why it cannot update, and gives what
@@ -356,7 +356,9 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
   refuses every later restart and update.
 - **The outcome is checked.** The next backend settles the job when it is
   ready, as `succeeded` with its own start time and version. Callers compare
-  the start time with the one before.
+  the start time with the one before. When it started more than ten minutes
+  after the restart began (`HOST_RESTART_RETURN_MS`, when callers have given
+  up), the `note` says how late it was and that someone may have started it.
 
 **How each kind of host restarts:**
 
@@ -365,10 +367,41 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
 | Desktop app (macOS, or a Linux AppImage) | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
 | Service (`orkestrator service install`) | The backend marks the restart as planned (`restart-requested`) and shuts down; its launcher starts the same release. It counts as no failed start, so nothing is rolled back. | `systemctl --user restart` or `launchctl kickstart -k`, with the unit's name |
 | Portable worker | The same, inside its container. The container and the `ork-worker` command stay as they are. | `ork-worker stop`, then `ork-worker` |
-| Desktop app from a pacman package | It is refused and keeps running: only an app that updates itself can restart itself. | Quit the app and open it again |
-| Started by hand or in development | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |
+| Desktop app from a pacman package | The same as the other desktop apps, without an update: installing one stays with pacman. When pacman replaced the app while it was running, the new version starts and the job's `note` names both. | Quit the app and open it again |
+| Desktop app run from a checkout or an unpacked folder, or with updates switched off (`ORKESTRATOR_DISABLE_AUTO_UPDATE`) outside a pacman package | It is refused and keeps running; the answer says why. | Quit the app and open it again |
+| Backend started by hand | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |
 
-**Limits.** A machine on a version before this has no `snapshot.restart`.
+**The pacman package.** Restarting needs no administrator rights, so it does not
+depend on self-updating. The app knows that pacman installed it from the
+`package-type` file electron-builder puts in the package
+([`pacman-install.ts`](../../apps/desktop/electron/pacman-install.ts)), also when
+another AppImage's `APPIMAGE` is in its environment. It starts again through the
+AppImage's waiter ([`relaunch.ts`](../../apps/desktop/electron/relaunch.ts)) with
+its own program's path, taken when it started. Before it closes it checks that
+it can come back ([`remote-restart.ts`](../../apps/desktop/electron/remote-restart.ts)).
+The job fails with the reason, the app stays open and the restart can be asked
+for again when:
+
+- pacman's lock, `/var/lib/pacman/db.lck`, exists. An interrupted pacman leaves
+  it behind, so the reason names the file to remove.
+- the app's program is gone.
+- the app runs in a systemd unit and `systemd-run` does not take the waiter. One
+  started inside the unit could end with the app.
+
+pacman can still begin while the app closes. The waiter therefore looks again
+once the app has gone, and waits up to five minutes while the lock exists or the
+program is missing. It starts the app once, as soon as both are right. After
+five minutes it starts the app even under the lock, which may be a leftover one,
+so an app that pacman is still replacing at that moment may fail to start. If
+the program is still missing then, nothing starts: the machine stays away until
+someone installs the package and opens the app. The unattended recovery after a
+restart waits in the same way. A restart chosen in the app itself does not, and
+neither does the AppImage.
+
+**Limits.** A browser signed in to the restarted machine itself has to sign in
+again, because [a backend restart ends browser
+sessions](remote-gateway.md#security-notes). One that reaches it through
+another machine does not. A machine on a version before this has no `snapshot.restart`.
 Settings and the coordinator then say that it cannot be asked and that an update
 restarts it too. A machine that is not connected cannot be asked either.
 

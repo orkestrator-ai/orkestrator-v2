@@ -18,6 +18,7 @@ import { COMMAND_SCOPE_SERVICES, startScopeServices } from "@/lib/scope-services
 import { hydrateCommandScopeFromSnapshot } from "@/lib/node-snapshots";
 import { Toaster } from "@/components/ui/sonner";
 import { ErrorDetailsDialog } from "@/components/errors";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
@@ -1281,7 +1282,11 @@ function ConnectedApp() {
               if (!open) setDockerWarningDismissed(true);
             }}
           >
-            <AlertDialogContent {...dockerWarningFocus}>
+            <AlertDialogContent
+              {...dockerWarningFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>{dockerWarning.title}</AlertDialogTitle>
                 <AlertDialogDescription>
@@ -1326,7 +1331,11 @@ function ConnectedApp() {
 
           {/* AI CLI not installed dialog - shows only when no agent platform is available */}
           <AlertDialog open={noAiCliAvailable}>
-            <AlertDialogContent {...noAiCliFocus}>
+            <AlertDialogContent
+              {...noAiCliFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>AI CLI required</AlertDialogTitle>
                 {/* A block of commands is not valid inside the description's own <p>. */}
@@ -1380,7 +1389,11 @@ function ConnectedApp() {
 
           {/* Claude Code not logged in notice - non-blocking, dismissible; other platforms keep working */}
           <AlertDialog open={showClaudeLoginNotice}>
-            <AlertDialogContent {...claudeLoginFocus}>
+            <AlertDialogContent
+              {...claudeLoginFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>Claude Code is not logged in</AlertDialogTitle>
                 {/* A block of commands is not valid inside the description's own <p>. */}
@@ -1420,7 +1433,11 @@ function ConnectedApp() {
 
           {/* GitHub CLI setup dialog - non-blocking, dismissible; signs in gh */}
           <AlertDialog open={showGithubWarning}>
-            <AlertDialogContent {...githubWarningFocus}>
+            <AlertDialogContent
+              {...githubWarningFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   {githubCliMissing ? "GitHub CLI not found" : "Sign in to GitHub"}

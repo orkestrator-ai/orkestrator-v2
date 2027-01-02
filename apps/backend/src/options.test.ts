@@ -124,6 +124,22 @@ describe("standalone backend options", () => {
     });
   });
 
+  test("tells an app that only restarts itself from one that updates itself", () => {
+    const flags = (args: string[]) => {
+      const { desktopUpdater, desktopRestarter } = parseOptions(args, {});
+      return { desktopUpdater, desktopRestarter };
+    };
+    expect(flags([])).toEqual({ desktopUpdater: false, desktopRestarter: false });
+    expect(flags(["--desktop-restarter"])).toEqual({
+      desktopUpdater: false,
+      desktopRestarter: true,
+    });
+    expect(flags(["--desktop-updater"])).toEqual({
+      desktopUpdater: true,
+      desktopRestarter: false,
+    });
+  });
+
   test("does not take the pre-rename --unsafe-allow-non-tailscale-bind spelling", () => {
     // Only source builds from before 2026-07-14 used it; no service unit did.
     expect(parseOptions([], {}).allowNonTailscaleBind).toBe(false);

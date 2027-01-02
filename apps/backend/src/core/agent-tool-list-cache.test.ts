@@ -127,19 +127,23 @@ describe("agent MCP tools/list cache", () => {
     expect((await list(readOnly)).names).not.toContain("download_linear_files");
 
     // A pipeline that starts owning the environment adds its tools at once.
-    let owns = false;
+    let offer: "start" | "read" | false = false;
     server.setLongCheckToolHost({
-      owns: async () => owns,
+      offer: async () => offer,
       list: async () => ({ pipelineId: "pipeline", checks: [] }),
       start: async () => {
         throw new Error("not used");
       },
     });
     expect((await list(connection)).names).not.toContain("start_long_check");
-    owns = true;
+    offer = "start";
     expect((await list(connection)).names).toContain("start_long_check");
-    owns = false;
-    expect((await list(connection)).names).not.toContain("start_long_check");
+    offer = "read";
+    const readable = (await list(connection)).names;
+    expect(readable).toContain("get_long_checks");
+    expect(readable).not.toContain("start_long_check");
+    offer = false;
+    expect((await list(connection)).names).not.toContain("get_long_checks");
 
     // Turning agent mail off removes the mail tools from the next list.
     expect((await list(connection)).names).toContain("send_message");
@@ -151,7 +155,7 @@ describe("agent MCP tools/list cache", () => {
 
   test("a scope never sees another scope's cached list", async () => {
     server.setLongCheckToolHost({
-      owns: async ({ environmentId }) => environmentId === "env-1",
+      offer: async ({ environmentId }) => (environmentId === "env-1" ? "start" : false),
       list: async () => ({ pipelineId: "pipeline", checks: [] }),
       start: async () => {
         throw new Error("not used");
@@ -165,10 +169,10 @@ describe("agent MCP tools/list cache", () => {
   });
 
   test("a probe that changes before registration is served but not kept", async () => {
-    let reads = 0;
+    let probes = 0;
     server.setKeyInformationToolHost({
       // The probe sees an owner; the registration a moment later does not.
-      read: async () => (++reads % 2 === 1 ? ({} as never) : null),
+      offer: async () => (++probes % 2 === 1 ? "report" : false),
       update: async () => {
         throw new Error("not used");
       },

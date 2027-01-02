@@ -37,6 +37,16 @@ export const NODES_LOG_AREAS = defineLogAreas({
       "contact.record-failed": "The latest controller contact could not be recorded.",
       "controller.link-replacement-refused":
         "An attach for an already attached controller offered a different link proof; the bound link was kept.",
+      "link.auto-repaired":
+        "This command node replaced an old temporary link proof on a node by itself; the user is told once.",
+      "link.auto-repair-held":
+        "A node with an old temporary link proof was not repaired by itself; `reason` says what the user has to decide about. Repair link stays.",
+      "link.auto-repair-failed":
+        "Repairing a node's link by itself failed. It is not tried again once the node was asked to let go of its proof; Repair link stays.",
+      "link.auto-repair-unread":
+        "A node accepted its link again after this command node repaired it by itself, but its logs could not be read to check that.",
+      "link.auto-repair-notice-failed":
+        "A node's link was repaired by itself, but the notice for the user could not be saved.",
       "settings.send-failed": "Settings could not be sent to a node.",
       "worker-github.cleanup-failed":
         "A portable worker could not clear the GitHub login of a detached command node; the next detach request or startup retries.",

@@ -83,6 +83,7 @@ let useTerminalIsConnecting = false;
 let useTerminalBootstrapped = false;
 let clipboardImagePasteOptions:
   | {
+      isActive: boolean;
       onImageSaved: (filePath: string) => Promise<void>;
       onError: (message: string) => void;
     }
@@ -153,6 +154,7 @@ mock.module("@/hooks/useAgentState", () => ({
 const realClipboardImagePasteSnapshot = { ...realClipboardImagePaste };
 mock.module("@/hooks/useClipboardImagePaste", () => ({
   useClipboardImagePaste: (options: {
+    isActive: boolean;
     onImageSaved: (filePath: string) => Promise<void>;
     onError: (message: string) => void;
   }) => {
@@ -759,7 +761,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -771,7 +772,7 @@ describe("PersistentTerminal", () => {
     await waitFor(() => expect(terminal.options.scrollback).toBe(7000));
   });
 
-  it("publishes geometry for a visible non-focused split pane in the focused window", async () => {
+  it("publishes geometry for a visible split pane in the focused window", async () => {
     const originalHasFocus = document.hasFocus;
     Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });
     window.orkestrator = { isolatedViewState: true } as Window["orkestrator"];
@@ -785,7 +786,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused={false}
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -821,7 +821,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused={false}
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -851,7 +850,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -873,7 +871,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -894,7 +891,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -926,7 +922,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -937,7 +932,7 @@ describe("PersistentTerminal", () => {
     });
     resizeMock.mockClear();
 
-    view.rerender(<PersistentTerminal {...props} isFocused={false} />);
+    view.rerender(<PersistentTerminal {...props} />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -962,7 +957,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1022,7 +1016,6 @@ describe("PersistentTerminal", () => {
             environmentId="env-1"
             isEnvironmentVisible
             isActive
-            isFocused
             isFirstTab={false}
             paneId="pane-1"
           />
@@ -1063,7 +1056,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1088,7 +1080,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -1148,7 +1139,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1181,7 +1171,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1216,7 +1205,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -1281,7 +1269,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
       isSetupTab: true,
@@ -1319,7 +1306,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
         backendManagedTerminal={true}
@@ -1351,7 +1337,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
         backendManagedTerminal={true}
@@ -1382,7 +1367,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
       backendManagedTerminal: true,
@@ -1416,7 +1400,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -1451,7 +1434,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1477,7 +1459,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1501,7 +1482,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1536,7 +1516,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1561,7 +1540,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1591,7 +1569,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive={false}
-        isFocused={false}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1609,7 +1586,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1633,7 +1609,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1669,7 +1644,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1710,7 +1684,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1741,7 +1714,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
         onWrite={onWrite}
@@ -1762,7 +1734,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
         onWrite={onWrite}
@@ -1785,7 +1756,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1809,7 +1779,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1837,7 +1806,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={false}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1858,7 +1826,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -1897,7 +1864,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive={false}
-          isFocused={false}
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -1991,7 +1957,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive={active}
-          isFocused={active}
           isFirstTab={false}
           paneId="pane-1"
         />
@@ -2155,7 +2120,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2182,7 +2146,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible={true}
           isActive={true}
-          isFocused={true}
           isFirstTab={false}
           paneId="pane-1"
         />
@@ -2194,7 +2157,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible={true}
           isActive={true}
-          isFocused={true}
           isFirstTab={false}
           paneId="pane-1"
         />
@@ -2227,7 +2189,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2257,7 +2218,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible={true}
           isActive={true}
-          isFocused={true}
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -2299,7 +2259,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         isSetupTab
         paneId="pane-1"
@@ -2331,7 +2290,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2368,7 +2326,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2407,7 +2364,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2465,7 +2421,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive={false}
-        isFocused={false}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2533,7 +2488,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2580,7 +2534,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
         {...overrides}
@@ -2757,7 +2710,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2801,7 +2753,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2847,7 +2798,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -2886,7 +2836,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -3010,7 +2959,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     });
@@ -3524,7 +3472,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -3569,7 +3516,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -3593,7 +3539,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -3635,7 +3580,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab
         paneId="pane-1"
         isSetupTab
@@ -3689,7 +3633,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -3755,7 +3698,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -3824,7 +3766,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -3883,7 +3824,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab
         paneId="pane-1"
         onReady={onReady}
@@ -3937,7 +3877,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab
         paneId="pane-1"
         onReady={onReady}
@@ -3981,7 +3920,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab
         paneId="pane-1"
         onReady={onReady}
@@ -4012,7 +3950,6 @@ describe("PersistentTerminal", () => {
         initialCommands={["echo non-first-ready"]}
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4046,7 +3983,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab
         isSetupTab
         paneId="pane-1"
@@ -4088,7 +4024,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4133,7 +4068,6 @@ describe("PersistentTerminal", () => {
             environmentId="env-1"
             isEnvironmentVisible
             isActive
-            isFocused
             isFirstTab={false}
             paneId="pane-1"
           />
@@ -4173,7 +4107,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4212,7 +4145,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -4242,6 +4174,28 @@ describe("PersistentTerminal", () => {
     }
   });
 
+  it("takes pasted images only while its tab is shown in the visible environment", () => {
+    const props = {
+      terminalData: createTerminalData(),
+      tabId: "tab-1",
+      tabType: "plain" as const,
+      containerId: "container-1",
+      environmentId: "env-1",
+      isFirstTab: false,
+      paneId: "pane-1",
+    };
+    const view = renderInAppCommandScope(
+      <PersistentTerminal {...props} isActive isEnvironmentVisible />,
+    );
+    expect(clipboardImagePasteOptions?.isActive).toBe(true);
+
+    view.rerender(<PersistentTerminal {...props} isActive isEnvironmentVisible={false} />);
+    expect(clipboardImagePasteOptions?.isActive).toBe(false);
+
+    view.rerender(<PersistentTerminal {...props} isActive={false} isEnvironmentVisible />);
+    expect(clipboardImagePasteOptions?.isActive).toBe(false);
+  });
+
   it("reports clipboard image errors without throwing", () => {
     const logs = captureLogs();
 
@@ -4255,7 +4209,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -4292,7 +4245,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4330,6 +4282,7 @@ describe("PersistentTerminal", () => {
       );
     });
     await waitFor(() => expect(composeBarOptions?.isOpen).toBe(true));
+    expect(clipboardImagePasteOptions?.isActive).toBe(false);
 
     const composePaste = new KeyboardEvent("keydown", { key: "v", metaKey: true });
     const preventDefault = mock(() => {});
@@ -4351,7 +4304,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         initialCommands={["echo ready"]}
         paneId="pane-1"
@@ -4376,7 +4328,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         initialCommands={["echo ready"]}
         paneId="pane-1"
@@ -4412,7 +4363,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4477,7 +4427,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4503,7 +4452,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4518,7 +4466,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-2"
       />,
@@ -4556,7 +4503,7 @@ describe("PersistentTerminal", () => {
       paneId: "pane-1",
     };
     const view = renderInAppCommandScope(
-      <PersistentTerminal {...props} isActive isFocused={false} isEnvironmentVisible={false} />,
+      <PersistentTerminal {...props} isActive isEnvironmentVisible={false} />,
     );
     await act(async () => {
       terminalOnData?.(new TextEncoder().encode("old"));
@@ -4565,7 +4512,7 @@ describe("PersistentTerminal", () => {
         preserveExisting: false,
       });
       expect(terminal.reset).not.toHaveBeenCalled();
-      view.rerender(<PersistentTerminal {...props} isActive isFocused isEnvironmentVisible />);
+      view.rerender(<PersistentTerminal {...props} isActive isEnvironmentVisible />);
       terminalOnData?.(new TextEncoder().encode("later"));
       // Reveal may be committed after act, so explicitly apply the writes in
       // separate turns while keeping the fake parser asynchronous.
@@ -4610,14 +4557,14 @@ describe("PersistentTerminal", () => {
       paneId: "pane-1",
     };
     const view = renderInAppCommandScope(
-      <PersistentTerminal {...props} isActive={false} isFocused={false} isEnvironmentVisible />,
+      <PersistentTerminal {...props} isActive={false} isEnvironmentVisible />,
     );
     try {
       act(() => {
         terminalOnData?.(new TextEncoder().encode("c;aGlkZGVu"));
       });
       expect(writes).toHaveLength(0);
-      view.rerender(<PersistentTerminal {...props} isActive isFocused isEnvironmentVisible />);
+      view.rerender(<PersistentTerminal {...props} isActive isEnvironmentVisible />);
       bindOsc52ClipboardGestures(terminalData.terminal, host);
       keydown?.({ isTrusted: true } as Event);
       act(() => {
@@ -4652,7 +4599,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4689,7 +4635,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4725,7 +4670,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4773,7 +4717,6 @@ describe("PersistentTerminal", () => {
         initialFastMode={false}
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4829,7 +4772,6 @@ describe("PersistentTerminal", () => {
         initialReasoningEffort="high"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
       />,
@@ -4914,7 +4856,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -4944,7 +4885,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -4979,7 +4919,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -5026,7 +4965,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -5073,7 +5011,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -5116,7 +5053,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5142,7 +5078,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5173,7 +5108,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5198,7 +5132,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5234,7 +5167,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5258,7 +5190,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5284,7 +5215,6 @@ describe("PersistentTerminal", () => {
         initialCommands={["false", "echo ok"]}
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
         isSetupTab={true}
@@ -5320,7 +5250,6 @@ describe("PersistentTerminal", () => {
         initialCommands={["/usr/local/bin/workspace-setup.sh"]}
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         isSetupTab={true}
@@ -5364,7 +5293,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive={false}
-        isFocused={false}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5403,7 +5331,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -5454,7 +5381,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible
           isActive
-          isFocused
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -5503,7 +5429,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5543,7 +5468,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5597,7 +5521,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
         backendManagedTerminal
@@ -5654,7 +5577,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: true,
       paneId: "pane-1",
       isSetupTab: true,
@@ -5747,7 +5669,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -5793,7 +5714,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={true}
         paneId="pane-1"
         onReady={onReady}
@@ -5833,7 +5753,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5872,7 +5791,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5900,7 +5818,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5938,7 +5855,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -5998,7 +5914,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6051,7 +5966,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6088,7 +6002,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6125,7 +6038,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6167,7 +6079,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible
         isActive
-        isFocused
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6207,7 +6118,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6238,7 +6148,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         isReviewTab
         paneId="pane-1"
@@ -6275,7 +6184,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6309,7 +6217,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         isReviewTab
         paneId="pane-1"
@@ -6346,7 +6253,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         isReviewTab
         paneId="pane-1"
@@ -6380,7 +6286,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6419,7 +6324,6 @@ describe("PersistentTerminal", () => {
           environmentId="env-1"
           isEnvironmentVisible={true}
           isActive={true}
-          isFocused={true}
           isFirstTab={false}
           paneId="pane-1"
         />,
@@ -6469,7 +6373,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -6520,7 +6423,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       initialCommands,
       paneId: "pane-1",
@@ -6570,7 +6472,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6608,7 +6509,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6651,7 +6551,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -6695,7 +6594,6 @@ describe("PersistentTerminal", () => {
       environmentId: "env-1",
       isEnvironmentVisible: true,
       isActive: true,
-      isFocused: true,
       isFirstTab: false,
       paneId: "pane-1",
     };
@@ -6729,7 +6627,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6753,7 +6650,6 @@ describe("PersistentTerminal", () => {
         initialPrompt={'Use "$HOME" for the config path'}
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6777,7 +6673,6 @@ describe("PersistentTerminal", () => {
         initialPrompt={"Fix line one\nand line two"}
         isEnvironmentVisible={true}
         isActive={true}
-        isFocused={true}
         isFirstTab={false}
         paneId="pane-1"
       />,
@@ -6799,7 +6694,6 @@ describe("PersistentTerminal", () => {
         environmentId="env-1"
         isEnvironmentVisible={visible}
         isActive
-        isFocused={visible}
         isFirstTab={false}
         paneId="pane-1"
       />

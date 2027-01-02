@@ -52,6 +52,7 @@ import {
   validateGraphArtifactValue,
 } from "@orkestrator/protocol/graphs/types";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
+import { WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS } from "@orkestrator/protocol/workflow-json-schema";
 import {
   WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   workflowResultToolName,
@@ -77,7 +78,11 @@ import {
 export const GRAPH_OUTPUT_GENERIC_SCHEMA: JsonSchema = Object.freeze({ type: "object" });
 
 function issue(path: string, code: string, message: string): WorkflowResultValidationIssue {
-  return { path: path.slice(0, 256), code, message: message.slice(0, 512) };
+  return {
+    path: path.slice(0, 256),
+    code,
+    message: message.slice(0, WORKFLOW_JSON_SCHEMA_MAX_MESSAGE_CHARS),
+  };
 }
 
 function canonical(value: unknown): unknown {

@@ -28,6 +28,7 @@ function start(
   options: {
     version?: string;
     updater?: HostUpdaterKind;
+    restarter?: HostUpdaterKind;
     runsAs?: HostRestartFacts["runsAs"] | null;
     ready?: boolean;
   } = {},
@@ -35,6 +36,7 @@ function start(
   const service = new HostMaintenanceService({
     dataDir,
     updater: options.updater ?? "standalone",
+    restarter: options.restarter,
     version: options.version ?? "2.50.0",
     emit: () => undefined,
     now: () => (clock += 1_000),
@@ -147,6 +149,17 @@ describe("restarting without an update", () => {
     });
   });
 
+  test("a return after the machine was given up on says how late it was", () => {
+    const before = start();
+    const job = before.requestRestart({ requestId: "r-1", drain: "now" });
+    before.report({ type: "restart", jobId: job.id, state: "restarting" });
+    clock += 46 * 60_000;
+    expect(restartOf(start()).job).toMatchObject({
+      state: "succeeded",
+      note: "It came back only after 47 minutes, so someone may have started it by hand.",
+    });
+  });
+
   test("it waits for idle unless told otherwise, within bounds", () => {
     const service = start();
     for (const maxWaitSeconds of [59, 86_401, 1.5])
@@ -198,9 +211,9 @@ describe("restarting without an update", () => {
     });
     expect(() => manual.requestRestart({ requestId: "r-1" })).toThrow("started by hand");
     expect(restartOf(manual).job).toBeNull();
-    // A development app, or one a package manager installed.
+    // A development app, or one run from an unpacked folder.
     expect(restartOf(start({ updater: "none", runsAs: "desktop" })).reason).toContain(
-      "Only the macOS app and the Linux AppImage can",
+      "Only an installed release can",
     );
   });
 
@@ -210,6 +223,27 @@ describe("restarting without an update", () => {
     expect(() => service.requestRestart({ requestId: "r-1" })).toThrow("not finished starting");
     service.report({ type: "ready" });
     expect(restartOf(service)).toMatchObject({ available: true, reason: null });
+  });
+
+  test("an app that leaves updates to pacman is restarted, never updated", () => {
+    const pacmanApp = { updater: "none", restarter: "desktop", runsAs: "desktop" } as const;
+    const before = start(pacmanApp);
+    expect(() => before.requestRestart({ requestId: "r-1" })).toThrow("not finished starting");
+    before.report({ type: "ready" });
+    expect(restartOf(before)).toMatchObject({ available: true, reason: null });
+    expect(before.snapshot().updater).toMatchObject({ kind: "none", available: false });
+    expect(() => before.requestCheck()).toThrow("Update Orkestrator on the host itself");
+    expect(() => before.requestUpdate({ requestedVersion: null })).toThrow(
+      "Update Orkestrator on the host itself",
+    );
+    const job = before.requestRestart({ requestId: "r-1", drain: "now" });
+    before.report({ type: "restart", jobId: job.id, state: "restarting" });
+    // pacman replaced the app while it was running.
+    expect(restartOf(start({ ...pacmanApp, version: "2.50.1" })).job).toMatchObject({
+      state: "succeeded",
+      version: "2.50.1",
+      note: "The version changed from 2.50.0 to 2.50.1.",
+    });
   });
 
   test("a backend that does not know how it runs offers no restart", () => {

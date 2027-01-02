@@ -133,6 +133,8 @@ export interface NodeRecord {
   attachment: NodeAttachmentState;
   addedAt: string;
   lastConnectedAt?: string;
+  /** Its link was repaired without the user, who has not been told yet. */
+  linkRepairedAt?: string;
   source: "portal" | "desktop-migration" | "handover";
   /** Catalogue entry this record was imported from, for idempotent migration. */
   importedFrom?: string;
@@ -314,6 +316,11 @@ export interface NodeView {
   connection: NodeConnectionView;
   addedAt: string;
   lastConnectedAt?: string;
+  /**
+   * When this command node repaired the machine's link by itself, until a
+   * window tells the user (`take_node_link_repair_notice`).
+   */
+  linkRepairedAt?: string;
   source: NodeRecord["source"];
   /** Present after `forget_node` while the detach is still pending. */
   detachPending?: boolean;
@@ -384,6 +391,12 @@ export interface AttachControllerResult {
   mode: NodeMode;
   /** Whether it is bound to the link proof sent; absent without one and on older nodes. */
   linkAccepted?: boolean;
+  /**
+   * With `linkAccepted: false`: whether the proof it is bound to instead is
+   * marked as lasting (`ControllerAttachment.linkStable`). Absent on nodes that
+   * cannot say. Only `false` lets a command node repair the link by itself.
+   */
+  boundLinkStable?: boolean;
 }
 
 /**

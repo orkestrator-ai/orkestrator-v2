@@ -30,12 +30,14 @@ import {
   type MultiReviewStepKind,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
 import { readOnlyCommandSandboxOffNote } from "@orkestrator/protocol/native-agent";
 import { reviewerBlockedReason, reviewerCouldNotStart } from "@orkestrator/protocol/review-fanout";
 import type { MultiReviewTabData } from "@/types/paneLayout";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
+import { KeptReportEntries } from "./KeptReportEntries";
 import { StructuredReviewReportView } from "./StructuredReviewReportView";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
@@ -1471,10 +1473,16 @@ function MultiReviewOverviewTab({
     splitDetails: true,
     // A review that tests after its fixes shows its run on the Test step.
     details: workflow.testing ? (
-      <p className="text-xs text-foreground/85">
-        Nothing is tested before the reviewers. This step lists the tests the change needs; they run
-        once, after the fixes.
-      </p>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-foreground/85">
+          Nothing is tested before the reviewers. This step lists the tests the change needs; they
+          run once, after the fixes.
+        </p>
+        {/* This step keeps no report of its own: its entries are with the package. */}
+        <KeptReportEntries
+          entries={splitKeptEntryNotes(workflow.reviewPackage?.limitations ?? []).kept}
+        />
+      </div>
     ) : workflow.validationRun ? (
       <ReviewValidationStatus
         environmentId={data.environmentId}
@@ -1591,7 +1599,12 @@ function MultiReviewOverviewTab({
     showPauseAction: false,
     activityAt: latestActivityAt(workflow.stepRuntimes?.["address-findings"]),
     details: workflow.addressFindingsResult ? (
-      <p className="text-xs text-foreground/85">{workflow.addressFindingsResult.summary}</p>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-foreground/85">{workflow.addressFindingsResult.summary}</p>
+        <KeptReportEntries
+          entries={splitKeptEntryNotes(workflow.addressFindingsResult.notes).kept}
+        />
+      </div>
     ) : null,
   });
 

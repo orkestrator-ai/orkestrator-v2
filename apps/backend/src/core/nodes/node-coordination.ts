@@ -54,6 +54,7 @@ import {
 } from "./environment-deletions.js";
 import { DeletionTurns } from "./deletion-turns.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
+import { MachineRestartTimer, runMachineRestarts, type MachineInvoke } from "./machine-restarts.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
 import { receiveCollectedHomeReport } from "./home-status.js";
 import { NodeMailCollector } from "./node-mail-collector.js";
@@ -400,6 +401,25 @@ export class NodeCoordination {
           .filter((hint): hint is string => Boolean(hint));
   }
 
+  private readonly restartTimer = new MachineRestartTimer(() => this.resumeActions());
+
+  /** One command on a machine, this one or another; rejects when it was not answered. */
+  readonly machineInvoke: MachineInvoke = async (nodeId, command, args, requestKey) => {
+    if (nodeId === (await this.options.nodes.selfIdentity()))
+      return this.options.invoke(command, args);
+    const routed = await this.options.portal.invokeOnNode({
+      nodeId,
+      command,
+      args,
+      ...(requestKey ? { requestKey } : {}),
+    });
+    if (routed.outcome === "ok") return routed.result;
+    // The stored request asks again and tells the user from here on, so the
+    // machine's own notice of a lost answer goes.
+    await this.options.portal.outcomes.dismiss(routed.outcomeId);
+    throw new NodeOutcomeUnknownError("It did not answer.");
+  };
+
   private resumeActions(): void {
     if (!this.recoveryStarted) return;
     this.reconcileAdmissions();
@@ -421,6 +441,7 @@ export class NodeCoordination {
   dispose(): void {
     this.recoveryStarted = false;
     this.stopping.abort();
+    this.restartTimer.dispose();
     clearInterval(this.recoveryTimer);
     clearInterval(this.ticketSyncTimer);
     this.unsubscribeNodes?.();
@@ -444,6 +465,8 @@ export class NodeCoordination {
       /** This backend's own commands (local deletions, coordinator lookup). */
       invoke: Invoke;
       emit: BackendEmit;
+      /** Whether the coordinator's turn that made the request still runs. */
+      requestingTurnRuns?(request: NodeActionRequest): Promise<boolean>;
       /** Tests shorten the waiting for a deletion whose answer was lost. */
       deletionFollow?: Partial<DeletionFollowTiming>;
     },
@@ -744,6 +767,18 @@ export class NodeCoordination {
             invoke: (command, args) => this.options.invoke(command, args),
             invokeOnNode: (input) => this.options.portal.invokeOnNode(input),
           }),
+        "restart-machines": async (request, _approval, hooks) => {
+          const outcome = await runMachineRestarts(request, hooks, {
+            invoke: this.machineInvoke,
+            now: Date.now,
+            // Only this machine runs the turn that asked.
+            held: async (nodeId) =>
+              nodeId === (await this.options.nodes.selfIdentity()) &&
+              (await this.options.requestingTurnRuns?.(request)) === true,
+          });
+          if (outcome.retryAfterMs !== undefined) this.restartTimer.after(outcome.retryAfterMs);
+          return outcome;
+        },
       },
       notify: (request) => this.notifyRequester(request),
       unavailable: (request) => this.approvalUnavailable(request),
@@ -1752,6 +1787,8 @@ function requesterFollowUp(request: NodeActionRequest): string {
   // A switch asked for by name resumes no tab. One set to resume waits for its reset.
   if (request.kind === "switch-agent-account" && request.state === "executed")
     return " Now resume the tabs that stopped on that provider's usage limit: call get_usage_limits (with that machine's nodeId if the switch was on another machine) and send each listed tab of that provider one short prompt with send_prompt_to_tab, for example 'continue'. Only those tabs; a busy tab was already resumed.";
+  if (request.kind === "restart-machines")
+    return " Tell the user the outcome of each machine now. Do not restart any of them again unless the user asks.";
   if (request.kind === "message-project-home" && request.state === "executed")
     return " For the next 3 hours your messages to the project home are sent without approval, but working there is still discouraged: prefer an isolated environment.";
   if (request.kind === "message-project-home")

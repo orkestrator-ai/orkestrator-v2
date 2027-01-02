@@ -2,6 +2,8 @@ import { describe, expect, mock, test } from "bun:test";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 import {
   hostMaintenanceSnapshotFixture,
+  hostRestartJobFixture,
+  hostRestartStatusFixture,
   hostUpdateJobFixture,
 } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import {
@@ -37,6 +39,7 @@ function createHarness(
     /** Restart impact each detailed read reports, in order (the last repeats). */
     impacts?: Array<Partial<HostRestartImpact>>;
     realClock?: boolean;
+    restartApp?: (input: { jobId: string }) => Promise<void>;
     confirmRestart?: (input: {
       version: string;
       restartAt: number;
@@ -70,6 +73,17 @@ function createHarness(
       if (report.type === "job" && current.job?.id === report.jobId) {
         current = { ...current, job: { ...current.job, state: report.state } };
       }
+      const restart = current.restart;
+      if (
+        report.type === "restart" &&
+        restart?.job?.id === report.jobId &&
+        restart.job.state !== "cancelled"
+      ) {
+        current = {
+          ...current,
+          restart: { ...restart, job: { ...restart.job, state: report.state } },
+        };
+      }
       return current;
     }),
   };
@@ -95,6 +109,9 @@ function createHarness(
     ...(options.realClock ? {} : { now: () => Date.parse("2026-10-16T12:00:00.000Z") }),
     idlePollMs: 5,
     reportRetryMs: 1,
+    plainRestartDelayMs: 5,
+    restartStuckMs: 20,
+    ...(options.restartApp ? { restartApp: options.restartApp } : {}),
     log: { info: () => undefined, warn: () => undefined },
   });
   const settle = async () => {
@@ -115,6 +132,97 @@ function createHarness(
 function jobStates(reports: HostUpdaterReport[]): string[] {
   return reports.flatMap((report) => (report.type === "job" ? [report.state] : []));
 }
+
+describe("a restart that is not an update", () => {
+  const withRestart = (overrides: Parameters<typeof hostRestartJobFixture>[0] = {}) =>
+    snapshot({ restart: hostRestartStatusFixture({ job: hostRestartJobFixture(overrides) }) });
+  const states = (reports: HostUpdaterReport[]) =>
+    reports.flatMap((report) => (report.type === "restart" ? [report.state] : []));
+  async function until(done: () => boolean) {
+    const deadline = Date.now() + 3_000;
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error("timed out");
+      await Bun.sleep(2);
+    }
+  }
+
+  test("records it, restarts the app once, and installs nothing", async () => {
+    const restartApp = mock(async (_input: { jobId: string }) => undefined);
+    const harness = createHarness({ initial: withRestart(), restartApp, realClock: true });
+    await harness.executor.start();
+    harness.executor.handleEvent(HOST_MAINTENANCE_EVENT, withRestart());
+    // An app that is still there afterwards did not restart.
+    await until(() => states(harness.reports).includes("failed"));
+    expect(states(harness.reports)).toEqual(["restarting", "failed"]);
+    expect(restartApp.mock.calls).toEqual([[{ jobId: "restart-1" }]]);
+    expect(harness.engine.stageForRemote).not.toHaveBeenCalled();
+    expect(harness.engine.installStaged).not.toHaveBeenCalled();
+    expect(harness.confirmRestart).not.toHaveBeenCalled();
+  });
+
+  test("when idle waits for running work", async () => {
+    const restartApp = mock(async () => undefined);
+    const harness = createHarness({
+      initial: withRestart({
+        drain: "when-idle",
+        idleDeadline: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      impacts: [{ workingAgents: 1 }, { workingAgents: 1 }, {}],
+      restartApp,
+      realClock: true,
+    });
+    await harness.executor.start();
+    await until(() => restartApp.mock.calls.length > 0);
+    expect(harness.channel.snapshot.mock.calls.length).toBeGreaterThan(3);
+    expect(states(harness.reports).slice(0, 2)).toEqual(["waiting-for-idle", "restarting"]);
+  });
+
+  test("a failure the backend could not take is reported once it answers again", async () => {
+    let offline = false;
+    let lost = 0;
+    const harness = createHarness({
+      initial: withRestart(),
+      // The app is told to restart, stays, and cannot reach its backend.
+      restartApp: async () => {
+        offline = true;
+      },
+      realClock: true,
+    });
+    const report = harness.channel.report.getMockImplementation()!;
+    harness.channel.report.mockImplementation(async (input) => {
+      if (!offline) return report(input);
+      if (input.type === "restart" && input.state === "failed") lost += 1;
+      throw new Error("offline");
+    });
+    await harness.executor.start();
+    // Every attempt of the report itself is used up.
+    await until(() => lost === 3);
+    expect(states(harness.reports)).toEqual(["restarting"]);
+    await Bun.sleep(10);
+    offline = false;
+    await until(() => states(harness.reports).includes("failed"));
+    expect(harness.reports.filter((entry) => entry.type === "restart").at(-1)).toMatchObject({
+      jobId: "restart-1",
+      error: expect.stringContaining("still running"),
+    });
+    expect((await harness.channel.snapshot()).restart?.job?.state).toBe("failed");
+  });
+
+  test("a cancelled one does not restart the app", async () => {
+    const restartApp = mock(async (_input: { jobId: string }) => undefined);
+    const harness = createHarness({ initial: withRestart(), restartApp, realClock: true });
+    await harness.executor.start();
+    const cancelled = { ...withRestart({ state: "cancelled" }), revision: 2 };
+    harness.set(cancelled);
+    harness.executor.handleEvent(HOST_MAINTENANCE_EVENT, cancelled);
+    // A later one runs to its end, past the time at which the first was due.
+    const later = { ...withRestart({ id: "restart-2" }), revision: 3 };
+    harness.set(later);
+    harness.executor.handleEvent(HOST_MAINTENANCE_EVENT, later);
+    await until(() => states(harness.reports).includes("failed"));
+    expect(restartApp.mock.calls).toEqual([[{ jobId: "restart-2" }]]);
+  });
+});
 
 describe("createHostUpdateExecutor", () => {
   test("announces itself, then picks up a job that was already waiting", async () => {

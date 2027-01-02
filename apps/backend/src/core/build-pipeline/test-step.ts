@@ -57,6 +57,7 @@ import {
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
+import { acceptedFixReport } from "./address-findings-report.js";
 import {
   buildTicketChecks,
   goOnUnrepaired,
@@ -291,7 +292,9 @@ export class BuildPipelineTestStep {
       throw new Error(`The step handed over a malformed result: ${errorMessage(error)}`);
     }
     session.structuredResultStatus = "accepted";
-    session.implementationReport = boundPipelineAddressFindingsResult(handover.result);
+    session.implementationReport = boundPipelineAddressFindingsResult(
+      acceptedFixReport(session, handover.result),
+    );
     if (session.phase === "address-findings") {
       session.addressFindingsReportKind = PIPELINE_ADDRESS_FINDINGS_REPORT_KIND;
       session.addressFindingsResult = session.implementationReport;

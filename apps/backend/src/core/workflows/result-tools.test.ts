@@ -727,6 +727,34 @@ describe("result tools load up front and name the field at fault", () => {
     for (const meta of metas.values()) expect(meta).toEqual(alwaysLoad);
   });
 
+  test("a validation tool says what it leaves behind, and is read-only when that is nothing", async () => {
+    type ToolConfig = { description?: string; annotations?: { readOnlyHint?: boolean } };
+    const tools = new Map<string, ToolConfig>();
+    const server = {
+      registerTool: (name: string, config: ToolConfig) => void tools.set(name, config),
+    } as never;
+    const { registerWorkflowResultTools } = await import("./result-tools.js");
+    const scope = { environmentId: "env-1", projectId: "project-1" };
+    const validation = () => tools.get("validate_workflow_result")!;
+    for (const [kind, remembers] of [
+      ["address-findings-result", true],
+      ["implementation-handover", true],
+      ["review-report", false],
+      ["verification-result", false],
+    ] as const) {
+      tools.clear();
+      registerWorkflowResultTools(server, {} as never, {
+        ...scope,
+        workflowResultKey: crypto.randomUUID(),
+        kind,
+      });
+      expect(validation().annotations?.readOnlyHint).toBe(!remembers);
+      expect(validation().description!.includes("is remembered")).toBe(remembers);
+      expect(validation().description!.includes("or changing workflow state")).toBe(!remembers);
+      expect(validation().description).toContain("consuming a correction attempt");
+    }
+  });
+
   test("a refused consolidated report names each field at fault before reaching the service", async () => {
     const { McpServer } = await import("@modelcontextprotocol/server");
     const { callToolInProcess } = await import("../mcp-in-process.js");

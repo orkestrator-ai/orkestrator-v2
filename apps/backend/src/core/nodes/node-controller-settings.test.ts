@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   SYNC_CONTROLLER_SETTINGS_COMMAND,
+  type HandedDownSettings,
   type InheritedGlobalSettings,
 } from "@orkestrator/protocol/controller-settings";
 import type { BackendId, RouteId } from "@orkestrator/protocol/federation";
@@ -207,6 +208,93 @@ describe("settings a command node hands down", () => {
   });
 });
 
+describe("agent platforms newly enabled on a command node", () => {
+  const first = "bk_first" as BackendId;
+  const second = "bk_second" as BackendId;
+
+  async function leafWith(storage = new MemoryNodeStorage("bk_leaf", {} as never)) {
+    const enabled: string[][] = [];
+    let time = 0;
+    let changes = 0;
+    const state = { failure: null as Error | null };
+    const leaf = new LeafControllerSettings({
+      storage,
+      attachedName: (id) => id,
+      onChange: () => (changes += 1),
+      enableAgentPlatforms: async (platforms) => {
+        if (state.failure) throw state.failure;
+        enabled.push([...platforms]);
+      },
+      now: () => (time += 1_000),
+    });
+    await leaf.start();
+    const receive = (settings: HandedDownSettings, controllerId = first) =>
+      leaf.receive({ controllerId, settings });
+    return { leaf, storage, enabled, state, receive, changes: () => changes };
+  }
+
+  test("are enabled once each, also after a restart, and never laid over the leaf's own", async () => {
+    const { leaf, storage, enabled, receive } = await leafWith();
+    await receive({ enabledAgentPlatforms: ["claude"] });
+    await receive({ enabledAgentPlatforms: ["claude"] });
+    await receive({ enabledAgentPlatforms: ["claude", "codex"] });
+    expect(enabled).toEqual([["claude"], ["codex"]]);
+    expect(leaf.current()).toEqual({});
+
+    // A platform the user disabled on the leaf meanwhile is not enabled again.
+    const restarted = await leafWith(storage);
+    await restarted.receive({ enabledAgentPlatforms: ["claude", "codex"] });
+    expect(restarted.enabled).toEqual([]);
+    // Unless it is disabled and enabled again on the command node.
+    await restarted.receive({ enabledAgentPlatforms: ["claude"] });
+    await restarted.receive({ enabledAgentPlatforms: ["claude", "codex"] });
+    expect(restarted.enabled).toEqual([["codex"]]);
+  });
+
+  test("do not change which command node is followed", async () => {
+    const { leaf, enabled, receive, changes } = await leafWith();
+    await receive({ terminalScrollback: 1_000, enabledAgentPlatforms: ["claude"] });
+    await receive({ terminalScrollback: 2_000, enabledAgentPlatforms: ["claude"] }, second);
+    const source = leaf.source();
+    const before = changes();
+    await receive({ terminalScrollback: 1_000, enabledAgentPlatforms: ["claude", "codex"] });
+    expect(enabled.at(-1)).toEqual(["codex"]);
+    expect(leaf.source()).toEqual(source);
+    expect(changes()).toBe(before);
+  });
+
+  test("a command node attached before it sent its platforms enables only later ones", async () => {
+    const { enabled, receive } = await leafWith();
+    await receive({ terminalScrollback: 1_000 });
+    await receive({ terminalScrollback: 1_000, enabledAgentPlatforms: ["claude", "codex"] });
+    expect(enabled).toEqual([]);
+    await receive({
+      terminalScrollback: 1_000,
+      enabledAgentPlatforms: ["claude", "codex", "grok"],
+    });
+    expect(enabled).toEqual([["grok"]]);
+  });
+
+  test("a failure keeps the preferences and is tried again with the next send", async () => {
+    const { leaf, enabled, state, receive } = await leafWith();
+    const sent = { terminalScrollback: 1_000, enabledAgentPlatforms: ["claude"] };
+    state.failure = new Error("Disk failure");
+    await expect(receive(sent)).rejects.toThrow("Disk failure");
+    expect(leaf.current()).toEqual({ terminalScrollback: 1_000 });
+    state.failure = null;
+    await receive(sent);
+    expect(enabled).toEqual([["claude"]]);
+  });
+
+  test("a command node that is attached again hands down all of its platforms", async () => {
+    const { leaf, enabled, receive } = await leafWith();
+    await receive({ enabledAgentPlatforms: ["claude"] });
+    await leaf.forget(first);
+    await receive({ enabledAgentPlatforms: ["claude"] });
+    expect(enabled).toEqual([["claude"], ["claude"]]);
+  });
+});
+
 describe("multi-controller arbitration", () => {
   test("serializes persistence and cache updates, breaks timestamp ties by receipt order, and survives restart", async () => {
     const storage = new MemoryNodeStorage("bk_leaf", {} as never);
@@ -215,6 +303,7 @@ describe("multi-controller arbitration", () => {
       storage,
       attachedName: (id: BackendId) => (attached.has(id) ? id : null),
       onChange: () => undefined,
+      enableAgentPlatforms: async () => undefined,
       now: () => 1000,
     };
     const leaf = new LeafControllerSettings(options);

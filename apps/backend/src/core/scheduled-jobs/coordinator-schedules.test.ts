@@ -319,6 +319,21 @@ describe("coordinator schedules", () => {
     expect(cancelled.structuredContent).toMatchObject({ deleted: true });
   });
 
+  test("a restart needs the user's own message, so no schedule can hold one", async () => {
+    const refused = await call("main", "create_schedule", {
+      requestId: "restart-later",
+      at: "+1h",
+      action: {
+        type: "tool",
+        tool: "restart_nodes",
+        arguments: { nodeIds: ["bk_leaf"], requestId: "r" },
+      },
+    });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("needs the user's own message");
+    expect(service.list({ kind: "operator" })).toEqual([]);
+  });
+
   test("schedule tools are listed to both roles", async () => {
     for (const role of ["main", "side"] as const) {
       const issued = credential(role);

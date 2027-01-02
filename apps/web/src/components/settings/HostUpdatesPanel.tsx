@@ -36,6 +36,7 @@ import type { HostMaintenanceClient } from "@/lib/host-maintenance-client";
 import { HostDependencySettings, type OutdatedEnvironment } from "./HostDependencySettings";
 import { summarizeUpdateError, updateErrorDetails } from "./host-update-errors";
 import { describeHostUpdateJob } from "./host-update-job-text";
+import { describeRestartImpact } from "./restart-impact";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
 import { WorkerContainerNotice } from "./WorkerContainerNotice";
 
@@ -53,29 +54,6 @@ function useSecondsUntil(at: string | null): number | null {
   }, [at]);
   if (!at) return null;
   return Math.max(0, Math.ceil((Date.parse(at) - now) / 1000));
-}
-
-/** "2 agents working · 1 build pipeline · 3 host terminals", or that nothing is running. */
-export function describeRestartImpact(impact: HostRestartImpact): string {
-  const parts: string[] = [];
-  const plural = (count: number, one: string, many = `${one}s`) =>
-    `${count} ${count === 1 ? one : many}`;
-  if (impact.workingAgents) parts.push(`${plural(impact.workingAgents, "agent")} working`);
-  if (impact.waitingAgents)
-    parts.push(`${plural(impact.waitingAgents, "agent")} waiting for an answer`);
-  if (impact.unknownAgents)
-    parts.push(`${plural(impact.unknownAgents, "agent")} with unknown activity`);
-  if (impact.activePipelines) parts.push(plural(impact.activePipelines, "build pipeline"));
-  const containerTerminals = Math.min(impact.containerTerminals ?? 0, impact.terminals);
-  const hostTerminals = impact.terminals - containerTerminals;
-  if (hostTerminals) parts.push(plural(hostTerminals, "host terminal"));
-  if (containerTerminals)
-    parts.push(
-      `${plural(containerTerminals, "container terminal")} (${
-        containerTerminals === 1 ? "its shell keeps" : "their shells keep"
-      } running)`,
-    );
-  return parts.length > 0 ? parts.join(" · ") : "Nothing is running on the host right now.";
 }
 
 export { describeHostUpdateJob };

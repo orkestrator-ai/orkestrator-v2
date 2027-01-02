@@ -55,6 +55,15 @@ The file spends its time on real processes, which is what `scripts/test-tiers.ts
 - **Isolated rerun:** the case alone passed in 17.5 s, Bun's start-up included, at a 1-minute load average of 44–46. Spawning `/usr/bin/true` took 3.1 ms (median of 30, just before). The whole file was not rerun.
 - **Conclusion:** matched by its symptoms to the deadline above. No code or test change.
 
+## Recurrence on the provider tool download branch (2027-01-01)
+
+- **Branch and base:** `provider-tool-download-d40b1d4f9412-r1` at `c92350c403`, base `5857403eccbd6a9707a261ebef311a9557b351c3`, macOS arm64, Bun 1.5.0, 18 CPUs. `mise run flaky:recurrence -- 5561 --base 5857403ecc --registry-ref origin/main` answered `environmental`.
+- **Failure:** `logins > every provider: a rotation and then a sign-out reach the home`, `^ this test timed out after 60000ms`, then `entrypoint failed:` with empty stderr, in the build pipeline's Test step: `mise run test:files` with twelve files, six of them in the backend group, `--parallel=4`. The stack names the fourth and last start of the test; the three before it had finished. The whole file took 570.7 s, against 54.0 s and 94.1 s in two earlier Test steps of the same branch, where this case took 3.8 s and 5.8 s. Spawn time was not sampled. The step's own run of the file on the merge base timed out as well.
+- **Why triage linked it to the branch:** the evidence named is `docs/development/testing-guide.md`, which the branch changes and no code in this file reads. The branch changes neither the entrypoint nor the portable inputs.
+- **Isolated rerun:** the unchanged case passed alone at `c92350c403`, 8.4 s with Bun's start-up, at a 1-minute load average of 22. Spawning `/usr/bin/true` took 1.5 ms (median of 30, just before). The whole file was not rerun.
+- **Change:** the case ran four starts, more than any other login case. The start that checks an unchanged login is now a test of its own, `every provider: an unchanged login is imported again, not skipped`, so the rotation runs three. Every check and the 60 s budget are kept, and the file runs one start more. Both tests, and the sign-out test beside them, passed in one run at a load average of 49.
+- **Not fixed:** the condition itself. A slower host can still pass the deadline with three starts, so the status stays `environmental`. The failure was not reproduced on demand. Beginning from the snapshot taken after the first start was tried and dropped: that start used only a little more CPU than a later one (about 1.2–1.4 s against 1.0–1.2 s).
+
 
 ## Owner moved to the slow tier and consolidated (2026-11-10)
 

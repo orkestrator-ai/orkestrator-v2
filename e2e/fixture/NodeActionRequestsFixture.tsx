@@ -125,6 +125,46 @@ const scenarios: Record<string, unknown[]> = {
     // A kind a newer Orkestrator added: announced, never offered.
     { requestId: "newer", kind: "launch-rocket", state: "pending", targets: [owner] },
   ],
+  // The coordinator was asked to restart at once although work runs.
+  restart: [
+    {
+      requestId: "restart",
+      kind: "restart-machines",
+      state: "pending",
+      targets: [
+        { nodeId: "desk", nodeName: "Desk" },
+        { nodeId: "laptop", nodeName: "Laptop" },
+        owner,
+      ],
+      machineRestarts: {
+        machines: [
+          {
+            nodeId: "desk",
+            impact: {
+              workingAgents: 2,
+              waitingAgents: 1,
+              activePipelines: 1,
+              terminals: 3,
+              hostServers: 2,
+              measuredAt: "2027-01-01T09:00:00.000Z",
+            },
+          },
+          { nodeId: "laptop", impact: null },
+          {
+            nodeId: owner.nodeId,
+            impact: {
+              workingAgents: 0,
+              waitingAgents: 0,
+              activePipelines: 0,
+              terminals: 0,
+              hostServers: 1,
+              measuredAt: "2027-01-01T09:00:00.000Z",
+            },
+          },
+        ],
+      },
+    },
+  ],
   "editor-failed": [
     {
       requestId: "agents",

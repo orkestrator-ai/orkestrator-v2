@@ -188,14 +188,34 @@ to everything it runs, on every machine it controls.
   [agent-accounts.md](agent-accounts.md#automatic-switching).
 - Machine-specific settings never travel: credentials and API keys, paths
   (including the default projects folder a copied project is cloned into),
-  installed or enabled platforms, container budgets, network policy,
-  previews, MCP servers and logs.
+  installed tools, container budgets, network policy, previews, MCP servers
+  and logs.
 - One exception, made only when the user asks: Use it here in a command
   node's Linear tab copies a connected leaf's Linear key to the command node
   once, over the node link (`copy_linear_connection_from_node`). Otherwise the
   window sends the key to each machine itself, and only board links and
   disconnects (by key fingerprint) sync; see
   [tickets.md](tickets.md#linear).
+- **Enabled agent platforms are each machine's own, and a leaf takes over newly
+  enabled ones.** The command node sends its list beside the preferences
+  (`enabledAgentPlatforms` in `sync_controller_settings`). The leaf enables what
+  was added since the last list it received, in its own config
+  (`ConfigRepository.enableAgentPlatforms`), and then downloads the tool itself
+  ([host-updates.md](host-updates.md#when-tools-are-downloaded)).
+  - A machine that was just added, or attached again after a detach, takes over
+    the whole list. One that was offline gets the difference when it connects.
+  - The leaf remembers the list (`controller-settings.json`), so a platform the
+    user disables on that machine stays disabled there until it is disabled and
+    enabled again on the command node.
+  - Disabling a platform on the command node disables nothing on its leaves, and
+    a platform that was taken over stays enabled after a detach.
+  - For a leaf attached before lists were sent, the first list is only
+    remembered: updating Orkestrator enables nothing by itself.
+  - With several command nodes attached, a platform newly enabled on any of them
+    is enabled. It does not change which one the leaf follows.
+  - If the leaf cannot save it, the preferences still apply and the next send
+    (a settings change or a new connection) tries again. An older node on either
+    side ignores the list.
 
 ## Node registry (on the command node)
 
@@ -769,6 +789,8 @@ Coordinators run on the top-level command node only. A coordinator can:
   confirmation naming every environment, project and machine in a batch.
   Use one `request_environment_deletion` with `targets` for multiple workers
   ([coordinator.md](coordinator.md#multiple-machines)).
+- **Restart Orkestrator on machines only when the user asks**
+  ([coordinator.md](coordinator.md#restarting-orkestrator-on-a-machine)).
 - **Message** agents in environments on every connected node, and receive
   their messages. Mail addresses are node-qualified; the command node
   delivers the coordinator's messages to the leaf and collects replies.

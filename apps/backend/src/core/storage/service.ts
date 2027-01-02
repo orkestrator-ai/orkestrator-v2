@@ -993,6 +993,12 @@ export class StorageService {
     return this.repos.config.patchGlobalConfig(...args);
   }
 
+  enableAgentPlatforms(
+    ...args: Parameters<ConfigRepository["enableAgentPlatforms"]>
+  ): Promise<void> {
+    return this.repos.config.enableAgentPlatforms(...args);
+  }
+
   globalSettingSources(): ReturnType<ConfigRepository["globalSettingSources"]> {
     return this.repos.config.globalSettingSources();
   }

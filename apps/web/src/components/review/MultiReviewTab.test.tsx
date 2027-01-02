@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
   omitMultiReviewListDetail,
@@ -4574,6 +4575,35 @@ describe("MultiReviewTab pipeline step cards", () => {
     );
     selectFlowNode("Address Findings,");
     expect(inspector().getByTestId("multi-review-inspector-status").textContent).toBe(label);
+  });
+
+  test("shows what Address Findings left out of its accepted report", () => {
+    const ready = readyWorkflow();
+    const workflow: MultiReviewWorkflow = {
+      ...ready,
+      phase: "completed",
+      addressFindingsSession: { ...ready.addressFindingsSession!, status: "idle" },
+      addressFindingsResult: {
+        complete: true,
+        summary: "Fixed both findings",
+        filesChanged: [],
+        commandsRun: [],
+        notes: ["Own remark", `${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`],
+        limitations: [],
+      },
+    };
+    appCommandStore(multiReviewStore).getState().replaceWorkflow(workflow);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={mock(async () => workflow)}
+      />,
+    );
+    selectFlowNode("Address Findings,");
+    const kept = inspector().getByTestId("kept-report-entries").textContent;
+    expect(kept).toContain("limitation: Not tested on Windows.");
+    expect(kept).not.toContain("Own remark");
   });
 
   test("warns on the card owning the stalled turn", () => {

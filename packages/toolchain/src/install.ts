@@ -18,6 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   ensurePinnedToolchains,
   type EnsurePinnedToolchainsOptions,
@@ -69,12 +70,16 @@ export { isToolchainName };
  * platform brings every tool `agentPlatformForToolchain` assigns it, so an
  * enabled `opencode` installs `opencode2`.
  *
+ * `platforms` stands in for the configuration's list: a running backend passes
+ * the one it works with, which can hold settings its own file does not.
+ *
  * `keep` adds tools to whatever was chosen: a running backend that moves to the
  * new set passes the ones it has, so the move never takes one away.
  */
 export async function resolveToolchainSelection(options: {
   dataDir: string;
   tools?: readonly string[];
+  platforms?: readonly AgentPlatform[];
   keep?: readonly ToolchainName[];
 }): Promise<ToolchainSelection> {
   const known = Object.keys(PINNED_TOOL_VERSIONS) as ToolchainName[];
@@ -90,9 +95,13 @@ export async function resolveToolchainSelection(options: {
     const tools = new Set(options.tools);
     return { tools: withSupportTools((name) => tools.has(name)), source: "explicit" };
   }
-  const selection = await loadAgentPlatformSelection(options.dataDir);
-  if (selection.needsFirstRunChoice) return { tools: known, source: "all" };
-  const platforms = new Set<string>(selection.enabled);
+  let enabled = options.platforms;
+  if (!enabled) {
+    const selection = await loadAgentPlatformSelection(options.dataDir);
+    if (selection.needsFirstRunChoice) return { tools: known, source: "all" };
+    enabled = selection.enabled;
+  }
+  const platforms = new Set<string>(enabled);
   return {
     tools: withSupportTools((name) => platforms.has(agentPlatformForToolchain(name))),
     source: "config",
@@ -103,6 +112,8 @@ export interface InstallToolchainOptions {
   dataDir: string;
   /** Overrides the configuration; names from `PINNED_TOOL_VERSIONS`. */
   tools?: readonly string[];
+  /** Used instead of the data directory's enabled platforms; see {@link resolveToolchainSelection}. */
+  platforms?: readonly AgentPlatform[];
   /** Installed as well, whatever was selected: the tools a running backend already has. */
   keep?: readonly ToolchainName[];
   platform?: NodeJS.Platform;
@@ -146,7 +157,7 @@ export interface InstallToolchainResult extends ToolchainSelection {
 export async function planToolchainInstall(
   options: Pick<
     InstallToolchainOptions,
-    "dataDir" | "tools" | "keep" | "platform" | "architecture"
+    "dataDir" | "tools" | "platforms" | "keep" | "platform" | "architecture"
   >,
 ): Promise<ToolchainSelection & { artifacts: readonly ToolchainArtifact[] }> {
   const selection = await resolveToolchainSelection(options);

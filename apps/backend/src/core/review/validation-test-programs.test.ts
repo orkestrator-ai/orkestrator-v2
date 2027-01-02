@@ -182,6 +182,32 @@ describe("recorded output", () => {
     }
   });
 
+  test("unittest: a class or module that skipped itself is named, and hides no test that ran", () => {
+    // As Python 3.14 prints it: `Ran` leaves these skips out.
+    const { cases, totals } = scan({
+      stream: 1,
+      text: [
+        "setUpModule (test_top) ... skipped 'no db'",
+        "setUpClass (tests.test_live.Live) ... skipped 'needs server (1.2) ...'",
+        "test_one (tests.test_b.B.test_one) ... a line of its own",
+        "and its verdict is lost",
+        "tearDownClass (tests.test_b.B) ... skipped 'later'",
+        "",
+        "-".repeat(70),
+        "Ran 1 test in 0.000s",
+        "",
+        "OK (skipped=3)",
+      ].join("\n"),
+    });
+    expect(totals).toEqual({ passed: 1, failed: 0, skipped: 3 });
+    expect(cases.map(({ file, name, status }) => [file, name, status])).toEqual([
+      ["test_top", "setUpModule", "skipped"],
+      ["tests.test_live.Live", "setUpClass", "skipped"],
+      [null, "1 test", "passed"],
+      [null, "1 test", "skipped"],
+    ]);
+  });
+
   test("pytest: only the next test of a process shows that one was cleaned up after", () => {
     const open = (...lines: string[]) =>
       scan({ text: ["=== test session starts ===", ...lines, ""].join("\n") })

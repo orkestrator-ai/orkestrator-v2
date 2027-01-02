@@ -669,6 +669,21 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
   `command: null` and a reason reports such a file as not covered instead.
+  - The worker fails a command that tested nothing, also when its runner exited 0. Such
+    a file is skipped all the same, with or without a JUnit report
+    (`skippedByThemselves` in `settle.ts`), when the exit code is 0 and the complete
+    account holds skipped tests only and no sign of a failure.
+  - Each file needs a skipped test of its own there. A path that fits several listed
+    files belongs to the one it names in full, and to none when that is not clear
+    (`ownersOf`). unittest names a class or a module that skipped itself in `setUpClass`
+    or `setUpModule`, which stands for its tests.
+  - Totals without names, as Bun prints them for an agent, and results that name only a
+    package or a class, as Go's do, count only for a file that had the command to itself.
+    Of several files nobody can tell which one skipped itself, so those count as failed.
+    A command for a whole package (Cargo) speaks for each of its files.
+  - A command that found no test at all skipped nothing, so its files neither pass nor
+    count as skipped. The same goes for a file without a test beside one that skipped
+    itself.
 - **A command that failed only because a file skipped itself** keeps its passes
   (`skip-check.ts`). Some runners exit with an error for such a file, and the report
   then looks the same as after a crash that no test shows. When a complete JUnit

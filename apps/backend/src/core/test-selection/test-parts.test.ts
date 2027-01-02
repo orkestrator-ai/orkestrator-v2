@@ -530,22 +530,27 @@ describe("later checks", () => {
     expect(item(same).status).toBe("skipped");
   });
 
-  test("a whole file that skipped itself does not run again for it", async () => {
-    const one = project(big(3), { [BIG]: { tests: ["keeps 1"] } });
-    one.host.outcome = () => "skip";
-    await one.finish();
-    expect(ranTests(one)).toEqual([1]);
-    expect(item(one).status).toBe("skipped");
-    // The worker fails a command that ran no test. Only a complete report shows that the
-    // skips are all there is to it.
-    one.host.reports = true;
-    for (let times = 0; times < 2; times += 1) {
-      one.subject.tests = handOverTests(one.state(), "fix", list([BIG], { checks: [] }));
+  test.each([
+    ["with", true],
+    ["without", false],
+  ])(
+    "a whole file that skipped itself %s a JUnit report does not run again",
+    async (_, reports) => {
+      const one = project(big(3), { [BIG]: { tests: ["keeps 1"] } });
+      one.host.outcome = () => "skip";
       await one.finish();
-      expect(ranTests(one)).toEqual([1, 3]);
+      expect(ranTests(one)).toEqual([1]);
       expect(item(one).status).toBe("skipped");
-    }
-  });
+      // The worker fails a command that ran no test. The skips are all there is to it.
+      one.host.reports = reports;
+      for (let times = 0; times < 2; times += 1) {
+        one.subject.tests = handOverTests(one.state(), "fix", list([BIG], { checks: [] }));
+        await one.finish();
+        expect(ranTests(one)).toEqual([1, 3]);
+        expect(item(one).status).toBe("skipped");
+      }
+    },
+  );
 
   test("neither the end of a run nor a person's retry queues it again, a new start does", async () => {
     const one = project(big(20), { [BIG]: PART });

@@ -77,6 +77,7 @@ import {
 import type { PlannedTestRun } from "./planner.js";
 import { keepPassesBesideSkips, skipCheckGoesOn } from "./skip-check.js";
 import { markPartStarted, partCommand, readPart, runWhole, unmarkParts } from "./test-parts.js";
+import { fromCwd, testRunnerAdapter } from "./test-runners.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
@@ -94,6 +95,7 @@ const PROGRESS_WINDOW_MS = 5 * 60_000;
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+const NOTHING_TESTED = "The command exited 0, so nothing was tested.";
 const ALL_SKIPPED = "Every test in this file skipped itself.";
 const SKIP_IN_DOUBT =
   "Its tests passed, but its command failed and no test says why. A file beside it skipped itself, and runs alone to show whether that is the reason.";
@@ -326,6 +328,97 @@ function ranNoTests(
   // The counts could not be collected, but the worker saw the runner say it.
   return /\b(?:ran no tests|no tests ran)\b/i.test(result.limitation ?? "") ? true : undefined;
 }
+
+/** How a command that names its tests was planned, before its files were filled in. */
+type PlannedFiles = NonNullable<ChangeTestRun["partable"]>[number];
+
+/** The one listed file each result of a command belongs to; a result without one is left out. */
+type ResultOwners = ReadonlyMap<ReviewValidationTestCase, ChangeTestItem>;
+
+/**
+ * Finds the file of each result. A path can fit several files, as `src/a.test.ts` also fits
+ * `nested/src/a.test.ts`. It then belongs to the one it names in full, or to none: otherwise
+ * the skip of one file would excuse another one in which no test was found.
+ */
+function ownersOf(
+  items: readonly ChangeTestItem[],
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+  planned: PlannedFiles | undefined,
+): ResultOwners {
+  const cwd = run.plan.commands.find((command) => command.id === result.id)?.cwd ?? ".";
+  // unittest names a class, which only its adapter can tell the file of.
+  const adapter = planned && testRunnerAdapter(planned.command);
+  const owners = new Map<ReviewValidationTestCase, ChangeTestItem>();
+  for (const test of report?.tests ?? []) {
+    if (test.file === null) continue;
+    const fitting = items.filter(
+      ({ target }) =>
+        samePath(test.file, target) || adapter?.isOf(test, fromCwd(cwd, target), target) === true,
+    );
+    const file = test.file.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+    // A report's paths were read from the top of the repository, printed ones were not.
+    const named = (target: string): string =>
+      report!.summary?.source === "junit" ? target : fromCwd(cwd, target);
+    const owner =
+      fitting.length > 1 ? fitting.find(({ target }) => named(target) === file) : fitting[0];
+    if (owner) owners.set(test, owner);
+  }
+  return owners;
+}
+
+/**
+ * Whether a result names a test file, and not a package or a class as Go and many JUnit
+ * reports do. A Go package may end like a file: `github.com/nats-io/nats.go`.
+ */
+function namesTestFile({ file, runner }: ReviewValidationTestCase, target: string): boolean {
+  if (file === null || runner === "go") return false;
+  const extension = /\.\w+$/.exec(target)?.[0];
+  return (
+    /\.(?:[cm]?[jt]sx?|py|rb|php|exs|go|rs)$/i.test(file) ||
+    (extension !== undefined && file.endsWith(extension))
+  );
+}
+
+/**
+ * The files of a command in which every test it found skipped itself, when the runner
+ * accepted that. The worker still fails such a command, because nothing was tested, so its
+ * status says nothing about them. Empty unless the whole account shows it: a run that found
+ * no test, a cut report and any sign of a failure are judged as before. `owners` is absent
+ * when a test ran, or when nothing says whether one did.
+ */
+function skippedByThemselves(
+  items: readonly ChangeTestItem[],
+  result: ReviewValidationResult,
+  report: ReviewValidationTestReport | undefined,
+  planned: PlannedFiles | undefined,
+  owners: ResultOwners | undefined,
+): ReadonlySet<ChangeTestItem> {
+  const summary = report?.summary;
+  const accepted =
+    (result.status === "passed" || result.status === "failed") && result.exitCode === 0;
+  if (
+    !accepted ||
+    !summary ||
+    summary.skipped === 0 ||
+    summary.partial ||
+    summary.lowerBound ||
+    report.omitted > 0 ||
+    showsAnyFailure(report) ||
+    !owners
+  ) {
+    return new Set();
+  }
+  // Totals, a package or a class name no file, so they speak only for one that had the
+  // command to itself. A package's unit tests are listed under the file it starts with,
+  // whichever they are in.
+  const allOfThem =
+    planned?.package === true ||
+    (items.length === 1 && !report.tests.some((test) => namesTestFile(test, items[0]!.target)));
+  return new Set(allOfThem ? items : owners.values());
+}
+
 export const UNKNOWN_COUNT = "How many tests ran is unknown.";
 
 function fileDuration(cases: ReviewValidationTestCase[]): number | undefined {
@@ -425,6 +518,7 @@ function settleCommand(
   report: ReviewValidationTestReport | undefined,
   strict: boolean,
   claims: ChangeTestState["cannotRunHere"],
+  planned?: PlannedFiles,
 ): void {
   const lacked = strict ? lackedBy(result, report) : undefined;
   const unconfirmed = strict ? unconfirmedStop(result, report) : undefined;
@@ -435,8 +529,8 @@ function settleCommand(
   const covering = coveringResult(result, run);
   // Only a test has to run tests; a type check passes without any.
   const judgesTests = strict && items.some((item) => item.kind !== "check");
-  const settleWithoutTests = (why: string): void => {
-    for (const item of items) {
+  const settleWithoutTests = (why: string, untested = items): void => {
+    for (const item of untested) {
       settle(item, result, run, {
         status: "failed",
         verdict: "undetermined",
@@ -468,7 +562,7 @@ function settleCommand(
   const files = items.every((item) => item.kind === "file");
   // A report that names its skipped tests says it per file, below.
   if (none && result.exitCode === 0 && !(files && report?.tests.length)) {
-    settleWithoutTests("The command exited 0, so nothing was tested.");
+    settleWithoutTests(NOTHING_TESTED);
     return;
   }
   const uncounted =
@@ -576,14 +670,19 @@ function settleCommand(
 
   const complete =
     report?.summary?.source === "junit" && !report.summary.partial && report.omitted === 0;
+  const owners =
+    ranNoTests(result, report) === true ? ownersOf(items, result, run, report, planned) : undefined;
   const casesOf = new Map(
     items.map((item) => [
       item.id,
-      (report?.tests ?? []).filter((test) => samePath(test.file, item.target)),
+      (report?.tests ?? []).filter(
+        (test) => samePath(test.file, item.target) && (!owners || owners.get(test) === item),
+      ),
     ]),
   );
   const anyMatched = [...casesOf.values()].some((cases) => cases.length > 0);
   const isFile = (test: ReviewValidationTestCase): boolean => fitsOne(test.file, items);
+  const skippedThemselves = skippedByThemselves(items, result, report, planned, owners);
   let explained = false;
   const missed: ChangeTestItem[] = [];
   for (const item of items) {
@@ -591,7 +690,9 @@ function settleCommand(
     const own = verdicts.filter((entry) => samePath(entry.file, item.target));
     const failing = cases.filter((test) => test.status === "failed");
     const durationMs = fileDuration(cases);
-    if (result.status !== "passed" && (failing.length > 0 || own.length > 0)) {
+    if (skippedThemselves.has(item)) {
+      settle(item, result, run, { status: "skipped", durationMs, detail: ALL_SKIPPED });
+    } else if (result.status !== "passed" && (failing.length > 0 || own.length > 0)) {
       // A test the runner passed on a retry has no failed verdict of its own.
       explained = true;
       settleFailedFile(item, result, run, report, strict, claims, durationMs);
@@ -609,7 +710,9 @@ function settleCommand(
         ...(skipped ? { detail: ALL_SKIPPED } : {}),
       });
     } else if (result.status === "passed" && !(complete && anyMatched)) {
-      settle(item, result, run, { status: "passed", ...uncounted });
+      // Without a name its tests may be among those that skipped themselves, or be none.
+      if (none) settleWithoutTests(NOTHING_TESTED, [item]);
+      else settle(item, result, run, { status: "passed", ...uncounted });
     } else if (missedGroups(result)) {
       missed.push(item);
     } else {
@@ -629,6 +732,8 @@ function settleCommand(
     else settle(item, result, run, { status: "unfinished", detail: limitation });
   }
   if (result.status !== "failed" || explained) return;
+  // The worker failed it only because nothing was tested, which each file says itself.
+  if (items.every((item) => skippedThemselves.has(item))) return;
   // The command failed and no test says why: a file that did not load, a
   // crash, or a runner that names nothing. Every file it left without a
   // result has to answer for it, or all of them when each one passed.
@@ -1270,7 +1375,8 @@ export function settleTestRun(
     unmarkContinued(state, run.id, result.id);
     if (partCommand(own[0]!, run.id)) runWhole(own[0]!, "Another command ran in its place.");
     const listed = withListedFiles(entry, result, own, report, after);
-    settleCommand(own, result, run, listed, strict, state.cannotRunHere);
+    const planned = entry?.partable?.find((one) => one.commandId === result.id);
+    settleCommand(own, result, run, listed, strict, state.cannotRunHere, planned);
     keepPartialRuns(state, entry, result, own, report);
     noteRefusedSkips(own, result, report);
     if (TIMED_OUT.test(result.limitation?.trim() ?? "")) {

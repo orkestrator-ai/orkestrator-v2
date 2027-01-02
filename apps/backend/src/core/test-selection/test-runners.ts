@@ -244,6 +244,9 @@ const UNITTEST_LIST = [
 
 const unittestModule = (file: string): string =>
   file.replace(/^\.\//, "").replace(/\.py$/, "").replaceAll("/", ".");
+/** A class or a whole module that skipped itself before its tests, and so none of them. */
+const unittestFixtureSkip = ({ name, status }: ReviewValidationTestCase): boolean =>
+  status === "skipped" && /^setUp(?:Class|Module)$/.test(name);
 
 /**
  * unittest runs one class after another, and the next one starting shows that a class is
@@ -259,7 +262,7 @@ function unittestDoneFiles(
   const classes = new Map<string, { at: number; next?: string }>();
   const failed = new Set<number>();
   for (const row of tests) {
-    if (row.file === null) continue;
+    if (row.file === null || unittestFixtureSkip(row)) continue;
     // Totals in a stopped command are those of a run inside a test.
     if (row.fileComplete === true && row.nextFile === undefined) return [];
     const at = fileOf(row.file);
@@ -304,9 +307,13 @@ const unittest: TestRunnerAdapter = {
     contents: `${tests.map((test) => test.name).join("\n")}\n`,
   }),
   // It names a class, `tests.test_orders.Orders`, and not a file.
-  idOf: (row) => (row.file && row.count === undefined ? `${row.file}.${row.name}` : null),
+  idOf: (row) =>
+    row.file && row.count === undefined && !unittestFixtureSkip(row)
+      ? `${row.file}.${row.name}`
+      : null,
   idNamesFile: true,
-  isOf: (row, file) => row.file?.startsWith(`${unittestModule(file)}.`) === true,
+  // `setUpModule` is named with its module alone.
+  isOf: (row, file) => `${row.file ?? ""}.`.startsWith(`${unittestModule(file)}.`),
   oneByOne: () => true,
   doneFiles: unittestDoneFiles,
   skippedItself: () => true,

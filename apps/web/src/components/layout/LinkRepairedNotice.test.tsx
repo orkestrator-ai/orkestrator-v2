@@ -18,10 +18,13 @@ import { portalStore } from "@/lib/portal/portal-store";
 import { LinkRepairedNotice } from "./LinkRepairedNotice";
 
 const success = toast.success as unknown as ReturnType<typeof mock>;
+const warning = toast.warning as unknown as ReturnType<typeof mock>;
 /** Machines whose repair nobody was told of yet, as the command node keeps them. */
 let untold: Set<string>;
 let taken: string[];
 let failing: boolean;
+/** The machines refuse their link now. */
+let refusing: boolean;
 let visibility: DocumentVisibilityState;
 let visible: ReturnType<typeof spyOn>;
 
@@ -29,6 +32,7 @@ beforeEach(() => {
   untold = new Set(["bk_shed"]);
   taken = [];
   failing = false;
+  refusing = false;
   visibility = "visible";
   visible = spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   portalStore.store.setState(portalStore.store.getInitialState(), true);
@@ -58,7 +62,11 @@ function install() {
           view: {
             nodeId: backendId,
             displayName: name,
-            connection: { state: "connected", epoch: 1 },
+            connection: {
+              state: "connected",
+              epoch: 1,
+              ...(refusing ? { linkRefused: true } : {}),
+            },
             ...(untold.has(backendId!) ? { linkRepairedAt: "2027-01-02T00:00:00.000Z" } : {}),
           },
           available: true,
@@ -109,6 +117,19 @@ test("names the repaired machine once, also when the machines change again or an
   await changed();
   await waitFor(() => expect(reads()).toBeGreaterThan(before));
   expect(success).toHaveBeenCalledTimes(1);
+});
+
+test("says that the link needs repair when the machine has refused it again since", async () => {
+  refusing = true;
+  show(2);
+  await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+  const [title, { description }] = warning.mock.calls[0]! as [string, { description: string }];
+  expect(title).toBe("The link to Shed needs repair again");
+  expect(description).toContain("Settings → Machines");
+  expect(description).not.toContain("nothing for you to do");
+  await changed();
+  expect(warning).toHaveBeenCalledTimes(1);
+  expect(success).not.toHaveBeenCalled();
 });
 
 test("waits until the user looks at the window", async () => {

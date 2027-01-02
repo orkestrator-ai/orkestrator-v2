@@ -84,7 +84,7 @@ export class NodeLinkRepair {
   /** The connection each link was last looked at on, and the links it was tried for. */
   private readonly looked = new WeakMap<RepairableLink, number>();
   private readonly tried = new WeakSet<RepairableLink>();
-  /** Tried, and the connection was lost before it was known whether that worked. */
+  /** Tried, and the connection was lost before it was certain whether that worked. */
   private readonly unfinished = new WeakSet<RepairableLink>();
 
   constructor(private readonly deps: NodeLinkRepairDeps) {}
@@ -92,16 +92,22 @@ export class NodeLinkRepair {
   async repair(nodeId: unknown, accepted: unknown): Promise<NodeLinkRepairResult> {
     const link = await this.deps.link(nodeId);
     // The user need not know that one runs: wait, then see what is left to do.
-    await this.automatic.get(link.nodeId);
+    // One that ends on a newer connection starts the next before this resumes.
+    for (let run = this.automatic.get(link.nodeId); run; run = this.automatic.get(link.nodeId))
+      await run;
     if (this.running.has(link.nodeId))
       throw new Error(`The link of ${link.displayName} is already being repaired.`);
     this.running.add(link.nodeId);
-    this.unfinished.delete(link);
+    const unfinished = this.unfinished.delete(link);
     try {
       const agreed = Array.isArray(accepted) ? accepted : [];
       return await (staysAttached(link)
         ? this.replaceProof(link, agreed)
         : this.detachAndAttach(link, agreed));
+    } catch (error) {
+      // Still not certain, so the user is still to be told if the automatic one worked.
+      if (unfinished) this.unfinished.add(link);
+      throw error;
     } finally {
       this.running.delete(link.nodeId);
     }
@@ -176,8 +182,31 @@ export class NodeLinkRepair {
       log.info("link.auto-repair-held", { nodeId, reason: outcome });
       return;
     }
-    await this.assertAccepted(link);
-    await this.repaired(nodeId);
+    if (await this.confirmed(link)) await this.repaired(nodeId);
+  }
+
+  /**
+   * After an automatic rebind: whether it is certain now that it worked. The
+   * leaf already said so when it was attached again, so a read that fails for
+   * another reason than the link does not take that back. When the connection
+   * was lost during the read, the next one decides. An error when the leaf
+   * refuses the link.
+   */
+  private async confirmed(link: RepairableLink): Promise<boolean> {
+    const { epoch } = link.view;
+    try {
+      await this.assertAccepted(link);
+      return true;
+    } catch (error) {
+      if (link.view.linkRefused) throw error;
+      log.warn("link.auto-repair-unread", {
+        nodeId: link.nodeId,
+        error: formatLogError(error, { message: false }),
+      });
+      if (link.connected && link.view.epoch === epoch) return true;
+      this.unfinished.add(link);
+      return false;
+    }
   }
 
   private async repaired(nodeId: BackendId): Promise<void> {

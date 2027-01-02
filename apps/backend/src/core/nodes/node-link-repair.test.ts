@@ -658,6 +658,150 @@ describe("a repair without the user", () => {
     }
   }, 30_000);
 
+  /** Has the leaf answer `command` late: after `release`, with what was true when it was asked. */
+  function answerLate(world: World, command: string) {
+    const real = world.commands.get(command)!;
+    const reached = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    world.commands.set(command, async (...args) => {
+      world.commands.set(command, real);
+      const answer = await real(...args);
+      reached.resolve();
+      await held.promise;
+      return answer;
+    });
+    return { reached: reached.promise, release: held.resolve };
+  }
+
+  test("is not allowed by an answer that an earlier connection was given late", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const late = answerLate(world, "attach_controller");
+    const reattached = world.link.reattach();
+    await late.reached;
+    const real = world.commands.get("attach_controller")!;
+    world.commands.set("attach_controller", async (...args) => {
+      const { boundLinkStable: _, ...answer } = (await real(...args)) as AttachControllerResult;
+      return answer;
+    });
+    await reconnect(world);
+    late.release();
+    await reattached;
+    expect(refused(world)).toBe(true);
+    expect(world.link.boundToUnmarkedProof).toBe(false);
+    const seen = watch(world);
+    const { calls, byItself } = repairOf(world);
+    await byItself();
+    expect(seen).toEqual([]);
+    expect(calls).toEqual([]);
+  }, 15_000);
+
+  test("ends what the leaf said before when a later answer on the connection leaves it out", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    expect(world.link.boundToUnmarkedProof).toBe(true);
+    world.commands.set("attach_controller", async () => ({ nodeId: "bk_leaf", mode: "leaf" }));
+    await world.link.reattach();
+    expect(refused(world)).toBe(true);
+    expect(world.link.boundToUnmarkedProof).toBe(false);
+  }, 15_000);
+
+  test("is not undone by a refusal from before it that arrives after it", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const late = answerLate(world, "attach_controller");
+    const reattached = world.link.reattach();
+    await late.reached;
+    const { calls, byItself } = repairOf(world);
+    await byItself();
+    expect(refused(world)).toBe(false);
+    late.release();
+    await reattached;
+    expect(refused(world)).toBe(false);
+    expect(calls).toEqual(["tell bk_leaf"]);
+  }, 15_000);
+
+  /** Runs `read` for the next diagnostics read after the leaf was attached again. */
+  function onFinalRead(world: World, read: () => unknown) {
+    const attach = world.commands.get("attach_controller")!;
+    const diagnostics = world.commands.get("get_node_diagnostics")!;
+    world.commands.set("attach_controller", (...args) => {
+      world.commands.set("attach_controller", attach);
+      world.commands.set("get_node_diagnostics", async () => {
+        world.commands.set("get_node_diagnostics", diagnostics);
+        return read();
+      });
+      return attach(...args);
+    });
+  }
+
+  for (const [name, read] of [
+    [
+      "fails",
+      () => {
+        throw new Error("busy");
+      },
+    ],
+    ["cannot be read", () => ({})],
+  ] as const)
+    test(`is told once when only the final read ${name}`, async () => {
+      const world = await pair(undefined, false);
+      await bindToLostProof(world);
+      onFinalRead(world, read);
+      const seen = watch(world);
+      const { calls, byItself } = repairOf(world);
+      await byItself();
+      expect(refused(world)).toBe(false);
+      expect(calls).toEqual(["tell bk_leaf"]);
+      await reconnect(world);
+      await byItself();
+      expect(await world.link.invoke("get_node_diagnostics", {})).toBeDefined();
+      expect(calls).toEqual(["tell bk_leaf"]);
+      expect(seen.filter((command) => command === "detach_controller")).toHaveLength(1);
+    }, 15_000);
+
+  test("is told on the next connection when this one is lost during the final read", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    onFinalRead(world, () => {
+      world.link.stop("connecting");
+      throw new Error("lost");
+    });
+    const seen = watch(world);
+    const { calls, run, byItself } = repairOf(world);
+    await byItself();
+    expect(calls).toEqual([]);
+    // The user's own attempt cannot reach the machine either, and settles nothing.
+    await expect(run()).rejects.toThrow("could not be asked");
+    await world.link.start();
+    for (let i = 0; i < 2; i += 1) await byItself();
+    expect(refused(world)).toBe(false);
+    expect(calls).toEqual(["tell bk_leaf"]);
+    expect(seen.filter((command) => command === "detach_controller")).toHaveLength(1);
+  }, 15_000);
+
+  test("is not told when another client took the binding meanwhile", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const real = world.commands.get("attach_controller")!;
+    world.commands.set("attach_controller", async (...args) => {
+      world.commands.set("attach_controller", real);
+      await bearer(
+        world,
+        "attach_controller",
+        { controllerId: SELF, displayName: "Desk" },
+        proofOf(SELF, FOREIGN),
+      );
+      return real(...args);
+    });
+    const { calls, byItself } = repairOf(world);
+    await byItself();
+    await reconnect(world);
+    await byItself();
+    expect(refused(world)).toBe(true);
+    expect(calls).toEqual([]);
+  }, 15_000);
+
   test("looks once per connection, and again on the next one", async () => {
     const world = await pair(undefined, false);
     await bindToLostProof(world);
@@ -699,6 +843,22 @@ describe("a repair without the user", () => {
     const automatic = byItself();
     expect(await run()).toEqual({ outcome: "not-needed", ends: [] });
     await automatic;
+  }, 15_000);
+
+  test("the user's Repair link also waits for the one that a reconnect starts next", async () => {
+    const world = await pair(undefined, false);
+    await bindToLostProof(world);
+    const late = answerLate(world, "get_remote_access");
+    const { calls, run, byItself } = repairOf(world);
+    const automatic = byItself();
+    await late.reached;
+    const user = run();
+    await reconnect(world);
+    expect(world.link.boundToUnmarkedProof).toBe(true);
+    late.release();
+    expect(await user).toEqual({ outcome: "not-needed", ends: [] });
+    await automatic;
+    expect(calls).toEqual(["tell bk_leaf"]);
   }, 15_000);
 });
 

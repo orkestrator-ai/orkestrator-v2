@@ -84,7 +84,8 @@ const repairEnds = (refusedMode ?? "").split(",").filter(Boolean);
 let linkRefused = refusedMode !== null;
 
 // `?repaired`: the command node repaired the link to the other machine by itself,
-// and tells it once. Kept across a reload, as the command node does.
+// and tells it once. Kept across a reload, as the command node does. With `refused`
+// too, that machine has refused its link again since.
 const repairedMode = new URLSearchParams(window.location.search).has("repaired");
 const REPAIR_TAKEN_KEY = "machines-fixture-repair-taken";
 
@@ -504,7 +505,7 @@ function installMachinesFixture() {
                       {
                         nodeId: deskNode.nodeId,
                         view: {
-                          ...deskNode,
+                          ...(linkRefused ? refusedDeskNode : deskNode),
                           ...(sessionStorage.getItem(REPAIR_TAKEN_KEY)
                             ? {}
                             : { linkRepairedAt: "2027-01-02T00:00:00.000Z" }),

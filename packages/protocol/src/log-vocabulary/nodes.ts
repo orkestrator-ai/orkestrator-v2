@@ -43,6 +43,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
         "A node with an old temporary link proof was not repaired by itself; `reason` says what the user has to decide about. Repair link stays.",
       "link.auto-repair-failed":
         "Repairing a node's link by itself failed. It is not tried again once the node was asked to let go of its proof; Repair link stays.",
+      "link.auto-repair-unread":
+        "A node accepted its link again after this command node repaired it by itself, but its logs could not be read to check that.",
       "link.auto-repair-notice-failed":
         "A node's link was repaired by itself, but the notice for the user could not be saved.",
       "settings.send-failed": "Settings could not be sent to a node.",

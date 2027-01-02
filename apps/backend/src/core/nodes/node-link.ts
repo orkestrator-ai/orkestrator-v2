@@ -393,8 +393,13 @@ export class NodeLink {
     const active = this.active;
     const token = this.record.credential?.token;
     if (!active || !token || !this.connected) return;
+    const { attempt, epoch } = this;
     try {
-      await this.attach(active.opened.baseUrl, token);
+      await this.attach(active.opened.baseUrl, token, {
+        active,
+        // A repair meanwhile keeps the route, but changes what the leaf is bound to.
+        current: () => this.active === active && this.attempt === attempt && this.epoch === epoch,
+      });
     } catch {
       // Unreachable or refused now: the link's own heartbeat and reconnects decide.
     }
@@ -492,7 +497,11 @@ export class NodeLink {
         return released.keyTrusted ? "key-trusted" : "lasting-proof";
       }
       // `active`: a link stopped, forgotten or rerouted by now attaches nothing.
-      const attached = await this.attach(baseUrl, token, { active, timeoutMs: REBIND_TIMEOUT_MS });
+      const attached = await this.attach(baseUrl, token, {
+        active,
+        timeoutMs: REBIND_TIMEOUT_MS,
+        current: () => this.active === active,
+      });
       if (attached.state.status !== "attached")
         throw new NodeUnavailableError(attached.message ?? "The node refused the attachment.");
       if (this.active !== active)
@@ -772,7 +781,9 @@ export class NodeLink {
           this.fail("needs-update", needsUpdate(), false);
           return;
         }
-        const attachment = await this.attach(opened.baseUrl, token);
+        const attachment = await this.attach(opened.baseUrl, token, {
+          current: () => attempt === this.attempt,
+        });
         if (attempt !== this.attempt) {
           opened.release();
           return;
@@ -857,7 +868,18 @@ export class NodeLink {
   private async attach(
     baseUrl: string,
     token: string,
-    options: { timeoutMs?: number; active?: ActiveRoute } = {},
+    {
+      current,
+      ...options
+    }: {
+      timeoutMs?: number;
+      active?: ActiveRoute;
+      /**
+       * Whether the answer is still about the connection it was asked on. A late
+       * one says nothing about the next: it must not allow a repair there.
+       */
+      current: () => boolean;
+    },
   ): Promise<{ state: NodeAttachmentState; mode?: NodeMode; message?: string }> {
     const info = await this.deps.attachInfo();
     const proof = await this.linkProof();
@@ -875,11 +897,13 @@ export class NodeLink {
         },
         { ...options, proof },
       );
-      if (typeof result?.linkAccepted === "boolean")
-        this.noteLink(
-          !result.linkAccepted,
-          !result.linkAccepted && result.boundLinkStable === false,
-        );
+      if (current()) {
+        if (proof) this.proofOffered = true;
+        // An answer that does not say which proof is bound ends what an earlier one said.
+        const refused =
+          typeof result?.linkAccepted === "boolean" ? !result.linkAccepted : this.linkRefused;
+        this.noteLink(refused, result?.linkAccepted === false && result.boundLinkStable === false);
+      }
       return {
         state: {
           status: "attached",
@@ -1049,7 +1073,6 @@ export class NodeLink {
       ) {
         throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
-      if (proof && command === "attach_controller") this.proofOffered = true;
       if (command === "get_node_diagnostics") {
         if (withholdsForLink(payload.result)) {
           if (proof) this.noteLink(true);

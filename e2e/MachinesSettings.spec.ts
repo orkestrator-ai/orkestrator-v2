@@ -658,3 +658,27 @@ for (const width of [390, 1280]) {
     await expect(notice).toHaveCount(0);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`a repaired link that is refused again is not told as working at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/machines-settings?repaired&refused&machineName=Shed");
+    const notice = page
+      .getByRole("listitem")
+      .filter({ hasText: "The link to Shed needs repair again" });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("Settings → Machines");
+    await expect(notice).not.toContainText("nothing for you to do");
+    await expect(page.getByRole("button", { name: /^Repair link to/ })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = (await notice.boundingBox())!;
+        return box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 900;
+      })
+      .toBe(true);
+    await notice.getByRole("button", { name: "OK" }).click();
+    await expect(notice).toHaveCount(0);
+  });
+}

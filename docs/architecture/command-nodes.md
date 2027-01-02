@@ -1421,7 +1421,8 @@ when all of this holds:
   connection (`linkAccepted: false`).
 - In the same answer it said that the proof it holds has no mark of a lasting
   one (`boundLinkStable: false`). A leaf that leaves the field out cannot say,
-  and is left to the user.
+  and is left to the user. An answer that arrives after its connection ended, or
+  after a repair on it, is ignored, so it cannot allow a repair on the next one.
 - It has the `node-link-release` capability, so it stays attached and no ticket
   change, message or file transfer is at risk. An older leaf would have to detach.
 - It trusts no key for this command node. Steps 1 and 2 above run as for the
@@ -1439,10 +1440,14 @@ The command node looks once per connection. It asks a leaf to let go at most
 once while its process runs and the machine stays registered, whether that
 worked or not: a failed attempt drops the connection, so a try on every
 connection would be a loop. If only the answer was lost, the next connection
-attaches with the current proof, and that counts as repaired. Nor can two command nodes take a binding from each
-other in turns, because a repaired binding is a lasting one. After a failure,
-or when a loss was found, **Repair link** is offered as before. A user who
-presses it while an automatic repair runs waits for that one.
+attaches with the current proof, and that counts as repaired. So does a leaf that
+took the proof but whose logs could then not be read for another reason than the
+link (`link.auto-repair-unread` in the log). If the connection was lost during
+that read, the next one decides. Nor can two command nodes take a binding from
+each other in turns, because a repaired binding is a lasting one. After a
+failure, or when a loss was found, **Repair link** is offered as before. A user
+who presses it while an automatic repair runs waits for that one, and for the one
+that a reconnect starts after it.
 
 The command node writes `link.auto-repaired`, `link.auto-repair-held` or
 `link.auto-repair-failed` to its log, with the machine's ID and no proof or
@@ -1450,9 +1455,11 @@ token. It keeps the time of a repair in the registry record
 (`linkRepairedAt`) until a window takes it with
 `take_node_link_repair_notice {nodeId}`. Only the first caller is answered
 `taken: true`, and that window names the machine in a notice that stays until it
-is closed (`LinkRepairedNotice`). A hidden window does not ask, so the notice
-waits until the user looks at the app, also across a restart of the command
-node. If the answer to that one call is lost, the notice is not shown again.
+is closed (`LinkRepairedNotice`). If the machine refuses its link again by then,
+the notice says that instead and points to Settings → Machines. A hidden window
+does not ask, so the notice waits until the user looks at the app, also across a
+restart of the command node. If the answer to that one call is lost, the notice
+is not shown again.
 
 **What an attacker gains.** The leaf's rules for a binding are unchanged.
 `linkOnly` clears no more than the detach any holder of the gateway token can

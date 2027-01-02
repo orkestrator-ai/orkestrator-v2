@@ -96,6 +96,7 @@ import { assertNoOutstandingDelegation } from "../coordinator/worker-mail.js";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
 import type { CommandRegistrar } from "./registry-types.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 /**
  * A command node's coordinator acting on a node it controls, with the same
@@ -260,7 +261,9 @@ export async function coordinatorNodeTarget(
     environment: async (environmentId: string) => {
       const value = await call<unknown>("get_environment", { environmentId });
       if (!record(value) || value.projectId !== project.ref.projectId) {
-        throw new Error("That environment does not belong to this project on that node.");
+        throw new Error(
+          missingEnvironmentMessage(environmentId, { nodeId, name: node.view.displayName }),
+        );
       }
       if (value.projectHome === true) {
         throw new Error("The node's project checkout is not a worker environment.");
@@ -719,9 +722,10 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
       : await context.storage.getEnvironment(environmentId);
     if (!record(environment) || environment.projectId !== (target?.projectId ?? caller.projectId)) {
       throw new Error(
-        target
-          ? "That environment does not belong to this project on that node."
-          : "That environment does not belong to this project.",
+        missingEnvironmentMessage(
+          environmentId,
+          target ? { nodeId: target.nodeId, name: target.nodeName } : undefined,
+        ),
       );
     }
     if (environment.projectHome !== true)
@@ -996,7 +1000,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
     if (nodeId === self) {
       const environment = await context.storage.getEnvironment(environmentId);
       if (!environment || environment.projectId !== caller.projectId) {
-        throw new Error("That environment does not belong to this project.");
+        throw new Error(missingEnvironmentMessage(environmentId));
       }
     } else {
       const target = await coordinatorNodeTarget(context, caller, nodeId);

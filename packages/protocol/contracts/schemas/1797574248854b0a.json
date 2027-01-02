@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:1797574248854b0a0f7b3f31df881bfdcb0cbdca4cf2a7c9f938b1c08dd7311b",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "filter": {
+          "type": "string"
+        },
+        "lines": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "lookFor": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "type": "boolean"
+        },
+        "machineOnly": {
+          "type": "boolean"
+        },
+        "omitHeartbeats": {
+          "type": "boolean"
+        },
+        "regex": {
+          "type": "boolean"
+        },
+        "setup": {
+          "type": "boolean"
+        },
+        "since": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

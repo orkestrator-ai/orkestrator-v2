@@ -53,6 +53,7 @@ import {
   HostMaintenanceSnapshotSchema,
   HostRestartImpactSchema,
   HostTaskSchema,
+  HostRestartJobResultSchema,
   HostUpdateJobResultSchema,
   MachineLoadReportSchema,
   ProgressiveReadMetricsSchema,
@@ -377,6 +378,37 @@ export const cancelHostUpdateCommand = defineCommand({
   read: false,
   args: Schema.Struct({ jobId: optionalUnknown }),
   result: HostUpdateJobResultSchema,
+  critical: ["jobId"],
+});
+
+/**
+ * Restarts Orkestrator on this host, without updating it. `requestId` is
+ * required: the same one again answers with the same job and never restarts
+ * a second time.
+ */
+export const requestHostRestartCommand = defineCommand({
+  domain: systemDomain,
+  name: "request_host_restart",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    requestId: Schema.String,
+    drain: optionalUnknown,
+    maxWaitSeconds: optionalUnknown,
+  }),
+  result: HostRestartJobResultSchema,
+  critical: ["requestId", "drain"],
+});
+
+export const cancelHostRestartCommand = defineCommand({
+  domain: systemDomain,
+  name: "cancel_host_restart",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({ jobId: Schema.String }),
+  result: HostRestartJobResultSchema,
   critical: ["jobId"],
 });
 
@@ -884,6 +916,8 @@ export const SYSTEM_COMMANDS = [
   requestHostUpdateCheckCommand,
   requestHostUpdateCommand,
   cancelHostUpdateCommand,
+  requestHostRestartCommand,
+  cancelHostRestartCommand,
   startHostToolchainRepairCommand,
   startHostImageUpdateCommand,
   setHostUpdateChannelCommand,

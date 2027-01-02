@@ -132,6 +132,21 @@ afterEach(() => {
 });
 
 describe("event loop stall monitor", () => {
+  test("keeps the longest recent pause, however short, and how long it has watched", () => {
+    const { monitor, tick, advance } = harness();
+    expect(monitor.longestPause(300_000)).toEqual({ lagMs: null, coveredMs: 0 });
+    tick(40);
+    tick(700);
+    tick(10);
+    // None of these is long enough to count as a stall.
+    expect(monitor.snapshot().stalls).toBe(0);
+    expect(monitor.longestPause(300_000)).toEqual({ lagMs: 700, coveredMs: 2_250 });
+    advance(20 * 60_000);
+    expect(monitor.longestPause(300_000)).toEqual({ lagMs: null, coveredMs: 300_000 });
+    expect(monitor.longestPause(3_600_000).lagMs).toBe(700);
+    monitor.stop();
+  });
+
   test("counts late ticks by bucket and logs a stall with its length and end time", () => {
     const run = harness();
     monitor = run.monitor;

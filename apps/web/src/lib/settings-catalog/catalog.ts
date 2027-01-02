@@ -454,7 +454,8 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     id: "machines.list",
     section: "machines",
     label: "Machines",
-    description: "Add, connect, reorder and update the machines this command node controls.",
+    description:
+      "Add, connect, reorder, update and restart the machines this command node controls.",
     aliases: [
       "add machine",
       "remote",
@@ -462,6 +463,7 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
       "ssh route",
       "https address",
       "update machines",
+      "restart Orkestrator",
       "node logs",
       "machine diagnostics",
     ],

@@ -17,6 +17,11 @@
  * The desktop passes the variable through to agent-test backends
  * (`AGENT_TEST_SAFE_ENV_NAMES` in `apps/desktop/electron/backend-process.ts`).
  *
+ * The automatic install of missing agent tools is `off` by the same rule: a
+ * backend that is not agent-test flavoured would download the real pinned tools
+ * into the profile a few seconds after it is ready, and then run those in place
+ * of a spec's fakes.
+ *
  * The runner is usually an agent the production app launched, so the base is
  * first stripped of that app's addresses and directories (its agent MCP URL,
  * agent-account `CLAUDE_CONFIG_DIR`, toolchain CLI paths, `ORKESTRATOR_*`
@@ -32,6 +37,10 @@ import type { BackendProcess } from "../../apps/desktop/electron/backend-process
 import { scrubProfileEnvironment } from "../../apps/desktop/scripts/dev/profile-environment";
 
 export const HOST_REACHABILITY_CHECK_ENV = "ORKESTRATOR_HOST_REACHABILITY_CHECK";
+export const AUTOMATIC_TOOL_INSTALL_ENV = "ORKESTRATOR_AUTOMATIC_TOOL_INSTALL";
+
+/** `off` unless the spec passes its own value, whatever the runner's shell has. */
+const OFF_BY_DEFAULT = [HOST_REACHABILITY_CHECK_ENV, AUTOMATIC_TOOL_INSTALL_ENV] as const;
 
 export function electronSpecEnvironment(
   base: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>,
@@ -39,13 +48,13 @@ export function electronSpecEnvironment(
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(scrubProfileEnvironment(base).env)) {
-    if (value !== undefined && name !== HOST_REACHABILITY_CHECK_ENV) result[name] = value;
+    if (value !== undefined) result[name] = value;
   }
   for (const [name, value] of Object.entries(overrides)) {
     if (value === undefined) delete result[name];
     else result[name] = value;
   }
-  result[HOST_REACHABILITY_CHECK_ENV] = overrides[HOST_REACHABILITY_CHECK_ENV] ?? "off";
+  for (const name of OFF_BY_DEFAULT) result[name] = overrides[name] ?? "off";
   return result;
 }
 

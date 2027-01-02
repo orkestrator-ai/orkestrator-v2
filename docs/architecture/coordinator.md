@@ -702,7 +702,8 @@ works across the nodes that node controls:
 - The main coordinator can [read a machine’s setup, logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
   with `get_node_diagnostics` and a connected leaf’s `nodeId`, even without a project copy.
   Without a `nodeId` it reads its own machine, in every mode. Its context tells
-  it to do so before it asks the user to run a command on a machine.
+  it to do so before it asks the user to run a command on a machine. The same
+  read says [what the machine can run and what keeps it busy](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy).
 - Every environment and workflow tool takes an optional `nodeId` and works
   on that node's copy with the same contract as here: launches, jobs,
   prompts and messages open delegations that wake this conversation once,
@@ -750,6 +751,8 @@ works across the nodes that node controls:
   never a second approval; an identical batch still pending is also reused
   without one. With agent messaging off no result message arrives, and the
   tool says so: read the outcome this way.
+- When the user asks, `restart_nodes` restarts Orkestrator on machines; see
+  [Restarting Orkestrator on a machine](#restarting-orkestrator-on-a-machine).
 - `propose_agents_md_update` with `nodeId` saves decisions to that node's
   copy: the user reviews it here, and the pull request is opened there (see
   [Saving decisions to AGENTS.md](#saving-decisions-to-agentsmd)).
@@ -762,7 +765,8 @@ works across the nodes that node controls:
 
 The coordinator's context says whether its node is a command node. A command
 node attached to another runs in leaf mode: its coordinator's context names
-the controlling node, its node tools refuse, and it handles any message as
+the controlling node, its node tools refuse (except `restart_nodes` for its own
+machine), and it handles any message as
 an agent on that node would, launching workers on its own node if that is what
 it takes. Its one cross-node action is mail to the
 command node's coordinator: it answers that coordinator's mail with
@@ -772,6 +776,70 @@ tells it to hand on anything it cannot do from there. Agents on a leaf mail
 the command node's coordinator by default rather than this one
 ([command-nodes.md](command-nodes.md#updates-from-leaves)). Its conversations
 are kept but hidden behind a warning in the project's Coordinator tab.
+
+### Restarting Orkestrator on a machine
+
+`restart_nodes { nodeIds, requestId, now? }` restarts Orkestrator, never the
+computer, on one or more machines
+([host-updates.md](host-updates.md#restarting-without-an-update) says what that
+does to each kind of host). A restart is the user's wish, so:
+
+- **Only the user's own turn may ask.** The backend checks that the running turn
+  was started by the user's message. A turn started by agent mail, a status
+  question, a timer or a schedule is refused, and so is a request from another
+  machine: the command behind the tool (`restart_coordinator_machines`) is never
+  routed, and `restart_nodes` cannot be scheduled.
+- **Nothing running: it restarts at once**, with no further question.
+- **Work running: it waits** until no agent or pipeline is working, up to 24
+  hours, and restarts nothing if that time passes.
+- **`now: true` with work running asks the user** in the dialog that deletions
+  use ([`MachineRestartApprovalDialog.tsx`](../../apps/web/src/components/federation/MachineRestartApprovalDialog.tsx)).
+  It names what is interrupted on each machine. Work that could not be read
+  counts as running. Without running work `now` changes nothing. The
+  confirmation covers the machines where work ran when the user was asked: any
+  other one in the same request still waits for idle.
+
+| The coordinator is told | When |
+| --- | --- |
+| `notRestarted`, with the reason | At once: not connected, an older version, started by hand, an update or restart already in progress |
+| `waitingForWork` | At once: which machines wait |
+| One message with each machine's outcome, and the ones that were not asked | When the last machine has one |
+
+**The run** ([`nodes/machine-restarts.ts`](../../apps/backend/src/core/nodes/machine-restarts.ts))
+is a `restart-machines` node action request, so it is stored. Machines restart
+one after another, the coordinator's own machine last, because it controls the
+others. Progress is saved before each machine is asked, and each is asked with a
+key of its own that its backend remembers: a lost answer or a repeated
+`requestId` never restarts it twice. A machine counts as restarted only once it
+answers with another start time; the message gives that time and its version. One
+that does not come back within 10 minutes is reported with how to restart it by
+hand, and the machines after it are left running, also when this backend stops
+in between. The same holds for one that still answers from the old process 10
+minutes after it said that it restarts, or that does not confirm the request for
+so long.
+
+A confirmed `now` replaces a restart that already waited on that machine, and
+only that one. If it ran before the user confirmed, the machine counts as
+restarted. A different restart that waits there by then is left alone, and the
+machine is reported as not restarted.
+
+The outcome is saved together with the note that its message is owed
+(`mailPendingSince`). A message that could not be delivered is tried again for a
+day, so one restart of this backend does not lose it.
+
+**Its own machine.** The request goes on in the next process, and the message
+then starts a turn in the same conversation. The turn that asked does not count
+as running work, and the restart waits for it to end. The tool gives the way to
+restart by hand beforehand, because nobody could tell the user if this machine
+stayed away. A confirmed `now` waits for that one turn too, since the dialog does
+not name it. A leaf's coordinator can restart only its own machine.
+
+With agent messaging off no message comes, and the tool says so: repeat the call
+with the same `requestId` to read the outcome.
+
+To make room in the tool list (109 tools, 115,450 bytes), the tool that opened a
+review's Address Findings session became `open_multi_review` with
+`addressFindings: true`.
 
 ### Who hears a notice
 
@@ -998,7 +1066,14 @@ avoid, limits on the number of environments, work only some machines suit. Only 
 node the user names overrides them. A coordinator with no connected nodes does not
 get this text.
 
-`list_nodes` gives it what it needs, under `machine` on `self` and on each node:
+A busy disk counts as load, as the processor does. `list_nodes` has no disk
+figures, because each would need a further read of every machine. The context
+therefore tells the coordinator to read `machine` in `get_node_diagnostics` of
+the machine it is about to choose: a disk that is busy most of the time, slow
+writes or long pauses mean that it is busy, also while the processor is idle
+([what the figures mean](command-nodes.md#what-a-machine-can-run-and-what-keeps-it-busy)).
+
+`list_nodes` gives the rest, under `machine` on `self` and on each node:
 
 ```json
 {
@@ -1512,7 +1587,11 @@ What each enforced platform actually does:
   The bridge refuses to run a turn unless app-server echoes the profile back.
   Hosted web search is outside the profile, so its mode is set separately
   (`disabled`, or `cached` when research is on, never `live`), and the bridge
-  refuses a thread unless `config/read` reports that mode.
+  refuses a thread unless `config/read` reports that mode. Its commands run Git
+  with empty user and system settings, because the profile denies those files and
+  macOS makes Git stop on them; the user's settings stay
+  unread, and the profile never grants that file (`codex-config.ts`,
+  `live-coordinator-skills.test.ts`).
 - **Claude** runs with the SDK command sandbox on and `allowUnsandboxedCommands`
   off, a permission mode capped by the deny policy (`plan` while the composer
   is in plan mode, which a fresh coordinator composer selects, otherwise
@@ -1732,7 +1811,8 @@ Orkestrator injects each one itself, never from a file the checkout can edit.
 The coordinator context tells the agent which of these it has, that commands
 and live page fetches are off, and to report a tool as refused only after a
 call was refused. It also says to keep its own work to quick reads and
-lookups and to delegate anything more serious to a worker.
+searches, with `git grep` in a shell (Cursor and Pi coordinators have a search
+tool and no shell), and to delegate anything more serious to a worker.
 
 The agent information panel reads "no network, web search and web fetch off",
 or "no network except hosted web search, web fetch off" when search is
@@ -2933,6 +3013,30 @@ GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
 
+### Arguments that are slightly wrong
+
+Every coordinator tool, the Orkestrator home's included, is registered through
+`forgivingToolServer` (`control-mcp/forgiving-input.ts`), which sits between the
+MCP SDK and the tool's own schema. No tool declares any of this, and the
+published tool list does not grow.
+
+| Argument | A tool that only reads | A tool that changes something |
+| --- | --- | --- |
+| A `requestId` the tool has no use for | Ignored | As its schema does: dropped, or refused with the advice to call again without it. Coordinators are told to send one with every change, and a scheduled action always does |
+| A limit above its maximum (`limit`, `lines`, `max…`) | Lowered to the maximum, and `inputNotes` in the answer says so | Refused |
+| Another field the tool does not have | Refused by name with the fields it takes, also when the tool's schema would drop it | The same |
+| A wrong type, a fraction, a missing field, a value below the minimum, an id or offset out of range | Refused | Refused |
+
+`READ_LIMIT_FIELD` decides which fields are limits. `forgiving-input.test.ts`
+fails when a reading tool gains a bounded number that is neither a limit nor on
+its list of ids and offsets. Operator credentials keep their own rules.
+
+An environment that is not there, or belongs to another project, gets one
+answer from every tool (`core/missing-environment.ts`): it may have been
+deleted, and `list_environments` shows those that exist, with the `nodeId` to
+ask when the call named another machine. The two cases share a text, so the
+answer does not say which it was.
+
 ### Visuals
 
 A coordinator shows a visual in its own conversation. Mermaid and chart fences
@@ -3078,6 +3182,12 @@ own shell stays off the network.
   to a file and line), and `api` (a JSON REST `GET` of `path`, or a GraphQL
   `graphql` document). The backend parses the whole document and admits only
   query operations and their fragments. General API reads stop at redirects.
+  A path may not hold `..`, as written or encoded, with one exception: a
+  comparison, `/repos/<owner>/<name>/compare/<base>...<head>`, of two commits,
+  tags or branches in the project's own repository. The backend checks both
+  sides and builds the path again from them, so neither can lead elsewhere. A
+  comparison in another repository, or with a fork's branch, is refused with
+  the reason.
 - **`github_write`** changes the project's own repository only, as the
   Settings GitHub user: `comment` on an issue or pull request, `update` its
   title, body, state (with optional `stateReason`), labels and assignees, `reviewers`
@@ -3199,7 +3309,10 @@ are returned, with annotation messages cut at 1,000 characters.
 `annotationsTruncated` flags omissions and `annotationsUnavailable` gives an
 error code when a page could not be read. An `api` response is limited to 1 MiB
 before JSON parsing. Answers over 200,000 serialized characters come back as
-the start of the text with `truncated: true`. Errors include bounded GitHub
+the start of the text with `truncated: true`. A comparison may be 16 MiB,
+because it carries patches; over 200,000 characters it comes back without them,
+as its counts, commits (first line of each message) and files, with
+`truncated: true` and a `left_out` note. Errors include bounded GitHub
 validation details with the credential redacted.
 
 The two tools replace eleven, one per read and write, because every tool's
@@ -3303,7 +3416,9 @@ marked `waiting` and stands without another message. The PR is followed, its
 notices come even with status wakes Off, and its `pr-ready` notice says that the
 user already asked. When the PR could not be followed, the request stays and the
 coordinator is told to call merge again in a few minutes instead of waiting to be
-woken. A waiting request ends when:
+woken, also on each later turn while no live follow of the PR wakes it. In every
+other case the answer says that nothing needs to be done now and what wakes the
+coordinator. A waiting request ends when:
 
 - the PR is merged or closed, or its check fails. A failed check of another
   commit, or one read before the user asked again, does not count;
@@ -3645,7 +3760,7 @@ environment- or workflow-taking tool that is in no list:
   ([below](#reading-and-answering-a-workers-plan)). With an answer to a question
   it only asks the user, like the next group.
 - **Not checked, user-approved requests:** `request_root_changes`, `request_environment_deletion`,
-  `request_project_file_update`, `request_env_value_reveal`. The user is already
+  `request_project_file_update`, `request_env_value_reveal`, `restart_nodes`. The user is already
   the one deciding.
 - **The project home** keeps its own rule below, which ends in the user's approval.
 
@@ -5006,7 +5121,7 @@ created resources only; there is no per-resource opt-in.
 structured `notice` (resource kind and ids, state, tone), a subject such as
 "Multi Review api-fix is ready to address", a bounded Markdown body (at most
 eight 400-character detail lines) and the calls that read more or act —
-`get_multi_review`, `address_multi_review`, `open_multi_review_address_findings`,
+`get_multi_review`, `address_multi_review`, `open_multi_review`,
 `resume_multi_review`, `get_build_pipeline`, `resume_build_pipeline`,
 `restart_build_pipeline_step`, `get_graph_run`,
 `get_tab_state`, `get_tab_transcript`, `get_environment`,
@@ -5426,7 +5541,7 @@ navigation: an inactive environment receives the durable tab and selection,
 which its renderer adopts when the user returns.
 
 `open_multi_review` reopens/focuses that root without starting work.
-`open_multi_review_address_findings` opens/focuses the authoritative Address Findings provider session
+With `addressFindings: true` it opens/focuses the authoritative Address Findings provider session
 without sending a turn. `address_multi_review` now opens the root first and
 records the backend's idempotent Address Findings handoff; the supervisor publishes and
 selects Address Findings after confirmed dispatch when the foreground action initiated that
@@ -5476,7 +5591,7 @@ authoritative reconciliation load referenced workflows before installing tabs.
 | Existing control / button family | Durable consequences and disposition |
 | --- | --- |
 | `start_multi_review` / Multi Review | Backend-only and build-gated. No longer offered to coordinators (`RETIRED_COORDINATOR_TOOLS`); `launch_multi_review` adds root-tab publication, focus, readiness checks, reattachment, and truthful recovery. Operator credentials keep their own `start_multi_review` over `review.launch`. |
-| Multi Review open / Open Address Findings session | Added `open_multi_review` and `open_multi_review_address_findings`; operate entirely through backend snapshots and pane persistence. No additional provider turn. |
+| Multi Review open / Open Address Findings session | Added `open_multi_review`, with `addressFindings: true` for the session (a tool of its own until `restart_nodes` needed the room); operate entirely through backend snapshots and pane persistence. No additional provider turn. |
 | `address_multi_review` / Address findings | Upgraded to the complete action above. Existing backend handoff already owns session adoption, turn idempotency, and eventual Address Findings publication; it now selects that tab when published and reports queued/partial outcomes. |
 | `start_build_pipeline` / Build | Already complete: `BuildPipelineService` owns environment provisioning, workflow persistence, Kanban/feature ownership, root-tab creation and selection, with supervisor repair. Reuse it; no duplicate wrapper added. |
 | `pause_build_pipeline`, `resume_build_pipeline`, `cancel_build_pipeline`, `cancel_multi_review` | Backend transitions already durable; these buttons have no required new pane or tab consequence. Resume refuses a pipeline that is not paused. |

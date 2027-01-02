@@ -9,6 +9,8 @@ Any client of a backend can maintain the computer running that backend:
 From there it can:
 - check for and install an Orkestrator update, now or once the host is idle,
   and cancel it before the restart;
+- restart Orkestrator without updating it
+  ([below](#restarting-without-an-update));
 - choose the host's update channel (Stable, Beta or Unstable);
 - repair the pinned agent toolchain;
 - switch `gh` to its newest release;
@@ -26,6 +28,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
   ([`host-maintenance.ts`](../../apps/backend/src/core/host-maintenance.ts))
   keeps one durable document in the `host-maintenance` store. It holds:
   - the current or last update job
+  - the last 50 restart requests, and the keys of older ones
   - a pending check request and the last check
   - the latest dependency task of each kind
   - the pins the next release brings
@@ -67,6 +70,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
 - **Clients use either of two surfaces:**
   - renderer commands: `get_host_maintenance`, `get_host_restart_impact`,
     `request_host_update_check`, `request_host_update`, `cancel_host_update`,
+    `request_host_restart`, `cancel_host_restart`,
     `start_host_toolchain_repair`, `start_host_image_update`,
     `set_host_gh_channel`, `set_host_update_channel`
   - public actions: `host.status`, `host.update.check`, `host.update.apply`,
@@ -294,6 +298,79 @@ For support, each failed attempt is one `updater` `install.failed` entry in the
 domain and code, the reason, and both versions. It holds no paths or error text.
 Attempts that a later one made good are logged too, at the next start, though
 the user is not asked about them.
+
+## Restarting without an update
+
+Orkestrator on a machine can be restarted from any client, or by asking the
+coordinator. Only Orkestrator restarts: never the computer, Docker or a
+container. Host terminals end, as after an update. Build pipelines go on
+afterwards. Any other agent that was working is marked as
+[interrupted](unread-attention.md#planned-stops) and goes on when it gets a
+message.
+
+**From Settings.** **Settings → Machines**, a machine's **Settings**, then
+**Restart…** ([`MachineRestartSection.tsx`](../../apps/web/src/components/settings/machines/MachineRestartSection.tsx)).
+It works for the machine the page is connected to and for every machine that
+one controls, also from a phone. The dialog names the running work and offers:
+
+- **Restart**, when no agent or pipeline is working;
+- **Restart when idle**, which waits and can be cancelled. It never forces: a
+  machine that is not idle within 24 hours is not restarted;
+- **Restart now**, which interrupts the work.
+
+The running work includes the bridges and servers the backend runs on the host,
+which restart with it. They do not count as work to wait for. When an answer is
+lost, pressing the same button again repeats the same request. Pressing the
+other one first takes back a restart that still waits.
+
+The section then says when the machine is back, since when it runs and on which
+version. After 10 minutes without an answer it says that the machine did not
+come back, and how to restart it by hand.
+
+**Through the coordinator.** It calls `restart_nodes`, only in a turn the user
+started. See
+[Restarting Orkestrator on a machine](coordinator.md#restarting-orkestrator-on-a-machine).
+
+**The commands.** `request_host_restart { requestId, drain?, maxWaitSeconds? }`
+and `cancel_host_restart { jobId }` have the same access as
+`request_host_update` (admin). Types and the executor's loop (`runHostRestart`)
+are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
+
+- **A record of its own.** `snapshot.restart` holds whether the host can
+  restart, why not, how to do it by hand (`byHand`), when the backend started
+  and the newest request. It is apart from the update job, so a client that
+  knows only updates never shows a restart as one.
+- **Never twice.** The same `requestId` answers with the request it made, also
+  after the restart. The last 50 are kept with their outcome. Of older ones only
+  the `requestId` is kept, and one sent again is refused. The last 1,000 of those
+  are kept, and every one of the last 30 days: when there are more, a new
+  restart is refused until the oldest has passed that age.
+- **One at a time.** A restart is refused with `busy` while an update or another
+  restart is active, and an update while a restart is.
+- **The sequence.** With `when-idle` the job waits until `isHostIdle`, and fails
+  when that is not seen before its deadline. Five
+  seconds later, in which it can still be cancelled, it is recorded as
+  `restarting` and the process ends. A process still there after three minutes
+  marks the job `failed`. The desktop app keeps a failure that its backend did
+  not take and reports it once the backend answers again, because an active job
+  refuses every later restart and update.
+- **The outcome is checked.** The next backend settles the job when it is
+  ready, as `succeeded` with its own start time and version. Callers compare
+  the start time with the one before.
+
+**How each kind of host restarts:**
+
+| Host | What happens | By hand |
+| --- | --- | --- |
+| Desktop app (macOS, or a Linux AppImage) | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
+| Service (`orkestrator service install`) | The backend marks the restart as planned (`restart-requested`) and shuts down; its launcher starts the same release. It counts as no failed start, so nothing is rolled back. | `systemctl --user restart` or `launchctl kickstart -k`, with the unit's name |
+| Portable worker | The same, inside its container. The container and the `ork-worker` command stay as they are. | `ork-worker stop`, then `ork-worker` |
+| Desktop app from a pacman package | It is refused and keeps running: only an app that updates itself can restart itself. | Quit the app and open it again |
+| Started by hand or in development | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |
+
+**Limits.** A machine on a version before this has no `snapshot.restart`.
+Settings and the coordinator then say that it cannot be asked and that an update
+restarts it too. A machine that is not connected cannot be asked either.
 
 ## Standalone service
 
@@ -535,7 +612,7 @@ before the launcher rolled it back does not get its database restored.
 
 | Task | What it does | Takes effect |
 | --- | --- | --- |
-| `toolchain-repair` | Installs missing or corrupt pinned binaries through the shared manager, under its install lock. Settings offers it as **Install** on a provider whose tool is missing, and as **Repair agent tools**. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once, for what starts afterwards ([below](#when-a-new-set-of-tools-takes-effect)). |
+| `toolchain-repair` | Installs missing or corrupt pinned binaries through the shared manager, under its install lock. The backend starts it by itself when an enabled provider has no tool ([below](#when-tools-are-downloaded)). Settings offers it as **Install** on a provider whose tool is missing, and as **Repair agent tools**. A desktop-hosted backend leaves `bin/current` alone; a standalone one moves it. | At once, for what starts afterwards ([below](#when-a-new-set-of-tools-takes-effect)). |
 | `image-update` | Pulls `ghcr.io/orkestrator-ai/orkestrator-v2:<backend version>`, requires `compatible`, and tags it as the configured image. Lists environments whose container runs another image. Also started (or joined) automatically by `ensureEnvironmentImage` when a container create finds the default image missing, before it takes an admission slot; a custom `--docker-image` is never pulled. The image panel in Settings → Docker offers the same download. | New environments. Rebuild existing ones from their environment menu. |
 | `gh-update` | `latest`: downloads the newest `gh` release, checks it against GitHub's published `gh_<v>_checksums.txt`, probes `--version`, and installs it under `toolchains/gh-latest/<v>`. `pinned`: goes back to the managed pin. Unqualified. | At once (`runtime.gitHubCli`, this backend's `GitHubCliSelection`). Re-applied at startup from the stored channel. |
 
@@ -554,6 +631,71 @@ before the launcher rolled it back does not get its database restored.
   `FORCE_AUTOUPDATE_PLUGINS=1` so the user's plugins still update. A `claude`
   on PATH is the user's own and is left alone.
 
+### When tools are downloaded
+
+Always at the versions the running release pins, with the same host, size and
+digest checks:
+
+- **Before Orkestrator starts**, for the providers enabled in the data
+  directory's own file: by the desktop app, and by the launcher of a standalone
+  service when it installs or updates a release.
+- **When a provider is enabled while it runs**, by the machine itself.
+- **When somebody presses Install or Repair**, or runs
+  `orkestrator toolchain install`.
+
+`AutomaticToolInstaller`
+([`automatic-tool-install.ts`](../../apps/backend/src/core/automatic-tool-install.ts))
+is the second case. One rule covers every way a provider comes to be enabled:
+when the settings this backend works with (`loadConfig`) need an agent tool that
+the set in use lacks, it starts the `toolchain-repair` task. It compares the two
+once after the backend is ready and after every `config` change; no timer polls.
+No client is involved, so a connected machine does it with no window open on it.
+
+- **Changes close together are one install.** It waits until the list of missing
+  tools has stayed the same for 3 seconds. A provider enabled during a download
+  gets its own install after it.
+- **Nothing waits for it.** Saving settings, starting Orkestrator and running
+  agents go on. Unlike a repair, it does not force every installed file to be
+  hashed again: it relies on the verification stamps, as a start does. Files
+  whose stamp is missing, out of date or too old are still hashed. A download is
+  always verified.
+- **Attempts are limited.** After a failure it tries again after 1, 5 and 30
+  minutes, then stops, with one warning in the log. The task's `error` has the
+  reason and, while another attempt is due, its `result.nextAttemptAt` the
+  time, also when it was a person's **Try again** that failed meanwhile. A
+  changed list of missing tools or a restart starts afresh. An internet
+  connection that comes back does not: press Install.
+- **Settings that cannot be read are read again** after the same pauses, because
+  a change is announced only once. Then it waits for the next change.
+- **It waits for a task that already runs**, whoever started it, and then looks
+  again at what is still missing.
+- **A provider's own copy on `PATH` does not count as its tool**, as at
+  start-up. The copy stays in use until the managed one is there.
+- **A supplied tool directory is left alone.** While the backend runs on a
+  directory that is not under its own `toolchains/bin` (an explicit
+  `--toolchain-bin-dir` or `ORKESTRATOR_TOOLCHAIN_BIN`), nothing is installed by
+  itself, since an install moves the backend to its own pinned set. Install does
+  that when a person asks for it; from then on, until the restart, missing tools
+  are installed as usual.
+- **Disabling a provider removes nothing** while Orkestrator runs.
+- **Stopping the backend cancels it.** A partial download is resumed later.
+
+It is off in an isolated test profile (`--runtime-flavor agent-test`), which
+keeps to the tools it was started with, and with
+`ORKESTRATOR_AUTOMATIC_TOOL_INSTALL=off` in the backend's environment. Install
+works in both.
+
+**A connected machine takes over providers newly enabled on its command node**,
+and downloads their tools itself. It does so at once while it is connected, when
+it connects again after it was offline, and for the command node's whole list
+when it is added. The provider is then enabled in the machine's own settings, so
+the next start has the tool too. Each machine still has its own list: choose a
+machine in Settings to enable or disable a provider only there. One disabled
+there is not enabled again by other changes on the command node. The exact rules
+and limits, also for machines connected before this behaviour, are in
+[command-nodes.md](command-nodes.md#settings). An isolated test profile takes the
+provider over as well but downloads nothing.
+
 ### When a new set of tools takes effect
 
 Each set of tools has its own directory, `toolchains/bin/<digest>`. A repair
@@ -569,8 +711,8 @@ to it by itself (`startToolchainRepair` in
 - **What already runs keeps its program.** The old directory stays, and this
   process holds the leases on the old versions until it exits, so they are not
   pruned.
-- **It adds and never removes.** The set is the enabled platforms' tools plus
-  every tool the running set has (`keep`), all at this release's pins. A
+- **It adds and never removes.** The set is the tools of the platforms enabled
+  in the settings in effect, plus every tool the running set has (`keep`), all at this release's pins. A
   disabled platform's tool is left out at the next start, not before.
 - **`gh` cannot stop a provider's install.** When the running set has no `gh`,
   a `gh` that fails to download is logged and left out, as at start-up. One the
@@ -606,8 +748,14 @@ OpenCode, Grok and Antigravity never use a copy on `PATH`.
 
 **A provider's own section in Settings** shows its tool on the machine chosen
 there (`ManagedToolSection.tsx`): installed with its version, or not installed
-with an **Install** button, the running task's step, or why it failed with
-**Try again**. It reads the tool's stated `source`, and uses the same command,
+with an **Install** button, the running task's step with how much of the
+download is here, or why it failed with **Try again** and, when the machine
+tries again by itself, in how many minutes. An install the machine started looks
+the same as one from the button. A provider that uses a copy on `PATH` shows the
+same progress, and **Restart needed** when the backend could not move to the
+managed tool. The page follows a missing tool for as long as it is open, and a
+copy on `PATH` only while an install runs, is due or waits for a restart, plus a
+few reads after opening. It reads the tool's stated `source`, and uses the same command,
 and so the same permission, as the repair.
 
 **Settings → Machines** lists every machine; a machine's **Updates** button
@@ -621,7 +769,9 @@ unmanaged or off its pin, or its container image is incompatible
 which shows:
 - the running and newest versions, the update channel, and the updater;
 - the job, with Cancel;
-- the confirmation, with the restart impact and the wait-until-idle choice;
+- the confirmation, with the restart impact
+  ([`restart-impact.ts`](../../apps/web/src/components/settings/restart-impact.ts))
+  and the wait-until-idle choice;
 - the tools table, with the next release's pins and Repair;
 - the `gh` channel switch;
 - the image, with its outdated environments and Pull. Each outdated
@@ -643,7 +793,7 @@ registered node go through it with `invoke_on_node`, so a client can update
 any machine the command node controls. `useMachineMaintenance` follows the
 command node's own `host-maintenance-updated` events and rehydrates on every
 reconnect; another node's events stay on that node, so its snapshot is read
-every few seconds while an update or task runs and every 20 seconds
+every few seconds while an update, restart or task runs and every 20 seconds
 otherwise. Both ignore older revisions and re-read the live readings when a
 task finishes. `useHostMaintenance` does the same for the window's own
 backend, for the banner.

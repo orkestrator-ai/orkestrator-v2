@@ -67,3 +67,12 @@ test("check reports preserve a valid channel and reject an unknown one", () => {
   expect(parseHostUpdaterReport(report)).toEqual(report);
   expect(parseHostUpdaterReport({ ...report, channel: "canary" })).toBeNull();
 });
+
+test("restart reports keep only the states an executor may report", () => {
+  const report = { type: "restart", jobId: "restart-1", state: "restarting" } as const;
+  expect(parseHostUpdaterReport({ ...report, extra: 1 })).toEqual(report);
+  expect(parseHostUpdaterReport({ ...report, state: "succeeded" })).toBeNull();
+  expect(parseHostUpdaterReport({ ...report, jobId: "no spaces" })).toBeNull();
+  const failed = parseHostUpdaterReport({ ...report, state: "failed", error: "x".repeat(2_000) });
+  expect(failed?.type === "restart" && failed.error?.length).toBe(500);
+});

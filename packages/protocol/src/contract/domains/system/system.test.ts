@@ -46,6 +46,8 @@ const ADMIN = new Set([
   "request_host_update_check",
   "request_host_update",
   "cancel_host_update",
+  "request_host_restart",
+  "cancel_host_restart",
   "start_host_toolchain_repair",
   "start_host_image_update",
   "set_host_update_channel",
@@ -88,6 +90,8 @@ const CRITICAL: Record<string, readonly string[]> = {
   ],
   request_host_update: ["version", "drain"],
   cancel_host_update: ["jobId"],
+  request_host_restart: ["requestId", "drain"],
+  cancel_host_restart: ["jobId"],
   file_bug_report: ["via"],
   create_scheduled_job: ["requestId", "on"],
   update_scheduled_job: ["expectedRevision", "on"],
@@ -95,10 +99,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("system definitions", () => {
-  it("defines the domain's 63 commands once each, since version 1 unless recorded", () => {
+  it("defines the domain's 65 commands once each, since version 1 unless recorded", () => {
     const names = SYSTEM_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(63);
-    expect(new Set(names).size).toBe(63);
+    expect(names).toHaveLength(65);
+    expect(new Set(names).size).toBe(65);
     expect(systemDomain).toMatchObject({ name: "system", version: 2, min: 1 });
     for (const def of SYSTEM_COMMANDS) {
       expect(def.domain).toBe(systemDomain);

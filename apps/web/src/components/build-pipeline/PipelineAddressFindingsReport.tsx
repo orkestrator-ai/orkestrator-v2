@@ -1,4 +1,6 @@
 import type { PipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
+import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
+import { KeptReportEntries } from "@/components/review/KeptReportEntries";
 import { cn } from "@/lib/utils";
 
 function plural(count: number, noun: string): string {
@@ -23,11 +25,13 @@ export function PipelineAddressFindingsReport({
   /** The step's name in this build. */
   stage?: "Address" | "Build" | "Fix";
 }) {
+  const notes = splitKeptEntryNotes(result.notes);
   const failed = result.commandsRun.filter((command) => command.result === "failed").length;
   const facts = [
     result.complete ? "complete" : "incomplete",
     plural(result.filesChanged.length + (result.omitted?.filesChanged ?? 0), "file"),
     `${plural(result.commandsRun.length + (result.omitted?.commandsRun ?? 0), "check")}${failed > 0 ? ` (${failed} failed)` : ""}`,
+    ...(notes.count > 0 ? [`${notes.count} left out`] : []),
   ];
   const sections: Array<{ label: string; entries: string[]; omitted?: number; mono?: boolean }> = [
     {
@@ -36,7 +40,7 @@ export function PipelineAddressFindingsReport({
       omitted: result.omitted?.filesChanged,
       mono: true,
     },
-    { label: "Notes", entries: result.notes, omitted: result.omitted?.notes },
+    { label: "Notes", entries: notes.own, omitted: result.omitted?.notes },
     { label: "Limitations", entries: result.limitations, omitted: result.omitted?.limitations },
   ];
   return (
@@ -50,6 +54,7 @@ export function PipelineAddressFindingsReport({
       </summary>
       <div className="mt-2 flex flex-col gap-2 text-xs leading-relaxed">
         <p className="break-words whitespace-pre-wrap">{result.summary}</p>
+        <KeptReportEntries entries={notes.kept} />
         {result.commandsRun.length > 0 ? (
           <section aria-label="Checks run">
             <p className="text-muted-foreground">Checks run</p>

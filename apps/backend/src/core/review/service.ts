@@ -16,6 +16,7 @@ import {
   MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING,
   type PipelineWorkerMailbox,
   resolveFastMode,
+  FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
   structuredReportRepairPrompt,
   observeUnattendedSession,
   workerMailTurnFor,
@@ -111,6 +112,12 @@ import {
   type PipelineTestOrder,
 } from "@orkestrator/protocol/pipeline-test-order";
 import { handOverTests } from "@orkestrator/protocol/change-tests";
+import {
+  disownKeptEntryNotes,
+  FixReportBlockedError,
+  keepDroppedEntries,
+  KEPT_ENTRY_NOTE_PREFIX,
+} from "@orkestrator/protocol/fix-report-entries";
 import {
   IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
   parseImplementationHandover,
@@ -664,12 +671,40 @@ function resetReviewerForRestart(
 class FixResultValidationError extends Error {
   readonly issues: readonly ReviewContractValidationIssue[];
 
-  constructor(message: string, path = "$", details?: Record<string, unknown>) {
+  constructor(
+    message: string,
+    path = "$",
+    details?: Record<string, unknown>,
+    issues?: readonly ReviewContractValidationIssue[],
+  ) {
     const detailText = details ? ` Provider validation details: ${JSON.stringify(details)}` : "";
     super(`${message}${detailText}`);
     this.name = "FixResultValidationError";
-    this.issues = [{ path, code: "invalid_value", message: this.message }];
+    this.issues = issues ?? [{ path, code: "invalid_value", message: this.message }];
   }
+
+  /** A parser's error, with each entry it names as its own issue. */
+  static from(error: unknown): FixResultValidationError {
+    if (error instanceof FixResultValidationError) return error;
+    return new FixResultValidationError(
+      errorMessage(error),
+      "$",
+      undefined,
+      error instanceof FixReportBlockedError ? error.issues : undefined,
+    );
+  }
+}
+
+/**
+ * The key under which the refused Fix reports of one session's turns without a
+ * result slot are remembered (`rememberRefusedReport`).
+ */
+function refusedReportKey(
+  workflow: MultiReviewWorkflow,
+  session: Pick<MultiReviewAddressFindingsSession, "sessionKey">,
+  kind: MultiReviewStepKind,
+): string {
+  return `refused-report:${workflow.id}:${session.sessionKey}:${kind}`;
 }
 
 function stepForPausablePhase(phase: MultiReviewPhase): MultiReviewStepKind | null {
@@ -5292,6 +5327,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           : {}),
         createdAt: nowIso(),
       };
+      const previousRequestId = session.requestIds.at(-1);
       session.requestIds.push(requestId);
       session.status = "running";
       session.startedAt = nowIso();
@@ -5300,6 +5336,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       delete session.progressDigest;
       delete session.stalledSince;
       beginStepRuntime(workflow, kind, session);
+      // A resumed session reports again: what a refusal listed before the pause
+      // still counts. Before the save, so a crash between the two loses nothing:
+      // the next resume names its own request instead.
+      if (previousRequestId && workflow.activeRequest.resultTransport === "tool-v1")
+        this.options.workflowResults?.carryRefusedEntries(previousRequestId, requestId);
       await this.save(workflow, token);
     }
     const request = workflow.activeRequest;
@@ -5919,19 +5960,17 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       }
       fixed = parseMultiReviewAddressFindingsResult(result.value);
     } catch (error) {
-      const diagnostic =
-        error instanceof FixResultValidationError
-          ? error
-          : new FixResultValidationError(errorMessage(error));
+      if (result.ok) this.rememberRefusedReport(workflow, session, request.kind, result.value);
       await this.prepareAddressFindingsSessionSchemaRepair(
         workflow,
         token,
         request,
         session,
-        diagnostic,
+        FixResultValidationError.from(error),
       );
       return;
     }
+    fixed = this.withDroppedEntries(workflow, session, request, fixed);
     workflow.addressFindingsResult = fixed;
     session.completedAt = nowIso();
     settleStepRuntime(workflow, "address-findings");
@@ -5947,6 +5986,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     this.stageWorkflowResultConsumption(workflow, request);
     await this.save(workflow, token);
+    this.forgetRefusedReport(workflow, session, request.kind);
     await this.consumePendingResults(workflow, token);
     await this.release(workflow, token);
   }
@@ -6031,21 +6071,78 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       if (!result.ok) throw new Error(result.error.message);
       handover = parseImplementationHandover(result.value);
     } catch (error) {
+      if (result.ok) this.rememberRefusedReport(workflow, session, request.kind, result.value);
       await this.prepareAddressFindingsSessionSchemaRepair(
         workflow,
         token,
         request,
         session,
-        new FixResultValidationError(errorMessage(error)),
+        FixResultValidationError.from(error),
       );
       return;
     }
+    const report = this.withDroppedEntries(workflow, session, request, handover.result);
     workflow.testing!.tests = handOverTests(workflow.testing!.tests, "prepare", handover.testList);
     await this.openReviewWithoutValidation(workflow, token, request, session, {
       validation: [],
       uncommittedFiles: [],
-      limitations: [MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION, ...handover.result.limitations],
+      limitations: [
+        MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION,
+        ...report.limitations,
+        // Preparation keeps no notes, and a dropped entry has to stay visible.
+        ...report.notes.filter((note) => note.startsWith(KEPT_ENTRY_NOTE_PREFIX)),
+      ],
     });
+    this.forgetRefusedReport(workflow, session, request.kind);
+  }
+
+  /**
+   * Remembers what blocks a refused Fix report of a turn on the provider's
+   * structured output; a result slot remembers its own.
+   */
+  private rememberRefusedReport(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+    report: unknown,
+  ): void {
+    this.options.workflowResults?.rememberRefusedReport(
+      refusedReportKey(workflow, session, kind),
+      {
+        kind: this.stepResultKind(workflow, kind),
+        environmentId: workflow.environmentId,
+        projectId: workflow.projectId,
+        provider: session.agent,
+      },
+      report,
+      // A pipeline-style hand-over takes no excuses; Address Findings does.
+      { allowExcuses: kind === "address-findings" },
+    );
+  }
+
+  /** The accepted report with what it dropped since a refusal without a slot. */
+  private withDroppedEntries<T>(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    request: NonNullable<MultiReviewWorkflow["activeRequest"]>,
+    report: T,
+  ): T {
+    const remembered =
+      this.options.workflowResults?.refusedReportEntries(
+        refusedReportKey(workflow, session, request.kind),
+      ) ?? [];
+    // A slot already did this to its own value, and its notes are Orkestrator's.
+    const own = request.resultTransport === "tool-v1" ? report : disownKeptEntryNotes(report);
+    return keepDroppedEntries(own, remembered);
+  }
+
+  /** Only once the workflow that holds the accepted report is saved. */
+  private forgetRefusedReport(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+  ): void {
+    this.options.workflowResults?.forgetRefusedReport(refusedReportKey(workflow, session, kind));
   }
 
   private async prepareAddressFindingsSessionSchemaRepair(
@@ -6080,28 +6177,35 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       error.issues,
       attempt,
       MAX_SCHEMA_REPAIR_ATTEMPTS,
-      request.kind === "prepare"
+      request.kind === "prepare" && workflow.testing
         ? {
-            schema: REVIEW_VALIDATION_PLAN_SCHEMA,
-            resultLabel: "validation discovery plan",
-            workLabel: "discovery work",
-            stageLabel: "discovery stage",
-            preserveInstruction:
-              "Do not run validation, create another commit, or modify artifacts. Correct only the command plan using the current repository requirements already discovered. The backend executes the commands.",
+            schema: IMPLEMENTATION_HANDOVER_JSON_SCHEMA,
+            resultLabel: "implementation hand-over",
+            workLabel: "preparation work",
+            stageLabel: "preparation stage",
+            preserveInstruction: FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
           }
-        : request.kind === "address-findings"
+        : request.kind === "prepare"
           ? {
-              schema: MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
-              resultLabel: "Address Findings result",
-              workLabel: "fix work",
-              stageLabel: "Address Findings stage",
+              schema: REVIEW_VALIDATION_PLAN_SCHEMA,
+              resultLabel: "validation discovery plan",
+              workLabel: "discovery work",
+              stageLabel: "discovery stage",
               preserveInstruction:
-                "Do not repeat the fix, re-run validation, or edit any file. Keep the files changed, commands run, notes, and limitations you already established, and change only what the errors above require.",
+                "Do not run validation, create another commit, or modify artifacts. Correct only the command plan using the current repository requirements already discovered. The backend executes the commands.",
             }
-          : request.resultTransport === "tool-v1" &&
-              consolidationScopeFilledByBackend(workflow.reviewers, workflow.validationRun?.plan)
-            ? { schema: CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA }
-            : undefined,
+          : request.kind === "address-findings"
+            ? {
+                schema: MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,
+                resultLabel: "Address Findings result",
+                workLabel: "fix work",
+                stageLabel: "Address Findings stage",
+                preserveInstruction: FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
+              }
+            : request.resultTransport === "tool-v1" &&
+                consolidationScopeFilledByBackend(workflow.reviewers, workflow.validationRun?.plan)
+              ? { schema: CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA }
+              : undefined,
     );
     delete request.idleResultPolls;
     session.requestIds.push(requestId);

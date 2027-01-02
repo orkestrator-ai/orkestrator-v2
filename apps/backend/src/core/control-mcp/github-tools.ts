@@ -85,7 +85,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
           path: Schema.optionalKey(
             describe(
               str({ trim: true, min: 1, max: 2_000 }),
-              "REST path, e.g. /repos/o/n/releases.",
+              "REST path, e.g. /repos/o/n/releases; in the own repository also /repos/o/n/compare/a...b.",
             ),
           ),
           graphql: Schema.optionalKey(str({ trim: true, min: 1, max: 20_000 })),

@@ -675,6 +675,34 @@ describe("sampling on the timer", () => {
     sampler.stop();
   });
 
+  test("the disks are read at start and after every sample, on the same timer", async () => {
+    const time = new ManualTime();
+    const at: number[] = [];
+    const sampler = new MachineLoadSampler({
+      now: () => START + time.now(),
+      cpus: () => cpus(time.now(), time.now()),
+      readRam: async () => 10,
+      platform: "linux",
+      readFile: async () => "NAME=Linux\n",
+      metrics: new RecurringWorkMetrics({ enabled: false }),
+      schedulerNow: time.now,
+      timers: time.timerFactory,
+      diagnostics: null,
+      alsoSample: async () => {
+        at.push(time.now());
+      },
+    });
+    sampler.start();
+    await time.advance(MACHINE_LOAD_FIRST_SAMPLE_MS + MACHINE_LOAD_SAMPLE_MS);
+    expect(time.pendingTimers).toBe(1);
+    sampler.stop();
+    expect(at).toEqual([
+      0,
+      MACHINE_LOAD_FIRST_SAMPLE_MS,
+      MACHINE_LOAD_FIRST_SAMPLE_MS + MACHINE_LOAD_SAMPLE_MS,
+    ]);
+  });
+
   test("start is idempotent: a second start adds no second timer", async () => {
     const { time, sampler, reads } = timed();
     sampler.start();

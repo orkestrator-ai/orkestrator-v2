@@ -6,6 +6,7 @@ import { StorageService } from "../storage/service.js";
 import { registerKanbanCommands } from "../commands/registry-kanban.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import type { CommandHandler } from "../commands/context.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 import { type ControlMcpServer, readControlMcpDescriptor } from "./server.js";
 import { coordinatorRoleCapabilities } from "./tools.js";
 import {
@@ -444,6 +445,44 @@ describe("Orkestrator control MCP server", () => {
     routed.length = 0;
     await call("list_tabs", { environmentId: "env-1", nodeId: "bk_self" });
     expect(routed).toEqual([]);
+  });
+
+  test("an environment deleted during a coordinator's read gets the shared answer", async () => {
+    const { url, token } = coordinatorCredential(coordinatorRoleCapabilities("main"));
+    const layout = {
+      activePaneId: "pane-1",
+      root: {
+        kind: "leaf",
+        id: "pane-1",
+        activeTabId: "terminal-1",
+        tabs: [{ id: "terminal-1", type: "plain" }],
+      },
+    };
+    // Each read checks the scope first; `last` is the tool's own read after that.
+    for (const [name, last] of [
+      ["get_environment", 2],
+      ["list_tabs", 3],
+      ["get_tab_state", 3],
+      ["get_tab_transcript", 3],
+    ] as const) {
+      overrides.set("get_pane_layout", () => (name === "list_tabs" ? null : layout));
+      for (let present = 0; present < last; present += 1) {
+        let reads = 0;
+        overrides.set("get_environment", () => {
+          reads += 1;
+          return reads > present ? null : { id: "env-1", projectId: "project-1" };
+        });
+        const { body } = await rpc(url, token, "tools/call", {
+          name,
+          arguments: {
+            environmentId: "env-1",
+            ...(name.startsWith("get_tab") ? { tabId: "terminal-1" } : {}),
+          },
+        });
+        expect(body.result?.isError).toBe(true);
+        expect(JSON.stringify(body.result)).toContain(missingEnvironmentMessage("env-1"));
+      }
+    }
   });
 
   test("only a coordinator may name a node", async () => {

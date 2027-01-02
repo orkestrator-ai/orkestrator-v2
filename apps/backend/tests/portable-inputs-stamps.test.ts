@@ -575,25 +575,35 @@ async function expectNoLoginInStamps(f: Fixture) {
 }
 
 describe("logins", () => {
+  const holds = (f: Fixture, token: string) => (login: Login) =>
+    f.read(login.home).then((text) => text.includes(token));
+
+  // Apart from the rotation below, so that neither needs four starts: a start
+  // runs many short processes, and a busy host did not finish four in a minute
+  // (flake 5561).
+  test("every provider: an unchanged login is imported again, not skipped", async () => {
+    const f = await fixture();
+    await replaceLogins(f, LOGINS, (login) => login.one);
+    for (let start = 0; start < 2; start += 1) {
+      await f.boot();
+      expect(await perLogin(LOGINS, holds(f, "token-one"))).toEqual(forEveryLogin(LOGINS, true));
+      // Credential filtering is unchanged: the host's refresh token stays out.
+      expect(await perLogin(LOGINS, holds(f, "host-refresh"))).toEqual(
+        forEveryLogin(LOGINS, false),
+      );
+    }
+  }, 60_000);
+
   test("every provider: a rotation and then a sign-out reach the home", async () => {
     const f = await fixture();
-    const holds = (token: string) => (login: Login) =>
-      f.read(login.home).then((text) => text.includes(token));
     await replaceLogins(f, LOGINS, (login) => login.one);
     await f.boot();
-    expect(await perLogin(LOGINS, holds("token-one"))).toEqual(forEveryLogin(LOGINS, true));
-    // Credential filtering is unchanged: the host's refresh token stays out.
-    expect(await perLogin(LOGINS, holds("host-refresh"))).toEqual(forEveryLogin(LOGINS, false));
-
-    // Nothing else changed, and each login is still imported, not skipped.
-    await f.boot();
-    expect(await perLogin(LOGINS, holds("token-one"))).toEqual(forEveryLogin(LOGINS, true));
-    expect(await perLogin(LOGINS, holds("host-refresh"))).toEqual(forEveryLogin(LOGINS, false));
+    expect(await perLogin(LOGINS, holds(f, "token-one"))).toEqual(forEveryLogin(LOGINS, true));
 
     await replaceLogins(f, LOGINS, (login) => login.two);
     expect((await f.boot()).copied).toBe(0);
-    expect(await perLogin(LOGINS, holds("token-two"))).toEqual(forEveryLogin(LOGINS, true));
-    expect(await perLogin(LOGINS, holds("token-one"))).toEqual(forEveryLogin(LOGINS, false));
+    expect(await perLogin(LOGINS, holds(f, "token-two"))).toEqual(forEveryLogin(LOGINS, true));
+    expect(await perLogin(LOGINS, holds(f, "token-one"))).toEqual(forEveryLogin(LOGINS, false));
     await expectNoLoginInStamps(f);
 
     await replaceLogins(f, LOGINS, () => undefined);

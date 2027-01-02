@@ -666,3 +666,72 @@ describe("the user approves a coordinator's message to the project home", () => 
     });
   }
 });
+
+describe("the user confirms a restart that interrupts work", () => {
+  const impact = {
+    workingAgents: 2,
+    waitingAgents: 0,
+    activePipelines: 1,
+    terminals: 0,
+    hostServers: 1,
+    measuredAt: "t",
+  };
+  const restart = {
+    requestId: "restart-req",
+    kind: "restart-machines",
+    targets: [
+      { nodeId: "bk_leaf", nodeName: "Build box" },
+      { nodeId: "bk_self", nodeName: "Desk" },
+    ],
+    machineRestarts: {
+      machines: [
+        { nodeId: "bk_leaf", state: "waiting", now: true, impact },
+        { nodeId: "bk_self", state: "waiting", now: true, impact: null },
+      ],
+    },
+    state: "pending",
+  };
+
+  for (const [button, decision] of [
+    ["Restart now", "approve"],
+    ["Do not restart", "reject"],
+  ] as const) {
+    test(`names each machine and its work; ${button} resolves ${decision}`, async () => {
+      const resolved: Array<Record<string, unknown>> = [];
+      invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+        if (command === "list_node_action_requests") return resolved.length ? [] : [restart];
+        if (command === "resolve_node_action_request") {
+          resolved.push(args);
+          return { ...restart, state: decision === "approve" ? "approved" : "rejected" };
+        }
+        return undefined;
+      });
+      render(
+        <FederationProvider>
+          <NodeActionRequestsDialog />
+        </FederationProvider>,
+      );
+      const dialog = await screen.findByTestId("machine-restart-request");
+      expect(dialog.textContent).toContain("Restart Orkestrator now on 2 machines?");
+      expect(dialog.textContent).toContain(
+        "Build pipelines go on afterwards; other agents stay interrupted until you send them a message.",
+      );
+      expect(
+        [...dialog.querySelectorAll("li")].map((item) =>
+          [...item.querySelectorAll("p")].map((line) => line.textContent),
+        ),
+      ).toEqual([
+        ["Build box", "2 agents working · 1 build pipeline · 1 host server (it restarts too)"],
+        ["Desk", "What runs there could not be read. Work may be running."],
+      ]);
+      expect(resolved).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      await waitFor(() => expect(resolved).toEqual([{ requestId: "restart-req", decision }]));
+      await waitFor(() =>
+        expect(screen.queryByTestId("machine-restart-request") === null).toBe(true),
+      );
+      // Under way is not a failure: the coordinator reports the outcome later.
+      expect(mockToastSuccess).toHaveBeenCalledTimes(decision === "approve" ? 1 : 0);
+    });
+  }
+});

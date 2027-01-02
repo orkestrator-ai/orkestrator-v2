@@ -36,7 +36,7 @@ import {
 
 const requestId = describe(
   str({ trim: true, min: 1, max: 256 }),
-  "Stable key for this action; reuse it only to retry the same call.",
+  "Key for this action; reuse it only to retry the same call.",
 );
 const environmentId = str({ trim: true, min: 1, max: 200 });
 const workerNodeId = Schema.optionalKey(

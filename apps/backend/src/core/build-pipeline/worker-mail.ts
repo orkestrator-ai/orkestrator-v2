@@ -326,7 +326,7 @@ export async function dispatchWorkerMailTurn(
     .settle(pipeline.environmentId, tabId, claim.messageIds, "accepted")
     .catch(() => undefined);
   if (session.resultTransport === "tool-v1" && previousRequestId)
-    await ctx.options.workflowResults?.close(previousRequestId, "superseded");
+    await ctx.options.workflowResults?.close(previousRequestId, "superseded", requestId);
   await dispatchPending();
   return true;
 }

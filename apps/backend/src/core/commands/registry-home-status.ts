@@ -31,7 +31,7 @@ import type { HomeStatusRound, HomeStatusTarget } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
 import { observedCoordinatorActivity } from "./coordinator-activity.js";
 import { deliverStatusQuestion } from "./home-status-sender.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import { mainMailbox, originalRequest } from "./registry-home-updates.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { listWaitingOnUser } from "./waiting-on-user.js";

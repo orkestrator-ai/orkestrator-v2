@@ -44,6 +44,7 @@ import {
 import { assertCoordinatorMayActOnEnvironment } from "./environment-scope.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { coordinatorRequestMatch } from "./workflow-retention.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 async function identity(scope: unknown, context: CommandContext) {
   if (!scope || typeof scope !== "object" || Array.isArray(scope))
@@ -160,7 +161,7 @@ export async function startMultiReviewAt(
 
 /**
  * Open a saved review's root or Address Findings tab, or address its findings: the
- * durable UI actions behind `open_multi_review`, `open_multi_review_address_findings` and
+ * durable UI actions behind `open_multi_review` (its review and its Address Findings) and
  * `address_multi_review`. `beforeAddressFindings` runs once the root tab is open and
  * before the Address Findings handoff is armed (a coordinator adopts the workflow there).
  */
@@ -288,7 +289,7 @@ export async function runMultiReviewSurface(
           workflow,
           true,
           rootUi,
-          `The Address Findings handoff completed, but its tab could not be opened: ${conciseError(error)} Use open_multi_review_address_findings after ensuring the environment is ready and has a free tab.`,
+          `The Address Findings handoff completed, but its tab could not be opened: ${conciseError(error)} Open its Address Findings again after ensuring the environment is ready and has a free tab.`,
         ),
         outcome: "partial",
       };
@@ -305,7 +306,7 @@ export async function runMultiReviewSurface(
       true,
       { status: "unavailable" },
       surface === "address-findings"
-        ? `The Address Findings session tab could not be opened: ${conciseError(error)} Wait for any pending handoff, ensure the environment is ready and has a free tab, then retry open_multi_review_address_findings. No turn was dispatched.`
+        ? `The Address Findings session tab could not be opened: ${conciseError(error)} Wait for any pending handoff, ensure the environment is ready and has a free tab, then open its Address Findings again. No turn was dispatched.`
         : `The review tab could not be opened: ${conciseError(error)} Ensure the environment is ready and has a free tab, then retry open_multi_review. No workflow was started or cancelled.`,
     );
   }
@@ -342,7 +343,7 @@ export function registerCoordinatorReviewActions(
     return serialize(input.environmentId, async () => {
       const environment = await context.storage.getEnvironment(input.environmentId);
       if (!environment || environment.projectId !== caller.projectId)
-        throw new Error("Environment not found in this project");
+        throw new Error(missingEnvironmentMessage(input.environmentId));
       if (isProjectHomeEnvironment(environment))
         throw new Error("Coordinator credential cannot act on the project checkout");
       // The request hash below covers the caller's payload, not the default

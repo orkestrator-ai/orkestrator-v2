@@ -323,8 +323,9 @@ a transcript.
   accepted result is kept, bounded, on the Address Findings session (`addressFindingsResult`, marked
   by `addressFindingsReportKind`), and the Address Findings inspector shows it above the
   transcript as a collapsed "Address Findings report": complete or incomplete, files,
-  checks (failed ones counted), then the summary, checks, files, notes and
-  limitations (`PipelineAddressFindingsReport.tsx`). Its submission status reads as for
+  checks (failed ones counted) and entries left out after a
+  [refused report](review-preparation.md#a-refused-fix-report), then the summary, those
+  entries, checks, files, notes and limitations (`PipelineAddressFindingsReport.tsx`). Its submission status reads as for
   the other typed stages. An Address Findings session from before the typed handoff has
   no report there either, and Verify is told none is available. A round with no Address Findings
   (a clean review) gives Verify no report.

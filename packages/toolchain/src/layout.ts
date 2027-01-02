@@ -54,6 +54,32 @@ export function defaultToolchainBinDir(dataDir: string): string {
   return soleActivatedToolchainSet(binRoot) ?? binRoot;
 }
 
+/**
+ * Whether `binDir` is where this data directory keeps its own tools: a set under
+ * `toolchains/bin`, or that directory itself. Anything else was supplied to the
+ * backend (`--toolchain-bin-dir`, `ORKESTRATOR_TOOLCHAIN_BIN`). No directory at
+ * all counts as its own: nobody supplied one.
+ */
+export function isOwnToolchainBinDir(dataDir: string, binDir: string | undefined): boolean {
+  if (!binDir) return true;
+  const own = resolvedPath(path.join(toolchainRootDir(dataDir), "bin"));
+  const used = resolvedPath(binDir);
+  return used === own || path.dirname(used) === own;
+}
+
+/** The real path, also of something that is not there yet: links in its parents still count. */
+function resolvedPath(target: string): string {
+  const absolute = path.resolve(target);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    const parent = path.dirname(absolute);
+    return parent === absolute
+      ? absolute
+      : path.join(resolvedPath(parent), path.basename(absolute));
+  }
+}
+
 function soleActivatedToolchainSet(binRoot: string): string | undefined {
   try {
     const entries = readdirSync(binRoot, { withFileTypes: true }).filter(

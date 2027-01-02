@@ -6,6 +6,7 @@ import type {
   HostUpdateDrain,
   HostUpdateJob,
 } from "@orkestrator/protocol/host-maintenance";
+import type { HostRestartJob } from "@orkestrator/protocol/host-restart";
 import { systemApi, systemApiOn } from "@/lib/node-scope/domains/system";
 import { type AccountMachine } from "./agent-accounts";
 import { commandBackendClient, type BackendClient } from "./client";
@@ -60,6 +61,21 @@ export function createHostMaintenanceApi(client: BackendClient) {
     return system().cancel_host_update(jobId ? { jobId } : {});
   }
 
+  /** Restarts Orkestrator on the host; the same `requestId` again never restarts it twice. */
+  async function requestHostRestart(options: {
+    requestId: string;
+    drain: HostUpdateDrain;
+  }): Promise<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }> {
+    return system().request_host_restart(options);
+  }
+
+  /** Cancels a restart that has not begun. */
+  async function cancelHostRestart(
+    jobId: string,
+  ): Promise<{ job: HostRestartJob; snapshot: HostMaintenanceSnapshot }> {
+    return system().cancel_host_restart({ jobId });
+  }
+
   /** Installs whatever of the host's pinned toolchain is missing or broken. */
   async function startHostToolchainRepair(machine?: AccountMachine): Promise<HostTask> {
     return systemOn(machine).start_host_toolchain_repair({});
@@ -88,6 +104,8 @@ export function createHostMaintenanceApi(client: BackendClient) {
     requestHostUpdateCheck,
     requestHostUpdate,
     cancelHostUpdate,
+    requestHostRestart,
+    cancelHostRestart,
     startHostToolchainRepair,
     startHostImageUpdate,
     setHostUpdateChannel,
@@ -104,6 +122,8 @@ export const {
   requestHostUpdateCheck,
   requestHostUpdate,
   cancelHostUpdate,
+  requestHostRestart,
+  cancelHostRestart,
   startHostToolchainRepair,
   startHostImageUpdate,
   setHostUpdateChannel,

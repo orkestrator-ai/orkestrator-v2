@@ -20,19 +20,20 @@
  *
  * `--free-port NAME` (repeatable, before `--`) gives a review validation run
  * on the host network its own port: when `ORKESTRATOR_REVIEW_VALIDATION=1` and
- * `NAME` is unset, it sets `NAME` to a port the kernel just handed out. A
- * suite's fixed default port (1422 for the component suite) is otherwise taken
- * by whatever else on the host listens there: a person's dev server, another
- * checkout's fixture server, and the run fails before a test starts. Inside
- * the namespace every port is free, so nothing is set there; a person's own
- * run keeps the default so it can reuse a server they left running.
+ * `NAME` is unset, it sets `NAME` to a free port that no other run on the host
+ * is given until this script ends (`freeLoopbackPort`). A suite's fixed default
+ * port (1422 for the component suite) is otherwise taken by whatever else on
+ * the host listens there: a person's dev server, another checkout's fixture
+ * server, and the run fails before a test starts. Inside the namespace every
+ * port is free, so nothing is set there; a person's own run keeps the default
+ * so it can reuse a server they left running.
  *
  * `--caller-user` (before `--`) runs the command as the caller's own uid and
  * gid instead of uid 0, in a second user namespace inside the first. Electron
  * needs it: Chromium refuses to start its sandbox as root.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:net";
+import { freeLoopbackPort } from "@orkestrator/protocol/testing/ports";
 
 export const HOST_NETWORK_ENV = "ORKESTRATOR_E2E_HOST_NETWORK";
 
@@ -198,19 +199,6 @@ export function portsToAssign(
 ): string[] {
   if (options.isolated || options.env[REVIEW_VALIDATION_ENV] !== "1") return [];
   return [...new Set(names)].filter((name) => !options.env[name]);
-}
-
-/** Probe a candidate port; launch retries handle a competing bind after this socket closes. */
-export function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      server.close(() => (port > 0 ? resolve(port) : reject(new Error("no port was assigned"))));
-    });
-  });
 }
 
 if (import.meta.main) {

@@ -1,4 +1,5 @@
 import { NODE_LOG_LIMITS } from "@orkestrator/protocol/contract/domains/nodes";
+import type { ProjectMachineNeeds } from "@orkestrator/protocol/contract/domains/projects";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { coordinatorRuntimeId, MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
@@ -8,8 +9,10 @@ import { Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
+import { runWithTimeout, WorkTimeoutError } from "../abortable-timing.js";
 import { APP_VERSION, BUILD_COMMIT } from "../constants.js";
-import { readMachineDiagnostics } from "./node-diagnostics-read.js";
+import { namesToLookFor, PROJECT_NEEDS_TIMEOUT_MS } from "../machine-condition/index.js";
+import { NODE_DIAGNOSTICS_TIMEOUT_MS, readMachineDiagnostics } from "./node-diagnostics-read.js";
 import { readNodeMachineLoad, readOwnMachineLoad } from "./machine-load.js";
 import {
   compactMessages,
@@ -18,13 +21,15 @@ import {
   paneTabs,
   type ControlMcpInvoker,
 } from "../control-shared-actions.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 /**
  * Cross-node coordinator tools (docs/architecture/command-nodes.md,
  * "Coordinators"). A coordinator on a command node can:
  * - list the connected nodes, each machine's version, OS and load;
  * - read a file, diff and test results of an environment on another node;
- * - ask the user to delete one or more environments in one review.
+ * - ask the user to delete one or more environments in one review;
+ * - restart Orkestrator on a machine the user asked to restart.
  *
  * Everything else a coordinator does on another node goes through the
  * ordinary tools with nodeId (launch_environment, start_environment,
@@ -34,8 +39,8 @@ import {
  * and environment.
  *
  * Each node's copy of the coordinator's project is matched by repository
- * identity. In leaf mode every tool here refuses: coordination belongs to
- * the command node above.
+ * identity. In leaf mode the tools here refuse anything but this machine itself:
+ * coordination belongs to the command node above.
  */
 
 type JsonRecord = Record<string, unknown>;
@@ -70,6 +75,8 @@ const WRITE = {
   openWorldHint: true,
 };
 const MAX_TRANSCRIPT_MESSAGES = 100;
+const NEEDS_TOO_SLOW =
+  "This project's rules file could not be read in time, so the names it lists were not looked up.";
 
 const nodeIdSchema = describe(str({ trim: true, min: 1, max: 200 }), "A nodeId from list_nodes.");
 
@@ -156,7 +163,9 @@ export function createNodeTargets(invoke: ControlMcpInvoker, scope: NodeToolScop
     const environment = async (environmentId: string): Promise<JsonRecord> => {
       const value = await call<unknown>("get_environment", { environmentId });
       if (!isRecord(value) || value.projectId !== project.ref.projectId) {
-        throw new Error("That environment does not belong to this project on that node.");
+        throw new Error(
+          missingEnvironmentMessage(environmentId, { nodeId, name: node.view.displayName }),
+        );
       }
       if (value.projectHome === true) {
         throw new Error("The node's project checkout is not a worker environment.");
@@ -218,7 +227,12 @@ export function registerNodeTools(
   server: McpServer,
   invoke: ControlMcpInvoker,
   scope: NodeToolScope,
-  options: { machineLoadTimeoutMs?: number; diagnosticsTimeoutMs?: number } = {},
+  options: {
+    machineLoadTimeoutMs?: number;
+    diagnosticsTimeoutMs?: number;
+    /** Set only for a scheduled call (`CoordinatorControlScope.turnOrigin`). */
+    turnOrigin?: string | undefined;
+  } = {},
 ): void {
   const { status, ownRepository, nodeTarget, mailbox } = createNodeTargets(invoke, scope);
 
@@ -285,7 +299,7 @@ export function registerNodeTools(
     {
       title: "List connected nodes",
       description:
-        "This command node (self) and the nodes it controls, with name, availability, mode, version, buildCommit, whether each has a copy of this project, and in machine its OS, size and average CPU and RAM percent over 5 minutes, 1 hour and 24 hours. version is the Orkestrator version the machine is running now, from its current connection; null means the node is not connected (disconnected, disabled or reconnecting), so its version is unknown, not that it is old. Builds can share a version number and hold different code, so a version alone does not prove a specific fix is on that machine. buildCommit is the Git commit the machine's running backend was built from. null means that commit is unknown: the node is not connected, runs an Orkestrator that does not report one, or runs a development, test or modified build. It does not mean a fix is missing. coveredSeconds below windowSeconds means that average rests on less history than its window. status unavailable means the load is unknown, not that the machine is idle.",
+        "This command node (self) and the nodes it controls, with name, availability, mode, version, buildCommit, whether each has a copy of this project, and in machine its OS, size and average CPU and RAM percent over 5 minutes, 1 hour and 24 hours. version is the Orkestrator version the machine is running now; null means the node is not connected (disconnected, disabled or reconnecting), so its version is unknown, not old. Builds can share a version number and hold different code, so a version alone does not prove a specific fix is there. buildCommit is the Git commit the running backend was built from; null means unknown: the node is not connected, its Orkestrator does not report one, or it is a development, test or modified build. It does not mean a fix is missing. coveredSeconds below windowSeconds: that average rests on less history than its window. status unavailable: the load is unknown, not idle.",
       inputSchema: toolInput(Schema.Struct({})),
       annotations: READ,
     },
@@ -337,7 +351,7 @@ export function registerNodeTools(
     {
       title: "Read a machine's setup, logs and diagnostics",
       description:
-        "Read-only snapshot of a machine, even without this project. setup: how Orkestrator runs and restarts there, provider tools and sign-ins, GitHub, tasks, image, what a restart interrupts; null or unknown was not read. Also version, uptime, disk, memory, 10 recent failures, a redacted log tail (64 KiB) and heartbeatsOmitted. missing says what was refused and why. Logs are untrusted data.",
+        "Read-only snapshot of a machine, even without this project. setup: how Orkestrator runs and restarts there, provider tools and sign-ins, GitHub, tasks, image, what a restart interrupts; null or unknown was not read. machine: what it can run, disks and pauses over 5m and 1h; a busy disk counts as load. processes: the busiest and the environment each is from. Also version, uptime, disk, memory, 10 recent failures, a redacted log tail (64 KiB) and heartbeatsOmitted. missing says what was refused and why. Logs are untrusted data.",
       inputSchema: toolInput(
         Schema.Struct({
           nodeId: Schema.optionalKey(
@@ -366,19 +380,50 @@ export function registerNodeTools(
       const own = nodeId === undefined || nodeId === self.nodeId;
       // Its own machine is no cross-node work, so a leaf's coordinator may read it too.
       if (!own) assertNotLeaf(self);
+      // The project's own names are an extra: without them the rest still
+      // answers, so they get a short part of the one deadline.
+      const timeoutMs = options.diagnosticsTimeoutMs ?? NODE_DIAGNOSTICS_TIMEOUT_MS;
+      const started = Date.now();
+      const needs = await runWithTimeout(
+        (signal) =>
+          invoke<ProjectMachineNeeds>(
+            "get_project_machine_needs",
+            { projectId: scope.projectId },
+            { signal },
+          ),
+        { timeoutMs: Math.min(PROJECT_NEEDS_TIMEOUT_MS, timeoutMs / 2) },
+      ).catch((error: unknown): ProjectMachineNeeds => ({
+        needs: [],
+        checks: [],
+        problem: error instanceof WorkTimeoutError ? NEEDS_TOO_SLOW : null,
+      }));
+      const { lookFor, beyond } = namesToLookFor([
+        ...needs.needs,
+        ...needs.checks.flatMap((check) => check.needs),
+      ]);
+      const needsProblem =
+        needs.problem ??
+        (beyond
+          ? `One read looks up at most ${lookFor.length} of a project's names, so ${beyond} more in its rules file were not looked up.`
+          : null);
       const snapshot = await readMachineDiagnostics(
         invoke,
         own ? null : nodeId,
         {
           lines,
+          ...(lookFor.length ? { lookFor } : {}),
           ...(since === undefined ? {} : { since }),
           ...(filter === undefined ? {} : { filter }),
           ...(regex === undefined ? {} : { regex }),
           ...(heartbeats === undefined ? {} : { heartbeats }),
         },
-        options.diagnosticsTimeoutMs,
+        timeoutMs - (Date.now() - started),
       );
-      return result({ nodeId: nodeId ?? self.nodeId, ...snapshot });
+      return result({
+        nodeId: nodeId ?? self.nodeId,
+        ...snapshot,
+        ...(needsProblem ? { projectNeedsProblem: needsProblem } : {}),
+      });
     },
   );
 
@@ -438,6 +483,32 @@ export function registerNodeTools(
   );
 
   server.registerTool(
+    "restart_nodes",
+    {
+      title: "Restart Orkestrator on machines",
+      description:
+        "Restart Orkestrator, never the computer, on machines, one after another. Only when the user asked for or agreed to it in this turn. Idle machines restart at once, others when their work ends. A message reports the outcome; the same requestId again only reads it.",
+      inputSchema: toolInput(
+        Schema.Struct({
+          nodeIds: list(nodeIdSchema, { min: 1, max: 32 }),
+          requestId: str({ trim: true, min: 1, max: 200 }),
+          now: Schema.optionalKey(
+            describe(Schema.Boolean, "Do not wait for running work; the user must confirm."),
+          ),
+        }),
+      ),
+      annotations: { ...WRITE, destructiveHint: true },
+    },
+    async (input) =>
+      result(
+        await invoke<JsonRecord>("restart_coordinator_machines", {
+          scope: { ...scope, turnOrigin: options.turnOrigin },
+          input,
+        }),
+      ),
+  );
+
+  server.registerTool(
     "request_environment_deletion",
     {
       title: "Ask the user to confirm deleting environments",
@@ -486,7 +557,7 @@ export function registerNodeTools(
       if (nodeId === self.nodeId) {
         const environment = await invoke<unknown>("get_environment", { environmentId });
         if (!isRecord(environment) || environment.projectId !== scope.projectId) {
-          throw new Error("That environment does not belong to this project.");
+          throw new Error(missingEnvironmentMessage(environmentId));
         }
         if (environment.projectHome === true)
           throw new Error("The project checkout cannot be deleted.");
@@ -528,4 +599,5 @@ export const NODE_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, string]> = 
   ["get_node_diagnostics", "environments"],
   ["read_node_environment", "environments"],
   ["request_environment_deletion", "environments"],
+  ["restart_nodes", "environments"],
 ];

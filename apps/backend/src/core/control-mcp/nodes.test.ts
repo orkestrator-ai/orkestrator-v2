@@ -4,7 +4,11 @@ import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator";
 
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
-import type { NodeSetup } from "@orkestrator/protocol/contract/domains/nodes";
+import type {
+  BusyProcess,
+  MachineCondition,
+  NodeSetup,
+} from "@orkestrator/protocol/contract/domains/nodes";
 
 import {
   composeNodeSetup,
@@ -39,6 +43,8 @@ function harness(
     diagnosticsError?: unknown;
     /** What a leaf answers the commands Settings reads, for one without the setup part. */
     older?: Record<string, unknown>;
+    machineNeeds?: unknown;
+    diagnosticsTimeoutMs?: number;
   } = {},
 ) {
   const tools = new Map<string, Handler>();
@@ -91,6 +97,9 @@ function harness(
             },
           ],
         } as T;
+      case "get_project_machine_needs":
+        if (options.machineNeeds === undefined) throw new Error("no checkout");
+        return options.machineNeeds as T;
       case "get_node_diagnostics":
         return options.diagnostics as T;
       case "get_environment":
@@ -137,11 +146,12 @@ function harness(
         return undefined as T;
     }
   };
-  registerNodeTools(server as never, invoke, {
-    projectId: "p-self",
-    coordinatorId: "c1",
-    conversationId: "conv-1",
-  });
+  registerNodeTools(
+    server as never,
+    invoke,
+    { projectId: "p-self", coordinatorId: "c1", conversationId: "conv-1" },
+    { diagnosticsTimeoutMs: options.diagnosticsTimeoutMs },
+  );
   const call = async (name: string, input: Record<string, unknown> = {}) =>
     (await tools.get(name)!(input)).structuredContent;
   return { tools, descriptions, calls, routed, call };
@@ -165,6 +175,8 @@ describe("CO-01/LM-02 node tools in leaf mode", () => {
     });
     expect([...tools.keys()].sort()).toEqual(NODE_TOOL_CAPABILITIES.map(([name]) => name).sort());
     for (const [name, handler] of tools) {
+      // A machine may always restart itself; its command refuses any other here.
+      if (name === "restart_nodes") continue;
       await expect(
         handler({
           nodeId: "bk_leaf",
@@ -176,7 +188,6 @@ describe("CO-01/LM-02 node tools in leaf mode", () => {
           tabId: "t",
         }),
       ).rejects.toThrow(/leaf mode, controlled by Office desktop/);
-      void name;
     }
   });
 });
@@ -233,7 +244,12 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       nodeId: "bk_leaf",
       logs: ["line"],
     });
-    expect(calls.map((call) => call.command)).toEqual(["get_node_status", "invoke_on_node"]);
+    expect(calls.map((call) => call.command)).toEqual([
+      "get_node_status",
+      // This coordinator's own project, for the names it wants looked up.
+      "get_project_machine_needs",
+      "invoke_on_node",
+    ]);
     expect(routed).toEqual([
       {
         nodeId: "bk_leaf",
@@ -244,6 +260,7 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
           regex: false,
           since: input.since,
           setup: true,
+          machine: true,
           omitHeartbeats: true,
         },
       },
@@ -260,7 +277,7 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       expect(routed).toEqual([]);
       expect(calls.at(-1)).toEqual({
         command: "get_node_diagnostics",
-        args: { lines: 5, setup: true, omitHeartbeats: true },
+        args: { lines: 5, setup: true, machine: true, omitHeartbeats: true },
       });
     }
     const leaf = harness({
@@ -295,6 +312,7 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
     expect((answer as { missing: unknown }).missing).toEqual([
       { part: "logs", why: expect.stringContaining("does not recognise this command node's link") },
       { part: "failures", why: expect.stringContaining("choose Repair link") },
+      { part: expect.stringContaining("machine"), why: expect.stringContaining("older") },
     ]);
   });
 
@@ -397,12 +415,12 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       }
     };
     const late = await read(19_900);
-    expect(late.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }] });
+    expect(late.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }, {}] });
     expect(late.routed).toContain("get_host_maintenance");
     // A quarter of the whole deadline, five seconds, would be far over this.
     expect(late.tookMs).toBeLessThan(3_000);
     const spent = await read(20_000);
-    expect(spent.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }] });
+    expect(spent.answer).toMatchObject({ logs: ["line"], missing: [{ part: "setup" }, {}] });
     expect(spent.routed).toEqual(["get_node_diagnostics"]);
   });
 
@@ -453,17 +471,110 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       logs: ["line"],
       heartbeatsOmitted: 2,
       setup: { run: { kind: "service", startedAt: "2026-12-17T23:59:30.000Z" } },
-      missing: [{ part: "some of setup", why: expect.stringContaining("older Orkestrator") }],
+      missing: [
+        { part: "some of setup", why: expect.stringContaining("older Orkestrator") },
+        { part: expect.stringContaining("machine"), why: expect.stringContaining("older") },
+      ],
     });
     const kept = await call("get_node_diagnostics", { nodeId: "bk_leaf", heartbeats: true });
     expect(kept).toMatchObject({ logs: diagnostics.logs });
     expect(kept).not.toHaveProperty("heartbeatsOmitted");
   });
 
+  const machine: MachineCondition = {
+    canRun: [
+      { name: "docker buildx", state: "missing" },
+      { name: "electron libraries", state: "missing", missing: ["libgtk-3.so.0"] },
+      { name: "ffmpeg", state: "present" },
+    ],
+    disks: [
+      {
+        holds: ["data", "environments"],
+        sizeBytes: 500e9,
+        freeBytes: 2e9,
+        activity: [{ window: "5m", coveredSeconds: 300, busyPercent: 98.5, writeMs: 840 }],
+      },
+    ],
+    pauses: [{ window: "5m", coveredSeconds: 300, longestPauseMs: 4_200, longestWriteMs: 6_100 }],
+  };
+
+  test("says what the machine lacks, how its disks do and what keeps it busy", async () => {
+    const processes: BusyProcess[] = [
+      {
+        name: "node",
+        pid: 4_000_001,
+        startedAt: "2026-12-17T00:00:00.000Z",
+        coresUsed: 1,
+        memoryBytes: 1_000,
+        belongsTo: [
+          { kind: "environment", id: "aaaaaaaabbbb", name: null, state: "gone" },
+          { kind: "environment", id: "e2", name: "for someone@example.org", state: "exists" },
+          // From a machine that does not check what stands in for an id.
+          { kind: "test-profile", id: "someone@example.org", name: null, state: "gone" },
+        ],
+      },
+    ];
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine, processes },
+      machineNeeds: {
+        needs: ["ffmpeg"],
+        checks: [{ when: ["video"], needs: ["ffmpeg", "sox"] }],
+        problem: null,
+      },
+    });
+    const answer = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    expect(answer).toMatchObject({ machine, processes: [{ name: "node", coresUsed: 1 }] });
+    expect(answer).not.toHaveProperty("missing");
+    expect(JSON.stringify(answer)).not.toContain("someone");
+    // Names to look for, and nothing else of the project's file.
+    expect(routed[0]!.args.lookFor).toEqual(["ffmpeg", "sox"]);
+  });
+
+  test("a mistake in the project's names is said, and the rest still answers", async () => {
+    const problem = "The machine part could not be read: machine.needs must be a list";
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine },
+      machineNeeds: { needs: [], checks: [], problem },
+    });
+    expect(await call("get_node_diagnostics", { nodeId: "bk_leaf" })).toMatchObject({
+      machine,
+      projectNeedsProblem: problem,
+    });
+    expect(routed[0]!.args).not.toHaveProperty("lookFor");
+  });
+
+  test("a project read that hangs is given up in time to ask the machine", async () => {
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine },
+      machineNeeds: new Promise(() => undefined),
+      diagnosticsTimeoutMs: 400,
+    });
+    expect(await call("get_node_diagnostics", { nodeId: "bk_leaf" })).toMatchObject({
+      machine,
+      projectNeedsProblem: expect.stringContaining("in time"),
+    });
+    expect(routed).toHaveLength(1);
+  });
+
+  test("names beyond what one read looks up are said, not dropped", async () => {
+    const own = Array.from({ length: 40 }, (_, index) => `tool${index}`);
+    const { call, routed } = harness({
+      diagnostics: { ...snapshot, setup, machine },
+      machineNeeds: {
+        needs: own.slice(0, 20),
+        checks: [{ when: ["x"], needs: own.slice(20) }],
+        problem: null,
+      },
+    });
+    const { projectNeedsProblem } = await call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    expect(projectNeedsProblem).toContain("8 more");
+    expect(routed[0]!.args.lookFor).toEqual(own.slice(0, 32));
+  });
+
   test("only the filters given are routed", async () => {
     const { call, routed } = harness();
     await call("get_node_diagnostics", { nodeId: "bk_leaf", lines: 5 });
-    expect(Object.keys(routed[0]!.args)).toEqual(["lines", "setup", "omitHeartbeats"]);
+    expect(Object.keys(routed[0]!.args)).toEqual(["lines", "setup", "machine", "omitHeartbeats"]);
   });
 
   test("an oversized snapshot from a peer is cut to its limits and marked", async () => {
@@ -653,7 +764,7 @@ describe("LM-01/LM-03 the coordinator's node context", () => {
     expect(rule.length).toBeLessThan(500);
     // Without such a request the default before it still decides.
     expect(line.slice(0, start)).toEndWith(
-      "A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. ",
+      "A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. A busy disk counts as load just as the processor does: before you start work on a machine, read machine in its get_node_diagnostics. A high busyPercent, slow writes or long pauses mean it is busy even with an idle processor; null is unknown, not idle. It also names what the machine lacks. ",
     );
   });
 

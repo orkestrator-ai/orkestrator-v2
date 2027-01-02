@@ -650,21 +650,21 @@ describe("Machine settings", () => {
     await openSettings("Build box");
     expect(columns()).toEqual([
       ["Name and color", "Status", "GitHub access", "Logs and diagnostics"],
-      ["Agent accounts", "Address and connection", "On this device"],
+      ["Agent accounts", "Address and connection", "On this device", "Restart"],
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     await openSettings("Zed");
     expect(columns()).toEqual([
       ["Name and color", "Status", "Agent accounts"],
-      ["Address and connection", "On this device"],
+      ["Address and connection", "On this device", "Restart"],
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     await openSettings("Desk");
     expect(columns()).toEqual([
       ["Name and color", "Status", "Command node"],
-      ["Agent accounts", "On this device"],
+      ["Agent accounts", "On this device", "Restart"],
     ]);
   });
 

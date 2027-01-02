@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e0a273fceaef4a1970d186ebe78db6bac61c2c8669999b28087aee5aa2da94a1",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "drain": {},
+        "maxWaitSeconds": {},
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": ["requestId"],
+      "type": "object"
+    }
+  }
+}

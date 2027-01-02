@@ -435,7 +435,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_ROUTING_RULE}\n` +
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
     `${COORDINATOR_PARALLEL_WORK_RULE}\n` +
-    `Actions: launch_multi_review runs the Multi Review button action; open_multi_review and open_multi_review_address_findings show saved work. ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
+    `Actions: launch_multi_review runs the Multi Review button action; open_multi_review shows a review (addressFindings: its Address Findings). ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
     `${COORDINATOR_ENVIRONMENT_LINK_RULE}\n` +
     `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the
@@ -458,8 +458,10 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
   );
 }
 
-const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through Orkestrator. Never alter the project checkout directly.\n`;
-const SCOPE_LINE = `Scope: keep your own work to quick reads and searches. Anything bigger (multi-file investigation, builds, tests, reproducing a bug, deep coding or review) belongs in a worker environment you launch, even when it only reads.\n`;
+const ROLE_LINE = `Role: read-only coordinator. You get the project's work done: research and plan here, then have workers make every file change, checkout-mutating command, build and fix in isolated environments through Orkestrator. Never alter the checkout directly.\n`;
+// Cursor and Pi coordinators have a search tool and no shell. In a shell `git grep`
+// comes with the checkout; `rg` is on no coordinator's path for sure.
+const SCOPE_LINE = `Scope: keep your own work to quick reads and searches (in a shell \`git grep\`, not \`rg\`). Bigger work (multi-file investigation, builds, tests, reproducing bugs, coding or review) goes to a worker you launch, even if it only reads.\n`;
 const TOOLS_LINE = `Tools: report a tool as unavailable or denied only after a call to it was refused.\n`;
 
 /**

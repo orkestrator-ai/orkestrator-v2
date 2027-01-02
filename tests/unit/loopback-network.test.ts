@@ -3,12 +3,12 @@ import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { LOOPBACK_PORT_RANGE } from "@orkestrator/protocol/testing/ports";
 import {
   HOST_NETWORK_ENV,
   REVIEW_VALIDATION_ENV,
   canIsolateNetwork,
   classifyIsolationProbe,
-  freeLoopbackPort,
   loopbackNamespacePlan,
   parseLoopbackArgs,
   portsToAssign,
@@ -200,12 +200,6 @@ describe("a review validation run's own port", () => {
     ).toEqual([]);
   });
 
-  test("hands out a loopback port nothing listens on", async () => {
-    const port = await freeLoopbackPort();
-    expect(port).toBeGreaterThan(0);
-    expect(port).toBeLessThan(65_536);
-  });
-
   test("the script sets the variable for the command it runs", () => {
     const result = spawnSync(
       "bun",
@@ -223,7 +217,9 @@ describe("a review validation run's own port", () => {
     );
     expect(result.status).toBe(0);
     const port = Number(result.stdout.trim());
-    expect(Number.isSafeInteger(port) && port > 0).toBe(true);
+    // Outside the range the system hands to every other program (flake 11155).
+    expect(port).toBeGreaterThanOrEqual(LOOPBACK_PORT_RANGE.first);
+    expect(port).toBeLessThanOrEqual(LOOPBACK_PORT_RANGE.last);
     expect(result.stderr).toContain(
       `[loopback-network] review validation: ORK_TEST_FREE_PORT=${port} for this run`,
     );

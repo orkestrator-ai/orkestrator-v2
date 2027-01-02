@@ -872,6 +872,59 @@ may belong in the app and not only in the test.
 profiles, and two guides. No renderer, backend or browser test file differs from the
 base. No test was changed.
 
+## Same close again in a Test step, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `b20e5906cb`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS,
+three profiles side by side (919 s). This case failed at line 309:
+`locator.click: Timeout 15000ms exceeded`, waiting for **Repository settings** in the
+drawer. Its profile finished with 22 passed, 9 skipped and this one failed; the other
+two had no failure (57 and 18 passed). It was not rerun alone. The same command had
+passed on the branch's previous commit, `b6930b3880`, 28 minutes earlier (23 passed in
+this profile).
+
+**The trace shows the same order as the section above.** Times are milliseconds on the
+trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 28,029 to 28,115 | The test clicks the project in the drawer. The drawer closes. |
+| 28,111 | The app sends a command that takes 229 ms. The trace holds no request bodies, so that this is `ensure_project_home_environment` is inferred from its time and place. |
+| 28,271 | The test starts its click on **Open projects and environments**; the click is done at 28,486. |
+| 28,340 | The answer arrives, during that click. |
+| 28,529 | The page shows the drawer's **Open** button again, so the drawer is closed. The test waits for a button inside it until it times out. |
+
+**Not caused by the branch.** It changes how a refused Fix report is handled and shown.
+It touches neither `useProjectHomeActivation`, `MobileAppShellLayout` nor this browser
+test, and no Fix report was open on this page. No test was changed.
+
+## Third close that day, with the command named, 2027-01-01
+
+**Base.** `6a9b00ca9cdcdf44a81ce2834b3de04a99928505`, branch
+`fix-report-acceptance-725fc4d89160-r1` at `6dc0681505`.
+`mise run flaky:recurrence -- 0224` called the case open.
+
+The next Test step but one ran the same command (772 s). This case failed at line 309
+with the same timeout. Its profile finished with 22 passed, 9 skipped and this one
+failed. It was not rerun alone. The run in between passed it at `c121c5aac9`; only two
+files of this registry differ between that commit and the failing one.
+
+This trace holds the request bodies, so the command is read here and not inferred.
+Times are milliseconds on the trace's clock.
+
+| Time | Event |
+| --- | --- |
+| 45,427 to 45,574 | The test clicks the project in the drawer. The drawer closes. |
+| 45,522 | The app sends `ensure_project_home_environment`, which takes 477 ms. |
+| 45,693 to 45,758 | The test clicks **Open projects and environments**. At 45,813 the page shows the drawer open. |
+| 45,999 | The answer arrives. The app reads the project's Home environment from 46,067 on. |
+| 60,833 | The click on **Repository settings** times out. The page then shows the **Open** button, so the drawer is closed. |
+
+**Not caused by the branch**, for the reasons of the section above. No test was changed.
+
 ## Recurrence on the new module route — 2027-01-01
 
 In `mise run test:agent:browser:isolated` (one worker per profile) on a Linux host,
@@ -889,6 +942,30 @@ The trace rules out a slow page this time. In order:
   drawer closed and the project's Coordinator loaded.
 
 So the drawer was closed again, or never stayed open, after the test reopened it.
-That fits the cause read from the trace in the section above: the project's Home is
+That fits the cause read from the trace in
+"Home selection closes the reopened drawer" above: the project's Home is
 selected late and closes the drawer a second time. What closed it in this run is not
 proved. No test was changed.
+
+## The same failure once more — 2027-01-01
+
+**Base.** `5857403eccbd6a9707a261ebef311a9557b351c3`, branch
+`provider-tool-download-d40b1d4f9412-r1` at `5545b40493`.
+`mise run flaky:recurrence -- 0224` said to record it as an open recurrence.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on macOS, three
+profiles side by side. The case failed at line 309 with the same message. Its profile
+finished with 22 passed, 9 skipped and this one failed; the other two had no failure
+(57 and 18 passed). It was not rerun alone.
+
+The kept trace shows the same order. The test clicked the project at 21,613 ms and
+**Open projects and environments** at 21,832 ms. The drawer was there at 22,059 ms, and
+the click on **Repository settings** began at 22,070 ms. It found the button, which was
+then "detached from the DOM", and the last screenshot shows the drawer closed. The
+request for the Home environment was not found in this trace, so that step is taken
+from "Home selection closes the reopened drawer" above.
+
+**Not caused by the branch.** It installs a missing agent tool when a provider is
+enabled, which an `agent-test` profile such as this one never starts
+(`apps/backend/src/main.ts`). In the renderer it changes only a provider's tool section
+and one sentence in Settings. No test was changed.

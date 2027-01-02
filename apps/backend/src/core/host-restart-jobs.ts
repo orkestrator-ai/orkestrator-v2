@@ -7,6 +7,7 @@ import {
 } from "@orkestrator/protocol/host-maintenance";
 import {
   HOST_RESTART_JOB_STATES,
+  HOST_RESTART_RETURN_MS,
   isActiveHostRestart,
   isCancellableHostRestart,
   MAX_HOST_RESTART_JOBS,
@@ -177,13 +178,21 @@ export function reportedRestartJob(
 
 /**
  * What to know about a restart beside that it happened: another reason for
- * it, or another version, such as an app that installed an update as it quit.
+ * it, a return so late that it was already given up on, or another version,
+ * such as an app that installed an update as it quit.
  */
-function settlementNote(job: HostRestartJob, version: string): string | null {
+function settlementNote(
+  job: HostRestartJob,
+  { startedAt, version }: { startedAt: string; version: string },
+): string | null {
+  const awayMs = Date.parse(startedAt) - Date.parse(job.updatedAt);
   const notes = [
     job.state === "restarting"
       ? null
       : "Orkestrator restarted for another reason before this restart began.",
+    job.state === "restarting" && awayMs > HOST_RESTART_RETURN_MS
+      ? `It came back only after ${Math.round(awayMs / 60_000)} minutes, so someone may have started it by hand.`
+      : null,
     version === job.fromVersion
       ? null
       : `The version changed from ${job.fromVersion} to ${version}.`,
@@ -196,7 +205,7 @@ export function settledRestartJob(
   job: HostRestartJob,
   now: { at: string; startedAt: string; version: string },
 ): HostRestartJob {
-  const note = settlementNote(job, now.version);
+  const note = settlementNote(job, now);
   return {
     ...job,
     state: "succeeded",

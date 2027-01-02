@@ -356,7 +356,9 @@ are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
   refuses every later restart and update.
 - **The outcome is checked.** The next backend settles the job when it is
   ready, as `succeeded` with its own start time and version. Callers compare
-  the start time with the one before.
+  the start time with the one before. When it started more than ten minutes
+  after the restart began (`HOST_RESTART_RETURN_MS`, when callers have given
+  up), the `note` says how late it was and that someone may have started it.
 
 **How each kind of host restarts:**
 
@@ -376,9 +378,25 @@ depend on self-updating. The app knows that pacman installed it from the
 another AppImage's `APPIMAGE` is in its environment. It starts again through the
 AppImage's waiter ([`relaunch.ts`](../../apps/desktop/electron/relaunch.ts)) with
 its own program's path, taken when it started. Before it closes it checks that
-it can come back. While pacman changes packages (`/var/lib/pacman/db.lck`
-exists), or when its program is gone, the job fails with that reason and the app
-stays open.
+it can come back ([`remote-restart.ts`](../../apps/desktop/electron/remote-restart.ts)).
+The job fails with the reason, the app stays open and the restart can be asked
+for again when:
+
+- pacman's lock, `/var/lib/pacman/db.lck`, exists. An interrupted pacman leaves
+  it behind, so the reason names the file to remove.
+- the app's program is gone.
+- the app runs in a systemd unit and `systemd-run` does not take the waiter. One
+  started inside the unit could end with the app.
+
+pacman can still begin while the app closes. The waiter therefore looks again
+once the app has gone, and waits up to five minutes while the lock exists or the
+program is missing. It starts the app once, as soon as both are right. After
+five minutes it starts the app even under the lock, which may be a leftover one,
+so an app that pacman is still replacing at that moment may fail to start. If
+the program is still missing then, nothing starts: the machine stays away until
+someone installs the package and opens the app. The unattended recovery after a
+restart waits in the same way. A restart chosen in the app itself does not, and
+neither does the AppImage.
 
 **Limits.** A browser signed in to the restarted machine itself has to sign in
 again, because [a backend restart ends browser

@@ -57,7 +57,12 @@ process.argv = ["/tmp/.mount_old/orkestrator", "--flag", "$literal%"];
 relaunchApplication(
   { relaunch() { writeFileSync(${JSON.stringify(fallback)}, "fallback"); } },
   undefined,
-  ${app === "AppImage" ? "undefined" : JSON.stringify(image)},
+  ${
+    app === "AppImage"
+      ? "undefined"
+      : `${JSON.stringify(image)},
+  { waitForLock: { path: ${JSON.stringify(path.join(root, "db.lck"))}, seconds: 60 }, mustOutliveUnit: true }`
+  },
 );
 writeFileSync(${JSON.stringify(scheduled)}, "scheduled");
 setInterval(() => {}, 1000);

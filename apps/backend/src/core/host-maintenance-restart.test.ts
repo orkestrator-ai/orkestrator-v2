@@ -149,6 +149,17 @@ describe("restarting without an update", () => {
     });
   });
 
+  test("a return after the machine was given up on says how late it was", () => {
+    const before = start();
+    const job = before.requestRestart({ requestId: "r-1", drain: "now" });
+    before.report({ type: "restart", jobId: job.id, state: "restarting" });
+    clock += 46 * 60_000;
+    expect(restartOf(start()).job).toMatchObject({
+      state: "succeeded",
+      note: "It came back only after 47 minutes, so someone may have started it by hand.",
+    });
+  });
+
   test("it waits for idle unless told otherwise, within bounds", () => {
     const service = start();
     for (const maxWaitSeconds of [59, 86_401, 1.5])

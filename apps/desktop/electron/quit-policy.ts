@@ -57,16 +57,20 @@ export function registerQuitReopenRelaunch(options: {
   relaunch?: () => void;
 }): {
   isQuitting(): boolean;
-  scheduleRelaunch(): void;
+  /**
+   * Relaunches once after the quit, with `relaunch` in place of the default. When
+   * it throws, nothing is scheduled and a later call tries again.
+   */
+  scheduleRelaunch(relaunch?: () => void): void;
   deferReopenWhileQuitting(): boolean;
 } {
   let quitting = false;
   let relaunchScheduled = false;
-  const scheduleRelaunch = (): void => {
+  const scheduleRelaunch = (relaunch = options.relaunch): void => {
     if (relaunchScheduled) return;
-    relaunchScheduled = true;
-    if (options.relaunch) options.relaunch();
+    if (relaunch) relaunch();
     else options.app.relaunch();
+    relaunchScheduled = true;
   };
   options.app.on("before-quit", () => {
     quitting = true;

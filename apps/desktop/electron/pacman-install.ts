@@ -7,6 +7,12 @@ const PACKAGE_TYPE_FILE = "package-type";
 const PACMAN_LOCK = "/var/lib/pacman/db.lck";
 
 /**
+ * How long a restart with nobody there waits for pacman before it starts the app.
+ * It is shorter than the time the asking side gives the machine to come back.
+ */
+export const PACMAN_LOCK_WAIT = { path: PACMAN_LOCK, seconds: 5 * 60 };
+
+/**
  * The program to start again in an app that pacman installed; null in any other.
  *
  * Such an app restarts itself when asked, which needs no administrator rights,
@@ -38,7 +44,7 @@ export function pacmanExecutable(app: {
 export function assertPacmanAppCanStart(executable: string, lock = PACMAN_LOCK): void {
   if (existsSync(lock)) {
     throw new Error(
-      "pacman is changing packages on this machine, so the app was not closed. Ask again when pacman has finished.",
+      `pacman is changing packages on this machine, or an interrupted run left its lock behind, so the app was not closed. Ask again when pacman has finished. If pacman is not running there, remove ${lock} on the machine first.`,
     );
   }
   try {

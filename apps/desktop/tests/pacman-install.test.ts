@@ -61,6 +61,8 @@ describe("assertPacmanAppCanStart", () => {
     expect(() => assertPacmanAppCanStart(app.execPath, lock)).not.toThrow();
     await writeFile(lock, "");
     expect(() => assertPacmanAppCanStart(app.execPath, lock)).toThrow("pacman is changing");
+    // An interrupted pacman leaves its lock for good, and waiting for it is no use.
+    expect(() => assertPacmanAppCanStart(app.execPath, lock)).toThrow(`remove ${lock} on`);
     await rm(lock);
     await chmod(app.execPath, 0o644);
     expect(() => assertPacmanAppCanStart(app.execPath, lock)).toThrow("no longer where pacman");

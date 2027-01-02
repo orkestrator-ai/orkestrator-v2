@@ -129,6 +129,8 @@ while [ $# -gt 0 ]; do [ "$1" = --package ] && : >"$2"; shift; done
       const passed = readFileSync(args, "utf8").split("\n");
       const declared = passed.flatMap((arg, index) => (arg === "-d" ? [passed[index + 1]!] : []));
       expect(declared).toEqual(ARCH_DEPENDS);
+      // By this file the installed app knows that it may restart itself when asked.
+      expect(readFileSync(path.join(app, "resources/package-type"), "utf8").trim()).toBe("pacman");
     },
     60_000,
   );
@@ -279,8 +281,14 @@ describe("the check inside the container", () => {
     ldd?: string;
     ldconfig?: string;
     programs?: string;
+    /** What `resources/package-type` says; null leaves the file out. */
+    packageType?: string | null;
   }) {
     const bin = temporaryDirectory();
+    const marker = path.join(bin, "resources", "package-type");
+    mkdirSync(path.dirname(marker));
+    const { packageType = "pacman" } = options;
+    if (packageType !== null) writeFileSync(marker, packageType);
     const library = path.join(bin, "app.node");
     // An x86-64 ELF header, as far as the script reads it.
     writeFileSync(library, Buffer.from("7f454c46020101000000000000000000" + "03003e00", "hex"));
@@ -299,7 +307,7 @@ describe("the check inside the container", () => {
   -Syu) exit 0 ;;
   -Sp) [ "\${@: -1}" != "${options.missing ?? ""}" ] ;;
   -U) ${options.install ?? "exit 0"} ;;
-  -Qlq) printf '%s\\n' '${library}' '${foreign}'; ${options.listing ?? ":"} ;;
+  -Qlq) printf '%s\\n' '${library}' '${foreign}' ${packageType === null ? "" : `'${marker}'`}; ${options.listing ?? ":"} ;;
 esac`,
     );
     stub("ldd", `[ "$1" = '${library}' ] || echo 'foreign => not found'; ${options.ldd ?? ":"}`);
@@ -351,6 +359,16 @@ esac`,
   test("names a missing library that ldd cannot show", () => {
     const { exitCode, lines } = check({ ldconfig: "libnotify.so.40" });
     expect(lines).toContain("FAILED: the library libnotify.so.4 is not installed");
+    expect(exitCode).toBe(PACKAGE_AT_FAULT);
+  });
+
+  test.each([
+    ["has no", null, /^FAILED: app has no resources\/package-type file/],
+    ["has another", "deb", /^FAILED: .*\/resources\/package-type does not say "pacman"$/],
+  ])("blames a package that %s package type", (_name, packageType, problem) => {
+    const { exitCode, lines } = check({ packageType });
+    const failures = lines.filter((line) => line.startsWith("FAILED"));
+    expect(failures).toEqual([expect.stringMatching(problem)]);
     expect(exitCode).toBe(PACKAGE_AT_FAULT);
   });
 

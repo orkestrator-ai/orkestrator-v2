@@ -272,6 +272,16 @@ test("a stored record with a malformed new field is not read", async () => {
   await firstRound();
   const record = harness.check as MergeCheckRecord;
   expect(isMergeCheckRecord(record)).toBe(true);
+  const ticket = (passages: unknown) => ({
+    ticketChecks: {
+      commands: [],
+      refused: [],
+      notRunnable: [],
+      quoted: [{ text: "Run the full suite.", passages }],
+    },
+  });
+  const held = ticket([{ text: "- Run the full suite.", intro: "For every change:" }]);
+  expect(isMergeCheckRecord({ ...record, ...held })).toBe(true);
   for (const change of [
     { targetRounds: [{ request: "", targetBranch: "main", headSha: MERGED }] },
     { targetRounds: [{ request: "auto-merge:1", targetBranch: "main", headSha: "short" }] },
@@ -282,6 +292,8 @@ test("a stored record with a malformed new field is not read", async () => {
     { unexplained: [[]] },
     { waitsFor: 5 },
     { runIds: [1] },
+    ticket("Run the full suite."),
+    ticket([{ intro: "For every change:" }]),
     { origin: { kind: "remote-coordinator", at: "1", request: 5 } },
   ])
     expect(isMergeCheckRecord({ ...record, ...change })).toBe(false);

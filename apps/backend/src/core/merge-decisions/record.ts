@@ -215,6 +215,17 @@ function isTicketChecks(value: unknown): boolean {
     checks.commands.every(text) &&
     notes(checks.refused) &&
     notes(checks.notRunnable) &&
+    (checks.quoted === undefined ||
+      (Array.isArray(checks.quoted) &&
+        checks.quoted.every(
+          (quote) =>
+            text(quote?.text) &&
+            Array.isArray(quote.passages) &&
+            quote.passages.every(
+              (passage: { text?: unknown; intro?: unknown } | null) =>
+                text(passage?.text) && optionalText(passage?.intro),
+            ),
+        ))) &&
     (checks.external === undefined || checks.external === true)
   );
 }

@@ -3,6 +3,7 @@ import { createImportTracer } from "../import-tracing.js";
 import { INSTALLED_PACKAGES_FILE } from "../review/index.js";
 import { readEnvironmentState } from "./environment-state.js";
 import { createPythonTracer, type TestFileRun } from "./python-tracing.js";
+import { passagesOfQuote, type QuotedPassage } from "./quoted-passages.js";
 import { createRustTracer } from "./rust-tracing.js";
 import { createSettingsReader } from "./settings-change.js";
 import { createSourceSearch } from "./source-search.js";
@@ -28,13 +29,13 @@ export interface ChangeTestScanInput {
   /** The commit the change is compared with; its merge base with HEAD is used. */
   baseRef: string;
   /** Test files whose existence and owning package the caller asks for. */
-  listed: string[];
+  listed: readonly string[];
   /** Earlier passes to check against the commits made since, by the commit they ran at. */
-  since: Array<{ headRef: string; tests: string[] }>;
+  since: ReadonlyArray<{ readonly headRef: string; readonly tests: readonly string[] }>;
   /** Sentences a step quotes from the project's instructions, to look up. */
-  quotes?: string[];
+  quotes?: readonly string[];
   /** Test files of which a step asked for a part only. */
-  parts?: string[];
+  parts?: readonly string[];
   budgetMs?: number;
 }
 
@@ -125,14 +126,13 @@ export interface ChangeTestScan {
   /** Changed files in which a dependency changed. */
   dependencyFiles?: string[];
   /**
-   * Quoted sentences found word for word in the project's instructions, with
-   * the file and each paragraph or list item there that holds one. A list item
-   * comes with the line that introduces its list.
+   * Quoted sentences looked up word for word in the project's instructions:
+   * the first file that holds one, and each passage that does, in every file.
    */
   quotes?: Array<{
     text: string;
     file: string | null;
-    passages?: Array<{ text: string; intro?: string }>;
+    passages?: Array<QuotedPassage & { file: string }>;
   }>;
   /**
    * For each test file of which only a part is to run: the changed helper or shared
@@ -193,6 +193,7 @@ export function scanChangeTests(
   settingsReader = createSettingsReader,
   sourceSearch = createSourceSearch,
   testKinds = createTestKinds,
+  quotedPassages = passagesOfQuote,
   environmentState = (root: string, require: unknown): string | undefined =>
     readEnvironmentState(root, require, INSTALLED_PACKAGES_FILE),
 ): ChangeTestScan {
@@ -1101,49 +1102,24 @@ export function scanChangeTests(
       [change.dependencies, change.indirect, change.rustPackages].some((part) => part.length > 0),
     )
     .map((change) => change.file);
-  /** Formatting is not part of a sentence, and a line may end anywhere in it. */
-  const plain = (text: string): string =>
-    text
-      .replace(/^\s*(?:>|[-*+]|\d+[.)])\s+/gm, "")
-      .replace(/[*_`"“”'‘’]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .toLowerCase();
-  /** The paragraphs, list items and table rows that hold a sentence. */
-  const passagesWith = (
-    sentence: string,
-    source: string,
-  ): Array<{ text: string; intro?: string }> => {
-    const found: Array<{ text: string; intro?: string }> = [];
-    const isItem = (block: string): boolean => /^\s*(?:[-*+]|\d+[.)])\s/.test(block);
-    let intro: string | undefined;
-    for (const block of source.split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s|\s*\||#)|(?<=^#.*)\n/m)) {
-      if (!block.trim()) continue;
-      if (!isItem(block)) intro = /:[*_\s]*$/.test(block) ? block.trim().slice(-600) : undefined;
-      if (!plain(block).includes(sentence) || found.length >= 10) continue;
-      const introduced = isItem(block) && intro !== undefined;
-      found.push({ text: block.trim().slice(0, 4_000), ...(introduced ? { intro } : {}) });
-    }
-    return found;
-  };
   const instructions = tracer.repositoryFiles.filter((file) =>
     /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|CONTRIBUTING|COPILOT|README)[^/]*\.md$|(?:^|\/)copilot-instructions\.md$|test[^/]*\.(?:md|rst|txt)$|(?:^|\/)\.cursor\/rules\//i.test(
       file,
     ),
   );
   const prose = tracer.repositoryFiles.filter((file) => /\.(?:md|mdx|rst|adoc|txt)$/.test(file));
+  const places = [...new Set([...instructions, ...prose.slice(0, 5_000)])];
   const quotes = (input.quotes ?? []).map((text) => {
-    const sentence = plain(text);
-    const file =
-      sentence.length < 8
-        ? undefined
-        : [...new Set([...instructions, ...prose.slice(0, 5_000)])].find(
-            (candidate) => !outOfTime() && plain(textOf(candidate)).includes(sentence),
-          );
+    // The same words may stand in several files, each with a condition of its own.
+    const passages: Array<QuotedPassage & { file: string }> = [];
+    for (const file of places) {
+      if (passages.length >= 50 || outOfTime()) break;
+      for (const passage of quotedPassages(text, textOf(file))) passages.push({ file, ...passage });
+    }
     return {
       text,
-      file: file ?? null,
-      ...(file ? { passages: passagesWith(sentence, textOf(file)) } : {}),
+      file: passages[0]?.file ?? null,
+      ...(passages.length > 0 ? { passages } : {}),
     };
   });
 
@@ -1204,6 +1180,7 @@ const scanSource = `(input, req) => (${scanChangeTests.toString()})(input, req, 
   createSettingsReader,
   createSourceSearch,
   createTestKinds,
+  passagesOfQuote,
 ]
   .map((part) => `(${part.toString()})`)
   .join(

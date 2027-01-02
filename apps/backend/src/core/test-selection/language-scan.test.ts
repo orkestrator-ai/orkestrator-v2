@@ -500,7 +500,7 @@ test("a quoted sentence is found through its formatting and line breaks", () => 
     {
       text: quotes[0]!,
       file: "AGENTS.md",
-      passages: [{ text: "- Run the **full\n  suite** on every pull request." }],
+      passages: [{ file: "AGENTS.md", text: "- Run the **full\n  suite** on every pull request." }],
     },
     { text: quotes[1]!, file: null },
   ]);
@@ -526,9 +526,31 @@ test("a quote comes back with the text around it, which may hold its condition",
   });
   commit(root, { "a.ts": "export {};\n" });
   expect(scan(root, { quotes: ["Run the full suite"] }).quotes![0]!.passages).toEqual([
-    { text: "Keep it small. When the scheduler changes,\nrun the full suite." },
-    { text: "- Run the full suite.", intro: "For scheduler changes:" },
-    { text: "| Scheduler | Run the full suite |" },
+    { file: "AGENTS.md", text: "Keep it small. When the scheduler changes,\nrun the full suite." },
+    { file: "AGENTS.md", text: "- Run the full suite.", intro: "For scheduler changes:" },
+    { file: "AGENTS.md", text: "| Scheduler | Run the full suite |" },
+  ]);
+});
+
+test("a quote comes back from every file that holds it, the instructions first", () => {
+  const { root } = repositoryOf({
+    "AGENTS.md": "Run the full suite.\n",
+    "docs/guide.md": "For a release, run the full suite.\n",
+    "packages/web/AGENTS.md": "When the scheduler changes, run\n\nthe full suite.\n",
+  });
+  commit(root, { "a.ts": "export {};\n" });
+  const text = "run the full suite";
+  expect(scan(root, { quotes: [text] }).quotes).toEqual([
+    {
+      text,
+      file: "AGENTS.md",
+      passages: [
+        { file: "AGENTS.md", text: "Run the full suite." },
+        // It runs over two paragraphs here, so only its own words are known.
+        { file: "packages/web/AGENTS.md", text },
+        { file: "docs/guide.md", text: "For a release, run the full suite." },
+      ],
+    },
   ]);
 });
 

@@ -5,13 +5,14 @@ import {
   type ChangeTestState,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
-import { checkTestList, listedTestFiles, quotedRequests } from "./checker.js";
+import { checkTestList, listedTestFiles } from "./checker.js";
 import { commandCovers, filesCommandFits } from "./command-coverage.js";
 import { parseChangeTestConfig } from "./config.js";
 import { MISSED_GROUPS_LIMITATION } from "./missing-tool.js";
 import { planTestRun } from "./planner.js";
 import type { ChangeTestScan, TestUse } from "./scanner.js";
 import { selectTests } from "./selection.js";
+import { quotedRequests } from "./suite-request.js";
 import {
   A,
   entry,
@@ -21,7 +22,7 @@ import {
   scanOf,
   targets,
 } from "./test-selection-test-support.js";
-import { ticketNamedChecks } from "./ticket-checks.js";
+import { buildTicketChecks, ticketNamedChecks } from "./ticket-checks.js";
 import { handOverTests } from "@orkestrator/protocol/change-tests";
 
 type Described = ChangeTestScan["files"][number];
@@ -266,6 +267,21 @@ describe("the full suite", () => {
     expect(state.notes.join()).toContain("did not find the sentence in the project's instructions");
   });
 
+  test("says that the sentence cannot be found also for a long one, and when it does not count", () => {
+    const missing = "did not find the sentence in the project's instructions";
+    for (const [request, runs] of [
+      [`Run the full suite on every pull request, because ${"it is slow ".repeat(50)}`, ["all"]],
+      ["Run the full suite when the scheduler changes.", []],
+    ] as const) {
+      const { state } = checkTestList({
+        state: required(list(["src/app.test.ts"], { fullSuiteRequest: request })),
+        scan: scanOf({ quotes: [{ text: request, file: null }] }, ["src/app.test.ts"]),
+      });
+      expect(targets(state, "command")).toEqual([...runs]);
+      expect(state.notes.join()).toContain(missing);
+    }
+  });
+
   describe("asked for certain changes only", () => {
     const CONDITIONAL = "Run the full suite when the scheduler changes.";
     const check = (
@@ -312,10 +328,52 @@ describe("the full suite", () => {
       const quoted = {
         text: "Run the full suite.",
         file: "AGENTS.md",
-        passages: [{ text: "- Run the full suite.", intro: "For scheduler changes:" }],
+        passages: [
+          { file: "AGENTS.md", text: "- Run the full suite.", intro: "For scheduler changes:" },
+        ],
       };
       expect(targets(check("src/button.ts", quoted), "command")).toEqual([]);
       expect(targets(check("src/scheduler.ts", quoted), "command")).toEqual(["all"]);
+    });
+
+    test("the ticket's own sentence counts beside a file that sets a condition", () => {
+      const text = "Run the full suite.";
+      const scan = scanOf(
+        {
+          quotes: [
+            {
+              text,
+              file: "docs/testing.md",
+              passages: [
+                {
+                  file: "docs/testing.md",
+                  text: "When the scheduler changes, run the full suite.",
+                },
+              ],
+            },
+          ],
+        },
+        ["src/app.test.ts"],
+      );
+      const checked = (description: string, comments: Array<{ text: string }> = []) => {
+        const changeTests = required(list(["src/app.test.ts"], { fullSuiteRequest: text }));
+        const ticket = buildTicketChecks({
+          taskSnapshot: { title: "", description, acceptanceCriteria: "", comments, images: [] },
+          changeTests,
+        });
+        const { state } = checkTestList({ state: changeTests, scan, ticket });
+        return { suite: targets(state, "command"), notes: state.notes.join() };
+      };
+      for (const asked of [checked(`Fix it. ${text}`), checked("Fix it.", [{ text }])]) {
+        expect(asked.suite).toEqual(["all"]);
+        expect(asked.notes).toContain(`The ticket asks for the full suite: “${text}”`);
+      }
+      // Neither a ticket without it nor one with a condition of its own asks.
+      for (const description of ["Fix it.", "If the store changes, run the full suite."]) {
+        const other = checked(description);
+        expect(other.suite).toEqual([]);
+        expect(other.notes).toContain("docs/testing.md says");
+      }
     });
 
     test("the project's rules and the ticket still add it", () => {

@@ -794,8 +794,8 @@ of these asks for it:
 
 | Who asks | How it gets on the list |
 | --- | --- |
-| The project's instructions: `AGENTS.md`, `CLAUDE.md` or a guide they point to | Build, Fix or Prepare lists it and copies the sentence into `fullSuiteRequest`. The scan looks the sentence up, a condition in it is compared with the changed files, and the result shows it with its file |
-| The ticket | Its Checks section names the command, or asks for the full suite in plain words without a condition |
+| The project's instructions: `AGENTS.md`, `CLAUDE.md` or a guide they point to | Build, Fix or Prepare lists it and copies the sentence into `fullSuiteRequest`. The scan looks the sentence up in every file, a condition in it is compared with the changed files, and the result shows it with its file |
+| The ticket | Its Checks section names the command, or asks for the full suite in plain words without a condition. A sentence elsewhere in it counts when a step quotes it |
 | The project's rules file | A `suites` rule with that command |
 
 The project's instructions win over Orkestrator's wish for a small list, and the
@@ -806,8 +806,11 @@ Instructions often ask for the full suite for some changes only. A quote is
 therefore checked against the change before it counts (`suite-request.ts`):
 
 - The scan returns the paragraph, table row or list item around the quote, a list
-  item with the line that introduces its list. The whole sentence is judged, so a
-  step cannot leave the condition out.
+  item with the line that introduces its list (`quoted-passages.ts`). The whole
+  sentence is judged, so a step cannot leave the condition out.
+- The same words may stand in several files, and in the build's ticket (its
+  description, criteria and comments). Each place is judged by itself. One that
+  asks for this change is enough, and the result names that one.
 - A sentence without a condition, or about every pull request, counts. "For
   scheduler changes", "if you touch `src/scheduler`" and the like count when a
   changed file's path has those words or lies there. Documentation, a language and
@@ -822,8 +825,8 @@ therefore checked against the change before it counts (`suite-request.ts`):
 
 A hand-over that names the full suite with `fullSuiteRequest: null` is sent back
 (`namesFullSuite`), except in a project that can only run everything. A quoted
-sentence the scan does not find is judged by its own words. When it counts, the
-suite runs and the result says that the sentence was not found.
+sentence found in neither the project nor the ticket is judged by its own words,
+and the result says that it was not found. When it counts, the suite runs.
 
 What an agent, the ticket or the project's rules ask for is never cut. The tests
 Orkestrator finds are limited (`selection.ts`), nearest first:

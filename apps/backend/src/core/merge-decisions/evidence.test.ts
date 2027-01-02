@@ -284,6 +284,22 @@ test("a merge check learns what the build's ticket asks to run, and whether outs
   expect(
     checks({ source: { type: "linear", issueId: "issue-1", issueIdentifier: "ENG-1" } }),
   ).toMatchObject({ commands: ["bun run e2e"], external: true });
+  // The sentence its step quoted from the ticket goes along, for the check before a merge.
+  const asked = finishedTests([testItem("a.test.ts")], {
+    rules: "required",
+    submission: {
+      tests: [],
+      checks: [],
+      testFilesCommand: null,
+      fullSuiteCommand: "all",
+      fullSuiteRequest: "`bun run e2e`",
+      notCovered: [],
+      noTestsReason: null,
+    },
+  });
+  expect(checks({ changeTests: asked })?.quoted).toEqual([
+    { text: "`bun run e2e`", passages: [{ text: "- `bun run e2e`" }] },
+  ]);
   // A list from before those rules never read its ticket.
   expect(checks({ changeTests: finishedTests([testItem("a.test.ts")]) })).toBeUndefined();
 });

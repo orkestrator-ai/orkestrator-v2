@@ -3,12 +3,15 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   readlink,
+  realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -26,6 +29,8 @@ const temporaryDirectories: string[] = [];
 const PINNED = pinnedRelease(SCRIPT);
 const PACKAGE = `orkestrator@${PINNED}`;
 const PINNED_BUN = /^PINNED_BUN="([^"]+)"$/m.exec(SCRIPT)![1]!;
+/** A version lower than the pinned one in the number that counts most. */
+const OLD_BUN = "1.4.9";
 const BUN_RELEASES = `https://github.com/oven-sh/bun/releases/download/bun-v${PINNED_BUN}`;
 
 // Every case launches the real shell script through a sandbox of executable
@@ -43,7 +48,7 @@ type InstallerRun = {
   exitCode: number;
   stdout: string;
   stderr: string;
-  /** Every `bun install` the script ran, one argument list per line. */
+  /** Every `bun install` the script ran: the Bun that ran it, then its arguments. */
   installs: string[];
   /** Every URL the script downloaded. */
   downloads: string[];
@@ -80,8 +85,17 @@ type InstallerScenario = {
   bunOnPath?: boolean | string;
   /** A bun already in BUN_INSTALL/bin, likewise. */
   bunInstalled?: boolean | string;
-  /** BUN_INSTALL/bin is itself on PATH, after the other tools. */
-  bunInstallOnPath?: boolean;
+  /** BUN_INSTALL/bin is itself on PATH, after the other tools, as it is or through a symlink. */
+  bunInstallOnPath?: boolean | "symlink";
+  /** How BUN_INSTALL is spelled; `{sandbox}` stands for the sandbox, where the script runs. */
+  bunInstallAs?: string;
+  /**
+   * The bun on PATH is a version manager's shim: the pinned version where the
+   * script is started, an older one in every other directory.
+   */
+  bunShim?: boolean;
+  /** Last changes to the sandbox before the script runs. */
+  prepare?: (paths: { sandbox: string; privateBunDirectory: string }) => Promise<void>;
   /** A bun a previous run left in Orkestrator's own folder, likewise. */
   privateBun?: string;
   /** The fetched release's `engines.bun`. */
@@ -126,8 +140,11 @@ function realTool(name: string): string {
 
 /**
  * Stands in for Bun. `install` leaves a fetched package, without a release
- * runtime unless asked for one. `-e` goes to the Bun running the tests, which
- * reads the package's real JSON. An empty version fails, as a broken Bun does.
+ * runtime unless asked for one. `x` starts the CLI as its `#!/usr/bin/env bun`
+ * does, with the bun PATH finds, which need not be this one. `-e` says which
+ * program this is, or goes to the Bun running the tests, which reads the
+ * package's real JSON as if it were this version. An empty version fails, as a
+ * broken Bun does.
  */
 function bunStub(
   label: string,
@@ -139,23 +156,32 @@ function bunStub(
     release.enginesBun === undefined ? {} : { engines: { bun: release.enginesBun } },
   );
   const runtime = release.releaseRuntime
-    ? `mkdir -p node_modules/orkestrator/resources/release-runtime node_modules/orkestrator/bin
+    ? `mkdir -p node_modules/orkestrator/resources/release-runtime
     printf '{}\\n' > node_modules/orkestrator/resources/release-runtime/package.json
-    printf '{}\\n' > node_modules/orkestrator/resources/release-runtime/bun.lock
-    printf '\\n' > node_modules/orkestrator/bin/orkestrator.js`
+    printf '{}\\n' > node_modules/orkestrator/resources/release-runtime/bun.lock`
     : ":";
-  return `case "$1" in
+  return `case "$1" in --config=*) shift ;; esac
+case "$1" in
   --version) ${version ? `printf '%s\\n' '${version}'` : "exit 1"} ;;
-  -e) exec '${process.execPath}' "$@" ;;
+  -e)
+    case "$2" in *process.execPath*) printf '%s' "$0"; exit 0 ;; esac
+    exec '${process.execPath}' -e "const Bun = Object.create(globalThis.Bun, { version: { value: '${version}' } }); $2" ;;
   install)
-    printf '%s\\n' "$*" >> '${installLog}'
+    printf '%s\\n' "${label} $*" >> '${installLog}'
     printf '%s\\n' "$PATH" > '${installLog}.path'
     if [ -f bun.lock ]; then exit 0; fi # The frozen install of the dependencies.
-    mkdir -p node_modules/orkestrator && printf '%s\\n' '${manifest}' > node_modules/orkestrator/package.json
+    mkdir -p node_modules/orkestrator/bin && printf '%s\\n' '${manifest}' > node_modules/orkestrator/package.json
+    printf '\\n' > node_modules/orkestrator/bin/orkestrator.js
     ${runtime} ;;
-  x) shift; printf '${label} x %s\\n' "$*" ;;
+  x) shift; exec /usr/bin/env bun entry-of-bun-x "$@" ;;
+  entry-of-bun-x) shift; printf '${label} x %s\\n' "$*" ;;
   *) printf '${label} %s\\n' "$*" ;;
 esac`;
+}
+
+/** What a CLI started straight from the fetched package prints, without `bun x`. */
+function fromFetchedPackage(label: string): RegExp {
+  return new RegExp(`^${label} \\S+/fetch/node_modules/orkestrator/bin/orkestrator\\.js$`);
 }
 
 /**
@@ -171,6 +197,9 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     bunOnPath = false,
     bunInstalled = false,
     bunInstallOnPath = false,
+    bunInstallAs,
+    bunShim = false,
+    prepare,
     privateBun,
     enginesBun,
     releaseRuntime,
@@ -188,7 +217,8 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     installVersion,
   } = scenario;
 
-  const sandbox = await mkdtemp(path.join(os.tmpdir(), "orkestrator-install-sh-"));
+  // The script names its own folder without symlinks, and macOS has one in its tmpdir.
+  const sandbox = await realpath(await mkdtemp(path.join(os.tmpdir(), "orkestrator-install-sh-")));
   temporaryDirectories.push(sandbox);
   const pathDirectory = path.join(sandbox, "path");
   const home = path.join(sandbox, "home");
@@ -203,7 +233,7 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
   await mkdir(home, { recursive: true });
   await mkdir(pathDirectory, { recursive: true });
 
-  for (const tool of ["mktemp", "rm", "mkdir", "cp", "mv", "chmod", "ln", "sleep"]) {
+  for (const tool of ["mktemp", "rm", "mkdir", "cp", "mv", "chmod", "ln", "sleep", "ls", "id"]) {
     await symlink(realTool(tool), path.join(pathDirectory, tool));
   }
   if (hasher !== "none") {
@@ -307,18 +337,40 @@ async function runInstaller(scenario: InstallerScenario = {}): Promise<Installer
     );
   }
 
+  if (bunShim) {
+    const versions = path.join(sandbox, "versions");
+    for (const [label, version] of [
+      ["project-bun", PINNED_BUN],
+      ["global-bun", OLD_BUN],
+    ] as const) {
+      await writeStub(path.join(versions, label), bunStub(label, version, installLog, release));
+    }
+    await writeStub(
+      path.join(pathDirectory, "bun"),
+      `if [ "$(pwd -P)" = '${sandbox}' ]; then exec '${versions}/project-bun' "$@"; fi
+exec '${versions}/global-bun' "$@"`,
+    );
+  }
+  const bunLink = path.join(sandbox, "bun-link");
+  if (bunInstallOnPath === "symlink") await symlink(bunDirectory, bunLink);
+  await prepare?.({ sandbox, privateBunDirectory });
+
   const child = Bun.spawn(["/bin/bash", scriptFile, ...args], {
     cwd: sandbox,
     stdout: "pipe",
     stderr: "pipe",
     env: {
-      PATH: bunInstallOnPath ? `${pathDirectory}:${bunDirectory}` : pathDirectory,
+      PATH: bunInstallOnPath
+        ? `${pathDirectory}:${bunInstallOnPath === "symlink" ? bunLink : bunDirectory}`
+        : pathDirectory,
       HOME: home,
       TMPDIR: tmp,
       ...Object.fromEntries(
         Object.entries(env).map(([key, value]) => [key, value.replaceAll("{sandbox}", sandbox)]),
       ),
-      ...(useHomeDefault ? {} : { BUN_INSTALL: bunInstall }),
+      ...(useHomeDefault
+        ? {}
+        : { BUN_INSTALL: bunInstallAs?.replaceAll("{sandbox}", sandbox) ?? bunInstall }),
       ...(installVersion ? { ORKESTRATOR_INSTALL_VERSION: installVersion } : {}),
     },
   });
@@ -798,8 +850,6 @@ async function runHostCasesInOneShell(
   };
 }
 
-/** A version lower than the pinned one in the number that counts most. */
-const OLD_BUN = "1.4.9";
 const DOWNLOAD = { target: "darwin-aarch64", stampHash: true };
 
 describe("web-public install.sh and a Bun that is too old", () => {
@@ -816,7 +866,10 @@ describe("web-public install.sh and a Bun that is too old", () => {
     expect(result.stdout).toMatch(/^downloaded-bun \S+\/bin\/orkestrator\.js --tailscale-serve /);
     expect(result.downloads).toEqual([`${BUN_RELEASES}/bun-darwin-aarch64.zip`]);
     // Both installs ran with it too, and it is still there after the script.
-    expect(result.installs).toHaveLength(2);
+    expect(result.installs.map((line) => line.split(" ", 2).join(" "))).toEqual([
+      "downloaded-bun install",
+      "downloaded-bun install",
+    ]);
     expect(await readdir(result.privateBunDirectory)).toEqual(["bun"]);
     expect(result.stderr).toMatch(
       new RegExp(`needs Bun ${PINNED_BUN} or newer: Bun ${OLD_BUN} at \\S+/path/bun is too old\\.`),
@@ -835,7 +888,7 @@ describe("web-public install.sh and a Bun that is too old", () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+    expect(result.stdout).toMatch(fromFetchedPackage("downloaded-bun"));
     expect(result.hostBunsUnchanged).toBe(true);
     expect(result.childPath).not.toContain(result.privateBunDirectory);
     expect(result.childPath).not.toContain(result.bunDirectory);
@@ -843,24 +896,65 @@ describe("web-public install.sh and a Bun that is too old", () => {
     expect(result.stderr).toContain(`Bun 1.0.0 at ${result.bunDirectory}/bun is too old`);
   });
 
-  test("names an old Bun once when PATH already leads to Bun's own folder", async () => {
+  for (const [label, scenario] of [
+    ["already leads to Bun's own folder", { bunInstallOnPath: true }],
+    ["leads to Bun's own folder through a symlink", { bunInstallOnPath: "symlink" }],
+    [
+      "leads to a BUN_INSTALL that ends in a slash",
+      { bunInstallOnPath: true, bunInstallAs: "{sandbox}/bun/" },
+    ],
+  ] as Array<[string, InstallerScenario]>) {
+    test(`names an old Bun once when PATH ${label}`, async () => {
+      const result = await runInstaller({
+        bunInstalled: OLD_BUN,
+        download: DOWNLOAD,
+        ...scenario,
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(fromFetchedPackage("downloaded-bun"));
+      expect(result.stderr.split("is too old")).toHaveLength(2);
+      expect(result.hostBunsUnchanged).toBe(true);
+    });
+  }
+
+  for (const releaseRuntime of [true, false]) {
+    test(`uses a Bun in a relative BUN_INSTALL (${releaseRuntime ? "with" : "without"} a lockfile)`, async () => {
+      const result = await runInstaller({
+        bunOnPath: OLD_BUN,
+        bunInstalled: true,
+        bunInstallAs: "./bun",
+        releaseRuntime,
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(/^installed-bun \/\S+\/bin\/orkestrator\.js$/);
+      expect(result.downloads).toEqual([]);
+    });
+  }
+
+  test("keeps the Bun it checked when a shim would choose another one elsewhere", async () => {
     const result = await runInstaller({
-      bunInstalled: OLD_BUN,
-      bunInstallOnPath: true,
-      download: DOWNLOAD,
+      bunShim: true,
+      releaseRuntime: true,
+      enginesBun: `>=${PINNED_BUN}`,
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
-    expect(result.stderr.split("is too old")).toHaveLength(2);
-    expect(result.hostBunsUnchanged).toBe(true);
+    expect(result.installs.map((line) => line.split(" ", 2).join(" "))).toEqual([
+      "project-bun install",
+      "project-bun install",
+    ]);
+    expect(result.stdout).toMatch(/^project-bun \S+\/bin\/orkestrator\.js$/);
+    expect(result.downloads).toEqual([]);
   });
 
   test("prefers a new enough Bun in Bun's own folder over an old one in PATH", async () => {
     const result = await runInstaller({ bunOnPath: OLD_BUN, bunInstalled: true });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`installed-bun x ${PACKAGE}`);
+    // Not through `bun x`, which would start the CLI with the old one.
+    expect(result.stdout).toMatch(fromFetchedPackage("installed-bun"));
     expect(result.downloads).toEqual([]);
     expect(existsSync(result.privateBunDirectory)).toBe(false);
     expect(result.stderr).toContain(
@@ -886,7 +980,7 @@ describe("web-public install.sh and a Bun that is too old", () => {
       const result = await runInstaller({ bunOnPath: version, download: DOWNLOAD });
 
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+      expect(result.stdout).toMatch(fromFetchedPackage("downloaded-bun"));
       expect(result.stderr).toMatch(/the version of Bun at \S+\/path\/bun cannot be read/);
     });
   }
@@ -895,7 +989,7 @@ describe("web-public install.sh and a Bun that is too old", () => {
     const result = await runInstaller({ bunOnPath: OLD_BUN, privateBun: PINNED_BUN });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`private-bun x ${PACKAGE}`);
+    expect(result.stdout).toMatch(fromFetchedPackage("private-bun"));
     expect(result.downloads).toEqual([]);
     expect(result.stderr).toContain(`using Bun ${PINNED_BUN} in ${result.privateBunDirectory}`);
   });
@@ -904,7 +998,7 @@ describe("web-public install.sh and a Bun that is too old", () => {
     const result = await runInstaller({ bunOnPath: OLD_BUN, privateBun: "", download: DOWNLOAD });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`downloaded-bun x ${PACKAGE}`);
+    expect(result.stdout).toMatch(fromFetchedPackage("downloaded-bun"));
   });
 
   for (const [label, scenario] of [
@@ -935,6 +1029,25 @@ describe("web-public install.sh and a Bun that is too old", () => {
       "--data-dir=",
       { args: ["service", "install", "--data-dir=from-args"], dataDirectory: "from-args" },
     ],
+    // Empty is not unset to the CLI: it resolves to where the script runs.
+    ["an empty ORKESTRATOR_DATA_DIR", { env: { ORKESTRATOR_DATA_DIR: "" }, dataDirectory: "." }],
+    [
+      "an empty XDG_CONFIG_HOME on Linux",
+      {
+        platform: "Linux",
+        machine: "aarch64",
+        env: { XDG_CONFIG_HOME: "" },
+        dataDirectory: "orkestrator-v2",
+      },
+    ],
+    [
+      "an empty --data-dir=",
+      {
+        env: { ORKESTRATOR_DATA_DIR: "{sandbox}/from-env" },
+        args: ["service", "install", "--data-dir="],
+        dataDirectory: ".",
+      },
+    ],
   ] as Array<[string, InstallerScenario]>) {
     test(`keeps its Bun in the data directory of ${label}`, async () => {
       const target = scenario.platform === "Linux" ? "linux-aarch64" : "darwin-aarch64";
@@ -946,7 +1059,7 @@ describe("web-public install.sh and a Bun that is too old", () => {
 
       expect(result.exitCode).toBe(0);
       expect(existsSync(path.join(result.privateBunDirectory, "bun"))).toBe(true);
-      expect(result.stdout).toStartWith(`downloaded-bun x ${PACKAGE}`);
+      expect(result.stdout).toStartWith("downloaded-bun /");
     });
   }
 
@@ -960,6 +1073,195 @@ describe("web-public install.sh and a Bun that is too old", () => {
     expect(result.stderr).toContain("does not match its stated SHA-256");
     expect(result.installs).toEqual([]);
     expect(await readdir(result.privateBunDirectory)).toEqual([]);
+  });
+});
+
+describe("web-public install.sh and a data directory other users can change", () => {
+  /** A Bun somebody else put there; running it at all, even for its version, leaves a mark. */
+  async function plantBun(directory: string, sandbox: string): Promise<void> {
+    await writeStub(
+      path.join(directory, "bun"),
+      `: > '${sandbox}/planted-bun-ran'\nprintf '%s\\n' '${PINNED_BUN}'`,
+    );
+  }
+
+  /** An `id` that says whether the user's group is the user's own. */
+  async function stubGroup(sandbox: string, group: string): Promise<void> {
+    await rm(path.join(sandbox, "path/id"));
+    await writeStub(
+      path.join(sandbox, "path/id"),
+      `case "$1" in -un) echo somebody ;; -gn) echo '${group}' ;; -g) echo '${process.getgid!()}' ;; esac`,
+    );
+  }
+
+  for (const [label, unsafe, mode] of [
+    ["its backend folder", "data/backend", 0o777],
+    ["the data directory", "data", 0o777],
+    ["the folder of the Bun itself, sticky or not", `data/backend/bun/${PINNED_BUN}`, 0o1777],
+  ] as const) {
+    test(`never runs a Bun found where others can write to ${label}`, async () => {
+      let sandbox = "";
+      const result = await runInstaller({
+        bunOnPath: OLD_BUN,
+        args: ["--data-dir", "data"],
+        dataDirectory: "data",
+        download: DOWNLOAD,
+        prepare: async (paths) => {
+          sandbox = paths.sandbox;
+          await plantBun(paths.privateBunDirectory, sandbox);
+          await chmod(path.join(sandbox, unsafe), mode);
+        },
+      });
+
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(path.join(sandbox, "planted-bun-ran"))).toBe(false);
+      expect(result.stderr).toContain(
+        `other users of this machine can change ${path.join(sandbox, unsafe)};`,
+      );
+      expect(result.downloads).toEqual([]);
+      expect(result.installs).toEqual([]);
+      expect(result.stdout).toBe("");
+    });
+  }
+
+  test("follows a symlink before it judges the data directory", async () => {
+    let sandbox = "";
+    const result = await runInstaller({
+      bunOnPath: OLD_BUN,
+      env: { ORKESTRATOR_DATA_DIR: "{sandbox}/link" },
+      dataDirectory: "shared/data",
+      download: DOWNLOAD,
+      prepare: async (paths) => {
+        sandbox = paths.sandbox;
+        await plantBun(paths.privateBunDirectory, sandbox);
+        await chmod(path.join(sandbox, "shared"), 0o777);
+        await symlink(path.join(sandbox, "shared/data"), path.join(sandbox, "link"));
+      },
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(path.join(sandbox, "planted-bun-ran"))).toBe(false);
+    expect(result.stderr).toContain(`can change ${path.join(sandbox, "shared")};`);
+  });
+
+  for (const [label, spoil] of [
+    ["others can change", (file: string) => chmod(file, 0o777)],
+    [
+      "is a symlink",
+      async (file: string) => {
+        await rename(file, `${file}-elsewhere`);
+        await symlink(`${file}-elsewhere`, file);
+      },
+    ],
+  ] as const) {
+    test(`replaces a Bun of its own that ${label} without running it`, async () => {
+      let sandbox = "";
+      const result = await runInstaller({
+        bunOnPath: OLD_BUN,
+        download: DOWNLOAD,
+        prepare: async (paths) => {
+          sandbox = paths.sandbox;
+          await plantBun(paths.privateBunDirectory, sandbox);
+          await spoil(path.join(paths.privateBunDirectory, "bun"));
+        },
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(path.join(sandbox, "planted-bun-ran"))).toBe(false);
+      expect(result.stdout).toMatch(fromFetchedPackage("downloaded-bun"));
+      expect((await lstat(path.join(result.privateBunDirectory, "bun"))).isFile()).toBe(true);
+    });
+  }
+
+  test("accepts a new folder in a shared sticky directory such as /tmp", async () => {
+    const result = await runInstaller({
+      bunOnPath: OLD_BUN,
+      args: ["--data-dir", "shared/data"],
+      dataDirectory: "shared/data",
+      download: DOWNLOAD,
+      prepare: async ({ sandbox }) => {
+        await mkdir(path.join(sandbox, "shared"));
+        await chmod(path.join(sandbox, "shared"), 0o1777);
+      },
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(await readdir(result.privateBunDirectory)).toEqual(["bun"]);
+  });
+
+  for (const [group, accepted] of [
+    ["somebody", true],
+    ["staff", false],
+  ] as const) {
+    test(`${accepted ? "accepts" : "refuses"} a data directory the group '${group}' of the user 'somebody' can change`, async () => {
+      const result = await runInstaller({
+        bunOnPath: OLD_BUN,
+        args: ["--data-dir", "data"],
+        dataDirectory: "data",
+        download: DOWNLOAD,
+        prepare: async ({ sandbox }) => {
+          await stubGroup(sandbox, group);
+          await mkdir(path.join(sandbox, "data"));
+          await chown(path.join(sandbox, "data"), process.getuid!(), process.getgid!());
+          await chmod(path.join(sandbox, "data"), 0o775);
+        },
+      });
+
+      expect(result.exitCode).toBe(accepted ? 0 : 1);
+      expect(existsSync(path.join(result.privateBunDirectory, "bun"))).toBe(accepted);
+      // Refused before anything was created in it.
+      if (!accepted) expect(existsSync(path.dirname(result.privateBunDirectory))).toBe(false);
+    });
+  }
+
+  test("judges the owner and mode of each file and directory", async () => {
+    const me = process.getuid!();
+    const other = me + 1;
+    const cases = [
+      // mode, owner, sticky directories allowed, whether it is safe
+      ["drwxr-xr-x", me, "", true],
+      ["drwxr-xr-x", 0, "", true],
+      ["drwxr-xr-x", other, "", false],
+      ["drwx------", other, "sticky", false],
+      ["drwxrwxrwt", 0, "sticky", true],
+      ["drwxrwxrwt", other, "sticky", false],
+      ["drwxrwxrwt", 0, "", false],
+      ["drwxrwxrwx", me, "sticky", false],
+      ["-rwxr-xrwx", me, "", false],
+      // The user's own group, and the same with an access list for others.
+      ["drwxrwxr-x", me, "", true],
+      ["drwxrwxr-x+", me, "", false],
+      ["drwxr-xr-x+", me, "", true],
+      ["drwx------@", me, "", true],
+    ] as const;
+    const definitions = SCRIPT.trimEnd().split("\n").slice(0, -1).join("\n");
+    const child = Bun.spawn(
+      [
+        "/bin/bash",
+        "-c",
+        [
+          definitions,
+          `ls() { printf '%s 2 %s 77 64 Jan 1 00:00 x\\n' "$MODE" "$OWNER"; }`,
+          `id() { case "$1" in -g) echo 77 ;; *) echo somebody ;; esac; }`,
+          'while [ $# -gt 0 ]; do MODE="$1" OWNER="$2"; if only_ours /x "$3"; then echo true; else echo false; fi; shift 3; done',
+          // Nothing to read is nothing to trust.
+          "ls() { return 1; }; if only_ours /x; then echo true; else echo false; fi",
+        ].join("\n"),
+        "install.sh",
+        ...cases.flatMap(([mode, owner, sticky]) => [mode, String(owner), sticky]),
+      ],
+      { stdout: "pipe", stderr: "pipe", env: { PATH: HOST_TOOL_PATH } },
+    );
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(stderr).toBe("");
+    expect(stdout.trim().split("\n")).toEqual([
+      ...cases.map(([, , , safe]) => String(safe)),
+      "false",
+    ]);
   });
 });
 
@@ -982,11 +1284,29 @@ describe("web-public install.sh and the chosen release's own engines.bun", () =>
     });
   }
 
+  // Newer than the release asks for, which a comparison with a minimum would let through.
+  for (const [version, range] of [
+    ["1.90.0", PINNED_BUN],
+    ["1.95.0", `>=${PINNED_BUN} <1.95.0`],
+  ] as const) {
+    test(`refuses Bun ${version} for a release that needs ${range}`, async () => {
+      const result = await runInstaller({ bunOnPath: version, enginesBun: range });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        `${PACKAGE} needs Bun ${range}, but the Bun in use is ${version} (`,
+      );
+      expect(result.stdout).toBe("");
+    });
+  }
+
   for (const [version, range] of [
     ["1.10.0", ">=1.9.0"],
     // Counts by its version number, which a semver range alone would refuse.
     ["1.7.1-canary.3", ">=1.7.1"],
     [PINNED_BUN, `>=${PINNED_BUN}`],
+    [PINNED_BUN, PINNED_BUN],
+    ["1.90.0", `>=${PINNED_BUN} <1.95.0`],
   ] as const) {
     test(`runs a release that needs ${range} on Bun ${version}`, async () => {
       const result = await runInstaller({ bunOnPath: version, enginesBun: range });

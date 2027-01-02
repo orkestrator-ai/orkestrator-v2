@@ -103,14 +103,16 @@ on `PATH`, then the one in `${BUN_INSTALL:-~/.bun}/bin`. When both are older, or
 their version cannot be read, the installer leaves them and your `PATH` alone
 and puts the stated Bun in Orkestrator's data directory, at
 `<data-dir>/backend/bun/<version>/bun`. Orkestrator goes on running with that
-one. A release you chose that needs a newer Bun than the one in use stops the
-installer with both versions named.
+one. If other users of the machine can change that directory or one above it,
+the installer names it and stops instead. A release you chose that needs a newer
+Bun than the one in use stops the installer with both versions named.
 
 The installer then installs the release with the
 dependency versions it was published with (its `bun.lock`) in a temporary
 directory, which is removed when the first-run CLI exits. The service runs from
 its own installed release in the data directory. A release published before the
-lockfile runs through `bun x` instead.
+lockfile runs through `bun x` instead, or straight from the temporary directory
+when `bun x` would start it with an older Bun on `PATH`.
 
 macOS and Linux are supported. Docker is required for container environments;
 Tailscale is required only for tailnet access and Tailscale Serve.

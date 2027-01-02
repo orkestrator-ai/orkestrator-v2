@@ -81,7 +81,7 @@ and a `testList`.
 
 | Field | Meaning |
 | --- | --- |
-| `tests` | `file` entries (a path; a directory means every test in it) and `command` entries, each with a reason |
+| `tests` | `file` entries (a path; a directory means every test in it) and `command` entries, each with a reason. A file may name [a part of it](#a-part-of-a-test-file): full test names in `tests`, one `section`, or both. Normally both are null, and all of it runs |
 | `checks` | The project's format, lint, type check and guard commands |
 | `testFilesCommand` | How the project runs named files, with `{files}` |
 | `fullSuiteCommand` | How it runs everything. Recorded, not run |
@@ -941,7 +941,7 @@ that cannot be read is reported in the notes.
 
 | Key | Meaning |
 | --- | --- |
-| `runners[]` | `files` globs and the `command` that runs them, with `{files}`; the first match wins. `command: null` with a `reason` for tests that cannot run here |
+| `runners[]` | `files` globs and the `command` that runs them, with `{files}`; the first match wins. `command: null` with a `reason` for tests that cannot run here. `testsCommand` and `listCommand` let it run [only some tests of a file](#a-rule-that-runs-some-tests-of-a-file) |
 | `checks[]` | Format, lint and type checks, run once per code state, beside those the agents hand over |
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
 | `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. Both lists need an entry: a rule without `when` would watch nothing, so the file is refused. A test named here follows its rules alone and is not added for searching a folder |
@@ -958,6 +958,47 @@ over 16 KiB. The branch's own copy is used, and the list says
 when the change edits it; an edit cannot waive the change's own tests
 ([What a result settles](#what-a-result-settles)) or declare a wrapper for them. This repository's rules are described in the
 [testing guide](../development/testing-guide.md#change-test-rules).
+
+#### A rule that runs some tests of a file
+
+Orkestrator can run [a part of a file](#a-part-of-a-test-file) by itself with the runners
+that have an [adapter](#continuing-a-file-that-was-stopped). For any other one, whatever
+its language, a `runners` entry says how:
+
+```json
+{
+  "runners": [
+    {
+      "files": ["spec/**/*.js"],
+      "command": "node --test --test-reporter=junit --test-reporter-destination=\"$ORKESTRATOR_TEST_REPORT_DIR/node.xml\" {files}",
+      "testsCommand": "scripts/run-named {files} -- {tests}",
+      "listCommand": "scripts/list-tests {files}"
+    }
+  ]
+}
+```
+
+- `testsCommand` holds `{files}`, and `{tests}` once as a word of its own. Each full test
+  name takes its place as one argument, and no shell reads what is in it. A runner that
+  takes one pattern gets it from a small script.
+- `listCommand` holds `{files}`. It lists the tests and runs none.
+- Both are needed. They are keys of their own, because an older version would hand
+  `{tests}` to the runner as it stands. `command` still runs whole files, and is all an
+  older version reads.
+
+**What the listing command prints.** One full test name on each line of its standard
+output, and nothing else there; blank lines and spaces around a name do not count. A
+runner that prints more writes the lines to the file in `$ORKESTRATOR_TEST_LIST_FILE`
+instead. It exits with 0. Another exit code, no name, the same name twice or a name of
+more than 500 characters makes the list uncertain, and the whole file runs. A section
+stands in front of the name with one of ` > `, `::`, `#`, `/`, `:` or `.` between them.
+
+**What the run has to give.** A result for each test: a JUnit report in
+`$ORKESTRATOR_TEST_REPORT_DIR`, or the output of a runner Orkestrator
+[reads](#what-the-results-say). The names have to be the listed ones. How groups are joined
+may differ, and they may stand in `classname`. A report that leaves the groups out, as
+Node's own does, needs a list without them. A test the runner skipped gives no result
+here, because a filter often reports what it left out in the same way.
 
 #### What a machine must have
 
@@ -1326,8 +1367,8 @@ nowhere else:
 | Bun | A filter that matches no test, and its JUnit report | `-t` with one pattern of whole names | 1.5.0 |
 | `cargo test` | `-- --list` | `-- --exact` and the names. Documentation examples cannot be named, so all of them run with `--doc` | 1.100.1 |
 | unittest | Its own loader, in a short program | The names | Python 3.13 |
-| pytest | `--collect-only -q` | The names | No, from its documentation |
-| Vitest, with the `verbose` reporter | `vitest list --json` | `-t` with one pattern | No, from its documentation |
+| pytest | `--collect-only -q` | The names | 9.2, for [a part](#a-part-of-a-test-file). Going on after a stop: no, from its documentation |
+| Vitest, with the `verbose` reporter | `vitest list --json` | `-t` with one pattern | 5.1, for a part. Going on after a stop: no, from its documentation |
 
 unittest and pytest get `-v`, without which they print no names. A file runs as a whole
 again, as before, when:
@@ -1370,6 +1411,62 @@ second run.", and the counts hold all 752. They are those of the tests that were
 for (`ran`) and kept: Vitest's own totals also hold what the filter left out, as skipped.
 While it runs, the entry does not name its
 command, so a version from before this reads it as waiting and not as passed.
+
+### A part of a test file
+
+A step that hands over a list may ask for a few tests of a file, or for one module, class
+or describe block of it. It is meant for a large file of which the change clearly affects
+only those tests; a whole file is the normal choice. `test-parts.ts` does this, with the
+adapters above or the project's [rule](#a-rule-that-runs-some-tests-of-a-file).
+
+Names are compared in full. The groups count, joined as the runner does it
+(`orders > keeps`, `orders::tests::keeps`, `Orders.test_keeps`), and the file or module
+may stand in front. Before the run the file's tests are listed, and each name or section
+has to be there exactly once.
+
+**All of the file runs instead**, and the entry says why (`part.whole`), when:
+
+- a step, a rule, the ticket or Orkestrator asks for the file as well, or a listed command
+  runs all of it. Two parts of one file are joined. Orkestrator asks for every test it
+  [finds](#how-tests-are-found) and for each edited Cargo package, so a part mostly helps
+  with a file that it does not find by itself;
+- the change edits the file, or what its tests share: a helper, a `conftest.py`, a preload
+  or a setting (`parts` of the scan, `sharedChange` in `scanner.ts`). A file that only tests
+  load is a helper whatever its name is. In a language that is not traced, a changed file
+  that looks like shared test code is enough;
+- the list cannot be read, or a name or a section is missing from it or there twice;
+- the runner has neither an adapter nor a rule, or its command has a filter or hides passed
+  tests;
+- the part holds every test, or more than can be asked for by name (200 for one entry,
+  2,000 for a list; a section may hold more, within the limits above);
+- the code changed after the first run, as in a repair, and the change could reach it;
+- **the part failed, or not every test of it gave a result.** That does not count yet. The
+  whole file runs once, whatever its tries say, and its result counts. The entry names the
+  tests that gave none.
+
+It never becomes a part again after that. A part that was stopped runs again from its start.
+
+**The pass of a part is no pass of the file.** Its entry has the status `unfinished` and
+`part.passed`, and `isPassedPart` is the one place that reads it. So the step can end, and
+the entry is no [gap](#test-gaps), but it counts nowhere as a passed file: not in the counts
+or for the suite it belongs to, not for a later request for the whole file, and not for a
+warning in an agent's notes. The result stays for a later check only while nothing the file
+uses changed, and still as one of a part. A version from before this ignores `part`, shows
+the file without a result and runs all of it.
+
+Tried for real on 2 January 2027, with a made-up file of 750 tests that wait 10 ms each
+(40 ms with Cargo, which runs several at once) and a part of 12. Times are those of the one
+command; listing comes before the part.
+
+| Runner | Lists in | The part | The whole file |
+| --- | --- | --- | --- |
+| Bun 1.5.0 | 0.1 s | 0.4 s | 7.6 s |
+| Vitest 5.1 | 0.7 s | 1.0 s | 7.8 s |
+| unittest, Python 3.14 | 0.2 s | 0.3 s | 7.9 s |
+| pytest 9.2 | 0.6 s | 0.7 s | 9.4 s |
+| `cargo test` 1.101, without building | 1.1 s | 0.2 s | 4.0 s |
+| `node --test` 26.7, by a rule | 0.2 s | 0.5 s | 7.8 s |
+| `deno test` 2.9, by a rule | 0.3 s | 1.5 s | 8.4 s |
 
 ### A command that is too long
 
@@ -1486,7 +1583,9 @@ names a [check the change still breaks](#a-check-that-still-fails-after-the-last
 under "Not ready to merge", then
 lists the [gaps](#test-gaps) under "Tests need a look" with their reasons, then
 every other entry with its own count, who added it, why, its result, its time
-and any repeat, then how the tests were chosen and what was not covered. A step the
+and any repeat, then how the tests were chosen and what was not covered. An entry of which
+[a part](#a-part-of-a-test-file) ran reads "part passed" and "12 of 750 tests in objects",
+or says why all of it runs. A step the
 machine had [no room](#when-the-machine-is-full) for, or whose tests could not
 start, says "Not completed" first, with the reason and the time of the next try. One
 whose test runner hangs says that it does not answer and since when. The same
@@ -1522,6 +1621,9 @@ one suite can hold a thousand tests.
   both runs (`continued` on its entry). When an
   earlier result does not say what that file gave, or lists several paths that
   could be it, the total is unknown.
+- **A part is not its file.** The tests of [a part](#a-part-of-a-test-file) that passed
+  count, and its file does not: "1 test file ran only in part, which is no pass of the
+  whole file." Agents get such files apart (`passedInPart`), with how many tests ran.
 - **No tests ran is not a pass.** The Test node is grey, not green, and the step
   gives the reason: the one the agent gave, or that the chosen tests ran and
   found nothing. A note about how the list was made is a reason only when the
@@ -1658,9 +1760,22 @@ the counts, the gaps and any reason no pull request opened
 
 ## Decisions
 
-**A stopped file goes on with the tests that have no result.** Decided by the user;
-naming parts of a file in a list, and finding the parts a change affects, are left for
-later.
+**A step may name a part of a file, and every doubt runs the whole file.** Decided by the
+user on 2 January 2027. Finding the parts a change affects is left for later.
+- Whole files only: always right, but a change that needs ten of hundreds of tests runs
+  them all.
+- Trust the names and the exit code: simple, but most runners pass over a name they do not
+  have, so a wrong name would pass.
+- List first, compare every name, and never let a part count as its file (chosen). It costs
+  one listing, and one more whole run when a part fails.
+
+**The pass of a part is `unfinished` with a field of its own.**
+- A new status: clearer to read, but a version that does not know it refuses the whole
+  record.
+- `passed` with a note: an older version would take it for a pass of the file.
+- `unfinished` with `part.passed` (chosen): an older version runs the file again.
+
+**A stopped file goes on with the tests that have no result.** Decided by the user.
 - Run the whole file again: always right, but a file longer than its limit never ends,
   and each stop costs all of its time.
 - Split the file into fixed parts beforehand: needs a rule or an agent in every project.

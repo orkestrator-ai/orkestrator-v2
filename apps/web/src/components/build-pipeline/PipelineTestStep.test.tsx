@@ -162,6 +162,38 @@ describe("PipelineTestStep", () => {
     expect(rows[0]).toContain("2 type errors");
   });
 
+  test("a part that passed says how much ran and is no passed file", () => {
+    const state = changeTests();
+    const part = { tests: [], sections: ["rounding"], size: { tests: 12, total: 750 } };
+    state.items[0] = {
+      ...state.items[0]!,
+      status: "unfinished",
+      detail: "Only a part of it ran, and that passed: 12 of 750 tests in totals.",
+      part: {
+        ...part,
+        passed: { runId: "validation-1", commandId: "test-02", passed: 12, skipped: 0 },
+      },
+    };
+    const view = render(<PipelineTestStep state={state} runs={[]} />);
+    const row = (target: string) =>
+      screen.getAllByRole("listitem").find((entry) => entry.textContent!.includes(target))!
+        .textContent!;
+    expect(row("totals.test.ts")).toStartWith("part passed");
+    expect(row("totals.test.ts")).toContain("12 of 750 tests in totals");
+    expect(text()).toContain("2 passed · 1 passed in part");
+    expect(text()).not.toContain("not finished");
+
+    // Before it ran, and once all of it has to run.
+    state.items[0] = { ...state.items[0]!, status: "pending", part };
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(row("totals.test.ts")).toContain("Only a part of it runs: 12 of 750 tests in totals");
+    state.items[0] = { ...state.items[0]!, part: { ...part, whole: "The change edits it." } };
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(row("totals.test.ts")).toContain(
+      "All of it runs, not only a part: The change edits it.",
+    );
+  });
+
   test("a file that skipped itself counts as open; a suite that is not needed does not", () => {
     const state = changeTests();
     state.items[1] = { ...state.items[1]!, status: "skipped" };

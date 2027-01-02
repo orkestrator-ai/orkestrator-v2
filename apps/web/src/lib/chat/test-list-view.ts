@@ -5,7 +5,7 @@
  * `TestListBlock` renders these entries and find indexes them, each entry's
  * text followed by one `\n`, so the page and the find projection agree.
  */
-import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
+import type { SubmittedTest, SubmittedTestList } from "@orkestrator/protocol/change-tests";
 import {
   leadingTestListBlock,
   readTestListBlock,
@@ -46,6 +46,12 @@ function summaryOf(list: SubmittedTestList): string {
   return `${list.noTestsReason ? "no tests needed" : "no tests, no reason given"}, ${checks}`;
 }
 
+/** The part of a file an entry names, before the reason it is there. */
+function partOf({ tests, section }: SubmittedTest): string {
+  const named = [...(section ? [section] : []), ...(tests ?? [])];
+  return named.length > 0 ? `Only ${named.join(", ")}.` : "";
+}
+
 function sectionsOf(list: SubmittedTestList): TestListSection[] {
   const suite: TestListEntry[] = [];
   // The command alone is only recorded: the list asks for the suite with a request.
@@ -63,11 +69,10 @@ function sectionsOf(list: SubmittedTestList): TestListSection[] {
     },
     {
       title: "Tests",
-      entries: list.tests.map((entry) => ({
-        text: entry.target,
-        ...(entry.reason ? { note: entry.reason } : {}),
-        code: true,
-      })),
+      entries: list.tests.map((entry) => {
+        const note = [partOf(entry), entry.reason].filter(Boolean).join(" ");
+        return { text: entry.target, ...(note ? { note } : {}), code: true };
+      }),
     },
     { title: "Checks", entries: list.checks.map((text) => ({ text, code: true })) },
     { title: "Full test suite", entries: suite },

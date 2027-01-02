@@ -74,14 +74,22 @@ export interface TestRunnerAdapter {
    * filters may report what it was not asked for in the same way.
    */
   skippedItself(row: ReviewValidationTestCase): boolean;
+  /**
+   * The full names a step may ask for this listed test by, and what stands between a
+   * section and the names in it. `file` is its path from where the command runs.
+   */
+  spellings(test: ListedTest, file: string, target: string): string[];
+  separators: readonly string[];
+  /** For a list of a whole package: whether the test is from this file. */
+  isFrom?(test: ListedTest, target: string): boolean;
 }
 
 /** What a saved result keeps of a name and of its groups (`collectValidationTests`). */
-const MAX_NAME = 500;
+export const MAX_NAME = 500;
 const MAX_GROUPS = 8;
 
 /** One spelling for a path of names, whichever way a result split it. */
-const joined = (parts: readonly string[], separator: string): string =>
+export const joined = (parts: readonly string[], separator: string): string =>
   parts
     .flatMap((part) => part.split(separator))
     .map((part) => part.trim())
@@ -94,15 +102,15 @@ const inFile = (row: ReviewValidationTestCase, _file: string, target: string): b
 /** A word as a shell reads it back. */
 export const quote = (value: string): string =>
   /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'"'"'`)}'`;
-const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
-const withWords = (template: string, words: string): string =>
+export const quoted = (files: readonly string[]): string => files.map(quote).join(" ");
+export const withWords = (template: string, words: string): string =>
   template.replace("{files}", () => words).trim();
 const after = (template: string, files: readonly string[], options: string): string =>
   `${withWords(template, quoted(files))} ${options}`;
 const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** A list that is certain: one test for each id, and every name as a result would hold it. */
-function certain(tests: ListedTest[]): ListedTest[] | null {
+export function certain(tests: ListedTest[]): ListedTest[] | null {
   const ids = new Set(tests.map((test) => test.id));
   return tests.length > 0 &&
     ids.size === tests.length &&
@@ -164,6 +172,16 @@ const cargo: TestRunnerAdapter = {
   oneByOne: () => true,
   isOf: inFile,
   skippedItself: () => true,
+  // The name alone, or with its program in front: two programs can have the same one.
+  spellings: ({ id, name }) => [name, id],
+  separators: ["::"],
+  isFrom({ id, name }, target) {
+    const source = /(?:^|\/)src\/(.+)\.rs$/.exec(target)?.[1];
+    const program = id.slice(0, id.indexOf(" "));
+    if (samePath(program, target)) return true;
+    const module = source?.replace(/(?:^|\/)(?:mod|lib|main)$/, "").replaceAll("/", "::");
+    return module !== undefined && module !== "" && name.startsWith(`${module}::`);
+  },
 };
 
 /** Prints each test's id behind a word of its own, because a test file may print as well. */
@@ -249,6 +267,11 @@ const unittest: TestRunnerAdapter = {
   oneByOne: () => true,
   doneFiles: unittestDoneFiles,
   skippedItself: () => true,
+  spellings: ({ id }, file) => {
+    const module = `${unittestModule(file)}.`;
+    return id.startsWith(module) ? [id, id.slice(module.length)] : [id];
+  },
+  separators: ["."],
 };
 
 const pytest: TestRunnerAdapter = {
@@ -287,6 +310,8 @@ const pytest: TestRunnerAdapter = {
   // Nothing shows that a file is done, so each of a stopped command has a part.
   oneByOne: () => false,
   skippedItself: () => true,
+  spellings: ({ id }, file, target) => [id, `${file}::${id}`, `${target}::${id}`],
+  separators: ["::"],
 };
 
 /**
@@ -347,6 +372,9 @@ const bun: TestRunnerAdapter = {
   oneByOne: (template) => !/\s--(?:parallel|concurrent)\b/.test(template),
   // Its printed lines leave out what a filter does, its report does not.
   skippedItself: (row) => row.runner === "bun",
+  // With arrows as the results have it, or with spaces as its own filter does.
+  spellings: ({ id, name }) => [id, name],
+  separators: [" > "],
 };
 
 const vitest: TestRunnerAdapter = {
@@ -378,6 +406,8 @@ const vitest: TestRunnerAdapter = {
   isOf: inFile,
   oneByOne: () => false,
   skippedItself: () => false,
+  spellings: ({ id }) => [id, id.replaceAll(" > ", " ")],
+  separators: [" > "],
 };
 
 const ADAPTERS: Record<NamedFilesRunner, TestRunnerAdapter> = {

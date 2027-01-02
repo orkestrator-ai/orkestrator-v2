@@ -1,8 +1,10 @@
 /** What a checked test list and its results say, in words an agent or a person reads. */
 import {
   blockingChangeTestFailures,
+  changeTestPartText,
   changeTestSizeText,
   countChangeTests,
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   isUnrepairedCheck,
@@ -85,6 +87,8 @@ export interface TestResultSummary {
   /** Commands that run the same suite as an entry, whose one result counts for them too. */
   alsoCounted?: string[];
   passed: string[];
+  /** Files of which only the named part ran, and passed. That is no pass of the file. */
+  passedInPart?: string[];
   /** Suites that did not pass: files failed in them, and one of those is still without a pass. */
   suitesWithFailedFiles?: string[];
   omitted?: number;
@@ -153,6 +157,13 @@ export function summarizeTestResults(state: ChangeTestState): TestResultSummary 
     whyThisSize: state.notes,
     notCovered: state.notCovered,
   };
+  const parts = state.items.filter(isPassedPart);
+  if (parts.length > 0) {
+    summary.passedInPart = list(
+      parts,
+      (item) => `${where(item)}${seconds(item.durationMs)}: only ${changeTestPartText(item)}`,
+    );
+  }
   const unrepaired = unrepairedChecks(state);
   if (unrepaired.length > 0) {
     summary.stillFailing = list(unrepaired, (item) => `${where(item)} ${item.detail ?? ""}`);

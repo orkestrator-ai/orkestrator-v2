@@ -453,6 +453,26 @@ describe("results that are not a pass", () => {
     expect(pullRequestResultRule(list, results)).toContain("never count it as passed");
   });
 
+  test("the tests of a part count, and its file does not count as passed", () => {
+    const part = {
+      tests: ["a"],
+      sections: [],
+      passed: { runId: "r1", commandId: "test-01", passed: 11, skipped: 1 },
+    };
+    const results = testResults(
+      state([
+        item("file", "src/big.test.ts", ["r1", "test-01"], { status: "unfinished", part }),
+        item("file", "src/a.test.ts", ["r1", "test-02"]),
+      ]),
+      // The runner reports what its filter left out as skipped.
+      [run("r1", [command("test-01", counted(11, 0, 739)), command("test-02", counted(4))])],
+    );
+    expect(results).toMatchObject({ parts: 1, unfinished: 0, gaps: 0 });
+    expect(testResultsText(results)).toBe(
+      "15 tests passed, 0 failed, 1 skipped. 1 test file ran only in part, which is no pass of the whole file. 60 seconds.",
+    );
+  });
+
   test("a machine problem that is no gap yet is named, not only counted", () => {
     const results = testResults(
       state([

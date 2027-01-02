@@ -115,6 +115,25 @@ describe("warnings that stay", () => {
     expect(isSettledByTestStep({ text: "a.test.ts" }, withGap)).toBe(true);
   });
 
+  test("about a file of which only a part passed, or about tests in general then", () => {
+    const part = {
+      ...item("file", "src/b.test.ts", "unfinished"),
+      runId: "run-1",
+      commandId: "test-01",
+      part: {
+        tests: ["a"],
+        sections: [],
+        passed: { runId: "run-1", commandId: "test-01", passed: 1, skipped: 0 },
+      },
+    };
+    const tests = state([...RAN.items, part]);
+    expect(isSettledByTestStep({ text: "src/b.test.ts", detail: "Not run." }, tests)).toBe(false);
+    expect(
+      isSettledByTestStep({ text: "Unit tests", detail: "Left to the Test step." }, tests),
+    ).toBe(false);
+    expect(isSettledByTestStep({ text: "src/App.test.tsx" }, tests)).toBe(true);
+  });
+
   test("the full suite, unless that very command passed", () => {
     const suite = state([item("command", "mise run test")], {
       submission: {

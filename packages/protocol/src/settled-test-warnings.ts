@@ -12,6 +12,7 @@
  * Browser-safe. See `docs/architecture/test-step.md`.
  */
 import {
+  isPassedPart,
   openChangeTests,
   suitePassedWhole,
   type ChangeTestItem,
@@ -146,6 +147,8 @@ export function isSettledByTestStep(
   // step has to have passed as a whole.
   if (!LEFT_TO_TEST_STEP.test(said)) return false;
   if (openChangeTests(state).length > 0 || testGapCount(state) > 0) return false;
+  // The rest of such a file did not run, which the note may be about.
+  if (state.items.some(isPassedPart)) return false;
   if (asksForKind) return true;
   return ABOUT_TESTS.test(text) && has((item) => item.kind !== "check");
 }

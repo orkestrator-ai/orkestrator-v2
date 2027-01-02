@@ -12,6 +12,7 @@
  */
 import type { PipelineValidationSummary } from "./build-pipeline-validation-summary.js";
 import {
+  isPassedPart,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
   suitePassedWhole,
@@ -180,6 +181,8 @@ export interface TestResults {
   emptySuites: number;
   /** Files whose every test skipped itself. */
   skippedFiles: number;
+  /** Files of which only a part ran, and passed. Absent without any. */
+  parts?: number;
   /** Results this version has no word of its own for, by status. */
   other: Record<string, number>;
   /** Running time of the commands that gave these results. */
@@ -344,6 +347,13 @@ export function testResults(state: ChangeTestState, runs: readonly RecordedTestR
     }
     results.durationMs += result.durationMs;
     if (item.kind === "check") continue;
+    if (isPassedPart(item)) {
+      // Its own account: a runner may report what it was not asked for as skipped.
+      const { passed, skipped } = item.part!.passed!;
+      const count = { kind: "counted", passed, skipped, failed: 0, atLeast: false } as const;
+      counted.push({ runIndex, result, suite: false, count: { ...count } });
+      continue;
+    }
     if (item.continued) {
       const joined = continuedCount(result, item.continued);
       if (joined) counted.push({ runIndex, suite: false, ...joined });
@@ -385,6 +395,10 @@ function tally(
 ): void {
   // Neither a pass nor something still open, whatever its status.
   if (item.gap) return;
+  if (isPassedPart(item)) {
+    results.parts = (results.parts ?? 0) + 1;
+    return;
+  }
   if (isPreExistingChangeTestFailure(item)) results.preExisting++;
   switch (item.status) {
     case "passed":
@@ -516,6 +530,9 @@ export function testResultsFacts(results: TestResults): string[] {
       : "",
     results.skippedFiles
       ? `${count(results.skippedFiles, "test file")} skipped ${results.skippedFiles === 1 ? "itself" : "themselves"}.`
+      : "",
+    results.parts
+      ? `${count(results.parts, "test file")} ran only in part, which is no pass of the whole file.`
       : "",
     unexplained ? `${unexplained} without a result.` : "",
     machineProblems ? `${machineProblems} stopped by a problem on this machine.` : "",

@@ -46,7 +46,7 @@ import {
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { changeTestConfigFor } from "./config.js";
 import { claimConcerns, claimedNames, judgeClaims } from "./failing-tests.js";
-import type { EnvironmentTestLists, TestListRequest } from "./list-tests.js";
+import { MAX_TEST_LISTS, type EnvironmentTestLists, type TestListRequest } from "./list-tests.js";
 import {
   continueUnits,
   forgetPartialRuns,
@@ -54,9 +54,10 @@ import {
   prunePartialRuns,
   unmarkContinued,
 } from "./partial-runs.js";
-import { partialUnits, planTestRun, runnableItems } from "./planner.js";
+import { partialUnits, partUnits, planTestRun, runnableItems } from "./planner.js";
 import { FAILURE_WAIT_MS, TEST_RUN_PREFIX } from "./run-id.js";
 import type { ChangeTestScan } from "./scanner.js";
+import { chooseParts, partFiles, partRequests, unmarkParts } from "./test-parts.js";
 import type { TicketChecks } from "./ticket-checks.js";
 import {
   judgeAgain,
@@ -179,7 +180,10 @@ export function forgetChangeTestRun(
   const entry = subject.tests?.runs.find((candidate) => candidate.runId === run?.id);
   if (entry) entry.completedAt ??= new Date().toISOString();
   // It gave no result, so nothing was continued.
-  if (subject.tests && run) unmarkContinued(subject.tests, run.id);
+  if (subject.tests && run) {
+    unmarkContinued(subject.tests, run.id);
+    unmarkParts(subject.tests, run.id);
+  }
   subject.archiveRun(run);
 }
 
@@ -198,6 +202,8 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     delete item.machineRetried;
     delete item.timedOut;
     delete item.continued;
+    delete item.part?.passed;
+    delete item.part?.owed;
   }
   forgetPartialRuns(state);
   state.attempts = 0;
@@ -283,12 +289,14 @@ async function startRun(
 ): Promise<ChangeTestAdvance> {
   const { environmentId } = subject;
   const quotes = quotedRequests(current);
+  const partly = partFiles(current);
   const scan = await io.invoke<ChangeTestScan>("scan_change_tests", {
     environmentId,
     targetBranch: await subject.targetBranch(),
     listed: listedTestFiles(current),
     since: earlierResults(current),
     ...(quotes.length > 0 ? { quotes } : {}),
+    ...(partly.length > 0 ? { parts: partly } : {}),
   });
   // Between two runs of one step on one commit the list is already checked.
   const continues =
@@ -320,10 +328,11 @@ async function startRun(
 
   prunePartialRuns(state, scan.head, scan.environment);
   const units = partialUnits(state, scan, config, only);
-  const continued =
-    units.length === 0
-      ? []
-      : continueUnits(state, units, await listTests(subject, io, listRequests(units)));
+  const named = partUnits(state, scan, config, MAX_TEST_LISTS - units.length, only);
+  const requests = [...listRequests(units), ...partRequests(named)];
+  const found = requests.length === 0 ? undefined : await listTests(subject, io, requests);
+  const continued = continueUnits(state, units, found);
+  const parts = chooseParts(named, found?.lists.slice(units.length));
   const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
   const planned = planTestRun({
     state,
@@ -333,6 +342,7 @@ async function startRun(
     only,
     fixFollows: subject.fixFollows,
     continued,
+    parts,
   })!;
   for (const file of planned.listFiles) {
     await io.writeArtifact(environmentId, file.path, Buffer.from(file.contents));
@@ -342,6 +352,7 @@ async function startRun(
   markRunStarted(state, run, planned.itemsByCommand, runReason(state), {
     partable: planned.partable,
     continued: planned.continued,
+    parts: planned.parts,
     ...(scan.environment ? { environment: scan.environment } : {}),
   });
   subject.run = run;
@@ -359,7 +370,7 @@ async function startRun(
 }
 
 /**
- * The tests of files that were stopped partway, and what is installed now. Without an
+ * The tests of files of which only some run, and what is installed now. Without an
  * answer they run as a whole.
  */
 async function listTests(

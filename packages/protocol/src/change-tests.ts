@@ -38,6 +38,9 @@ export const CHANGE_TEST_LIMITS = Object.freeze({
   /** Tests a Fix session may say cannot run here, and the length of a name in it. */
   cannotRunHere: 50,
   testName: 500,
+  /** Names and sections of one file a part of it may have, and those of a whole list. */
+  partNames: 200,
+  submittedPartNames: 2_000,
   missingName: 300,
   runs: 20,
   /** Files and packages whose finished tests are kept while the rest still has to run. */
@@ -54,6 +57,13 @@ export interface SubmittedTest {
   kind: "file" | "command";
   target: string;
   reason: string;
+  /**
+   * Full names of the tests of the file to run. Without these and `section` all of it
+   * runs, which is also what an older version does with both.
+   */
+  tests?: string[];
+  /** One module, class or describe block of the file to run, by its full name. */
+  section?: string;
 }
 
 /** A failing test an agent says this machine cannot run, and the one thing it lacks for it. */
@@ -113,7 +123,7 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["kind", "target", "reason"],
+        required: ["kind", "target", "reason", "tests", "section"],
         properties: {
           kind: { type: "string", enum: ["file", "command"] },
           target: {
@@ -122,6 +132,16 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
               "A test file's path from the repository root, or a complete command run from the root.",
           },
           reason: { type: "string", description: "Why the change needs it, in one sentence." },
+          tests: {
+            type: ["array", "null"],
+            items: { type: "string" },
+            description:
+              "Normally null: the whole file runs. For a large file of which the change clearly affects only some tests, their full names, groups included.",
+          },
+          section: {
+            type: ["string", "null"],
+            description: "The same with one module, class or describe block, by its full name.",
+          },
         },
       },
     },
@@ -199,6 +219,37 @@ export function isRepositoryTestPath(value: string): boolean {
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 
+/** The tests or the section a file's entry names; neither when all of it is to run. */
+function submittedPart(
+  entry: Record<string, unknown>,
+  at: string,
+): Pick<SubmittedTest, "tests" | "section"> {
+  const { testName, partNames } = CHANGE_TEST_LIMITS;
+  const named = entry.tests ?? [];
+  if (!Array.isArray(named) || !named.every((name) => filled(name, testName))) {
+    throw new Error(
+      `${at}.tests must be null or the full names of tests, each of at most ${testName} characters`,
+    );
+  }
+  if (named.length > partNames) {
+    throw new Error(
+      `${at}.tests may name at most ${partNames} tests. Name a section, or set both to null to run the whole file`,
+    );
+  }
+  const section = typeof entry.section === "string" ? entry.section.trim() : entry.section;
+  if (section && !filled(section, testName)) {
+    throw new Error(`${at}.section must be null or the full name of one section of the file`);
+  }
+  if (entry.kind === "command" && (named.length > 0 || section)) {
+    throw new Error(`${at} is a command, which runs as written: set its tests and section to null`);
+  }
+  const tests = [...new Set((named as string[]).map((name) => name.trim()))];
+  return {
+    ...(tests.length > 0 ? { tests } : {}),
+    ...(section ? { section: section as string } : {}),
+  };
+}
+
 /** Reads a submitted list, or throws with what to correct. */
 export function parseSubmittedTestList(value: unknown): SubmittedTestList {
   if (!record(value)) throw new Error("testList must be an object");
@@ -223,8 +274,19 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
         `testList.tests[${index}].target must be a path from the repository root, without ".."`,
       );
     }
-    return { kind: entry.kind, target, reason: clip(entry.reason.trim(), limits.reason) };
+    return {
+      kind: entry.kind,
+      target,
+      reason: clip(entry.reason.trim(), limits.reason),
+      ...submittedPart(entry, `testList.tests[${index}]`),
+    };
   });
+  const partNames = tests.reduce((sum, test) => sum + (test.tests?.length ?? 0), 0);
+  if (partNames > limits.submittedPartNames) {
+    throw new Error(
+      `testList.tests names ${partNames} single tests, and ${limits.submittedPartNames} are the most. Name whole files instead`,
+    );
+  }
   const commands = (list: unknown, name: string, max: number, length: number): string[] => {
     if (!Array.isArray(list) || !list.every((entry) => typeof entry === "string")) {
       throw new Error(`testList.${name} must be an array of strings`);
@@ -336,6 +398,44 @@ export interface ChangeTestFailure {
   asked?: true;
 }
 
+/**
+ * The part of a test file a step asked for. Its pass is recorded as `unfinished` with
+ * `passed`, never as `passed`: that one is for the whole file, and a version that does not
+ * know parts then shows the file without a result and runs all of it.
+ */
+export interface ChangeTestPart {
+  /** Full names of tests, as the step gave them. */
+  tests: string[];
+  /** Full names of modules, classes or describe blocks. */
+  sections: string[];
+  /** Why all of the file runs instead. It never becomes a part again. */
+  whole?: string;
+  /** It runs as a whole once more, whatever its tries say. */
+  owed?: true;
+  /** How many of the file's tests that are, once its tests were listed. */
+  size?: ChangeTestPartSize;
+  /** The run in progress, which the entry itself does not name (`commandId`). */
+  run?: {
+    runId: string;
+    commandId: string;
+    /** Every test it was asked for, by its id, and the command that runs the file. */
+    asked: string[];
+    command: string;
+    cwd: string;
+    /** The project's own rule runs it (`ChangeTestRunner.testsCommand`). */
+    ruled?: true;
+  };
+  /** The run in which every test of the part had its result and none failed. */
+  passed?: { runId: string; commandId: string; passed: number; skipped: number };
+}
+
+export interface ChangeTestPartSize {
+  tests: number;
+  total: number;
+  /** The runner lists a whole package at once, so `total` is the package's. */
+  package?: true;
+}
+
 export interface ChangeTestItem {
   /** Stable within a state. */
   id: string;
@@ -416,6 +516,8 @@ export interface ChangeTestItem {
     kept: { passed: number; skipped: number };
     ran?: { passed: number; skipped: number };
   };
+  /** A step asked for a part of this file only. Absent when all of it was asked for. */
+  part?: ChangeTestPart;
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
   /**
@@ -746,6 +848,36 @@ function isPartialTestRun(value: unknown): value is PartialTestRun {
   );
 }
 
+const isCount = (value: unknown): boolean =>
+  record(value) && uint(value.tests) && uint(value.total);
+const isRunOf = (value: unknown): value is Record<string, unknown> =>
+  record(value) && filled(value.runId, 200) && filled(value.commandId, 64);
+
+function isChangeTestPart(value: unknown): value is ChangeTestPart {
+  const limits = CHANGE_TEST_LIMITS;
+  return (
+    record(value) &&
+    names(value.tests) &&
+    names(value.sections) &&
+    optional(value.whole, (entry) => filled(entry, limits.note)) &&
+    optional(value.owed, (entry) => entry === true) &&
+    optional(value.size, isCount) &&
+    optional(
+      value.run,
+      (run) =>
+        isRunOf(run) &&
+        names(run.asked) &&
+        filled(run.command, limits.command) &&
+        filled(run.cwd, limits.target) &&
+        optional(run.ruled, (flag) => flag === true),
+    ) &&
+    optional(
+      value.passed,
+      (passed) => isRunOf(passed) && uint(passed.passed) && uint(passed.skipped),
+    )
+  );
+}
+
 function isChangeTestItem(value: unknown): value is ChangeTestItem {
   const limits = CHANGE_TEST_LIMITS;
   return (
@@ -805,6 +937,7 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
         isTestSplit(entry.kept) &&
         optional(entry.ran, isTestSplit),
     ) &&
+    optional(value.part, isChangeTestPart) &&
     optional(
       value.timedOut,
       (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),
@@ -1004,6 +1137,38 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
   );
 }
 
+/** The part of its file an entry runs; undefined once all of it runs. */
+export function changeTestPart(item: ChangeTestItem): ChangeTestPart | undefined {
+  return item.part && !item.part.whole ? item.part : undefined;
+}
+
+/**
+ * Whether the part of a file an entry asked for passed. That says nothing about the rest of
+ * the file, so it is no pass of it. One that ran again since has another run to answer for.
+ */
+export function isPassedPart(item: ChangeTestItem): boolean {
+  const passed = changeTestPart(item)?.passed;
+  return (
+    passed !== undefined &&
+    item.status === "unfinished" &&
+    !item.gap &&
+    passed.runId === item.runId &&
+    passed.commandId === item.commandId
+  );
+}
+
+/** "12 of 750 tests in objects"; undefined for a whole file, or before its tests were listed. */
+export function changeTestPartText(item: ChangeTestItem): string | undefined {
+  const size = changeTestPart(item)?.size;
+  if (!size) return undefined;
+  const number = (value: number) => value.toLocaleString("en-US");
+  const name = item.target.slice(item.target.lastIndexOf("/") + 1);
+  const where = size.package
+    ? "its package"
+    : name.replace(/(?:[._](?:test|spec))?\.[^.]+$/i, "").replace(/^test_/, "") || name;
+  return `${number(size.tests)} of ${number(size.total)} tests in ${where}`;
+}
+
 /** Whether every test of a listed file skipped itself, so nothing was tested. */
 export function isSkippedTestFile(item: ChangeTestItem): boolean {
   return item.kind === "file" && item.status === "skipped";
@@ -1050,11 +1215,15 @@ export function requiresChangeTests(state: Pick<ChangeTestState, "rules"> | unde
   return state?.rules === "required";
 }
 
-/** Entries without a result that are not recorded as a gap. */
+/**
+ * Entries without a result that are not recorded as a gap. A part that passed has the result
+ * it was asked for, although its file has none.
+ */
 export function unsettledChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return state.items.filter(
     (item) =>
       !item.gap &&
+      !isPassedPart(item) &&
       (item.status === "pending" || item.status === "unfinished" || isSkippedTestFile(item)),
   );
 }
@@ -1170,10 +1339,13 @@ export interface ChangeTestCounts {
   /** Entries recorded as a gap: none of them passed. */
   gaps: number;
   addedByOrkestrator: number;
+  /** Files of which only a part ran, and passed. They are in no other count but `files`. */
+  parts?: number;
 }
 
 export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
   const count = (test: (item: ChangeTestItem) => boolean) => state.items.filter(test).length;
+  const parts = count(isPassedPart);
   return {
     files: count((item) => item.kind === "file"),
     commands: count((item) => item.kind === "command"),
@@ -1187,6 +1359,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     addedByOrkestrator: count(
       (item) => item.addedBy === "orkestrator" || item.addedBy === "project-rule",
     ),
+    ...(parts > 0 ? { parts } : {}),
   };
 }
 
@@ -1194,11 +1367,11 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
 export function changeTestSizeText(state: ChangeTestState): string {
   const counts = countChangeTests(state);
   const number = (value: number) => value.toLocaleString("en-US");
-  const parts = [
-    state.suiteFiles
-      ? `${number(counts.files)} of ${number(state.suiteFiles)} test files`
-      : `${number(counts.files)} test ${counts.files === 1 ? "file" : "files"}`,
-  ];
+  const files = state.suiteFiles
+    ? `${number(counts.files)} of ${number(state.suiteFiles)} test files`
+    : `${number(counts.files)} test ${counts.files === 1 ? "file" : "files"}`;
+  const inPart = state.items.filter((item) => changeTestPart(item) !== undefined).length;
+  const parts = [inPart > 0 ? `${files} (${number(inPart)} only in part)` : files];
   if (counts.commands) {
     parts.push(
       `${counts.commands} ${counts.commands === 1 ? "suite or command" : "suites or commands"}`,

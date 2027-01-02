@@ -435,6 +435,29 @@ describe("test list block", () => {
   const expectFindAgrees = (container: HTMLElement, body: string) =>
     expect(getNativeMessageSearchText(message(reply(body)))).toBe(renderedSearchText(container));
 
+  test("says which part of a file an entry asks for", () => {
+    const file = { kind: "file", target: "src/cart.test.ts", reason: "The total." };
+    const body = list({
+      tests: [
+        { ...file, tests: ["cart > adds", "cart > rounds"], section: null },
+        { ...file, tests: null, section: "totals" },
+        { ...file, tests: null, section: null },
+      ],
+    });
+    const container = show(body);
+    fireEvent.click(screen.getByRole("button", { name: /Test list handed over/ }));
+    expect(
+      within(screen.getByRole("list", { name: "Tests" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "src/cart.test.ts\nOnly cart > adds, cart > rounds. The total.\n",
+      "src/cart.test.ts\nOnly totals. The total.\n",
+      "src/cart.test.ts\nThe total.\n",
+    ]);
+    expectFindAgrees(container, body);
+  });
+
   test("is one closed line that opens into the list and copies the original", async () => {
     const body = list();
     const container = show(body);

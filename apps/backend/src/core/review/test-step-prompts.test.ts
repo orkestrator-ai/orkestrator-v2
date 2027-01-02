@@ -4,6 +4,7 @@ import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { testList } from "../build-pipeline/test-step-test-support.js";
 import {
   BUILD_HANDOVER_INSTRUCTION,
+  currentListSection,
   TEST_LIST_RULES,
 } from "../build-pipeline/test-step-prompts.js";
 import { consolidatedReport } from "./service-test-support.js";
@@ -74,6 +75,33 @@ describe("the prompts of a review that tests after its fixes", () => {
     }
     expect(TEST_LIST_RULES).toContain("they win over Orkestrator's wish for a small list");
     expect(TEST_LIST_RULES).toContain("does not ask for it");
+  });
+
+  test("a whole file is the normal choice, and a later step sees which part was named", () => {
+    for (const prompt of [BUILD_HANDOVER_INSTRUCTION, multiReviewFixPrompt(review, "excuse")]) {
+      expect(prompt).toContain('"tests":null,"section":null');
+      expect(prompt).toContain("Normally a file runs whole");
+    }
+    const file = {
+      id: "a",
+      kind: "file",
+      addedBy: "build",
+      reason: "",
+      status: "pending",
+    } as const;
+    const part = { tests: ["keeps"], sections: ["orders"] };
+    const section = currentListSection({
+      ...newChangeTestState("required"),
+      items: [
+        { ...file, target: "src/a.test.ts", part },
+        { ...file, id: "b", target: "src/b.test.ts", part: { ...part, whole: "It failed." } },
+      ],
+    });
+    const shown: unknown = JSON.parse(/<test-list-json>\n([\s\S]*)\n</.exec(section)![1]!);
+    expect(shown).toEqual([
+      { kind: "file", target: "src/a.test.ts", part: ["orders", "keeps"] },
+      { kind: "file", target: "src/b.test.ts" },
+    ]);
   });
 
   test("Address Findings keeps the user's own instruction and still asks for the list", () => {

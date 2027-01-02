@@ -22,6 +22,8 @@
 # gets a new one, as in Docker, so an exec that began before it cannot reach it.
 # heldexec holds an exec of the worker's helper step once it has begun, which
 # execheld then shows.
+# The checks make thousands of calls. Most of their time goes into starting
+# processes, above all on a busy Mac, so this starts one only where it must.
 set -eu
 cd "$HOME"
 # Kill ork-worker, like a lost session or a power cut, before or after a call.
@@ -52,20 +54,17 @@ kill_holder() {
 }
 if kill_here "$@"; then
   if [ "$left" != 1 ]; then
-    if [ -n "${HELPER_ID:-}" ]; then
-      # A helper makes calls side by side, and none may read half a file.
-      echo "$((left - 1)) $when $only" >killat.new
-      mv killat.new killat
-    else
-      echo "$((left - 1)) $when $only" >killat
-    fi
+    # A helper makes calls side by side, and none may read half a file. This is one
+    # write over a line of the same length, see kill_at in update-helpers.sh.
+    printf '%-4s %s %s\n' "$((left - 1))" "$when" "$only" 1<>killat
   else
     # The lock names its holder as "<pid>.<nonce>" or "helper.<id>.<nonce>".
     holder=$(readlink .config/ork-worker/lock)
     case $holder in
       helper.*)
         holder=${holder#helper.}
-        holder=-$(cat "p.${holder%%.*}") ;;
+        read -r holder <"p.${holder%%.*}"
+        holder=-$holder ;;
       *) holder=${holder%%.*} ;;
     esac
     # Without killat no further call counts. That is not yet the kill: whoever
@@ -81,26 +80,29 @@ if kill_here "$@"; then
   fi
 fi
 printf '%s\n' "$*" >> calls
+# Set $file to the record of container $1.
 by_id() {
   for file in c.*; do
     [ -f "$file" ] || continue
-    read -r cid rest <"$file"
-    if [ "$cid" = "$1" ]; then echo "$file"; return 0; fi
+    read -r this_id _ <"$file"
+    if [ "$this_id" = "$1" ]; then return 0; fi
   done
   return 1
 }
 set_status() {
-  file=$(by_id "$1") || exit 1
+  by_id "$1" || exit 1
   read -r cid _ started image owner <"$file"
   echo "$cid $2 $started $image $owner" >"$file.new"
   mv "$file.new" "$file"
 }
-# Print a file of one line. The checks make thousands of calls, and a process for
-# every file that one reads would be most of their work.
+# Set $line to the line of a file that has one, or print it.
+line_of() { IFS= read -r line <"$1"; }
 show() {
-  IFS= read -r line <"$1"
+  line_of "$1"
   printf '%s\n' "$line"
 }
+# The update channel that the backend has saved.
+channel() { if [ -f channel ]; then show channel; else echo unstable; fi; }
 # Set $released to the release of an image, as "version [full]".
 release() {
   released=2.42.0-beta
@@ -160,7 +162,8 @@ serve() {
   start_helper "$1"
 }
 load_helper() {
-  read -r _ _ _ image _ <"$(by_id "$1")"
+  by_id "$1"
+  read -r _ _ _ image _ <"$file"
   image_command "$image" >"serve.$1"
 }
 start_helper() {
@@ -191,7 +194,7 @@ start_helper() {
 kill_helper() {
   [ -f "p.$1" ] || return 0
   # Another call can remove the container, and with it this file, right now.
-  group=$(cat "p.$1" 2>/dev/null) || return 0
+  { read -r group <"p.$1"; } 2>/dev/null || return 0
   stop-group "$group" || { echo "$1" >>survived; exit 1; }
   rm -f "p.$1"
 }
@@ -246,7 +249,7 @@ in_worker() {
       [ "$installed" = "${3:-$installed}" ] ;;
     identity)
       signin=needed pairing=needed
-      if [ -f signin ]; then signin=$(cat signin); fi
+      if [ -f signin ]; then line_of signin; signin=$line; fi
       if [ -f paired ]; then pairing=saved; fi
       echo "signin=$signin pairing=$pairing" ;;
     forget)
@@ -286,7 +289,7 @@ verify_flags() {
     esac
     echo 'WARNING: limit discarded secret-canary' >&2
   fi
-  mkdir -p cg/cpu cg/memory cg/pids
+  [ -d cg/pids ] || mkdir -p cg/cpu cg/memory cg/pids
   if [ -f v1 ]; then
     rm -f cg/cgroup.controllers
     echo "$quota" >cg/cpu/cpu.cfs_quota_us
@@ -294,7 +297,7 @@ verify_flags() {
     echo "$bytes" >cg/memory/memory.limit_in_bytes
     echo "$tasks" >cg/pids/pids.max
   else
-    touch cg/cgroup.controllers
+    : >cg/cgroup.controllers
     echo "$quota 100000" >cg/cpu.max
     echo "$bytes" >cg/memory.max
     echo "$tasks" >cg/pids.max
@@ -317,23 +320,24 @@ case "$1" in
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
     if [ -f "none.${2##*:}" ]; then echo 'manifest unknown'; exit 1; fi
-    if [ -f "t.${2##*:}" ]; then echo "Digest: sha256:$(cat "t.${2##*:}")"; exit 0; fi
+    if [ -f "t.${2##*:}" ]; then line_of "t.${2##*:}"; echo "Digest: sha256:$line"; exit 0; fi
     if [ "${2##*:}" = 2.42.1-beta ] && [ -f bootstrap-sha ]; then echo "Digest: sha256:$(cat bootstrap-sha)"; exit 0; fi
-    echo "Digest: sha256:$(cat sha)" ;;
+    line_of sha
+    echo "Digest: sha256:$line" ;;
   image)
     [ "$2" = inspect ] || exit 1
     # noimage names a digest that is not on this host.
     if [ -f noimage ]; then case $* in *"$(cat noimage)"*) exit 1 ;; esac; fi ;;
   context) cat endpoint 2>/dev/null || echo unix:///var/run/docker.sock ;;
   ps)
-    case $4 in id=*) if by_id "${4#id=}" >/dev/null; then echo "${4#id=}"; fi; exit 0 ;; esac
+    case $4 in id=*) if by_id "${4#id=}"; then echo "${4#id=}"; fi; exit 0 ;; esac
     target=${4#name=^/}
     target=${target%\$}
     if [ -f "c.$target" ]; then echo "$target"; fi ;;
   container)
     case $4 in
       '{{.Id}}'|'{{.State.Running}}'|'{{.Config.Image}}'|'{{.Name}}')
-        file=$(by_id "$5") || exit 1
+        by_id "$5" || exit 1
         read -r cid status _ image _ <"$file"
         case $4 in
           '{{.Id}}') echo "$cid" ;;
@@ -370,7 +374,7 @@ case "$1" in
         case $* in
           *bun:sqlite*)
             [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
-            cat channel 2>/dev/null || echo unstable ;;
+            channel ;;
           *' worker-admin '*)
             in_worker "$image" "$@" ;;
           *) exit 1 ;;
@@ -383,7 +387,7 @@ case "$1" in
       *'test -x /usr/local/bin/worker-helper') full "$image" && [ ! -f nohelper ] ;;
       *' helper-check')
         # Only the socket's group, or root of a rootless engine, may use it.
-        case $* in *"--user ${socketuser:-$(id -u):$(id -g)} --group-add 998 "*) ;; *) exit 1 ;; esac
+        case $* in *"--user ${socketuser:-$host_user} --group-add 998 "*) ;; *) exit 1 ;; esac
         [ ! -f "badhelper.${image##*:}" ] || exit 1
         check=${all##*ORK_WORKER_CHECK=}
         image_command "$image" >check-command
@@ -394,8 +398,10 @@ case "$1" in
         [ ! -f "c.$helper" ] || exit 1
         [ ! -f helperfail ] || exit 1
         owner=${all##*dev.orkestrator.portable-worker=}
-        cid=beef$(cat nexthelper 2>/dev/null || echo 0)
-        echo $((${cid#beef} + 1)) >nexthelper
+        line=0
+        if [ -f nexthelper ]; then line_of nexthelper; fi
+        cid=beef$line
+        echo $((line + 1)) >nexthelper
         echo "$cid running 2026-12-18T12:00:00Z $image ${owner%% *}" >"c.$helper"
         serve "$cid"
         echo "$cid" ;;
@@ -439,7 +445,10 @@ case "$1" in
             dev.orkestrator.portable-worker=*) owner=${arg#*=} ;;
             dev.orkestrator.worker-limits=*) limits=${arg#*=} ;;
             *@sha256:*) image=$arg ;;
-            seccomp=*) grep -qF "${image##*:}" "${arg#seccomp=}" || echo "$arg" >>wrongprofile ;;
+            seccomp=*)
+              line=
+              line_of "${arg#seccomp=}" || :
+              case $line in *"${image##*:}"*) ;; *) echo "$arg" >>wrongprofile ;; esac ;;
           esac
         done
         number=0 cid=abcdef
@@ -456,20 +465,20 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   start)
-    file=$(by_id "$2") || exit 1
+    by_id "$2" || exit 1
     read -r _ _ _ image _ <"$file"
     boot "$2" "$image"
     set_status "$2" running ;;
   unpause) set_status "$2" running ;;
   stop) set_status "$2" exited ;;
   rename)
-    file=$(by_id "$2") || exit 1
+    by_id "$2" || exit 1
     [ ! -f "c.$3" ] || exit 1
     mv "$file" "c.$3" ;;
   rm)
     force=no
     if [ "$2" = -f ]; then force=yes; shift; fi
-    file=$(by_id "$2") || exit 1
+    by_id "$2" || exit 1
     read -r _ status _ <"$file"
     if [ "$status" = running ] && { [ "$force" = no ] || [ -f rmfail ]; }; then exit 1; fi
     rm "$file"
@@ -486,11 +495,11 @@ case "$1" in
       load_helper "$each"
     done
     for each in "$@"; do
-      if by_id "$each" >/dev/null; then start_helper "$each"; fi
+      if by_id "$each"; then start_helper "$each"; fi
     done ;;
   logs)
     target=$(eval "echo \${$#}")
-    file=$(by_id "$target") || exit 1
+    by_id "$target" || exit 1
     read -r _ status _ <"$file"
     echo 'Private engine ran an isolated container.'
     echo 'Starting the backend. secret-canary'
@@ -508,14 +517,16 @@ case "$1" in
     case $* in
       *bun:sqlite*)
         [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
-        cat channel 2>/dev/null || echo unstable ;;
+        channel ;;
       *' docker ps '*)
         [ ! -f listfail ] || { echo 'engine secret-canary' >&2; exit 1; }
-        if [ -f inner ]; then cat inner; fi ;;
+        if [ -f inner ]; then while IFS= read -r line; do echo "$line"; done <inner; fi ;;
       *' worker-helper '*)
         # In this order: a worker that still runs now had this memory.
-        memory=$(readlink runtime) || exit 1
-        file=$(by_id "$2") || exit 1
+        cd -P runtime || exit 1
+        memory=$PWD
+        cd "$HOME"
+        by_id "$2" || exit 1
         read -r _ status _ <"$file"
         [ "$status" = running ] || exit 1
         if [ -f heldexec ]; then
@@ -526,9 +537,9 @@ case "$1" in
         shift 3
         # The real step, without its wait.
         if [ "$1" = off ]; then set -- off; else shift; set -- 0 "$@"; fi
-        XDG_RUNTIME_DIR=$HOME/$memory bash "${workerhelper:?}" "$@" ;;
+        XDG_RUNTIME_DIR=$memory bash "${workerhelper:?}" "$@" ;;
       *' worker-admin '*)
-        file=$(by_id "$2") || exit 1
+        by_id "$2" || exit 1
         read -r _ _ _ image _ <"$file"
         in_worker "$image" "$@" ;;
       *' logout'*) rm -f signin ;;
@@ -537,7 +548,7 @@ case "$1" in
       # Run the launcher's real query (pipefail, jq filter) against the
       # fixture's tailscale, which prints the whole preferences record.
       *' debug prefs'*|*' set --ssh='*)
-        by_id "$2" >/dev/null || exit 1
+        by_id "$2" || exit 1
         shift 2
         XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
       *' serve --bg '*) : ;;

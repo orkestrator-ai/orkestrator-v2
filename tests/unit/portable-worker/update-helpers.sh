@@ -8,6 +8,13 @@ publish() {
   echo "$3" >"r.$(printf '%064d' "$2")"
 }
 image() { printf 'sha256:%064d' "$1"; }
+# The checks after every round read files of one line, and do so in this shell: a
+# process for each would be a good part of their work. In such a file:
+holds() {
+  held=
+  IFS= read -r held <"$1" || abort "no line in $1"
+  case $held in *"$2"*) ;; *) abort "missing $2 in $1" ;; esac
+}
 # A worker on image 1 that is signed in and paired, with two environments.
 workers=0
 installed() {
@@ -52,22 +59,33 @@ attended() {
 }
 # container image, backend and command, as three separate facts.
 on_release() {
-  has c.ork-worker "running"
-  has c.ork-worker "$repo@$(image "$1")"
-  has "$config/settings" "$(image "$1")"
-  [ "$(cat backend)" = "$2" ] || abort "backend is $(cat backend), not $2"
+  on_image=$(image "$1")
+  holds c.ork-worker running
+  holds c.ork-worker "$repo@$on_image"
+  holds "$config/settings" "$on_image"
+  read -r on_backend <backend
+  [ "$on_backend" = "$2" ] || abort "backend is $on_backend, not $2"
 }
 kept_access() {
   cmp -s token token.before || abort 'the gateway token changed'
   if [ ! -f signin ] || [ ! -f paired ]; then abort 'the sign-in or pairing was lost'; fi
 }
-environments_run() { [ "$(sort inner | tr '\n' ' ')" = 'env-a env-b ' ] || abort 'environments not running'; }
+# Exactly these two, in either order.
+environments_run() {
+  inner_1='' inner_2='' inner_3=''
+  { read -r inner_1 && read -r inner_2 && ! read -r inner_3; } <inner || inner_3=another
+  case "$inner_1 $inner_2$inner_3" in
+    'env-a env-b'|'env-b env-a') ;;
+    *) abort 'environments not running' ;;
+  esac
+}
 unlocked() { [ ! -L "$config/lock" ]; }
 # Kill the holder of the lock before or after its Nth Docker call from now on,
 # or its Nth call of the Docker command $3.
-# In one step: a call that read a half-written file would lose the count.
+# In one step: a call that read a half-written file would lose the count. The
+# count is padded, so that the fake docker can write a lower one over it.
 kill_at() {
-  echo "$1 $2 ${3:-}" >killat.new
+  printf '%-4s %s %s\n' "$1" "$2" "${3:-}" >killat.new
   mv killat.new killat
 }
 # Runs that go side by side write to files of their own. Say how many rounds they
@@ -125,7 +143,9 @@ finish_beside() {
 }
 # The live processes of group $1.
 alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }
-ended() { [ -z "$(alive "$1")" ]; }
+# Most often nothing is left of it. Only when something is, it takes ps to tell a
+# process from a zombie.
+ended() { ! kill -s 0 -- "-$1" 2>/dev/null || [ -z "$(alive "$1")" ]; }
 # Wait until the helper that kill_at chose has ended by itself. Stopping it from
 # here could cut off the call that it may still finish.
 await_killed() {
@@ -191,7 +211,7 @@ await() {
   until "$@"; do
     tries=$((tries + 1))
     # Only now and then, as reading the clock takes a process.
-    if [ "$((tries % 20))" = 0 ]; then
+    if [ "$((tries % 10))" = 0 ]; then
       now=$(/bin/date +%s)
       after=$(progress)
       if [ "$after" != "$before" ]; then
@@ -210,10 +230,10 @@ await() {
         abort "waited for: $*"
       fi
     fi
-    /bin/sleep 0.05
+    /bin/sleep 0.1
   done
   # Several long waits in a row are progress too.
-  [ "$tries" -lt 20 ] || goes_on "$* after $tries tries"
+  [ "$tries" -lt 10 ] || goes_on "$* after $tries tries"
   # shellcheck disable=SC2034 # Read by unexplained in check.sh.
   did=$*
 }

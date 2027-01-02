@@ -1,10 +1,11 @@
 import { test } from "bun:test";
-import { cleanup, limit, missing, shells, workerChecks } from "./portable-worker/checks";
+import { cleanup, limit, missing, bash, workerChecks } from "./portable-worker/checks";
 
 const checkWorker = workerChecks();
 
 // The update helper: a second ork-worker that really runs beside the checks, and
-// is killed, restarted and replaced by them.
+// is killed, restarted and replaced by them. The file with -dash in its name runs
+// these parts under dash.
 const parts = [
   "helper",
   "helper-requests",
@@ -12,10 +13,8 @@ const parts = [
   "helper-recovery",
   "helper-releases",
 ];
-for (const shell of shells) {
-  test.skipIf(missing(shell)).each(parts)(
-    `ork-worker works against a fake engine under ${shell[0]}: %s`,
-    (part) => checkWorker(part, ...shell),
-    limit + cleanup,
-  );
-}
+test.skipIf(missing(bash)).each(parts)(
+  "ork-worker works against a fake engine under bash: %s",
+  (part) => checkWorker(part, ...bash),
+  limit + cleanup,
+);

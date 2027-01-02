@@ -8,7 +8,8 @@
 # `-after-rest`, and `helper-interruptions-before-restart`, `-before-host`,
 # `-after-restart` and `-after-host`.
 # The default is all of them. A second argument names the shell, such as dash
-# or bash, that everything here and in ork-worker runs under instead of /bin/sh.
+# or bash, that this script, ork-worker and what it runs in a container run under
+# instead of /bin/sh. Only the fixture's own commands, such as docker, do not.
 # A third argument `owned` is for a caller that made this the leader of a process
 # group: once standard input ends, as it does when that caller dies, everything
 # is stopped. The parts `hang`, `hang-background` and `hang-stubborn` only hang,
@@ -249,12 +250,18 @@ echo "\${HELPER_ID:-\$("$(command -v hostname)")}"
 HOSTNAME
 cat >"$bin/date" <<DATE
 #!/bin/sh
-cat "\$HOME/clock" 2>/dev/null || "$(command -v date)" +%s
+if { read -r now <"\$HOME/clock"; } 2>/dev/null; then echo "\$now"; else "$(command -v date)" +%s; fi
 DATE
 printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
+# These commands start thousands of times and are not what is tested, so they run
+# under dash where it is installed: Homebrew's bash takes four times as long to
+# start. What they run with sh is part of a test and gets the shell named above.
+quick=$(command -v dash) || quick=$shell
+ln -s "$quick" "$bin/quick-sh"
 for each in "$bin"/*; do
-  sed "1s|^#!/bin/sh\$|#!$bin/sh|" "$each" >"$fixture/edited"
+  [ ! -L "$each" ] || continue
+  sed "1s|^#!/bin/sh\$|#!$bin/quick-sh|" "$each" >"$fixture/edited"
   cat "$fixture/edited" >"$each"
 done
 # A link by this name, so bash too behaves as it does when it is sh.
@@ -268,6 +275,8 @@ done
 # Runs the launcher's own store query, by path, never from the fixture PATH.
 bun=$(command -v bun) || give_up 'the fixture needs bun on PATH'
 export PATH="$bin"
+host_user=$(id -u):$(id -g)
+export host_user
 cd "$HOME"
 command=$HOME/.local/bin/ork-worker
 config=$HOME/.config/ork-worker
@@ -299,10 +308,8 @@ no_exec() { if grep -q '^exec ' calls; then abort 'unexpected docker exec'; fi; 
 safe() {
   # One look for all of them, as this runs after nearly every step. The checks
   # below only name what it found.
-  if ! grep -qF -e secret-canary -e orkworker_ output &&
-    ! grep -qF -e --privileged -e docker.sock -e seccomp=unconfined -e --publish -e --network=host calls; then
-    return
-  fi
+  if ! grep -qF -e secret-canary -e orkworker_ -e --privileged -e docker.sock \
+    -e seccomp=unconfined -e --publish -e --network=host output calls; then return; fi
   lacks output secret-canary
   lacks output orkworker_
   lacks calls --privileged

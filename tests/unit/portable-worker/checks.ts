@@ -9,8 +9,8 @@ import { startCheck } from "./run-check";
  */
 export const silence = 60_000;
 /**
- * No check goes on longer than this, whatever it prints. The longest one took 66
- * seconds at a load average of 57.
+ * No check goes on longer than this, whatever it prints. The longest one took 81
+ * seconds on a Mac with 18 cores at a load average above 200.
  */
 export const limit = 150_000;
 /**
@@ -28,7 +28,9 @@ const fileLimit = 5 * 60_000 - cleanup - 5_000;
 // sh is dash on Debian, Ubuntu and in the worker image, and bash on macOS and
 // Arch, so what kills processes, where shells differ, runs under both on every
 // host. CI has both: there a missing one fails instead of skipping.
-export const shells = [["dash"], ["bash", "--posix"]] as const;
+export const dash = ["dash"] as const;
+export const bash = ["bash", "--posix"] as const;
+export const shells = [dash, bash] as const;
 export const missing = ([shell]: readonly string[]) => !Bun.which(shell!) && !process.env.CI;
 
 /**

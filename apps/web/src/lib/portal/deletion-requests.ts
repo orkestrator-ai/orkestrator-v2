@@ -3,11 +3,8 @@ import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federatio
 import { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 import type { ActionRequestDecision } from "./action-requests";
 import { inDeletionSlot, readInSlot } from "./deletion-slots";
-import {
-  readNodeActionRequest,
-  resolveNodeActionRequest,
-  type NodeActionRequestView,
-} from "./portal-store";
+import { readNodeActionRequest, resolveNodeActionRequest } from "./action-request-calls";
+import type { NodeActionRequestView } from "./portal-store";
 
 /**
  * Every pending deletion request as one review, and one decision sent to each

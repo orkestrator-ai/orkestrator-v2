@@ -78,14 +78,15 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import {
   loadAlertObserver,
-  loadApprovalDialogs,
   loadArtifactLiveHost,
   loadBackendVersionReminder,
   loadAgentMailFullNotice,
   loadContainerHostReachabilityNotice,
   loadCoordinatorAccountSwitchNotices,
   loadHostUpdateBanner,
+  loadNodeActionRequestsDialog,
   loadNodeSshPromptDialog,
+  loadRemoteShellApprovalDialog,
 } from "@/lib/window-view-loaders";
 import { LazyFileTransfersDialog } from "@/components/federation/LazyFileTransfersDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
@@ -109,14 +110,15 @@ import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope
 
 const log = createLogger("web.app");
 const LazyAlertObserver = lazy(loadAlertObserver);
-const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
 const LazyArtifactLiveHost = lazy(loadArtifactLiveHost);
 const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 const LazyCoordinatorAccountSwitchNotices = lazy(loadCoordinatorAccountSwitchNotices);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
 const LazyAgentMailFullNotice = lazy(loadAgentMailFullNotice);
+const LazyNodeActionRequestsDialog = lazy(() => loadNodeActionRequestsDialog());
 const LazyNodeSshPromptDialog = lazy(loadNodeSshPromptDialog);
+const LazyRemoteShellApprovalDialog = lazy(() => loadRemoteShellApprovalDialog());
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -1455,7 +1457,10 @@ function ConnectedApp() {
         <SshPromptDialog />
         <FederationEffects />
         <Suspense fallback={null}>
-          <LazyApprovalDialogs />
+          <LazyNodeActionRequestsDialog />
+        </Suspense>
+        <Suspense fallback={null}>
+          <LazyRemoteShellApprovalDialog />
         </Suspense>
         <LazyLoadBoundary>
           <LazyAlertObserver />

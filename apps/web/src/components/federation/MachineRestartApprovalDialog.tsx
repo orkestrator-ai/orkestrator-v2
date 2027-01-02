@@ -11,7 +11,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { describeRestartImpact } from "@/components/settings/restart-impact";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
+import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 
 /**
  * A coordinator was asked to restart Orkestrator at once on machines where

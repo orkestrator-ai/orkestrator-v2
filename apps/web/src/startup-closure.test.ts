@@ -30,7 +30,6 @@ const ON_DEMAND_MODULES = [
   // Reads the SSH prompts still open when it mounts.
   "components/settings/machines/NodeSshPromptDialog.tsx",
   // The approval dialogs read what is pending when they mount.
-  "components/federation/ApprovalDialogs.tsx",
   "components/federation/FileTransfersDialog.tsx",
   "components/federation/NodeActionRequestsDialog.tsx",
   "components/federation/RemoteShellApprovalDialog.tsx",
@@ -74,6 +73,9 @@ const ON_DEMAND_MODULES = [
   // project-home message checks) load just after first paint; the dialog
   // still parses every pending row before offering it.
   "lib/portal/action-requests.ts",
+  // Lists and answers those requests, over a contract nothing else here calls.
+  "lib/portal/action-request-calls.ts",
+  "../../../packages/protocol/src/contract/domains/node-mail/index.ts",
   "lib/portal/action-request-rows.ts",
   "lib/portal/deletion-requests.ts",
   "lib/portal/deletion-slots.ts",
@@ -388,6 +390,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * bytes, over the bytes: checking a stored review pulled in all the handling of
  * refused reports. Keeping the one check it needs in `excused-failures.ts` left
  * 804 modules and 6,945,027 bytes, under the unchanged budget.
+ * Main at d87c24b5b measured 799 modules and 6,946,626 bytes, 3,374 bytes
+ * under. Moving the calls that list and answer action requests out of
+ * `portal-store.ts` into `action-request-calls.ts`, which only the approval
+ * dialogs import, took them and the `node-mail` contract (30 KB) off the
+ * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
+ * Merged with main at d9e39125f it measures 795 modules and 6,914,163 bytes.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 
@@ -424,10 +432,13 @@ function resolveSource(specifier: string, importer: string): string | null {
 }
 
 /** Statically reachable modules and packages, each with the import that first reached it. */
-function startupGraph(): { importedBy: Map<string, string | null>; packages: Map<string, string> } {
+function staticGraph(entries: readonly string[]): {
+  importedBy: Map<string, string | null>;
+  packages: Map<string, string>;
+} {
   const importedBy = new Map<string, string | null>();
   const packages = new Map<string, string>();
-  const queue = ENTRIES.map((entry) => join(SOURCE_ROOT, entry));
+  const queue = entries.map((entry) => join(SOURCE_ROOT, entry));
   for (const entry of queue) importedBy.set(entry, null);
   for (const file of queue) {
     if (!SOURCE_EXTENSIONS.some((extension) => file.endsWith(extension))) continue;
@@ -478,7 +489,7 @@ function startupGraphSize(importedBy: Map<string, string | null>): {
 }
 
 describe("renderer startup closure (WEB-9)", () => {
-  const { importedBy, packages } = startupGraph();
+  const { importedBy, packages } = staticGraph(ENTRIES);
 
   test("walks the real startup graph", () => {
     expect(importedBy.size).toBeGreaterThan(500);
@@ -491,6 +502,18 @@ describe("renderer startup closure (WEB-9)", () => {
     const reached = ON_DEMAND_MODULES.map((module) => join(SOURCE_ROOT, module))
       .filter((file) => importedBy.has(file))
       .map((file) => importChain(importedBy, file));
+    expect(reached).toEqual([]);
+  });
+
+  // A failed load of the watcher must leave remote shell approvals working.
+  test("loads remote shell approvals without the action request watcher", () => {
+    const observers = staticGraph(["components/layout/window-observers.ts"]).importedBy;
+    const dialog = join(SOURCE_ROOT, "components/federation/RemoteShellApprovalDialog.tsx");
+    expect(observers.has(dialog)).toBe(true);
+    const reached = ["lib/portal/action-requests.ts", "lib/portal/action-request-calls.ts"]
+      .map((module) => join(SOURCE_ROOT, module))
+      .filter((file) => observers.has(file))
+      .map((file) => importChain(observers, file));
     expect(reached).toEqual([]);
   });
 

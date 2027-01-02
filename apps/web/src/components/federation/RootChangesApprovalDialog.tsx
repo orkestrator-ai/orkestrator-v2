@@ -12,9 +12,9 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import {
   listProjectRootChanges,
-  resolveNodeActionRequest,
   type NodeActionRequestView,
   type RootChangesListing,
 } from "@/lib/portal/portal-store";

@@ -10,7 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
+import type { NodeActionRequestView } from "@/lib/portal/portal-store";
 
 /**
  * The main coordinator wants to message the project home, the user's own

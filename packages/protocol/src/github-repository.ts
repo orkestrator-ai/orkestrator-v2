@@ -1,4 +1,4 @@
-import { defaultPrTargetBranch, type PrTargetRepositorySettings } from "./git-workflow-prompts.js";
+import { defaultPrTargetBranch, type PrTargetRepositorySettings } from "./pr-target-branch.js";
 
 /** Shared so notifications can keep all of the recovery options visible. */
 export const GITHUB_WORKSPACE_ACCESS_ERROR =

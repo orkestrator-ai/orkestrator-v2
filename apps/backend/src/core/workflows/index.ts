@@ -50,7 +50,7 @@ export {
   workflowResumeContinuationPrompt,
   workflowUsageLimitContinuationPrompt,
 } from "./result-missing.js";
-export { validateRegisteredWorkflowResult } from "./result-registry.js";
+export { fixReportRules, validateRegisteredWorkflowResult } from "./result-registry.js";
 export { WorkflowResultRollout } from "./result-rollout.js";
 export {
   WorkflowResultService,

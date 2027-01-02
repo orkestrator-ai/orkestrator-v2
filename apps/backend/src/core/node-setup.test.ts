@@ -7,7 +7,7 @@ import { Schema } from "effect";
 
 import type { CommandContext } from "./commands/context.js";
 import { BackendRuntime } from "./backend-runtime.js";
-import { readNodeSetup, type NodeSetupSources } from "./node-setup.js";
+import { readNodeSetup, readRestartFacts, type NodeSetupSources } from "./node-setup.js";
 import { createPlanUsageReader, type PlanUsageReader } from "./plan-usage/index.js";
 import { leavePortableWorker } from "./portable-worker-test-support.js";
 import { flushMicrotasks } from "./recurring/test-support.js";
@@ -170,6 +170,24 @@ describe("how Orkestrator runs", () => {
     expect(setup.run).toEqual({ kind: null, unit: null, startedAt: null, restart: null });
     expect(setup.unknown).toContain("how it runs");
   });
+});
+
+test("what a restart depends on: how it runs, and the way to do it by hand", () => {
+  const from = { env: {}, platform: "linux" as const };
+  const service = readRestartFacts("service", "/elsewhere", from);
+  expect(service?.runsAs).toBe("service");
+  expect(service?.byHand).toMatch(
+    /^Run: systemctl --user restart orkestrator-backend-[0-9a-f]{8}\.service$/,
+  );
+  // Inside a worker's container the service manager is not there to help.
+  const worker = readRestartFacts("service", "/elsewhere", {
+    ...from,
+    env: { ORKESTRATOR_PORTABLE_WORKER: "1" },
+  });
+  expect(worker).toMatchObject({ runsAs: "portable" });
+  expect(worker?.byHand).toContain("ork-worker stop");
+  expect(readRestartFacts("manual", "/elsewhere", from)).toMatchObject({ runsAs: "manual" });
+  expect(readRestartFacts(undefined, "/elsewhere", from)).toBeUndefined();
 });
 
 describe("providers", () => {

@@ -49,6 +49,7 @@ export const NOT_SEARCHING: Readonly<Record<string, string>> = {
   "bridges/acp-bridge/src/conformance-provider-replay.test.ts": RECORDINGS,
   "bridges/claude-bridge/src/conformance-provider-replay.test.ts": RECORDINGS,
   "bridges/claude-bridge/src/services/read-only-policy-shell-lists.test.ts": TEXT_ONLY,
+  "bridges/codex-bridge/src/app-server/live-coordinator-skills.test.ts": FIXTURE_FOLDER,
   "bridges/cursor-bridge/src/conformance-provider-replay.test.ts": RECORDINGS,
   "bridges/pi-bridge/src/conformance-provider-replay.test.ts": RECORDINGS,
   "packages/cli/tests/launcher-database-faults.test.ts": FIXTURE_FOLDER,

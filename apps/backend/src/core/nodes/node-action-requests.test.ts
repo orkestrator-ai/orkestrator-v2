@@ -623,3 +623,42 @@ test("an approval that could not be saved leaves the request pending, and nothin
   // It can be approved again.
   expect((await actions.resolve("a", "approve")).state).toBe("executed");
 });
+
+test("a restart recorded as approved runs once, and only after it is saved", async () => {
+  const saving = Promise.withResolvers<void>();
+  let saves = 0;
+  let runs = 0;
+  const actions = new NodeActionRequests({
+    load: async () => [],
+    save: async () => {
+      saves += 1;
+      if (saves === 1) throw new Error("Disk is full");
+      if (saves === 2) await saving.promise;
+    },
+    emit: () => {},
+    executors: {
+      "restart-machines": async () => {
+        runs += 1;
+        return { code: "restarted", message: "Restarted" };
+      },
+    },
+  });
+  const restart = {
+    requestId: "restart",
+    targets: [{ nodeId: "bk_leaf", nodeName: "Leaf" }],
+    requestedBy: input.requestedBy,
+    machineRestarts: { machines: [{ nodeId: "bk_leaf", state: "waiting" as const }] },
+  };
+  await expect(actions.startApproved(restart)).rejects.toThrow("Disk is full");
+  await actions.resumeInterrupted();
+  expect(runs).toBe(0);
+
+  const started = actions.startApproved(restart);
+  await until(() => saves === 2);
+  await actions.resumeInterrupted();
+  expect(runs).toBe(0);
+  saving.resolve();
+  expect((await started).state).toBe("executed");
+  await actions.resumeInterrupted();
+  expect(runs).toBe(1);
+});

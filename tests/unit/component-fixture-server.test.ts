@@ -1,6 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseSync } from "oxc-parser";
 import {
@@ -65,8 +75,16 @@ describe("fixtureServerMode", () => {
 });
 
 /** Loads the real Vite config in Node, whose resolver, unlike Bun's, adds no extensions. */
-function loadViteConfig(configLoader: "bundle" | "native") {
-  const { VITE_CONFIG_NATIVE_IGNORE_WARNING: _ignore, ...env } = childEnv;
+function loadViteConfig(
+  configLoader: "bundle" | "native",
+  { output = "config.plugins[0].name", cacheDir }: { output?: string; cacheDir?: string } = {},
+) {
+  const {
+    VITE_CONFIG_NATIVE_IGNORE_WARNING: _ignore,
+    ORKESTRATOR_VITE_CACHE_DIR: _cacheDir,
+    ...env
+  } = childEnv;
+  if (cacheDir) env.ORKESTRATOR_VITE_CACHE_DIR = cacheDir;
   return spawnSync(
     "node",
     [
@@ -77,7 +95,8 @@ function loadViteConfig(configLoader: "bundle" | "native") {
          { command: "serve", mode: "development" }, "vite.fixture.config.ts",
          process.cwd(), "warn", undefined, ${JSON.stringify(configLoader)},
        );
-       process.stdout.write(loaded.config.plugins[0].name);`,
+       const { config } = loaded;
+       process.stdout.write(String(${output}));`,
     ],
     { cwd: path.join(root, "apps/web"), env, encoding: "utf8", timeout: 10_000 },
   );
@@ -95,6 +114,68 @@ describe("the fixture's Vite config", () => {
     const run = loadViteConfig("native");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toBe("orkestrator-fixture-server-identity");
+  });
+
+  // Vite's lock against a second build or preview is a file in this directory.
+  test.each([undefined, "/private/vite-cache"])("takes its cache directory from %p", (cacheDir) => {
+    const run = loadViteConfig("bundle", { output: "config.cacheDir", cacheDir });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe(String(cacheDir));
+  });
+});
+
+describe("the CI build step", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const directory of roots.splice(0)) rmSync(directory, { recursive: true, force: true });
+  });
+
+  /** Runs the real script with a stand-in for the build, which takes seconds. */
+  function buildWith(buildStatus: number) {
+    const temp = mkdtempSync(path.join(tmpdir(), "ork-fixture-build-"));
+    roots.push(temp);
+    const bin = path.join(temp, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "bun"),
+      `#!/bin/bash
+[ -d "$ORKESTRATOR_VITE_CACHE_DIR" ] || exit 9
+printf %s "$ORKESTRATOR_VITE_CACHE_DIR" > "$RUNNER_TEMP/cache-path"
+mkdir "$ORKESTRATOR_VITE_CACHE_DIR/lock"
+echo page > "$${FIXTURE_OUT_DIR_ENV}/index.html"
+exit ${buildStatus}
+`,
+      { mode: 0o755 },
+    );
+    const outputs = path.join(temp, "github-output");
+    writeFileSync(outputs, "");
+    const run = spawnSync("bash", [path.join(root, "scripts/build-component-fixture.sh")], {
+      env: {
+        ...childEnv,
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: temp,
+        GITHUB_OUTPUT: outputs,
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    return {
+      run,
+      temp,
+      cache: readFileSync(path.join(temp, "cache-path"), "utf8"),
+      published: readFileSync(outputs, "utf8"),
+    };
+  }
+
+  test.each([0, 1])("gives a build that exits %p a private cache and removes it", (status) => {
+    const { run, temp, cache, published } = buildWith(status);
+    expect(run.status, run.stderr).toBe(status);
+    expect(path.dirname(cache)).toBe(temp);
+    expect(existsSync(cache)).toBe(false);
+    // The cache is never the directory that the job serves.
+    if (status === 0) expect(published).toMatch(/^directory=.+\ndigest=[0-9a-f]{64}\n$/);
+    else expect(published).toBe("");
+    expect(published).not.toContain(cache);
   });
 });
 

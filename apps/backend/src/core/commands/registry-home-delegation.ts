@@ -4,9 +4,7 @@ import {
   ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationRunnable,
   coordinatorMainConversation,
-  coordinatorRuntimeId,
   readCoordinatorMachineFilter,
-  type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import {
@@ -19,6 +17,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
 import { deliverToMainCoordinator, sentNothing } from "./home-mail-delivery.js";
 import type { CommandRegistrar } from "./registry-types.js";
+import { userTurnActive } from "./user-turn.js";
 import { NodeUnavailableError, routedDomainApi, validMailBody } from "../nodes/index.js";
 import {
   ReceiptUnsettledError,
@@ -112,27 +111,6 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
     ...(sent?.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
     outcome,
   };
-}
-
-/**
- * Whether the home main is inside a turn right now. The Control MCP
- * credential lives as long as its bridge, so a call that arrives after the
- * user's turn ended (a background task, a late retry) carries no user
- * authority. Background work alone counts as idle, and so does a session the
- * backend has not observed: delegation fails closed.
- */
-export function userTurnActive(
-  context: CommandContext,
-  home: CoordinatorWorkspace,
-  main: CoordinatorWorkspace["conversations"][number],
-): boolean {
-  if (main.lastTurnOrigin !== "user" || !main.agent || !context.nativeAgents) return false;
-  const state = context.nativeAgents.sessionTurnActivitySnapshot(
-    coordinatorRuntimeId(home.id, main.id),
-    main.agent,
-    main.logicalSessionKey,
-  );
-  return state === "working" || state === "waiting";
 }
 
 async function dispatch(

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import {
   omitMultiReviewListDetail,
   type MultiReviewPhase,
@@ -355,7 +356,12 @@ export function multiReviewFlowWorkflow(
     ...(workflowPhase === "completed"
       ? {
           addressFindingsResult: {
+            complete: true,
             summary: "Addressed every finding and added regression tests.",
+            filesChanged: ["apps/backend/src/core/review/service.ts"],
+            commandsRun: [],
+            notes: [`${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on a narrow screen.`],
+            limitations: [],
           },
         }
       : {}),

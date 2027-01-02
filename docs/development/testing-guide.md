@@ -419,7 +419,11 @@ Tailwind's CSS unoptimized and nothing minified.
   `ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`. Each starts a fresh preview of
   `ORKESTRATOR_E2E_FIXTURE_OUT_DIR` and checks the served entry page, including
   a job-specific marker and hashed asset URLs, against the build step's SHA-256
-  (`ORKESTRATOR_E2E_FIXTURE_DIGEST`). Each job owns its build. The
+  (`ORKESTRATOR_E2E_FIXTURE_DIGEST`). Each job owns its build, and the
+  script gives Vite a cache directory of its own
+  (`ORKESTRATOR_VITE_CACHE_DIR`): Vite keeps its lock against a second build
+  or preview of one project there, so two builds in one checkout can run at
+  once. The
   Chromium interaction timing probe keeps its own config and synthetic pages.
 - Playwright refuses an occupied preview port at launch.
   Before any spec runs, global setup also checks the preview's per-run

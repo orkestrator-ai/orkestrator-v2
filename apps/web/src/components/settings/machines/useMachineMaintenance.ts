@@ -5,6 +5,7 @@ import {
   isActiveHostUpdateJob,
   type HostMaintenanceSnapshot,
 } from "@orkestrator/protocol/host-maintenance";
+import { isActiveHostRestart } from "@orkestrator/protocol/host-restart";
 import type { HostMaintenanceClient } from "@/lib/host-maintenance-client";
 import { commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
 import { machineMaintenanceClient } from "./machine-access";
@@ -22,6 +23,7 @@ function busy(snapshot: HostMaintenanceSnapshot | null): boolean {
   if (!snapshot) return false;
   return (
     isActiveHostUpdateJob(snapshot.job) ||
+    isActiveHostRestart(snapshot.restart?.job) ||
     snapshot.checkRequest !== null ||
     Object.values(snapshot.tasks).some((task) => task?.state === "running")
   );

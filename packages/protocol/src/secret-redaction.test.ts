@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SECRET_REDACTION_FIXTURES } from "./testing/secret-redaction-fixtures.js";
-import { redactSecrets } from "./secret-redaction.js";
+import { redactSecrets, redactShellSecrets } from "./secret-redaction.js";
 
 describe("redactSecrets", () => {
   test.each(SECRET_REDACTION_FIXTURES)("shared fixture %s", (input, secret) => {
@@ -157,5 +157,50 @@ describe("redactSecrets", () => {
     const input = "Bearer ghp_0123456789abcdefghij";
     expect(redactSecrets(input)).toBe(redactSecrets(input));
     expect(redactSecrets(input)).not.toContain("ghp_0123456789abcdefghij");
+  });
+});
+
+describe("redactShellSecrets", () => {
+  test.each([
+    ["a flag and its value", "check --password hunter-two --verbose"],
+    ["a flag with an equals sign", "check --api-key=hunter-two --verbose"],
+    ["a quoted variable", "DB_PASSWORD='hunter-two or three' check"],
+    ["a variable cut inside its quotes", `TOKEN="hunter-two and`],
+    ["curl's user", "curl -u admin:hunter-two https://example.test"],
+    ["curl's user without a space", "curl -uadmin:hunter-two https://example.test"],
+    ["a header", `curl -H "Authorization: Basic hunter-two" https://example.test`],
+    ["a cookie", "curl -H 'Cookie: session=hunter-two; a=b' https://example.test"],
+    ["a request body", `curl -d '{"password": "hunter-two", "a": 1}' https://example.test`],
+    ["an escaped request body", `curl -d "{\\"token\\": \\"hunter-two\\"}"`],
+    ["a database client", "mysql -u root -phunter-two app"],
+    ["sshpass", "sshpass -p hunter-two ssh example.test"],
+    ["a registry login", "docker login -u me -p hunter-two example.test"],
+    ["redis", "redis-cli -a hunter-two ping"],
+  ])("removes the credential from %s", (_name, command) => {
+    const redacted = redactShellSecrets(command);
+    expect(redacted).not.toContain("hunter");
+    expect(redacted).toContain("[redacted]");
+    // What ran stays readable.
+    expect(redacted.split(" ")[0]).toBe(command.split(" ")[0]!.replace(/=.*/, "=[redacted]"));
+  });
+
+  test("leaves ordinary commands and remarks alone", () => {
+    for (const text of [
+      "git push -u origin main",
+      "sort -u names.txt",
+      "mkdir -p src/a/b",
+      "bun test -t 'token refresh' src/auth.test.ts",
+      "check --max-tokens 5 --no-password --verbose",
+      "Auth: not tested on Windows.",
+    ])
+      expect(redactShellSecrets(text)).toBe(text);
+  });
+
+  test("stays fast on long input without a match", () => {
+    const started = performance.now();
+    for (const text of ["login ".repeat(3_000), "'".repeat(16_000), "password-".repeat(1_800)])
+      redactShellSecrets(text);
+    // A hang watchdog, not a measurement.
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

@@ -984,6 +984,22 @@ function startHostUpdates(engine: AutoUpdateController): void {
     engine,
     beforeInstall: ({ jobId, version }) =>
       writeRemoteRelaunchMarker(app.getPath("userData"), { jobId, version }),
+    restartApp: async ({ jobId }) => {
+      await writeRemoteRelaunchMarker(app.getPath("userData"), {
+        jobId,
+        version: app.getVersion(),
+      }).catch((error: unknown) =>
+        updaterLog.warn("remote.relaunch-prepare-failed", { error: formatLogError(error) }),
+      );
+      if (Notification.isSupported())
+        new Notification({
+          title: `${productName} is restarting`,
+          body: "A restart was requested from another device or by a coordinator.",
+        }).show();
+      if (await engine.restartIntoStaged()) return;
+      quitReopen.scheduleRelaunch();
+      app.quit();
+    },
     confirmRestart: ({ version, restartAt, signal }) => {
       if (process.platform === "darwin") app.dock?.bounce("critical");
       return confirmRestartWithCountdown({

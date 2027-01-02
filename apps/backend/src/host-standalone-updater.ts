@@ -36,6 +36,7 @@ import { abortableSleep } from "./core/abortable-timing.js";
 import type { HostMaintenanceService } from "./core/host-maintenance.js";
 import { createHelperUpdater } from "./host-helper-update.js";
 import type { UpdateHelperLink } from "./portable-worker/helper.js";
+import { runHostRestart, type HostRestartJob } from "@orkestrator/protocol/host-restart";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("updater");
@@ -57,6 +58,9 @@ const log = createLogger("updater");
  * shuts this backend down. The launcher starts the new release; if it never becomes ready
  * the launcher rolls back, and the restored backend reports the job failed
  * from the launcher's evidence.
+ *
+ * A restart that is not an update (`runRestart`) marks the restart and shuts
+ * down the same way, without switching `current`.
  *
  * On a portable worker whose optional update helper is on, the helper does
  * this instead and replaces the container too (`host-helper-update.ts`).
@@ -85,6 +89,10 @@ export interface StandaloneUpdaterOptions {
   registry?: string;
   now?: () => number;
   restartDelayMs?: number;
+  /** The short wait before a restart that is not an update. */
+  plainRestartDelayMs?: number;
+  /** How long a restarted process may still be there. */
+  restartStuckMs?: number;
   idlePollMs?: number;
   portable?: boolean;
   /** On a portable worker: the way to its optional update helper. */
@@ -325,6 +333,50 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
     }
   }
 
+  /** Stops this backend with the restart marked, so the launcher starts the same release again. */
+  function runRestart(job: HostRestartJob, signal: AbortSignal): Promise<void> {
+    return runHostRestart({
+      job,
+      signal,
+      isIdle: async () => {
+        const impact = await service.impact();
+        return impact !== null && isHostIdle(impact);
+      },
+      report: async (report) => {
+        const recorded = service.report(report).restart?.job;
+        return recorded?.id === job.id ? recorded.state : null;
+      },
+      restart: async () => {
+        // A reinstall restarts the service itself; wait for it rather than race it.
+        await withActivationLock(layout, () => requestRestart(layout));
+        log.info("standalone.restarting", { target: options.currentVersion });
+        options.shutdown();
+      },
+      sleep: abortableSleep,
+      now,
+      delayMs: options.plainRestartDelayMs,
+      idlePollMs,
+      stuckMs: options.restartStuckMs,
+    }).finally(() => running.delete(job.id));
+  }
+
+  /** Starts a requested job once, and stops one that was cancelled. */
+  function dispatch<J extends { id: string; state: string }>(
+    job: J | null | undefined,
+    start: (job: J, signal: AbortSignal) => Promise<void>,
+  ): void {
+    if (!job) return;
+    if (job.state === "cancelled") {
+      running.get(job.id)?.abort();
+      return;
+    }
+    if (job.state !== "requested" || handledJobs.has(job.id)) return;
+    handledJobs.add(job.id);
+    const controller = new AbortController();
+    running.set(job.id, controller);
+    void start(job, controller.signal);
+  }
+
   function reconcile(snapshot: HostMaintenanceSnapshot): void {
     if (channel !== snapshot.updateChannel) {
       channel = snapshot.updateChannel;
@@ -335,18 +387,8 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
       handledCheckId = request.id;
       void check(request.id);
     }
-    const job = snapshot.job;
-    if (!job) return;
-    if (job.state === "cancelled") {
-      running.get(job.id)?.abort();
-      return;
-    }
-    if (job.state === "requested" && !handledJobs.has(job.id)) {
-      handledJobs.add(job.id);
-      const controller = new AbortController();
-      running.set(job.id, controller);
-      void runJob(job, controller.signal);
-    }
+    dispatch(snapshot.job, runJob);
+    dispatch(snapshot.restart?.job, runRestart);
   }
 
   return {

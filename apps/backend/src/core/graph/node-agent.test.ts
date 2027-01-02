@@ -6,6 +6,8 @@ import {
   AmbiguousPromptDispatchError,
   ProviderDispatchPreparationError,
 } from "../build-pipeline/provider.js";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
+import { FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION } from "../build-pipeline/index.js";
 import { projectMultiReviewGraphRun } from "../review/graph-projection.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { GraphRun, NodeActivation } from "@orkestrator/protocol/graphs/run";
@@ -395,9 +397,53 @@ describe("structured output transport", () => {
       required: ["description", "decision"],
     });
     expect(turns[1]!.prompt).toContain("did not satisfy the result contract");
+    expect(turns[1]!.prompt).not.toContain(FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION);
     const activation = activationOf(done);
     expect(Object.keys(activation.outputs).sort()).toEqual(["decision", "description"]);
     expect(activation.session?.repairAttempts).toBe(1);
+  });
+
+  test("a Fix report's repair turn is told what it may do with a failed check", async () => {
+    const limitation = "Not tested on Windows.";
+    const fix = {
+      complete: true,
+      summary: "Fixed it.",
+      filesChanged: [],
+      commandsRun: [],
+      notes: [] as string[],
+      limitations: [] as string[],
+    };
+    const template = agentTestTemplate();
+    const node = template.nodes[0] as unknown as { outputs: object[] };
+    node.outputs.push({ name: "fix", type: "address-findings-result@2" });
+    world = await graphAgentWorld({
+      toolResults: false,
+      script: async (turn, _tools, provider) => {
+        provider.session(turn.sessionId).structured.set(turn.requestId, {
+          ok: true,
+          provider: "claude",
+          requestId: turn.requestId,
+          value: {
+            description: TEST_DESCRIPTION,
+            decision: null,
+            fix: turn.index === 1 ? { ...fix, limitations: [limitation] } : fix,
+          },
+        });
+        return "idle";
+      },
+    });
+    world.start();
+    const run = await world.launch(template, { ticket: TEST_TICKET, target: TEST_WORKSPACE });
+    const done = await world.drive(run.id);
+    expect(done.status).toBe("complete");
+    const repair = world.provider.turns()[1]!.prompt;
+    expect(repair).toContain(limitation);
+    expect(repair).toContain(FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION);
+    const artifact = await world.artifacts.get(run.id, activationOf(done).outputs.fix!);
+    const stored = artifact && "value" in artifact.body ? artifact.body.value : undefined;
+    expect((stored as typeof fix).notes).toEqual([
+      `${KEPT_ENTRY_NOTE_PREFIX}limitation: ${limitation}`,
+    ]);
   });
 
   test("a decision outside the port's choices is repaired, not accepted", async () => {

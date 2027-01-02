@@ -116,6 +116,10 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // `heartbeats` and also answers how Orkestrator is set up on a machine
 // (docs/architecture/command-nodes.md, "How Orkestrator is set up on a machine").
 // 2027-01-01: 115,313 bytes once github_read's path named the comparison form.
+// 2027-01-01: 109 tools and 115,329 bytes with restart_nodes
+// (docs/architecture/coordinator.md, "Restarting Orkestrator on a machine").
+// open_multi_review_address_findings became open_multi_review with
+// `addressFindings` to make room for it.
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 
@@ -186,4 +190,19 @@ test("retired tools are not offered, and a call to one names its replacement", a
     expect(called.text).toStartWith("capability-denied:");
     expect(called.text).toContain(`use ${replacement} instead`);
   }
+});
+
+test("neither the instructions nor a tool's text sends a coordinator to a retired tool", async () => {
+  const credential = harness.coordinatorCredential(coordinatorRoleCapabilities("main"));
+  const initialized = await rpc(credential.url, credential.token, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1.0.0" },
+  });
+  const { instructions } = initialized.body.result as unknown as { instructions: string };
+  expect(instructions).toContain("open_multi_review");
+  const listed = await rpc(credential.url, credential.token, "tools/list", {});
+  const texts = `${instructions}\n${JSON.stringify(listed.body.result?.tools)}`;
+  for (const retired of RETIRED_COORDINATOR_TOOLS.keys())
+    expect(texts).not.toMatch(new RegExp(`\\b${retired}\\b`));
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import {
   Dialog,
   DialogContent,
@@ -60,7 +61,11 @@ export function SshPromptDialog() {
   const confirmOnly = prompt?.kind === "confirm";
   return (
     <Dialog open={prompt !== null} onOpenChange={(open) => !open && respond(null)}>
-      <DialogContent size="md">
+      <DialogContent
+        size="md"
+        className={Z_FULLSCREEN_DIALOG}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+      >
         <DialogHeader>
           <DialogTitle>
             {prompt?.kind === "passphrase"

@@ -101,6 +101,8 @@ const changingWrites: Array<[string, Record<string, unknown>]> = [
     },
   ]),
   ["request_host_update", {}],
+  ["request_host_restart", { requestId: "request-1" }],
+  ["cancel_host_restart", { jobId: "restart-1" }],
   ["request_host_update_check", {}],
   ["set_host_update_channel", { channel: "unstable" }],
   ["set_github_token", { token: "ghp_example" }],

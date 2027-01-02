@@ -299,6 +299,35 @@ describe("codex bridge private boundary coverage", () => {
     });
   });
 
+  test("looks up a coordinator's Git once and hands it to the engine", () => {
+    const lookups: unknown[] = [];
+    let overrides: Record<string, string> = {};
+    const env = {
+      ORKESTRATOR_BRIDGE_EXECUTION_POLICY: "coordinator-read-only",
+      CODEX_BRIDGE_PERMISSION_PROFILE: "coordinator-1",
+      CODEX_BRIDGE_READABLE_RUNTIME_ROOT: "/opt/codex",
+      CWD: "/projects/example",
+      PATH: "/usr/bin:/bin",
+    };
+    __testing.createCodexEngineForTesting(
+      env,
+      (options: { configOverrides?: Record<string, string> }) => {
+        overrides = options.configOverrides ?? {};
+        return {} as never;
+      },
+      (given) => {
+        lookups.push(given);
+        return { directory: "/Applications/Xcode.app/git-folder", launcher: false };
+      },
+    );
+    expect(lookups).toEqual([env]);
+    expect(overrides["shell_environment_policy.set.PATH"]).toBe(
+      process.platform === "darwin"
+        ? '"/Applications/Xcode.app/git-folder:/usr/bin:/bin"'
+        : undefined,
+    );
+  });
+
   test("contains engine start failures and honors the no-engine guard", async () => {
     let starts = 0;
     const errors: unknown[][] = [];

@@ -245,25 +245,31 @@ export function spawnTerminalProcess(
     return existing;
   }
 
+  // A window's size that arrived before this shell wins over the size the
+  // session was created with. Read here, after every await of the start.
+  const startSize = terminals.startSize(id);
+  const { cols, rows } = startSize ?? options;
+
   if (isSetupTerminalSessionId(id)) {
     logSetupTerminal("setup.pty-spawning", {
       sessionId: id,
       command,
       argCount: args.length,
       cwd: options.cwd ?? null,
-      cols: options.cols,
-      rows: options.rows,
+      cols,
+      rows,
     });
   }
 
   const terminalProcess = spawnPty(command, args, {
-    cols: options.cols,
-    rows: options.rows,
+    cols,
+    rows,
     cwd: options.cwd,
     env: terminalEnv(options.env ?? withEnvironmentIsolation(process.env)),
   });
 
   terminals.registerProcess(id, terminalProcess);
+  if (startSize) terminals.resizeHistory(id, cols, rows);
   if (isSetupTerminalSessionId(id)) {
     logSetupTerminal("setup.pty-spawned", {
       sessionId: id,
@@ -673,6 +679,20 @@ export function toTerminalText(output: string): string {
 }
 
 /**
+ * A new setup attempt starts with nobody owning its terminal's size. Attempts
+ * share one session id, and one that failed before its shell ran had no PTY
+ * whose cleanup forgets the owner, so its window would keep refusing the sizes
+ * of the window that shows the retry.
+ *
+ * The size itself stays, for the shell to start with until any window sends
+ * another: a window that stays open across the retry may not send its size
+ * again, and its last size is closer than 80 by 24.
+ */
+function disownSetupTerminalSize(sessionId: string, terminals: TerminalRuntime): void {
+  if (!terminals.hasProcess(sessionId)) terminals.sizeOwnership.forget(sessionId);
+}
+
+/**
  * Opens the setup terminal session *before* the workspace preparation exec runs.
  *
  * Preparation performs the clone, so it can take minutes; without this the user
@@ -686,6 +706,7 @@ export function beginSetupPreparationSession(
 ): string {
   const sessionId = setupTerminalSessionId(environment.id);
   const terminals = context.runtime.terminals;
+  disownSetupTerminalSize(sessionId, terminals);
   terminals.resetOutput(sessionId);
   terminals.history.configure({
     sessionId,
@@ -759,7 +780,10 @@ export async function spawnSetupTerminal(
     : undefined;
   // A retry starts a clean buffer; a run that already streamed its preparation
   // output into this session keeps it, so the clone log stays visible.
-  if (!existingSession) terminals.resetOutput(sessionId);
+  if (!existingSession) {
+    disownSetupTerminalSize(sessionId, terminals);
+    terminals.resetOutput(sessionId);
+  }
   context.runtime.environments.recordSetupSession({
     environmentId: environment.id,
     sessionId,

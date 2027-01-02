@@ -154,6 +154,20 @@ describe("reopen during quit", () => {
     expect(harness.calls).toEqual({ relaunch: 1, quit: 0 });
   });
 
+  test("a relaunch that could not be arranged is tried again, and a given one runs once", () => {
+    const harness = registerReopen();
+    expect(() =>
+      harness.scheduleRelaunch(() => {
+        throw new Error("not arranged");
+      }),
+    ).toThrow("not arranged");
+    const relaunch = mock(() => undefined);
+    harness.scheduleRelaunch(relaunch);
+    harness.scheduleRelaunch();
+    expect(relaunch).toHaveBeenCalledTimes(1);
+    expect(harness.calls.relaunch).toBe(0);
+  });
+
   test("reopen does not bypass the pending production log flush", async () => {
     const listeners = new Map<string, Array<(event: { preventDefault(): void }) => void>>();
     const calls = { relaunch: 0, quit: 0, exits: 0 };

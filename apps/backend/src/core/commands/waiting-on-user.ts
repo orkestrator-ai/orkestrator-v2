@@ -116,6 +116,7 @@ const ACTION_REQUEST_TITLES: Record<string, string> = {
   "switch-agent-account": "Approve switching the active agent account",
   "answer-worker-question": "Approve an answer to a worker's question",
   "message-project-home": "Approve a message to the project home",
+  "restart-machines": "Approve restarting Orkestrator while work is running",
 };
 
 function bounded(text: string): string {

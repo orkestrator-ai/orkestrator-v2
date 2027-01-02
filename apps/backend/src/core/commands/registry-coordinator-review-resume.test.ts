@@ -85,6 +85,17 @@ const pausedByUser: Partial<MultiReviewWorkflow> = {
   pausedStep: "prepare",
 };
 
+/** Its one reviewer, finished. */
+const reported: MultiReviewWorkflow["reviewers"] = [
+  {
+    id: "reviewer-1",
+    agent: "claude",
+    model: "opus",
+    status: "completed",
+    report: cleanReport,
+  },
+];
+
 async function saveReview(where: "local" | "leaf", change: Partial<MultiReviewWorkflow>) {
   const storage = where === "local" ? world.storage : leaf;
   const environmentId = `env-${where}`;
@@ -287,15 +298,7 @@ for (const where of ["local", "leaf"] as const) {
   test(`a review that stopped by itself goes on from its paused step (${where})`, async () => {
     const before = await saveReview(where, {
       ...stoppedUnread(),
-      reviewers: [
-        {
-          id: "reviewer-1",
-          agent: "claude",
-          model: "opus",
-          status: "completed",
-          report: cleanReport,
-        },
-      ] as MultiReviewWorkflow["reviewers"],
+      reviewers: reported,
     });
     // Nobody asked: the wake that told the coordinator started this turn.
     await turnFrom("mail");
@@ -349,6 +352,28 @@ for (const where of ["local", "leaf"] as const) {
     const asked = await tool({ ...on, userAsked: true });
     expect(asked).toMatchObject({ isError: false, structuredContent: { phase: "preparing" } });
     expect((await stored(where)).phase).toBe("preparing");
+  });
+
+  test(`a review that can only return to its report says why (${where})`, async () => {
+    // An older version's paused Fix step, whose agent session is not on the record.
+    const saved = await saveReview(where, {
+      phase: "paused",
+      pausedFromPhase: "addressing-findings",
+      pausedStep: "address-findings",
+      // A review past its reviewers is only readable with a reviewer's report.
+      reviewers: reported,
+      consolidatedReport: cleanReport,
+    });
+    expect(isMultiReviewWorkflow(saved)).toBe(true);
+    await turnFrom("user");
+    const resumed = await tool({ ...on, userAsked: true });
+    const { error } = await stored(where);
+    expect(error).toContain("Choose Address Findings");
+    expect(resumed).toMatchObject({
+      isError: false,
+      structuredContent: { step: "address-findings", phase: "ready", error, followed: true, ...on },
+    });
+    expect(resumed.text).toContain("no longer exists");
   });
 
   test(`a pause the user makes meanwhile is kept (${where})`, async () => {

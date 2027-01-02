@@ -9,6 +9,7 @@ import {
   type HostUpdateJob,
   type HostUpdaterReport,
 } from "@orkestrator/protocol/host-maintenance";
+import { runHostRestart, type HostRestartJob } from "@orkestrator/protocol/host-restart";
 import type { AutoUpdateController, UpdateCheckReport } from "./auto-update.js";
 import {
   createLogger,
@@ -73,11 +74,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * through the app's updater, and reports each step back. A job is handled at
  * most once per process, and stops at its next step once the backend records
  * it cancelled (an open countdown closes). Installing quits this app, and the
- * next backend settles the job from the version it starts on.
+ * next backend settles the job from the version it starts on. A restart that
+ * is not an update is carried out the same way, without a countdown dialog.
+ * Without an engine, in an app that a package manager updates, only restarts
+ * are carried out.
  */
 export function createHostUpdateExecutor(options: {
   channel: HostUpdaterChannel;
-  engine: HostUpdateEngine;
+  /** The app's updater, or null where this app cannot update itself. */
+  engine: HostUpdateEngine | null;
   /** Shows the countdown; resolves when someone chooses, the time runs out, or `signal` aborts. */
   confirmRestart(input: {
     version: string;
@@ -86,8 +91,17 @@ export function createHostUpdateExecutor(options: {
   }): Promise<RestartDecision>;
   /** Runs just before installing, for example to mark the relaunch unattended. */
   beforeInstall?: (input: { jobId: string; version: string }) => Promise<void>;
+  /**
+   * Restarts the app without an update. Runs once the restart is on record;
+   * it only has to begin quitting.
+   */
+  restartApp?: (input: { jobId: string }) => Promise<void>;
   now?: () => number;
   restartDelayMs?: number;
+  /** The short wait before a restart that is not an update. */
+  plainRestartDelayMs?: number;
+  /** How long an app that was told to restart may still be there. */
+  restartStuckMs?: number;
   idlePollMs?: number;
   reportRetryMs?: number;
   log?: Pick<Logger<LogEventOf<"updater">>, "info" | "warn">;
@@ -103,12 +117,14 @@ export function createHostUpdateExecutor(options: {
   let lastCheck: UpdateCheckReport | null = null;
   let updateChannel: HostMaintenanceSnapshot["updateChannel"] | null = null;
   let handledJobId: string | null = null;
+  let handledRestartId: string | null = null;
   let revision = -1;
   let ready = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshing: Promise<void> | null = null;
   let recoveryDelay = options.reportRetryMs ?? 1_000;
-  const pendingFailures = new Map<string, string>();
+  /** Failures the backend has not taken yet, by job. Lost, they would leave the job active. */
+  const pendingFailures = new Map<string, HostUpdaterReport>();
   const running = new Map<string, AbortController>();
 
   function send(report: HostUpdaterReport): Promise<HostMaintenanceSnapshot | null> {
@@ -116,6 +132,19 @@ export function createHostUpdateExecutor(options: {
       log.warn("remote.report-failed", { error: formatLogError(error, { stack: false }) });
       return null;
     });
+  }
+
+  /** Reports that a job failed, now or when the backend answers again. */
+  async function sendFailure(
+    jobId: string,
+    report: HostUpdaterReport,
+    signal: AbortSignal,
+  ): Promise<HostMaintenanceSnapshot | null> {
+    pendingFailures.set(jobId, report);
+    const result = await sendCritical(report, signal);
+    if (result) pendingFailures.delete(jobId);
+    else scheduleRecovery();
+    return result;
   }
 
   async function sendCritical(
@@ -155,7 +184,7 @@ export function createHostUpdateExecutor(options: {
     });
   }
 
-  async function runCheck(id: string): Promise<void> {
+  async function runCheck(engine: HostUpdateEngine, id: string): Promise<void> {
     pendingCheckId = id;
     await engine.checkSilently();
     // Joining a check whose result was already reported answers nothing new;
@@ -183,16 +212,13 @@ export function createHostUpdateExecutor(options: {
     }
   }
 
-  async function runJob(job: HostUpdateJob, signal: AbortSignal): Promise<void> {
-    const fail = async (error: string) => {
-      pendingFailures.set(job.id, error);
-      const result = await sendCritical(
-        { type: "job", jobId: job.id, state: "failed", error },
-        signal,
-      );
-      if (result) pendingFailures.delete(job.id);
-      else scheduleRecovery();
-    };
+  async function runJob(
+    engine: HostUpdateEngine,
+    job: HostUpdateJob,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const fail = (error: string) =>
+      sendFailure(job.id, { type: "job", jobId: job.id, state: "failed", error }, signal);
     try {
       await send({ type: "job", jobId: job.id, state: "downloading", progressPercent: 0 });
       let lastProgressAt = 0;
@@ -275,9 +301,55 @@ export function createHostUpdateExecutor(options: {
     }
   }
 
+  function runRestart(job: HostRestartJob, signal: AbortSignal): Promise<void> {
+    return runHostRestart({
+      job,
+      signal,
+      isIdle: async () => {
+        const impact = (await channel.snapshot().catch(() => null))?.impact;
+        return impact !== undefined && isHostIdle(impact);
+      },
+      report: async (report) => {
+        const answer =
+          report.state === "failed"
+            ? await sendFailure(job.id, report, signal)
+            : await sendCritical(report, signal);
+        const recorded = answer?.restart?.job;
+        return recorded?.id === job.id ? recorded.state : null;
+      },
+      restart: async () => {
+        if (!options.restartApp) throw new Error("This app cannot restart itself");
+        await options.restartApp({ jobId: job.id });
+      },
+      sleep,
+      now,
+      delayMs: options.plainRestartDelayMs,
+      idlePollMs,
+      stuckMs: options.restartStuckMs,
+    }).finally(() => running.delete(job.id));
+  }
+
+  function reconcileRestart(job: HostRestartJob | null | undefined): void {
+    if (!job) return;
+    if (job.state === "cancelled") {
+      running.get(job.id)?.abort();
+      return;
+    }
+    if (job.state !== "requested" || handledRestartId === job.id) return;
+    handledRestartId = job.id;
+    const controller = new AbortController();
+    running.set(job.id, controller);
+    void runRestart(job, controller.signal);
+  }
+
   function reconcile(snapshot: HostMaintenanceSnapshot): void {
     if (!started || !ready || snapshot.revision < revision) return;
     revision = snapshot.revision;
+    reconcileRestart(snapshot.restart?.job);
+    if (engine) reconcileUpdates(engine, snapshot);
+  }
+
+  function reconcileUpdates(engine: HostUpdateEngine, snapshot: HostMaintenanceSnapshot): void {
     // Before the check request: switching channels asks for a check on the new one.
     if (isHostUpdateChannel(snapshot.updateChannel)) {
       if (updateChannel !== snapshot.updateChannel) lastCheck = null;
@@ -287,7 +359,7 @@ export function createHostUpdateExecutor(options: {
     const request = snapshot.checkRequest;
     if (request && request.id !== handledCheckId) {
       handledCheckId = request.id;
-      void runCheck(request.id).catch((error: unknown) =>
+      void runCheck(engine, request.id).catch((error: unknown) =>
         log.warn("remote.check-failed", { error: formatLogError(error, { stack: false }) }),
       );
     }
@@ -301,7 +373,7 @@ export function createHostUpdateExecutor(options: {
       handledJobId = job.id;
       const controller = new AbortController();
       running.set(job.id, controller);
-      void runJob(job, controller.signal);
+      void runJob(engine, job, controller.signal);
     }
   }
 
@@ -315,9 +387,8 @@ export function createHostUpdateExecutor(options: {
           return;
         }
         ready = true;
-        for (const [jobId, error] of pendingFailures) {
-          if (await send({ type: "job", jobId, state: "failed", error }))
-            pendingFailures.delete(jobId);
+        for (const [jobId, report] of pendingFailures) {
+          if (await send(report)) pendingFailures.delete(jobId);
         }
         if (pendingFailures.size) scheduleRecovery();
         else recoveryDelay = options.reportRetryMs ?? 1_000;

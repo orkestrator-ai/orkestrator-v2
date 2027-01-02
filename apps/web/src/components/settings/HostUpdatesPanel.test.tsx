@@ -17,7 +17,8 @@ import {
 } from "../../../../../tests/mocks/sonner";
 import { connectedHostClient } from "@/test/host-maintenance-client";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
-import { HostUpdatesPanel, describeHostUpdateJob, describeRestartImpact } from "./HostUpdatesPanel";
+import { HostUpdatesPanel, describeHostUpdateJob } from "./HostUpdatesPanel";
+import { describeRestartImpact } from "./restart-impact";
 import { useHostMaintenance } from "./useHostMaintenance";
 
 function UpdatesSettings() {
@@ -187,7 +188,9 @@ test("the confirmation shows what a restart interrupts and can wait until idle",
   render(<UpdatesSettings />);
   fireEvent.click(await screen.findByRole("button", { name: "Install 2.22.0" }));
   expect(
-    await screen.findByText("2 agents working · 1 build pipeline · 3 host terminals"),
+    await screen.findByText(
+      "2 agents working · 1 build pipeline · 3 host terminals · 1 host server (it restarts too)",
+    ),
   ).toBeTruthy();
   fireEvent.click(
     screen.getByRole("switch", { name: "Wait until no agent or pipeline is running" }),
@@ -247,6 +250,19 @@ test("restart confirmation separates container terminals, whose shells keep runn
     "1 container terminal (its shell keeps running)",
   );
   expect(describeRestartImpact({ ...impact, containerTerminals: 0 })).toBe("3 host terminals");
+});
+
+test("restart confirmation names host servers, also when nothing else runs", () => {
+  expect(
+    describeRestartImpact({
+      workingAgents: 0,
+      waitingAgents: 0,
+      activePipelines: 0,
+      terminals: 0,
+      hostServers: 2,
+      measuredAt: "2026-10-16T12:00:00Z",
+    }),
+  ).toBe("2 host servers (they restart too)");
 });
 
 test("switches the host's update channel", async () => {

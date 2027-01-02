@@ -13,17 +13,12 @@ import { listen } from "@/lib/native/events";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
+import { listNodeActionRequests, resolveNodeActionRequest } from "./action-request-calls";
 import { invokeGlobalConfigCommand, settingsParent } from "./command-node-config";
 import { commandScopeListen } from "./command-scope";
 import { getFleetUpdatePolicy } from "./fleet-update-policy";
 import { getPortalLayout, startPortalLayout } from "./portal-layout";
-import {
-  dismissNodeOutcome,
-  listNodeActionRequests,
-  listNodeOutcomes,
-  portalStore,
-  resolveNodeActionRequest,
-} from "./portal-store";
+import { dismissNodeOutcome, listNodeOutcomes, portalStore } from "./portal-store";
 import {
   copyProjectToNode,
   getProjectCopyOptions,

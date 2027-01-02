@@ -18,6 +18,7 @@ import { COMMAND_SCOPE_SERVICES, startScopeServices } from "@/lib/scope-services
 import { hydrateCommandScopeFromSnapshot } from "@/lib/node-snapshots";
 import { Toaster } from "@/components/ui/sonner";
 import { ErrorDetailsDialog } from "@/components/errors";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
@@ -78,14 +79,15 @@ import { SshPromptDialog } from "@/components/federation/SshPromptDialog";
 import { FederationEffects } from "@/components/federation/FederationEffects";
 import {
   loadAlertObserver,
-  loadApprovalDialogs,
   loadArtifactLiveHost,
   loadBackendVersionReminder,
   loadAgentMailFullNotice,
   loadContainerHostReachabilityNotice,
   loadCoordinatorAccountSwitchNotices,
   loadHostUpdateBanner,
+  loadNodeActionRequestsDialog,
   loadNodeSshPromptDialog,
+  loadRemoteShellApprovalDialog,
 } from "@/lib/window-view-loaders";
 import { LazyFileTransfersDialog } from "@/components/federation/LazyFileTransfersDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
@@ -109,14 +111,15 @@ import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope
 
 const log = createLogger("web.app");
 const LazyAlertObserver = lazy(loadAlertObserver);
-const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
 const LazyArtifactLiveHost = lazy(loadArtifactLiveHost);
 const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 const LazyCoordinatorAccountSwitchNotices = lazy(loadCoordinatorAccountSwitchNotices);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
 const LazyAgentMailFullNotice = lazy(loadAgentMailFullNotice);
+const LazyNodeActionRequestsDialog = lazy(() => loadNodeActionRequestsDialog());
 const LazyNodeSshPromptDialog = lazy(loadNodeSshPromptDialog);
+const LazyRemoteShellApprovalDialog = lazy(() => loadRemoteShellApprovalDialog());
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -1279,7 +1282,11 @@ function ConnectedApp() {
               if (!open) setDockerWarningDismissed(true);
             }}
           >
-            <AlertDialogContent {...dockerWarningFocus}>
+            <AlertDialogContent
+              {...dockerWarningFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>{dockerWarning.title}</AlertDialogTitle>
                 <AlertDialogDescription>
@@ -1324,7 +1331,11 @@ function ConnectedApp() {
 
           {/* AI CLI not installed dialog - shows only when no agent platform is available */}
           <AlertDialog open={noAiCliAvailable}>
-            <AlertDialogContent {...noAiCliFocus}>
+            <AlertDialogContent
+              {...noAiCliFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>AI CLI required</AlertDialogTitle>
                 {/* A block of commands is not valid inside the description's own <p>. */}
@@ -1378,7 +1389,11 @@ function ConnectedApp() {
 
           {/* Claude Code not logged in notice - non-blocking, dismissible; other platforms keep working */}
           <AlertDialog open={showClaudeLoginNotice}>
-            <AlertDialogContent {...claudeLoginFocus}>
+            <AlertDialogContent
+              {...claudeLoginFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>Claude Code is not logged in</AlertDialogTitle>
                 {/* A block of commands is not valid inside the description's own <p>. */}
@@ -1418,7 +1433,11 @@ function ConnectedApp() {
 
           {/* GitHub CLI setup dialog - non-blocking, dismissible; signs in gh */}
           <AlertDialog open={showGithubWarning}>
-            <AlertDialogContent {...githubWarningFocus}>
+            <AlertDialogContent
+              {...githubWarningFocus}
+              className={Z_FULLSCREEN_DIALOG}
+              overlayClassName={Z_FULLSCREEN_DIALOG}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   {githubCliMissing ? "GitHub CLI not found" : "Sign in to GitHub"}
@@ -1455,7 +1474,10 @@ function ConnectedApp() {
         <SshPromptDialog />
         <FederationEffects />
         <Suspense fallback={null}>
-          <LazyApprovalDialogs />
+          <LazyNodeActionRequestsDialog />
+        </Suspense>
+        <Suspense fallback={null}>
+          <LazyRemoteShellApprovalDialog />
         </Suspense>
         <LazyLoadBoundary>
           <LazyAlertObserver />

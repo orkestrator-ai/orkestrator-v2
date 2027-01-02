@@ -1648,6 +1648,8 @@ export class BackendProcess {
     desktopWebClient?: boolean;
     /** This app can install updates; the backend accepts remote update requests. */
     desktopUpdater?: boolean;
+    /** This app cannot install updates, but restarts itself when a remote client asks. */
+    desktopRestarter?: boolean;
     tailscaleExecutable?: string;
     runtimeFlavor?: "production" | "development" | "agent-test";
     runtimeProfileId?: string;
@@ -1740,6 +1742,7 @@ export class BackendProcess {
     ];
     if (options.toolchainBinDir) args.push("--toolchain-bin-dir", options.toolchainBinDir);
     if (options.desktopUpdater) args.push("--desktop-updater");
+    if (options.desktopRestarter) args.push("--desktop-restarter");
     // The desktop's local backend is always a command node: it can register
     // the user's other machines as its leaves (docs/architecture/command-nodes.md).
     args.push("--command-node");

@@ -52,6 +52,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "discard_node_detach",
   "reconnect_node",
   "repair_node_link",
+  "take_node_link_repair_notice",
   "import_desktop_connections",
   "preview_command_handover",
   "hand_over_command",
@@ -182,6 +183,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "stop_coordinator_worker_turn",
   "restart_coordinator_build_pipeline_step",
   "resume_coordinator_multi_review",
+  "restart_coordinator_machines",
   "list_coordinator_worker_commands",
   "run_coordinator_worker_command",
   // A coordinator's goals on its own workers: this node holds the ownership.

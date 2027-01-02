@@ -4,6 +4,8 @@
  * The rule (claim versus update) is described in
  * `@orkestrator/protocol/terminal-size-ownership`. This module decides each
  * resize and records the owner only after the synchronous PTY resize succeeds.
+ * A size that arrives before the shell runs follows the same rule: it is kept
+ * for the shell to start with, and its sender owns the size from then on.
  *
  * An owner holds a lease rather than holding the size forever, because most
  * clients have no connection the backend can watch: a window that crashes, or
@@ -16,11 +18,12 @@
  *   only for `TERMINAL_SIZE_DISCONNECT_GRACE_MS`, enough for a reconnect.
  * - A lapsed lease means nobody owns the size, so the next resize from any
  *   client applies and makes that client the owner.
- * - The session's ownership is forgotten with the session.
+ * - The session's ownership is forgotten with the session, and when a new setup
+ *   attempt reuses the session id of one that never got a shell.
  *
  * Expiry is read lazily against the clock on each decision, so the tracker
- * owns no timers. Entries exist only for sessions that were resized while
- * their PTY was running, and are capped at `MAX_TRACKED_SESSIONS` besides.
+ * owns no timers. Entries exist only for sessions the backend knows, and are
+ * capped at `MAX_TRACKED_TERMINAL_SIZE_OWNERS` besides.
  */
 import { createLogger } from "@orkestrator/protocol/logger";
 
@@ -71,7 +74,8 @@ export class TerminalSizeOwnership {
   }
 
   /**
-   * Applies an allowed PTY resize synchronously before recording ownership.
+   * Applies an allowed PTY resize synchronously before recording ownership;
+   * before the shell runs, `resizePty` keeps the size for its start instead.
    * `clientId` is null for an older client that sent none: it never owns the
    * size, so its resize applies only while nobody does.
    */

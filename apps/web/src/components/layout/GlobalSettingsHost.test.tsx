@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as realSettingsPage from "@/components/settings/SettingsPage";
 import { useAccountMachineStore } from "@/components/settings/account-machine";
+import { AlertDialog, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { requestAppShortcut } from "@/lib/app-shortcuts";
 import { requestCloseGlobalSettings, requestGlobalSettings } from "@/lib/settings-navigation";
 import { useGlobalSettingsStore } from "@/stores/globalSettingsStore";
@@ -90,6 +91,27 @@ describe("GlobalSettingsHost", () => {
     act(() => requestAppShortcut("open-settings"));
     expect(screen.getByText("Default settings section: terminal")).toBeTruthy();
     expect(requestText()).toBe(request);
+  });
+
+  test("⌘, waits while a dialog is open, which Settings would open behind", async () => {
+    const view = (approving: boolean) => (
+      <>
+        <GlobalSettingsHost />
+        <AlertDialog open={approving}>
+          <AlertDialogContent aria-describedby={undefined}>
+            <AlertDialogTitle>Delete worker-a?</AlertDialogTitle>
+          </AlertDialogContent>
+        </AlertDialog>
+      </>
+    );
+    const { rerender } = render(view(true));
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    fireEvent.keyDown(window, { key: ",", code: "Comma", metaKey: true });
+    expect(useGlobalSettingsStore.getState().open).toBe(false);
+
+    rerender(view(false));
+    fireEvent.keyDown(window, { key: ",", code: "Comma", metaKey: true });
+    expect(await screen.findByText("Global settings dialog")).toBeTruthy();
   });
 
   test("closing Settings resets an explicit account machine choice for the next visit", async () => {

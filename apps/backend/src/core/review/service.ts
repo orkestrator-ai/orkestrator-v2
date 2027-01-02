@@ -468,8 +468,31 @@ function clearReviewSession(workflow: MultiReviewWorkflow): void {
   }
 }
 
+/** Most request ids a stored session may list (`isMultiReviewWorkflow`). */
+const MAX_SESSION_REQUEST_IDS = 256;
+
+/** Adds a request to its session, dropping the oldest: a longer list makes the record invalid. */
+function recordSessionRequest(session: MultiReviewAddressFindingsSession, requestId: string): void {
+  session.requestIds = [...session.requestIds.slice(1 - MAX_SESSION_REQUEST_IDS), requestId];
+}
+
 function rotatedSessionKey(base: string): string {
   return `${base}:restart:${randomUUID()}`;
+}
+
+/**
+ * Ends a resume of Address Findings whose session is gone: back to the report,
+ * with the reason. Dropping the session makes the next Address Findings open a
+ * new one, which gets the whole report.
+ */
+function returnToReportWithoutSession(workflow: MultiReviewWorkflow): void {
+  delete workflow.addressFindingsSession;
+  workflow.addressFindingsSessionKey = rotatedSessionKey(addressFindingsSessionKey(workflow.id));
+  workflow.phase = "ready";
+  workflow.error =
+    "Address Findings cannot go on, because the agent session it was paused in no longer exists. " +
+    "The findings are kept. Choose Address Findings to address them in a new session, " +
+    "or abandon this review and start a new one.";
 }
 
 /**
@@ -2132,7 +2155,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             delete reviewer.completedAt;
           }
           workflow.phase = "reviewing";
-        } else if (workflow.consolidatedReport && reviewSession(workflow)) {
+        } else if (workflow.consolidatedReport) {
+          // With or without its session: Address Findings opens a new one from the
+          // report, and consolidating again would replace the findings.
           workflow.phase = "ready";
           // A failed Address Findings may have superseded the clean report's pending PR.
           // Restoring that report restores its intent under the same request id.
@@ -2140,7 +2165,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             workflow,
             await this.cleanReviewValidationNeedsAttention(workflow),
           );
-          reviewSession(workflow)!.status = "idle";
+          const session = reviewSession(workflow);
+          if (session) session.status = "idle";
           delete workflow.addressPromptPending;
           delete workflow.addressPromptAttempts;
           clearPendingAddressFindingsIdentity(workflow);
@@ -2959,10 +2985,27 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           // The run's own node asks again, and finds the test run in its journal.
           await this.resumeGraphRun(workflow);
         } else forgetUnread(workflow.validationRun);
-        workflow.phase = workflow.pausedFromPhase;
+        const resumedPhase = workflow.pausedFromPhase;
         delete workflow.pausedFromPhase;
         delete workflow.pausedStep;
         delete workflow.error;
+        if (resumedPhase === "addressing-findings") {
+          // Only a review saved by an older version pauses here: Address
+          // Findings is interactive now and cannot be paused.
+          const session = await this.resumableAddressFindingsSession(workflow, token);
+          if (!session) {
+            returnToReportWithoutSession(workflow);
+            return await this.save(workflow, token);
+          }
+          // This phase is only valid with its request, so both are saved together.
+          await this.beginStepRequest(
+            workflow,
+            session,
+            "address-findings",
+            workflow.addressFindingsModel.agent,
+          );
+        }
+        workflow.phase = resumedPhase;
         const saved = await this.save(workflow, token);
         handedToSupervisor = true;
         void this.advanceNow(workflowId);
@@ -2971,6 +3014,28 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         if (!handedToSupervisor) await this.release(workflow, token);
       }
     });
+  }
+
+  /**
+   * The session a paused structured Address Findings goes on in, or undefined
+   * when it is proven gone. A provider that cannot be asked proves nothing: the
+   * supervisor then meets the same fault and reports it.
+   */
+  private async resumableAddressFindingsSession(
+    workflow: MultiReviewWorkflow,
+    token: string,
+  ): Promise<MultiReviewAddressFindingsSession | undefined> {
+    const session = workflow.addressFindingsSession;
+    if (!session) return undefined;
+    try {
+      const provider = await this.provider(workflow, session);
+      const { status } = await readProviderStatus(provider, session.providerSessionId);
+      if (status === "missing") return undefined;
+    } catch (error) {
+      log.warn("fix-session.read-failed", { error: formatLogError(error) });
+    }
+    await this.assertFence(workflow.id, token);
+    return session;
   }
 
   /** Abort a wedged turn, then continue in the same reviewer session. */
@@ -5137,6 +5202,48 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     await this.save(workflow, token);
   }
 
+  /** Journals a step's next request in `session`, ready to dispatch; the caller saves it. */
+  private async beginStepRequest(
+    workflow: MultiReviewWorkflow,
+    session: MultiReviewAddressFindingsSession,
+    kind: MultiReviewStepKind,
+    agent: MultiReviewModelSelection["agent"],
+  ): Promise<void> {
+    const requestId = randomUUID();
+    await this.workflowRollout.refresh();
+    // An unattended Address Findings turn takes the setting as it starts.
+    if (kind === "address-findings") {
+      recordAddressFindingsPreExistingFailures(
+        workflow,
+        requestId,
+        await this.addressFindingsPreExistingFailures(),
+      );
+    }
+    const usesTool = this.workflowToolEnabled(agent, this.stepResultKind(workflow, kind));
+    workflow.activeRequest = {
+      kind,
+      requestId,
+      state: "prepared",
+      resultTransport: usesTool ? "tool-v1" : "structured-output-v1",
+      ...(usesTool ? { resultSubmission: "preparing" as const } : {}),
+      createdAt: nowIso(),
+    };
+    const previousRequestId = session.requestIds.at(-1);
+    recordSessionRequest(session, requestId);
+    session.status = "running";
+    session.startedAt = nowIso();
+    delete session.completedAt;
+    delete session.progressAt;
+    delete session.progressDigest;
+    delete session.stalledSince;
+    beginStepRuntime(workflow, kind, session);
+    // A resumed session reports again: what a refusal listed before the pause
+    // still counts. Before the save, so a crash between the two loses nothing:
+    // the next resume names its own request instead.
+    if (previousRequestId && usesTool)
+      this.options.workflowResults?.carryRefusedEntries(previousRequestId, requestId);
+  }
+
   private async advanceAddressFindingsModel(
     workflow: MultiReviewWorkflow,
     token: string,
@@ -5302,53 +5409,15 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     if (runtimeBackfilled) await this.save(workflow, token);
     if (!workflow.activeRequest) {
-      const requestId = randomUUID();
       const kind = preparing
         ? "prepare"
         : workflow.phase === "addressing-findings"
           ? "address-findings"
           : "consolidate";
-      await this.workflowRollout.refresh();
-      // An unattended Address Findings turn takes the setting as it starts.
-      if (kind === "address-findings") {
-        recordAddressFindingsPreExistingFailures(
-          workflow,
-          requestId,
-          await this.addressFindingsPreExistingFailures(),
-        );
-      }
-      workflow.activeRequest = {
-        kind,
-        requestId,
-        state: "prepared",
-        resultTransport: this.workflowToolEnabled(
-          selection.agent,
-          this.stepResultKind(workflow, kind),
-        )
-          ? "tool-v1"
-          : "structured-output-v1",
-        ...(this.workflowToolEnabled(selection.agent, this.stepResultKind(workflow, kind))
-          ? { resultSubmission: "preparing" as const }
-          : {}),
-        createdAt: nowIso(),
-      };
-      const previousRequestId = session.requestIds.at(-1);
-      session.requestIds.push(requestId);
-      session.status = "running";
-      session.startedAt = nowIso();
-      delete session.completedAt;
-      delete session.progressAt;
-      delete session.progressDigest;
-      delete session.stalledSince;
-      beginStepRuntime(workflow, kind, session);
-      // A resumed session reports again: what a refusal listed before the pause
-      // still counts. Before the save, so a crash between the two loses nothing:
-      // the next resume names its own request instead.
-      if (previousRequestId && workflow.activeRequest.resultTransport === "tool-v1")
-        this.options.workflowResults?.carryRefusedEntries(previousRequestId, requestId);
+      await this.beginStepRequest(workflow, session, kind, selection.agent);
       await this.save(workflow, token);
     }
-    const request = workflow.activeRequest;
+    const request = workflow.activeRequest!;
     const modelLabel = stepModelLabel(request.kind);
     const resultLabel = stepResultLabel(request.kind);
     if (request.state === "prepared") {
@@ -6213,7 +6282,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               : undefined,
     );
     delete request.idleResultPolls;
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     if (previousTransport === "tool-v1") {
       await this.options.workflowResults?.close(previousRequestId, "superseded", requestId);
     }
@@ -6271,7 +6340,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     if (request.resultTransport === "tool-v1") request.resultSubmission = "preparing";
     delete request.idleResultPolls;
     this.pollGate.clear(`${workflow.id}\0${previousRequestId}\0idle`);
-    session.requestIds.push(requestId);
+    recordSessionRequest(session, requestId);
     // The follow-up is a new turn; the stall clock measures it, not the wait
     // before it.
     session.progressAt = nowIso();

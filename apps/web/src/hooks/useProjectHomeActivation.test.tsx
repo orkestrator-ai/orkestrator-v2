@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope, renderInAppCommandScope } from "@/test/render-in-node-scope";
 import * as realBackend from "@/lib/backend";
-import { environmentStore, projectStore, uiStore } from "@/stores";
+import { environmentStore, projectStore, uiStore, useEnvironmentStore, useUIStore } from "@/stores";
+import { MobileAppShellLayout } from "@/components/layout/MobileAppShellLayout";
 import { ProjectWorkspace } from "@/components/projects/ProjectWorkspace";
 import { activateProjectForEnvironmentCleanup } from "@/lib/environment-cleanup-selection";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -352,3 +353,100 @@ test("a PR opened before home creation stays visible after activation", async ()
   });
   expect(appCommandStore(filesPanelStore).getState().pullRequestTabs[home.id]).toHaveLength(2);
 });
+
+/** The phone layout over the real selection, with a project list in its drawer. */
+function PhoneShell() {
+  useProjectHomeActivation();
+  const projectId = useUIStore((state) => state.selectedProjectId);
+  const environmentId = useUIStore((state) => state.selectedEnvironmentId);
+  const selectProject = useUIStore((state) => state.selectProject);
+  const isHome = useEnvironmentStore((state) =>
+    state.environments.some((entry) => entry.id === environmentId && entry.projectHome === true),
+  );
+  return (
+    <MobileAppShellLayout
+      selectedProjectId={projectId}
+      selectedEnvironmentId={environmentId}
+      selectedEnvironmentIsHome={isHome}
+      title="Orkestrator"
+      filesPanelOpen={false}
+      centralPanelStyle={{}}
+      actionBar={null}
+      agentInfoButton={null}
+      filesPanel={null}
+      onTitleBarMouseDown={() => {}}
+      sidebar={["project-1", "project-2"].map((id) => (
+        <button key={id} type="button" onClick={() => selectProject(id)}>
+          {id}
+        </button>
+      ))}
+    />
+  );
+}
+
+const drawerOpen = () =>
+  screen.queryByRole("dialog", { name: "Projects and environments" }) !== null;
+const reopenDrawer = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+const choose = (projectId: string) =>
+  fireEvent.click(screen.getByRole("button", { name: projectId }));
+const selected = () => {
+  const { selectedProjectId, selectedEnvironmentId } = appCommandStore(uiStore).getState();
+  return [selectedProjectId, selectedEnvironmentId];
+};
+
+/** Each project's Home answers when the test says so. */
+function heldHomes() {
+  const answer: Record<string, () => void> = {};
+  ensureHome.mockImplementation(
+    (projectId) =>
+      new Promise<Environment>((resolve) => {
+        answer[projectId] = () => resolve({ ...home, id: `${projectId}-home`, projectId });
+      }),
+  );
+  return (projectId: string) => act(async () => answer[projectId]!());
+}
+
+test("a phone's drawer reopened while the project loads stays open when its Home arrives", async () => {
+  const answer = heldHomes();
+  renderInAppCommandScope(<PhoneShell />);
+  choose("project-1");
+  expect(drawerOpen()).toBe(false);
+  reopenDrawer();
+  await answer("project-1");
+  expect(selected()).toEqual(["project-1", "project-1-home"]);
+  expect(drawerOpen()).toBe(true);
+
+  // Choosing it again, with its Home known, still closes the drawer.
+  choose("project-1");
+  await answer("project-1");
+  expect(drawerOpen()).toBe(false);
+  expect(selected()).toEqual(["project-1", "project-1-home"]);
+});
+
+test("a phone's drawer left closed stays closed when the Home arrives", async () => {
+  const answer = heldHomes();
+  renderInAppCommandScope(<PhoneShell />);
+  choose("project-1");
+  await answer("project-1");
+  expect(selected()).toEqual(["project-1", "project-1-home"]);
+  expect(drawerOpen()).toBe(false);
+});
+
+for (const order of [
+  ["project-1", "project-2"],
+  ["project-2", "project-1"],
+]) {
+  test(`a second project chosen on a phone before the first loads is shown (answers: ${order.join(", ")})`, async () => {
+    const answer = heldHomes();
+    renderInAppCommandScope(<PhoneShell />);
+    choose("project-1");
+    reopenDrawer();
+    choose("project-2");
+    expect(drawerOpen()).toBe(false);
+    reopenDrawer();
+    for (const projectId of order) await answer(projectId);
+    expect(selected()).toEqual(["project-2", "project-2-home"]);
+    expect(drawerOpen()).toBe(true);
+  });
+}

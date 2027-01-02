@@ -160,6 +160,10 @@ function rowOf(connectionId: string): HTMLElement {
 
 async function confirmBackendRestart(menu: HTMLElement) {
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart backend…" }));
+  // Await the dialog's code itself: on a busy host it can outlast the query's timeout.
+  await act(async () => {
+    await import("@/components/layout/shell-features");
+  });
   const dialog = await screen.findByRole("alertdialog", { name: "Restart backend?" });
   expect(dialog.textContent).toContain("Machine A");
   expect(dialog.textContent).toContain("restarts the container");

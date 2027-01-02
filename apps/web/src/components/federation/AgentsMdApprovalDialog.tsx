@@ -20,13 +20,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { readNodeActionRequest, resolveNodeActionRequest } from "@/lib/portal/action-request-calls";
 import {
   previewAgentsMdUpdate,
-  readNodeActionRequest,
-  resolveNodeActionRequest,
   type AgentsMdPreview,
   type NodeActionRequestView,
 } from "@/lib/portal/portal-store";
@@ -259,7 +259,8 @@ export function AgentsMdApprovalDialog({
           The header and buttons stay put; the entries and diff scroll between them. */}
       <DialogContent
         size="3xl"
-        className="flex flex-col wrap-anywhere"
+        className={cn("flex flex-col wrap-anywhere", Z_FULLSCREEN_DIALOG)}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
         data-testid="agents-md-request"
         showCloseButton={false}
       >

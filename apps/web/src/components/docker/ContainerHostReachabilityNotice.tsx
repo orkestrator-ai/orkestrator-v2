@@ -19,7 +19,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { cn } from "@/lib/utils";
 
 const DISMISSED_KEY = "orkestrator.containerHostReachability.dismissed";
 const AUTO_OPENED_KEY = "orkestrator.containerHostReachability.autoOpened";
@@ -172,7 +174,11 @@ export function ContainerHostReachabilityDialog({
   const commands = remediation?.commands ?? [];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="2xl" className="max-h-[85vh] overflow-y-auto">
+      <DialogContent
+        size="2xl"
+        className={cn("max-h-[85vh] overflow-y-auto", Z_FULLSCREEN_DIALOG)}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-amber-500" />

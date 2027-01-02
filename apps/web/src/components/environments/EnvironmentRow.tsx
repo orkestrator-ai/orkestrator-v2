@@ -93,9 +93,10 @@ import {
   type EnvironmentRowOpening,
 } from "./environment-row-model";
 
-// Shown only once Restart is chosen, so it loads then (startup closure, WEB-9).
+// Shown only once Restart is chosen, so it loads then (startup closure, WEB-9),
+// with the shell features the window has normally warmed by that time.
 const LazyRestartBackendDialog = lazyWithPreload(
-  async () => (await import("@/components/RestartBackendDialog")).RestartBackendDialog,
+  async () => (await import("@/components/layout/shell-features")).RestartBackendDialog,
 );
 
 /** Below this width the row shows an explicit actions button; a right-click

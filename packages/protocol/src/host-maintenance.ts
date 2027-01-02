@@ -10,6 +10,8 @@
  * always run in the backend. See `docs/architecture/host-updates.md`.
  */
 
+import type { HostRestartReport, HostRestartStatus } from "./host-restart.js";
+
 /** Emitted with a {@link HostMaintenanceSnapshot} whenever the snapshot changes. */
 export const HOST_MAINTENANCE_EVENT = "host-maintenance-updated";
 
@@ -291,6 +293,8 @@ export interface HostMaintenanceSnapshot {
   updateChannel: HostUpdateChannel;
   /** Only from a portable worker. Absent from older backends. */
   worker?: HostWorkerStatus;
+  /** Restarting Orkestrator on this host. Absent from backends that cannot be asked to. */
+  restart?: HostRestartStatus;
   /**
    * Live readings, present only in a detailed read (`host.status`,
    * `get_host_maintenance { detail: true }`), never in events.
@@ -315,6 +319,7 @@ export type HostUpdaterReportedJobState = (typeof HOST_UPDATER_REPORTED_JOB_STAT
 /** What the executor sends the backend. */
 export type HostUpdaterReport =
   | { type: "ready" }
+  | HostRestartReport
   | {
       type: "check";
       latestVersion: string | null;

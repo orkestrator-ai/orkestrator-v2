@@ -376,7 +376,7 @@ export const USER_ONLY: ReadonlyArray<{
   },
   {
     label: "repair a machine's link",
-    commands: ["repair_node_link"],
+    commands: ["repair_node_link", "take_node_link_repair_notice"],
   },
 ];
 

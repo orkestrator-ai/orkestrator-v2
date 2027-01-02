@@ -48,6 +48,11 @@ export type BackendOptions = {
    */
   desktopUpdater: boolean;
   /**
+   * The desktop app that started this backend cannot update itself, because a
+   * package manager does, but it can restart itself when asked.
+   */
+  desktopRestarter: boolean;
+  /**
    * Set by the standalone service launcher (`<dataDir>/backend`): this
    * backend updates itself and is restarted by the launcher.
    */
@@ -224,6 +229,7 @@ export function parseOptions(
     tailscaleServe: args.includes("--tailscale-serve") || env.ORKESTRATOR_TAILSCALE_SERVE === "1",
     desktopWebClient: args.includes("--desktop-web-client"),
     desktopUpdater: args.includes("--desktop-updater"),
+    desktopRestarter: args.includes("--desktop-restarter"),
     commandNode: args.includes("--command-node") || env.ORKESTRATOR_COMMAND_NODE === "1",
     standaloneUpdaterDir: valueAfter(args, "--standalone-updater"),
     tailscaleServePort,

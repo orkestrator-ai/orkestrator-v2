@@ -1065,6 +1065,7 @@ test("a sync still running when an older leaf's link is repaired leaves no ticke
     collectMail: async () => {
       if (!attachedAgain) void f.sync.sync(LEAF_ID);
     },
+    repairedByItself: async () => undefined,
   }).repair(LEAF_ID, ["work-in-transit"]);
   await waitUntil(() => applying, "the sync to reach the leaf");
   expect(attachedAgain).toBe(false);

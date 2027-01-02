@@ -951,6 +951,17 @@ and snapshot, validation, and packaging timings. Progress remains recoverable
 after reload. Legacy in-flight preparation results and older packages without
 log hashes remain readable during upgrades.
 
+A Multi Review saved by an older version can be paused in its structured Address
+Findings (then called Fix), a step nothing starts any more. Resume goes on with it
+in the same session (`resumeStep`). The new request is saved together with the
+`addressing-findings` phase, because `isMultiReviewWorkflow` refuses that phase
+without one and a refused record is hidden from every control, Cancel included. When
+the session is proven gone, the review returns to `ready` instead: its `error` says
+why, the findings stay, and Address Findings opens a new session with the whole
+report. If that cannot start either, Retry returns to the report: a failed review
+that has one is never consolidated again just because its session is gone. Tests:
+`review/legacy-fix-resume.test.ts`.
+
 ## Auto-fix and auto-PR
 
 This section describes the order that validates before review. In the default

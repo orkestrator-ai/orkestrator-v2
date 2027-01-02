@@ -20,7 +20,7 @@ import { homeFleet } from "../coordinator/index.js";
 import { NodeUnavailableError, routedDomainApi } from "../nodes/index.js";
 import type { StorageService } from "../storage/index.js";
 import type { CommandContext } from "./context.js";
-import { userTurnActive } from "./registry-home-delegation.js";
+import { userTurnActive } from "./user-turn.js";
 import { mainMailbox } from "./registry-home-updates.js";
 import type { CommandRegistrar } from "./registry-types.js";
 

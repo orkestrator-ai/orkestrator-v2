@@ -12,6 +12,7 @@ import {
   type HostUpdaterReport,
   type HostUpdaterReportedJobState,
 } from "./host-maintenance.js";
+import { HOST_RESTART_REPORTED_STATES, type HostRestartReportedState } from "./host-restart.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -32,6 +33,19 @@ function boundedText(value: unknown, max: number): string | null {
 export function parseHostUpdaterReport(value: unknown): HostUpdaterReport | null {
   if (!isRecord(value)) return null;
   if (value.type === "ready") return { type: "ready" };
+  if (value.type === "restart") {
+    if (!isHostMaintenanceId(value.jobId)) return null;
+    if (!HOST_RESTART_REPORTED_STATES.includes(value.state as HostRestartReportedState)) {
+      return null;
+    }
+    const error = boundedText(value.error, HOST_MAINTENANCE_LIMITS.errorMaxChars);
+    return {
+      type: "restart",
+      jobId: value.jobId,
+      state: value.state as HostRestartReportedState,
+      ...(error ? { error } : {}),
+    };
+  }
   if (value.type === "check") {
     if (!isTimestamp(value.checkedAt)) return null;
     if (value.latestVersion !== null && !isHostVersion(value.latestVersion)) return null;

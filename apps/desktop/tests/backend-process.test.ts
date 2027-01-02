@@ -1868,6 +1868,42 @@ exec "\${0%/*}/real-bun" "$@"
   );
 
   test(
+    "a backend started for an app that only restarts itself offers a restart, and no update",
+    async () => {
+      const root = path.resolve(import.meta.dir, "../../..");
+      const dataDir = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-backend-"));
+      directories.push(dataDir);
+      const backendProcess = new BackendProcess();
+      processes.push(backendProcess);
+      const client = await backendProcess.start({
+        isDev: true,
+        appRoot: root,
+        resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
+        dataDir,
+        desktopUpdater: false,
+        desktopRestarter: true,
+        gatewayHost: "127.0.0.1",
+        gatewayPort: 0,
+        allowNonTailscaleBind: true,
+        onEvent: () => undefined,
+      });
+
+      // The flag reaches the backend, which serves the executor's channel and
+      // waits for the executor before it offers the restart.
+      const before = await client.hostUpdaterSnapshot();
+      expect(before.restart).toMatchObject({
+        available: false,
+        reason: expect.stringContaining("not finished starting"),
+      });
+      const ready = await client.reportHostUpdater({ type: "ready" });
+      expect(ready.restart).toMatchObject({ available: true, reason: null });
+      expect(ready.updater).toMatchObject({ kind: "none", available: false });
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  test(
     "manages hosted web access without stopping the Electron backend",
     async () => {
       const root = path.resolve(import.meta.dir, "../../..");

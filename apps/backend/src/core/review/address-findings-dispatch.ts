@@ -220,8 +220,9 @@ export async function dispatchMultiReviewAddressFindingsPrompt(
   const customAddressFindings = workflow.customAddressFindingsInstruction !== undefined;
   // A review that tests after its fixes always has its own Address Findings
   // conversation: a later repair continues it, and how its turn ended is known.
+  // A review whose own session is known to be gone has none to continue.
   const createsFreshAddressFindingsSession = Boolean(
-    workflow.reviewModel || customAddressFindings || workflow.testing,
+    workflow.reviewModel || customAddressFindings || workflow.testing || !session,
   );
   if (createsFreshAddressFindingsSession && workflow.consolidatedReport === undefined) {
     throw new InvalidMultiReviewAddressFindingsStateError(

@@ -62,7 +62,7 @@ import {
 } from "@/lib/environment-activity-sort";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
-import { useUIStore } from "@/stores/uiStore";
+import { useUIStore, type SelectProjectOptions } from "@/stores/uiStore";
 import { isProjectSortOrder, useUIChromeStore } from "@/stores/uiChromeStore";
 import { useCoordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { localProjectRecency, sortProjectTreeByRecency } from "@/lib/project-recency";
@@ -868,12 +868,21 @@ export function HierarchicalSidebar() {
     ],
   );
 
+  const handleSelectProject = useCallback(
+    (projectId: string, options?: SelectProjectOptions) => {
+      selectProject(projectId, options);
+      // Choosing the project that is still loading changes no selection.
+      noteDrawerNavigation();
+    },
+    [selectProject],
+  );
+
   const handleSearchSelectProject = useCallback(
     (projectId: string) => {
       revealProject(projectId);
-      selectProject(projectId);
+      handleSelectProject(projectId);
     },
-    [revealProject, selectProject],
+    [handleSelectProject, revealProject],
   );
 
   const handleSearchSelectEnvironment = useCallback(
@@ -1017,8 +1026,8 @@ export function HierarchicalSidebar() {
       }
       onToggleCollapse={() => toggleProjectCollapse(project.id)}
       selectedEnvironmentId={selectedEnvironmentId}
-      onSelectProject={() => selectProject(project.id)}
-      onOpenBoard={() => selectProject(project.id, { resetTab: true })}
+      onSelectProject={() => handleSelectProject(project.id)}
+      onOpenBoard={() => handleSelectProject(project.id, { resetTab: true })}
       onSelectEnvironment={handleSelectEnvironment}
       onOpenSettings={() => handleOpenSettings(project.id)}
       onDeleteEnvironment={deleteEnvironment}

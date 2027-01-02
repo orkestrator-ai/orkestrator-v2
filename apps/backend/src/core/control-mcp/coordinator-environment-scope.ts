@@ -118,7 +118,6 @@ export const COORDINATOR_ENVIRONMENT_READS: ReadonlySet<string> = new Set([
   "get_build_pipeline",
   "get_multi_review",
   "open_multi_review",
-  "open_multi_review_address_findings",
   "get_graph_run",
   "show_images",
 ]);

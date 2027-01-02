@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { actionKey } from "@/lib/portal/action-request-key";
@@ -25,6 +26,7 @@ import {
   type DeletionRow,
 } from "@/lib/portal/deletion-requests";
 import type { NodeActionRequestView } from "@/lib/portal/portal-store";
+import { cn } from "@/lib/utils";
 import { deletionToast, LONG_DESCRIPTION } from "./deletion-toast";
 import { usePortalNodes, usePortalSelfId } from "./FederationProvider";
 
@@ -222,7 +224,8 @@ export function DeletionRequestsDialog({
       <AlertDialogContent
         data-testid="deletion-requests"
         size="2xl"
-        className="flex flex-col"
+        className={cn("flex flex-col", Z_FULLSCREEN_DIALOG)}
+        overlayClassName={Z_FULLSCREEN_DIALOG}
         // A held Enter repeats: it must not answer a popup that has just opened.
         onKeyDownCapture={(event) => {
           if (event.key === "Enter" && event.repeat) event.preventDefault();

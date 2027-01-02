@@ -380,7 +380,7 @@ export function multiReviewStatus(
         details: prLaunchMessage ? [`Error: ${prLaunchMessage}`] : [],
         tools: cleanReviewPr
           ? [read]
-          : [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+          : [read, `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`],
         mode: "settled",
       };
     return null;
@@ -587,7 +587,7 @@ export function multiReviewStatus(
         return testStatus(
           addressFindingsKey,
           [],
-          [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+          [read, `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`],
         );
       }
       return {
@@ -608,7 +608,10 @@ export function multiReviewStatus(
             ? [`No PR session started${prLaunchMessage ? `: ${prLaunchMessage}` : "."}`]
             : []),
         ],
-        tools: [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+        tools: [
+          read,
+          `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`,
+        ],
         mode: "settled",
       };
     }
@@ -623,7 +626,10 @@ export function multiReviewStatus(
           ...(text(fixSession.error) ? [`Error: ${boundedLine(fixSession.error as string)}`] : []),
           ...(autoPr ? ["No PR session will start."] : []),
         ],
-        tools: [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+        tools: [
+          read,
+          `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`,
+        ],
         mode: "settled",
       };
     }

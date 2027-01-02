@@ -842,12 +842,31 @@ describe("graph vocabulary upgrade", () => {
           input: { workflowId: "review-1", instruction: "Apply the review", fixModel: oldModel },
         },
       },
+      opener: {
+        id: "opener",
+        owner: {
+          kind: "coordinator",
+          projectId: "project-1",
+          coordinatorId: "coord-1",
+          role: "main",
+        },
+        action: {
+          kind: "action",
+          action: "open_multi_review_fix",
+          input: { workflowId: "review-1" },
+        },
+      },
     });
     before.close();
 
     const after = openBackendDatabase(directory);
     closers.push(() => after.close());
-    const jobs = after.readStore("scheduled-jobs")?.value as Record<string, ScheduledJob>;
+    const stored = after.readStore("scheduled-jobs")?.value as Record<string, ScheduledJob>;
+    const { opener, ...jobs } = stored;
+    expect(opener?.action).toMatchObject({
+      action: "open_multi_review",
+      input: { workflowId: "review-1", addressFindings: true },
+    });
     const publicHandler = REVIEW_HANDLERS.find((handler) => handler.action === "review.launch")!;
     const publicInputs: unknown[] = [];
     const coordinatorInputs: unknown[] = [];

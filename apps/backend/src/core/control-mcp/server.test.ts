@@ -458,12 +458,7 @@ describe("Orkestrator control MCP server", () => {
     });
     // The backend-only primitive is not offered to coordinators; launch_multi_review is.
     expect(definitions.some((tool) => tool.name === "start_multi_review")).toBe(false);
-    for (const name of [
-      "launch_multi_review",
-      "open_multi_review",
-      "open_multi_review_address_findings",
-      "address_multi_review",
-    ])
+    for (const name of ["launch_multi_review", "open_multi_review", "address_multi_review"])
       expect(definitions.find((tool) => tool.name === name)?.annotations?.idempotentHint).toBe(
         true,
       );

@@ -9,6 +9,8 @@ Any client of a backend can maintain the computer running that backend:
 From there it can:
 - check for and install an Orkestrator update, now or once the host is idle,
   and cancel it before the restart;
+- restart Orkestrator without updating it
+  ([below](#restarting-without-an-update));
 - choose the host's update channel (Stable, Beta or Unstable);
 - repair the pinned agent toolchain;
 - switch `gh` to its newest release;
@@ -26,6 +28,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
   ([`host-maintenance.ts`](../../apps/backend/src/core/host-maintenance.ts))
   keeps one durable document in the `host-maintenance` store. It holds:
   - the current or last update job
+  - the last 50 restart requests, and the keys of older ones
   - a pending check request and the last check
   - the latest dependency task of each kind
   - the pins the next release brings
@@ -59,7 +62,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
 
   | Updater | Who it is | How it reports |
   | --- | --- | --- |
-  | `desktop` | The Electron main process ([`host-update-executor.ts`](../../apps/desktop/electron/host-update-executor.ts)). Electron starts the backend with `--desktop-updater` when `isAutoUpdateSupported` holds. | `/__orkestrator/host-updater` (GET the snapshot with the restart impact, POST a report). Only the loopback control listener serves it; the browser listener answers 404. |
+  | `desktop` | The Electron main process ([`host-update-executor.ts`](../../apps/desktop/electron/host-update-executor.ts)). Electron starts the backend with `--desktop-updater` when `isAutoUpdateSupported` holds. An app that pacman installed starts it with `--desktop-restarter` instead: the same executor then carries out [restarts](#restarting-without-an-update) only, and for updates the host counts as `none`. | `/__orkestrator/host-updater` (GET the snapshot with the restart impact, POST a report). Only the loopback control listener serves it; the browser listener answers 404. |
   | `standalone` | The backend itself ([`host-standalone-updater.ts`](../../apps/backend/src/host-standalone-updater.ts)). The service launcher passes `--standalone-updater <dataDir>/backend`. | In process: it subscribes to the service. |
 
   Anything else is `none`. It explains why it cannot update, and gives what
@@ -67,6 +70,7 @@ The [portable Docker worker](portable-worker.md) uses the standalone installer l
 - **Clients use either of two surfaces:**
   - renderer commands: `get_host_maintenance`, `get_host_restart_impact`,
     `request_host_update_check`, `request_host_update`, `cancel_host_update`,
+    `request_host_restart`, `cancel_host_restart`,
     `start_host_toolchain_repair`, `start_host_image_update`,
     `set_host_gh_channel`, `set_host_update_channel`
   - public actions: `host.status`, `host.update.check`, `host.update.apply`,
@@ -294,6 +298,112 @@ For support, each failed attempt is one `updater` `install.failed` entry in the
 domain and code, the reason, and both versions. It holds no paths or error text.
 Attempts that a later one made good are logged too, at the next start, though
 the user is not asked about them.
+
+## Restarting without an update
+
+Orkestrator on a machine can be restarted from any client, or by asking the
+coordinator. Only Orkestrator restarts: never the computer, Docker or a
+container. Host terminals end, as after an update. Build pipelines go on
+afterwards. Any other agent that was working is marked as
+[interrupted](unread-attention.md#planned-stops) and goes on when it gets a
+message.
+
+**From Settings.** **Settings → Machines**, a machine's **Settings**, then
+**Restart…** ([`MachineRestartSection.tsx`](../../apps/web/src/components/settings/machines/MachineRestartSection.tsx)).
+It works for the machine the page is connected to and for every machine that
+one controls, also from a phone. The dialog names the running work and offers:
+
+- **Restart**, when no agent or pipeline is working;
+- **Restart when idle**, which waits and can be cancelled. It never forces: a
+  machine that is not idle within 24 hours is not restarted;
+- **Restart now**, which interrupts the work.
+
+The running work includes the bridges and servers the backend runs on the host,
+which restart with it. They do not count as work to wait for. When an answer is
+lost, pressing the same button again repeats the same request. Pressing the
+other one first takes back a restart that still waits.
+
+The section then says when the machine is back, since when it runs and on which
+version. After 10 minutes without an answer it says that the machine did not
+come back, and how to restart it by hand.
+
+**Through the coordinator.** It calls `restart_nodes`, only in a turn the user
+started. See
+[Restarting Orkestrator on a machine](coordinator.md#restarting-orkestrator-on-a-machine).
+
+**The commands.** `request_host_restart { requestId, drain?, maxWaitSeconds? }`
+and `cancel_host_restart { jobId }` have the same access as
+`request_host_update` (admin). Types and the executor's loop (`runHostRestart`)
+are in [`host-restart.ts`](../../packages/protocol/src/host-restart.ts).
+
+- **A record of its own.** `snapshot.restart` holds whether the host can
+  restart, why not, how to do it by hand (`byHand`), when the backend started
+  and the newest request. It is apart from the update job, so a client that
+  knows only updates never shows a restart as one.
+- **Never twice.** The same `requestId` answers with the request it made, also
+  after the restart. The last 50 are kept with their outcome. Of older ones only
+  the `requestId` is kept, and one sent again is refused. The last 1,000 of those
+  are kept, and every one of the last 30 days: when there are more, a new
+  restart is refused until the oldest has passed that age.
+- **One at a time.** A restart is refused with `busy` while an update or another
+  restart is active, and an update while a restart is.
+- **The sequence.** With `when-idle` the job waits until `isHostIdle`, and fails
+  when that is not seen before its deadline. Five
+  seconds later, in which it can still be cancelled, it is recorded as
+  `restarting` and the process ends. A process still there after three minutes
+  marks the job `failed`. The desktop app keeps a failure that its backend did
+  not take and reports it once the backend answers again, because an active job
+  refuses every later restart and update.
+- **The outcome is checked.** The next backend settles the job when it is
+  ready, as `succeeded` with its own start time and version. Callers compare
+  the start time with the one before. When it started more than ten minutes
+  after the restart began (`HOST_RESTART_RETURN_MS`, when callers have given
+  up), the `note` says how late it was and that someone may have started it.
+
+**How each kind of host restarts:**
+
+| Host | What happens | By hand |
+| --- | --- | --- |
+| Desktop app (macOS, or a Linux AppImage) | The app quits in the normal way and opens again by itself, also with nobody there (the [relaunch marker](#relaunch-with-nobody-watching-desktop) applies). An update that was already downloaded is installed by this quit, as by every quit; the job's `note` then names the version before and after. | Quit the app and open it again |
+| Service (`orkestrator service install`) | The backend marks the restart as planned (`restart-requested`) and shuts down; its launcher starts the same release. It counts as no failed start, so nothing is rolled back. | `systemctl --user restart` or `launchctl kickstart -k`, with the unit's name |
+| Portable worker | The same, inside its container. The container and the `ork-worker` command stay as they are. | `ork-worker stop`, then `ork-worker` |
+| Desktop app from a pacman package | The same as the other desktop apps, without an update: installing one stays with pacman. When pacman replaced the app while it was running, the new version starts and the job's `note` names both. | Quit the app and open it again |
+| Desktop app run from a checkout or an unpacked folder, or with updates switched off (`ORKESTRATOR_DISABLE_AUTO_UPDATE`) outside a pacman package | It is refused and keeps running; the answer says why. | Quit the app and open it again |
+| Backend started by hand | Nothing would start it again, so it is refused and keeps running; the answer says why. | Stop the process and start it with the same command |
+
+**The pacman package.** Restarting needs no administrator rights, so it does not
+depend on self-updating. The app knows that pacman installed it from the
+`package-type` file electron-builder puts in the package
+([`pacman-install.ts`](../../apps/desktop/electron/pacman-install.ts)), also when
+another AppImage's `APPIMAGE` is in its environment. It starts again through the
+AppImage's waiter ([`relaunch.ts`](../../apps/desktop/electron/relaunch.ts)) with
+its own program's path, taken when it started. Before it closes it checks that
+it can come back ([`remote-restart.ts`](../../apps/desktop/electron/remote-restart.ts)).
+The job fails with the reason, the app stays open and the restart can be asked
+for again when:
+
+- pacman's lock, `/var/lib/pacman/db.lck`, exists. An interrupted pacman leaves
+  it behind, so the reason names the file to remove.
+- the app's program is gone.
+- the app runs in a systemd unit and `systemd-run` does not take the waiter. One
+  started inside the unit could end with the app.
+
+pacman can still begin while the app closes. The waiter therefore looks again
+once the app has gone, and waits up to five minutes while the lock exists or the
+program is missing. It starts the app once, as soon as both are right. After
+five minutes it starts the app even under the lock, which may be a leftover one,
+so an app that pacman is still replacing at that moment may fail to start. If
+the program is still missing then, nothing starts: the machine stays away until
+someone installs the package and opens the app. The unattended recovery after a
+restart waits in the same way. A restart chosen in the app itself does not, and
+neither does the AppImage.
+
+**Limits.** A browser signed in to the restarted machine itself has to sign in
+again, because [a backend restart ends browser
+sessions](remote-gateway.md#security-notes). One that reaches it through
+another machine does not. A machine on a version before this has no `snapshot.restart`.
+Settings and the coordinator then say that it cannot be asked and that an update
+restarts it too. A machine that is not connected cannot be asked either.
 
 ## Standalone service
 
@@ -692,7 +802,9 @@ unmanaged or off its pin, or its container image is incompatible
 which shows:
 - the running and newest versions, the update channel, and the updater;
 - the job, with Cancel;
-- the confirmation, with the restart impact and the wait-until-idle choice;
+- the confirmation, with the restart impact
+  ([`restart-impact.ts`](../../apps/web/src/components/settings/restart-impact.ts))
+  and the wait-until-idle choice;
 - the tools table, with the next release's pins and Repair;
 - the `gh` channel switch;
 - the image, with its outdated environments and Pull. Each outdated
@@ -714,7 +826,7 @@ registered node go through it with `invoke_on_node`, so a client can update
 any machine the command node controls. `useMachineMaintenance` follows the
 command node's own `host-maintenance-updated` events and rehydrates on every
 reconnect; another node's events stay on that node, so its snapshot is read
-every few seconds while an update or task runs and every 20 seconds
+every few seconds while an update, restart or task runs and every 20 seconds
 otherwise. Both ignore older revisions and re-read the live readings when a
 task finishes. `useHostMaintenance` does the same for the window's own
 backend, for the banner.

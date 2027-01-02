@@ -99,7 +99,7 @@ import {
   mcpRolloutLoader,
 } from "./commands/registry-mcp.js";
 import { createCommandRegistry } from "./commands/registry.js";
-import { requireGitHubToken } from "./commands/index.js";
+import { requestingTurnRuns, requireGitHubToken } from "./commands/index.js";
 import {
   scheduleMergeCleanupRecovery,
   tmuxLocalClaudeConfigDirectory,
@@ -296,7 +296,7 @@ import { APP_VERSION, BUILD_COMMIT, DOCKER_IMAGE } from "./constants.js";
 import { type BackendProfile } from "@orkestrator/protocol/backend-profile";
 import { HostMaintenanceService } from "./host-maintenance.js";
 import { readImageStatus, readRestartImpact, readToolStatus } from "./host-maintenance-readers.js";
-import { readNodeSetup } from "./node-setup.js";
+import { readNodeSetup, readRestartFacts } from "./node-setup.js";
 import { applyGhChannel, fetchReleasePins } from "./host-maintenance-tasks.js";
 import {
   ControlMcpServer,
@@ -658,6 +658,8 @@ export class OrkestratorBackend {
     runsAs?: CommandContext["runsAs"];
     /** What applies remote update requests on this host (default: nothing). */
     hostUpdater?: import("@orkestrator/protocol/host-maintenance").HostUpdaterKind;
+    /** What restarts this host when asked, where that is not what updates it. */
+    hostRestarter?: import("@orkestrator/protocol/host-maintenance").HostUpdaterKind;
     /** The standalone launcher's record of a release it rolled back. */
     hostRollbackEvidence?: () => import("./host-maintenance.js").HostRollbackEvidence | null;
     startupReapers?: {
@@ -828,9 +830,12 @@ export class OrkestratorBackend {
     this.hostMaintenance = new HostMaintenanceService({
       dataDir: options.dataDir,
       updater: options.hostUpdater ?? "none",
+      restarter: options.hostRestarter,
       version: APP_VERSION,
       emit,
       rollbackEvidence: options.hostRollbackEvidence,
+      restart: readRestartFacts(options.runsAs, options.dataDir),
+      startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
       onCheck: (latestVersion, isCurrent) => {
         if (!latestVersion || latestVersion === APP_VERSION) return;
         void fetchReleasePins(latestVersion).then((pins) => {
@@ -1265,6 +1270,7 @@ export class OrkestratorBackend {
       portal: this.nodePortal,
       invoke: (command, args = {}) => this.invoke(command, args),
       emit,
+      requestingTurnRuns: (request) => requestingTurnRuns(context, request),
     });
     context.nodeCoordination = this.nodeCoordination;
     context.homeStatus = new HomeStatusSender(context);

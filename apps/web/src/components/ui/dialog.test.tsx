@@ -200,6 +200,44 @@ describe("Dialog primitives", () => {
       }
     }
   });
+
+  test("keeps every dialog the window opens by itself on one layer", () => {
+    // Two of these can be open at once. On different layers the one drawn on
+    // top is not always the one opened last, which Radix gives the input to.
+    const federation = "apps/web/src/components/federation";
+    const sources = [
+      "apps/web/src/App.tsx",
+      "apps/web/src/components/docker/ContainerHostReachabilityNotice.tsx",
+      "apps/web/src/components/errors/ErrorDetailsDialog.tsx",
+      "apps/web/src/components/settings/machines/NodeSshPromptDialog.tsx",
+      `${federation}/AgentsMdApprovalDialog.tsx`,
+      `${federation}/DeletionRequestsDialog.tsx`,
+      `${federation}/MachineRestartApprovalDialog.tsx`,
+      `${federation}/NodeActionRequestsDialog.tsx`,
+      // Opened from the review of a request to copy a project.
+      `${federation}/ProjectCopyDialog.tsx`,
+      `${federation}/ProjectHomeMessageApprovalDialog.tsx`,
+      `${federation}/RemoteShellApprovalDialog.tsx`,
+      `${federation}/RootChangesApprovalDialog.tsx`,
+      `${federation}/SshPromptDialog.tsx`,
+      `${federation}/WorkerQuestionApprovalDialog.tsx`,
+    ];
+    for (const source of sources) {
+      const text = readFileSync(path.join(repositoryRoot, source), "utf8");
+      const contents = text.match(/<(?:Alert)?DialogContent\b[\s\S]*?>/g) ?? [];
+      expect({ source, dialogs: contents.length }).not.toEqual({ source, dialogs: 0 });
+      for (const opening of contents) {
+        expect({ source, opening }).toMatchObject({
+          opening: expect.stringMatching(
+            /\sclassName=\{(?:Z_FULLSCREEN_DIALOG|cn\([^)]*Z_FULLSCREEN_DIALOG\))\}/,
+          ),
+        });
+        expect({ source, opening }).toMatchObject({
+          opening: expect.stringMatching(/\soverlayClassName=\{Z_FULLSCREEN_DIALOG\}/),
+        });
+      }
+    }
+  });
 });
 
 describe("DialogContent width", () => {

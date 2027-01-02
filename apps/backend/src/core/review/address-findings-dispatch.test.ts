@@ -159,6 +159,33 @@ test("dispatchMultiReviewAddressFindingsPrompt rejects a separate Address Findin
   expect(ensureSession).not.toHaveBeenCalled();
 });
 
+test("dispatchMultiReviewAddressFindingsPrompt opens a session with the report when the review has none left", async () => {
+  const adoptSession = mock(async () => undefined as never);
+  const ensureSession = mock(async () => ({ providerSessionId: "provider-fix-new" }) as never);
+  const dispatchIntent = mock(async () => ({
+    outcome: "accepted" as const,
+    requestId: "multi-review-address:multi-1",
+  }));
+
+  const dispatched = await dispatchMultiReviewAddressFindingsPrompt(
+    { adoptSession, ensureSession, dispatchIntent },
+    {
+      ...workflow,
+      consolidatedReport: {
+        issues: [{ title: "Finding of a lost session" }],
+        testCoverageGaps: [],
+      } as unknown as MultiReviewWorkflow["consolidatedReport"],
+      addressFindingsSession: undefined,
+    },
+  );
+
+  expect(adoptSession).not.toHaveBeenCalled();
+  expect(dispatched.addressFindingsSession.providerSessionId).toBe("provider-fix-new");
+  expect(dispatchIntent).toHaveBeenCalledWith(
+    expect.objectContaining({ prompt: expect.stringContaining("Finding of a lost session") }),
+  );
+});
+
 test("dispatchMultiReviewAddressFindingsPrompt classifies authoritative session loss", async () => {
   const adoptSession = mock(async () => {
     throw new NativeAgentProviderSessionMissingError();

@@ -633,3 +633,52 @@ for (const width of [390, 1280]) {
     await expect(settings.getByTestId("link-refused")).toBeHidden();
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`a link the command node repaired by itself is told once at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/machines-settings?repaired&machineName=Shed");
+    const notice = page.getByRole("listitem").filter({ hasText: "The link to Shed was repaired" });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("nothing for you to do");
+    await expect(page.getByRole("button", { name: /^Repair link to/ })).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const box = (await notice.boundingBox())!;
+        return box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 900;
+      })
+      .toBe(true);
+    // Nothing else keeps it, so it waits to be read.
+    await notice.getByRole("button", { name: "OK" }).click();
+    await expect(notice).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("machine-row").first()).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`a repaired link that is refused again is not told as working at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/machines-settings?repaired&refused&machineName=Shed");
+    const notice = page
+      .getByRole("listitem")
+      .filter({ hasText: "The link to Shed needs repair again" });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("Settings → Machines");
+    await expect(notice).not.toContainText("nothing for you to do");
+    await expect(page.getByRole("button", { name: /^Repair link to/ })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = (await notice.boundingBox())!;
+        return box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 900;
+      })
+      .toBe(true);
+    await notice.getByRole("button", { name: "OK" }).click();
+    await expect(notice).toHaveCount(0);
+  });
+}

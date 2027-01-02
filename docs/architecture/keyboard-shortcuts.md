@@ -176,6 +176,11 @@ key:
   web pages rarely bind it. Settings are window-owned like search: they are
   the command node's, whichever node's workspace is shown. A repeat while
   Settings are open leaves them on the section shown.
+- **A shortcut opens nothing behind an open dialog.** ⌘,, ⌘⇧P (open file) and the
+  toolbar's ⌘⇧R, ⌘⇧M, ⌘⇧G and ⌘⇧U do nothing while a modal dialog is open
+  (`isModalDialogOpen`). Approvals sit on a higher layer than what these open,
+  which would be hidden behind the approval and still take its keyboard. The key
+  stays claimed, so ⌘⇧R does not reload a browser window.
 - **⌘⇧D rotates the sidebar's group-by mode.** ⌘⇧G came first but is the
   run-script dialog on macOS, and because either modifier is accepted everywhere,
   Ctrl+Shift+G would be taken with it. ⌘⇧L is Monaco's select-all-occurrences.
@@ -339,8 +344,11 @@ is the fallback on macOS.
   that takes focus hands it back to the window's renderer one task later, and
   a shown one keeps it (`browser-preview-manager.test.ts`).
 - Settings: `GlobalSettingsHost.test.tsx` (⌘,, Ctrl+, and the menu's request open
-  Settings and leave an open page where it is), the menu template on all three
-  platforms, and the mobile drawer giving way to Settings and the bug report sheet.
+  Settings and leave an open page where it is; ⌘, waits while a dialog is open),
+  the menu template on all three platforms, and the mobile drawer giving way to
+  Settings and the bug report sheet.
+- Dialog shortcuts: `OpenFileDialog.test.tsx` and `ActionBar.test.tsx` (nothing
+  opens while another dialog is open).
 - Browser fixture (`e2e/KeyboardShortcuts.spec.ts`): ⌘K from the composer,
   Ctrl+K reaching xterm's shell, ⌘K from a design frame, shortcuts from a
   leaf's composer reaching this window's handlers; real search above fullscreen settings and the shortcuts dialog,

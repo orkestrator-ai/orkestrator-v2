@@ -31,6 +31,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { createContext, useContext, useState } from "react";
 import * as realAlertDialog from "@/components/ui/alert-dialog";
 import * as realContextMenu from "@/components/ui/context-menu";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import * as realTooltip from "@/components/ui/tooltip";
 import * as realStores from "@/stores";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
@@ -7583,6 +7584,32 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
       expect(workflowJob).not.toHaveBeenCalled();
     },
   );
+
+  test("opens no configuration dialog by shortcut while another dialog is open", async () => {
+    currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };
+    currentWorkspaceReady = true;
+    renderInAppCommandScope(
+      <>
+        <ActionBar />
+        <Dialog defaultOpen>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>SSH sign-in</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </>,
+    );
+    const waiting = screen.getByRole("dialog", { name: "SSH sign-in" });
+    for (const key of ["r", "m", "g", "u"]) {
+      // Still the app's key: ⌘⇧R must not reload a browser window.
+      expect(fireEvent.keyDown(waiting, { key, metaKey: true, shiftKey: true })).toBe(false);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+    fireEvent.keyDown(window, { key: "r", metaKey: true, shiftKey: true });
+    expect(await screen.findByRole("heading", { name: "Configure code review" })).toBeTruthy();
+    expect(document.querySelectorAll('[data-slot="dialog-content"]')).toHaveLength(1);
+  });
 
   test("keeps Cmd+Shift+P exclusively owned by Open file", async () => {
     currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };

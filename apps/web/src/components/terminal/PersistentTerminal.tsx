@@ -153,8 +153,6 @@ interface PersistentTerminalProps {
   /** Whether this environment is currently shown in the app */
   isEnvironmentVisible: boolean;
   isActive: boolean;
-  /** Whether this terminal is focused (active tab in the active pane) */
-  isFocused?: boolean;
   isFirstTab: boolean;
   initialPrompt?: string;
   initialCommands?: string[];
@@ -198,7 +196,6 @@ export function PersistentTerminal({
   environmentId,
   isEnvironmentVisible,
   isActive,
-  isFocused = false,
   isFirstTab,
   initialPrompt,
   initialCommands,
@@ -454,7 +451,10 @@ export function PersistentTerminal({
   useClipboardImagePaste({
     containerId,
     worktreePath,
-    isActive: isFocused && !isComposeBarOpen,
+    // Every shown terminal listens, whether or not its pane is the active one: the
+    // keyboard moves focus between panes without making either active.
+    isActive: isActive && isEnvironmentVisible && !isComposeBarOpen,
+    surfaceRef: terminalRef,
     onImageSaved: handleImageSaved,
     onError: handleImageError,
   });

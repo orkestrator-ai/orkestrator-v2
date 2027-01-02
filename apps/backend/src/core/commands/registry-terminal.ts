@@ -375,6 +375,14 @@ function refreshRequested(value: unknown): boolean {
   return value === true;
 }
 
+type TerminalResizeArgs = {
+  sessionId: string;
+  cols?: unknown;
+  rows?: unknown;
+  clientId?: unknown;
+};
+type TerminalResizeAnswer = { delivered: boolean; applied?: boolean; owned?: boolean };
+
 /**
  * One size update or claim of a container, local or setup terminal, through the
  * session's size owner (`terminals/size-ownership.ts`). A client that does not
@@ -386,13 +394,15 @@ function refreshRequested(value: unknown): boolean {
  * A window measures its pane as soon as it has the session, often before the
  * shell runs. That size goes through the same owner and is kept for the shell
  * to start with (`spawnTerminalProcess`); dropping it ran the first command at
- * the size the session was created with.
+ * the size the session was created with. `startable` says the caller already
+ * knows that the session can be started.
  */
 function resizeTerminalSession(
   runtime: CommandContext["runtime"],
-  args: { sessionId: string; cols?: unknown; rows?: unknown; clientId?: unknown },
+  args: TerminalResizeArgs,
   claim: boolean,
-): { delivered: boolean; applied?: boolean; owned?: boolean } {
+  startable = false,
+): TerminalResizeAnswer {
   const id = args.sessionId;
   const { terminals } = runtime;
   const terminalProcess = terminals.process(id);
@@ -400,6 +410,7 @@ function resizeTerminalSession(
   // has no session config then, and is attachable from its preparation on.
   if (
     !terminalProcess &&
+    !startable &&
     !terminals.sessionConfig(id) &&
     !isTerminalSessionAttachable({ runtime }, id)
   ) {
@@ -421,6 +432,32 @@ function resizeTerminalSession(
   // A kept size reaches the history when the shell starts with it.
   if (terminalProcess && !decision.unchanged) terminals.resizeHistory(id, cols, rows);
   return { delivered: true, applied: true, owned: decision.owned };
+}
+
+/** A container id as Docker prints it, short or full; created sessions add `:<uuid>`. */
+const BARE_CONTAINER_ID = /^[0-9a-f]{12,64}$/;
+
+/**
+ * `resizeTerminalSession` for a session that may be a legacy container terminal,
+ * which is started with only its container's id and so has no session config
+ * before its shell runs. Only an id of an environment's container counts; any
+ * other unknown session keeps its `delivered: false`. Every other resize is
+ * answered synchronously.
+ */
+function resizeContainerTerminalSession(
+  { runtime, storage }: CommandContext,
+  args: TerminalResizeArgs,
+  claim: boolean,
+): TerminalResizeAnswer | Promise<TerminalResizeAnswer> {
+  const answer = resizeTerminalSession(runtime, args, claim);
+  if (answer.delivered || !BARE_CONTAINER_ID.test(args.sessionId)) return answer;
+  return storage
+    .loadEnvironments()
+    .then((environments) =>
+      findEnvironmentByContainerId(environments, args.sessionId)
+        ? resizeTerminalSession(runtime, args, claim, true)
+        : answer,
+    );
 }
 
 /**
@@ -578,11 +615,11 @@ export function registerTerminalCommands(
     runtime.terminals.recordInputActivity(id, terminalData, context);
     return { delivered: true };
   });
-  register(terminalResizeCommand, (args, { runtime }) =>
-    resizeTerminalSession(runtime, args, false),
+  register(terminalResizeCommand, (args, context) =>
+    resizeContainerTerminalSession(context, args, false),
   );
-  register(claimTerminalSizeCommand, (args, { runtime }) =>
-    resizeTerminalSession(runtime, args, true),
+  register(claimTerminalSizeCommand, (args, context) =>
+    resizeContainerTerminalSession(context, args, true),
   );
   register(releaseTerminalSizeCommand, ({ clientId, sessionId, disconnected }, { runtime }) => {
     const owner = parseTerminalSizeClientId(clientId);

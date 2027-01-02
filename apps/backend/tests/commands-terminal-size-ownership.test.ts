@@ -18,7 +18,7 @@ const {
   withFakeDocker,
 } = await createCommandFixtures();
 
-const { beginSetupPreparationSession, spawnSetupTerminal } =
+const { beginSetupPreparationSession, failEnvironmentSetup, spawnSetupTerminal } =
   await import("../src/core/commands/environment");
 
 /** A session as a window has it before it asks for the shell. */
@@ -294,6 +294,88 @@ describe("a size that arrives before the shell has started", () => {
       await commands.get("start_terminal_session")?.({ sessionId }, context);
       expect(ptySpawn.mock.calls.at(-1)?.[0]).toBe("docker");
       expect(spawnedSize()).toEqual({ cols: 120, rows: 38 });
+    });
+  });
+
+  test("applies to a legacy container terminal known only by its container id", async () => {
+    await withFakeDocker(RUNNING_CONTAINER_DOCKER_SCRIPT, async () => {
+      const containerId = "0123456789ab";
+      const { context } = createContext(
+        createEnvironment({
+          environmentType: "containerized",
+          containerId: containerId.padEnd(64, "c"),
+          worktreePath: undefined,
+        }),
+      );
+      const commands = createCommandRegistry();
+      const run = (command: string, args: Record<string, unknown> = {}) =>
+        commands.get(command)?.({ sessionId: containerId, ...args }, context);
+
+      expect(await run("terminal_resize", { cols: 120, rows: 38, clientId: "desktop" })).toEqual(
+        APPLIED,
+      );
+      expect(await run("terminal_resize", { cols: 40, rows: 30, clientId: "phone" })).toEqual(
+        REFUSED,
+      );
+      await run("start_terminal_session");
+      expect(ptySpawn.mock.calls.at(-1)?.[1]).toContain(containerId);
+      expect(spawnedSize()).toEqual({ cols: 120, rows: 38 });
+
+      // A container no environment has is still an unknown session.
+      const unknown = { sessionId: "ba9876543210", cols: 120, rows: 38, clientId: "desktop" };
+      expect(await run("terminal_resize", unknown)).toEqual({ delivered: false });
+      expect(await run("claim_terminal_size", unknown)).toEqual({ delivered: false });
+      expect(context.runtime.terminals.startSize(unknown.sessionId)).toBeUndefined();
+    });
+  });
+
+  describe("in a setup attempt that failed before its shell ran", () => {
+    /** The desktop sized the first attempt, whose preparation then failed. */
+    async function failedPreparation() {
+      const environment = createEnvironment({
+        worktreePath: await createTempDir("ork-setup-terminal-retry-size-"),
+      });
+      const { context } = createContext(environment);
+      const commands = createCommandRegistry();
+      const sessionId = beginSetupPreparationSession(environment, context);
+      const resize = (cols: number, rows: number, clientId: string) =>
+        commands.get("local_terminal_resize")?.({ sessionId, cols, rows, clientId }, context);
+      expect(resize(200, 50, "desktop")).toEqual(APPLIED);
+      const spawns = ptySpawn.mock.calls.length;
+      await failEnvironmentSetup(environment.id, new Error("clone failed"), context);
+      expect(ptySpawn.mock.calls.length).toBe(spawns);
+      const spawn = async (continuesPreparationSession: boolean) => {
+        const setup = await spawnSetupTerminal(environment, ["true"], context, {
+          continuesPreparationSession,
+        });
+        void setup.completion.catch(() => undefined);
+      };
+      return { context, environment, sessionId, resize, spawn };
+    }
+
+    test("does not own the size of the next attempt", async () => {
+      const { context, environment, sessionId, resize, spawn } = await failedPreparation();
+      beginSetupPreparationSession(environment, context);
+      expect(resize(40, 30, "phone")).toEqual(APPLIED);
+      await spawn(true);
+      expect(spawnedSize()).toEqual({ cols: 40, rows: 30 });
+      // Continuing the same preparation keeps the owner it has by then.
+      expect(context.runtime.terminals.sizeOwnership.isOwner(sessionId, "phone")).toBe(true);
+    });
+
+    test("does not own the size of a next attempt without preparation", async () => {
+      const { context, sessionId, resize, spawn } = await failedPreparation();
+      await spawn(false);
+      expect(context.runtime.terminals.sizeOwnership.isOwner(sessionId, "desktop")).toBe(false);
+      expect(resize(40, 30, "phone")).toEqual(APPLIED);
+      expect(ptyProcesses.at(-1)!.resize).toHaveBeenLastCalledWith(40, 30);
+    });
+
+    test("leaves its size to the next attempt until a window sends another", async () => {
+      const { context, environment, spawn } = await failedPreparation();
+      beginSetupPreparationSession(environment, context);
+      await spawn(true);
+      expect(spawnedSize()).toEqual({ cols: 200, rows: 50 });
     });
   });
 

@@ -19,6 +19,7 @@ import {
   TERMINAL_OUTPUT_RETENTION_MS,
   TerminalRuntime,
 } from "./runtime.js";
+import { MAX_TRACKED_TERMINAL_SIZE_OWNERS } from "./size-ownership.js";
 
 const runtimes: BackendRuntime[] = [];
 const clocks: ControlledTimeout[] = [];
@@ -266,6 +267,22 @@ describe("terminal runtime shutdown", () => {
       clock.assertDrained();
     }
     expect(owner.notifyAgentTurnCompleted).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sizes kept for a shell that has not started", () => {
+  test("are capped, and the one kept longest ago goes first", () => {
+    const terminals = new TerminalRuntime();
+    const size = { cols: 120, rows: 38 };
+    for (let index = 0; index < MAX_TRACKED_TERMINAL_SIZE_OWNERS; index += 1)
+      terminals.keepStartSize(`session-${index}`, size);
+    // Sending again makes a session's size the newest.
+    terminals.keepStartSize("session-0", size);
+    terminals.keepStartSize("one-more", size);
+    expect(terminals.startSize("session-0")).toEqual(size);
+    expect(terminals.startSize("session-1")).toBeUndefined();
+    expect(terminals.startSize("session-2")).toEqual(size);
+    expect(terminals.startSize("one-more")).toEqual(size);
   });
 });
 

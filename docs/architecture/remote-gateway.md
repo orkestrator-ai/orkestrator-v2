@@ -729,8 +729,14 @@ A window sends its real size as soon as it has the session, often before the
 shell runs. That size follows the same rule and is kept: the shell starts with the
 last size the rule let through, not the one the session was created with, and
 its sender owns the size from then on. This holds for local, container and setup
-terminals, whose start reads it in `spawnTerminalProcess`. A session that is gone
-or unknown answers `{ delivered: false }`.
+terminals, whose start reads it in `spawnTerminalProcess`, and for a legacy
+container terminal addressed by only the id of an environment's container. A
+session that is gone or unknown answers `{ delivered: false }`.
+
+Setup attempts of one environment share a session id. A new attempt starts with
+no size owner, so the window showing it can size it even when the last attempt
+failed before its shell ran. The size that attempt kept stays until a window
+sends another.
 
 Every client keeps receiving output; only the geometry is owned. The window's
 id is kept in `sessionStorage` (`apps/web/src/lib/terminal-size-client.ts`), so a

@@ -18,7 +18,8 @@
  *   only for `TERMINAL_SIZE_DISCONNECT_GRACE_MS`, enough for a reconnect.
  * - A lapsed lease means nobody owns the size, so the next resize from any
  *   client applies and makes that client the owner.
- * - The session's ownership is forgotten with the session.
+ * - The session's ownership is forgotten with the session, and when a new setup
+ *   attempt reuses the session id of one that never got a shell.
  *
  * Expiry is read lazily against the clock on each decision, so the tracker
  * owns no timers. Entries exist only for sessions the backend knows, and are

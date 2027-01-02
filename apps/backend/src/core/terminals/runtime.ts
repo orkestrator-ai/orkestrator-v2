@@ -21,6 +21,7 @@ import { containerIdMatches } from "../commands/review.js";
 import type { PtyProcess } from "../pty.js";
 import { TerminalHistory, type TerminalHistoryOptions, type TerminalScreen } from "./history.js";
 import {
+  MAX_TRACKED_TERMINAL_SIZE_OWNERS,
   TerminalSizeOwnership,
   type TerminalSize,
   type TerminalSizeOwnershipOptions,
@@ -240,10 +241,18 @@ export class TerminalRuntime {
   /**
    * Keeps a size that arrived while the session's shell was not running, so its
    * next shell starts with it instead of the size the session was created with.
-   * The caller has already asked the size owner.
+   * The caller has already asked the size owner. Capped like the owners, oldest
+   * first: a legacy container terminal that never starts has no session whose
+   * cleanup would drop its size.
    */
   keepStartSize(id: string, size: TerminalSize): void {
+    this.startSizes.delete(id);
     this.startSizes.set(id, size);
+    while (this.startSizes.size > MAX_TRACKED_TERMINAL_SIZE_OWNERS) {
+      const oldest = this.startSizes.keys().next().value;
+      if (oldest === undefined) break;
+      this.startSizes.delete(oldest);
+    }
   }
 
   /** The kept size the session's next shell starts with, if one arrived. */

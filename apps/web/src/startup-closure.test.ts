@@ -395,7 +395,7 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `portal-store.ts` into `action-request-calls.ts`, which only the approval
  * dialogs import, took them and the `node-mail` contract (30 KB) off the
  * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
- * Merged with main at d9e39125f it measures 795 modules and 6,914,260 bytes.
+ * Merged with main at d9e39125f it measures 795 modules and 6,914,163 bytes.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

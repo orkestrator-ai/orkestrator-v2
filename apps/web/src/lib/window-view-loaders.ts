@@ -4,48 +4,51 @@ import { approvalRequestsUnavailable } from "@/lib/portal/approval-requests-unav
 // Loaders only the window's own shell uses. A node's workspace imports
 // `lazy-view-loaders`, so a window-level view named there would count as workspace code.
 
+// One `import()` for every observer: the build adds its preload wrapper to each one written out.
+const windowObservers = () => import("@/components/layout/window-observers");
+
 // Window-level observers that first paint does not wait for. Each reads its state
 // again when it mounts, and until then the alerts pane reads as still loading.
 export async function loadAlertObserver() {
-  return { default: (await import("@/components/layout/window-observers")).AlertObserver };
+  return { default: (await windowObservers()).AlertObserver };
 }
 
 export async function loadContainerHostReachabilityNotice() {
   return {
-    default: (await import("@/components/layout/window-observers")).ContainerHostReachabilityNotice,
+    default: (await windowObservers()).ContainerHostReachabilityNotice,
   };
 }
 
 // Its store runs an opened artifact, so one opened before this mounts shows once it has.
 export async function loadArtifactLiveHost() {
-  return { default: (await import("@/components/layout/window-observers")).LazyArtifactLiveHost };
+  return { default: (await windowObservers()).LazyArtifactLiveHost };
 }
 
 export async function loadHostUpdateBanner() {
-  return { default: (await import("@/components/layout/window-observers")).HostUpdateBanner };
+  return { default: (await windowObservers()).HostUpdateBanner };
 }
 
 export async function loadAgentMailFullNotice() {
-  return { default: (await import("@/components/layout/window-observers")).AgentMailFullNotice };
+  return { default: (await windowObservers()).AgentMailFullNotice };
 }
 
 // Checks the versions when it mounts and on every reconnect; it renders nothing itself.
 export async function loadBackendVersionReminder() {
   return {
-    default: (await import("@/components/layout/window-observers")).BackendVersionReminder,
+    default: (await windowObservers()).BackendVersionReminder,
   };
 }
 
 // A switch made before this mounts is listed under that provider's accounts in Settings.
 export async function loadCoordinatorAccountSwitchNotices() {
   return {
-    default: (await import("@/components/layout/window-observers")).CoordinatorAccountSwitchNotices,
+    default: (await windowObservers()).CoordinatorAccountSwitchNotices,
   };
 }
 
 // Reads the open prompts when it mounts, so one raised earlier still shows.
 export async function loadNodeSshPromptDialog() {
-  return { default: (await import("@/components/layout/window-observers")).NodeSshPromptDialog };
+  return { default: (await windowObservers()).NodeSshPromptDialog };
 }
 
 /**
@@ -72,8 +75,6 @@ export function loadNodeActionRequestsDialog(
   return approvalDialog(async () => (await load()).NodeActionRequestsDialog);
 }
 
-export function loadRemoteShellApprovalDialog(
-  load = () => import("@/components/layout/window-observers"),
-) {
+export function loadRemoteShellApprovalDialog(load = windowObservers) {
   return approvalDialog(async () => (await load()).RemoteShellApprovalDialog);
 }

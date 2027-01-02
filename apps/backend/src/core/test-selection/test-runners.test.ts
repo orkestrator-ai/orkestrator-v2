@@ -251,6 +251,23 @@ test("unittest: no file seems done when two of them may hold a class", () => {
   expect(done(of("a.A", "b.B"), { ...of("a.A", "b.B"), status: "failed" }, of("b.B"))).toEqual([]);
 });
 
+test("unittest: a class or module that skipped itself is of its file, and no test of it", () => {
+  const adapter = adapterOf(UNITTEST);
+  const skip = (file: string, name: string) => row({ file, name, status: "skipped" });
+  const ofClass = skip("t.a.A", "setUpClass");
+  const ofModule = skip("t.a", "setUpModule");
+  for (const one of [ofClass, ofModule]) {
+    expect(adapter.isOf(one, "t/a.py", "t/a.py")).toBe(true);
+    expect(adapter.isOf(one, "t/ab.py", "t/ab.py")).toBe(false);
+    // A list of the file does not have it, so a run that goes on must not look for it.
+    expect(adapter.idOf(one)).toBeNull();
+  }
+  expect(adapter.idOf(skip("t.a.A", "test_1"))).toBe("t.a.A.test_1");
+  expect(adapter.idOf({ ...ofClass, status: "failed" })).toBe("t.a.A.setUpClass");
+  const next = { ...ofClass, fileComplete: true, nextFile: "t.b.B" };
+  expect(adapter.doneFiles!([next, row({ file: "t.b.B" })], ["t/a.py", "t/b.py"])).toEqual([]);
+});
+
 test("Bun runs exactly the named tests, for real", () => {
   const root = mkdtempSync(path.join(tmpdir(), "named-tests-"));
   try {

@@ -673,10 +673,14 @@ list that held nothing else counts as empty, and its correction is told why.
     a file is skipped all the same, with or without a JUnit report
     (`skippedByThemselves` in `settle.ts`), when the exit code is 0 and the complete
     account holds skipped tests only and no sign of a failure.
-  - Each file needs a skipped test of its own there. Totals without names, as Bun prints
-    them for an agent, count only for a file that had the command to itself. Of several
-    files nobody can tell which one skipped itself, so those count as failed. A command
-    for a whole package (Cargo) speaks for each of its files.
+  - Each file needs a skipped test of its own there. A path that fits several listed
+    files belongs to the one it names in full, and to none when that is not clear
+    (`ownersOf`). unittest names a class or a module that skipped itself in `setUpClass`
+    or `setUpModule`, which stands for its tests.
+  - Totals without names, as Bun prints them for an agent, and results that name only a
+    package or a class, as Go's do, count only for a file that had the command to itself.
+    Of several files nobody can tell which one skipped itself, so those count as failed.
+    A command for a whole package (Cargo) speaks for each of its files.
   - A command that found no test at all skipped nothing, so its files neither pass nor
     count as skipped. The same goes for a file without a test beside one that skipped
     itself.

@@ -305,6 +305,8 @@ export function createTestProgramScanner(): TestProgramScanner {
       sawRule: false,
       /** Failures outside a test (`setUpClass`), which `Ran` leaves out. */
       outside: 0,
+      /** Classes and modules that skipped themselves, which `Ran` leaves out as well. */
+      outsideSkipped: 0,
       failed: new Set<string>(),
       ran: undefined as number | undefined,
     }));
@@ -356,7 +358,9 @@ export function createTestProgramScanner(): TestProgramScanner {
         body,
       );
     const id = /^\s*(\w+) \((\w[\w.<>]*)\)(?: .*)?$/.exec(verbose ? verbose[1]! : body);
-    if (id && id[2]!.includes(".")) {
+    // A module at the top has no dot in its name.
+    const skipsModule = id?.[1] === "setUpModule" && verbose?.[2]!.startsWith("skipped") === true;
+    if (id && (id[2]!.includes(".") || skipsModule)) {
       const state = unittestFor(stream, prefix);
       if (!state) return false;
       // Its first line may already hold the verdict.
@@ -377,7 +381,15 @@ export function createTestProgramScanner(): TestProgramScanner {
         !/^skipped ['"]/.test(behind) &&
         /(?:^|\W)\w+ \([A-Za-z_]\w*(?:\.[\w<>]+)+\)(?: \.\.\.|$)/.test(behind);
       state.named = fixture ? undefined : { ...named, nested };
-      if (fixture && verbose) return true;
+      if (fixture && verbose) {
+        if (!nested && verbose[2]!.startsWith("skipped")) {
+          state.outsideSkipped++;
+          // None of its tests is named, so this stands for them.
+          if (named.name.startsWith("setUp"))
+            note(state.program, named.owner, [named.name], "skipped");
+        }
+        return true;
+      }
       if (!verbose || nested) return nested;
     }
     if (verbose && known?.named && !known.named.nested && !known.failure) {
@@ -459,7 +471,7 @@ export function createTestProgramScanner(): TestProgramScanner {
       const passed =
         dots && dots.length >= known.ran && dots.split(".").length - 1 <= known.ran
           ? dots.split(".").length - 1
-          : Math.max(0, known.ran - failed - skipped);
+          : Math.max(0, known.ran - failed - (skipped - known.outsideSkipped));
       program.totals = { passed, failed: failed + known.outside, skipped };
     }
     states.delete("unittest\0" + stream + "\0" + prefix);

@@ -12,8 +12,12 @@ import {
   isChangeTestState,
   newChangeTestState,
   openChangeTests,
+  requiresChangeTests,
 } from "@orkestrator/protocol/change-tests";
-import type { ReviewValidationResult } from "@orkestrator/protocol/review-workflow";
+import type {
+  ReviewValidationResult,
+  ReviewValidationTestReport,
+} from "@orkestrator/protocol/review-workflow";
 import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
@@ -35,6 +39,9 @@ const EMPTY = "src/empty.test.ts";
 const PASSES = "src/passes.test.ts";
 const BROKEN = "src/broken.test.ts";
 const TEARDOWN = "src/teardown.test.ts";
+// The path of the second one ends with the path of the first.
+const TWIN = "src/twin.test.ts";
+const INNER_TWIN = "nested/src/twin.test.ts";
 const SOURCES: Record<string, string> = {
   [SKIPS]: `import { describe, test } from "bun:test";
     test.skip("one", () => {});
@@ -49,13 +56,16 @@ const SOURCES: Record<string, string> = {
   [TEARDOWN]: `import { afterAll, test } from "bun:test";
     test.skip("one", () => {});
     afterAll(() => { throw new Error("teardown"); });`,
+  [TWIN]: `export {};`,
+  [INNER_TWIN]: `import { test } from "bun:test"; test.skip("one", () => {});`,
 };
 
 const project = mkdtempSync(path.join(tmpdir(), "skipped-without-report-"));
-mkdirSync(path.join(project, "src"));
 writeFileSync(path.join(project, "package.json"), `{ "name": "throwaway" }`);
-for (const [file, source] of Object.entries(SOURCES))
+for (const [file, source] of Object.entries(SOURCES)) {
+  mkdirSync(path.join(project, path.dirname(file)), { recursive: true });
   writeFileSync(path.join(project, file), source);
+}
 
 afterEach(removeCollected);
 afterAll(() => rmSync(project, { recursive: true, force: true }));
@@ -95,7 +105,15 @@ function worked(command: string, { exitCode, ...output }: Output & { exitCode: n
 function settled(
   files: string[],
   print: (command: string) => Output & { exitCode: number },
-  rules: "required" | undefined = "required",
+  {
+    older = false,
+    change,
+  }: {
+    /** The list is from before its tests were required. */
+    older?: boolean;
+    /** Changes what was collected before it is judged. */
+    change?: (report: ReviewValidationTestReport) => void;
+  } = {},
 ) {
   const scan = scanOf({}, files);
   for (const file of scan.files) {
@@ -106,10 +124,20 @@ function settled(
     } else if (file.file.endsWith(".rs")) {
       file.runner = "cargo";
       file.run = { ...own, command: "cargo test {files}", args: [] };
+    } else if (file.file.endsWith("_test.go")) {
+      file.runner = "other";
+      file.run = { ...own, command: "go test -v {files}", args: [file.file] };
+    } else if (file.file.startsWith("pkg/")) {
+      const args = [`./${path.posix.relative("pkg", file.file)}`];
+      file.run = { ...own, cwd: "pkg", command: "bun test {files}", args };
     }
   }
   const { state } = checkTestList({
-    state: handed(list(files, { checks: [] }), "build", newChangeTestState(rules)),
+    state: handed(
+      list(files, { checks: [] }),
+      "build",
+      newChangeTestState(older ? undefined : "required"),
+    ),
     scan,
   });
   const commands: string[] = [];
@@ -119,8 +147,11 @@ function settled(
     scan,
     (command) => {
       commands.push(command);
-      results.set(command, worked(command, print(command)));
-      return results.get(command)!.result;
+      const made = worked(command, print(command));
+      // The result holds the same summary.
+      change?.(made.report);
+      results.set(command, made);
+      return made.result;
     },
     (command) => results.get(command)!.report,
   );
@@ -136,8 +167,8 @@ describe.each([
   ["names each test", false],
   ["prints only its totals", true],
 ])("a real run of Bun that %s", (_, quiet) => {
-  const ran = (files: string[], rules?: "required") =>
-    settled(files, (command) => bun(command, quiet), rules);
+  const ran = (files: string[], older = false) =>
+    settled(files, (command) => bun(command, quiet), { older });
 
   test.each([SKIPS, TODO])("%s is recorded as skipped and asks for no repair", (file) => {
     const { state, result } = ran([file]);
@@ -174,7 +205,8 @@ describe.each([
   });
 
   test("the older rules say the same of a file that skipped itself", () => {
-    const { state } = settled([SKIPS], (command) => bun(command, quiet), undefined);
+    const { state } = ran([SKIPS], true);
+    expect(requiresChangeTests(state)).toBe(false);
     expect(state.items[0]!.status).toBe("skipped");
   });
 });
@@ -189,6 +221,29 @@ describe("several files in one command", () => {
 
   test("one without a test still fails, and the one that skipped itself does not", () => {
     expect(ran([SKIPS, EMPTY])).toEqual(["skipped", "failed"]);
+  });
+
+  test("a skip does not excuse a file without a test whose path ends alike", () => {
+    expect(ran([TWIN, INNER_TWIN])).toEqual(["failed", "skipped"]);
+    expect(ran([INNER_TWIN, TWIN])).toEqual(["skipped", "failed"]);
+  });
+
+  test("a printed path is read from the command's folder, and one in a report is not", () => {
+    const files = ["pkg/a.test.ts", "pkg/pkg/a.test.ts"];
+    const { stderr } = bun(`bun test ./${INNER_TWIN}`, false);
+    const printed = { exitCode: 0, stderr: stderr!.replaceAll(INNER_TWIN, "pkg/a.test.ts") };
+    expect(settled(files, () => printed).statuses).toEqual(["failed", "skipped"]);
+    const xml = `<testsuites><testsuite name="pkg/a.test.ts" file="pkg/a.test.ts"><testcase name="one" file="pkg/a.test.ts"><skipped /></testcase></testsuite></testsuites>`;
+    expect(settled(files, () => ({ exitCode: 0, xml })).statuses).toEqual([
+      "skipped",
+      "unfinished",
+    ]);
+  });
+
+  test("a path that could be either of them speaks for neither", () => {
+    const { stderr } = bun(`bun test ./${INNER_TWIN}`, false);
+    const printed = { exitCode: 0, stderr: stderr!.replaceAll(INNER_TWIN, "twin.test.ts") };
+    expect(settled([TWIN, INNER_TWIN], () => printed).statuses).toEqual(["failed", "failed"]);
   });
 
   test("one that passed is a pass beside it", () => {
@@ -229,6 +284,45 @@ describe("a runner that exits 0 and names no file", () => {
       "skipped",
     ]);
   });
+
+  test("two files whose class or module skipped itself before its tests", () => {
+    // As Python 3.14 prints it. `Ran` leaves these out.
+    const fixtures = (...lines: string[]) => ({
+      exitCode: 0,
+      stderr: `${lines.join("\n")}\n\n${"-".repeat(70)}\nRan 0 tests in 0.000s\n\nOK (skipped=${lines.length})\n`,
+    });
+    const live = "setUpClass (tests.test_live.Live) ... skipped 'no service'";
+    const module = "setUpModule (tests.test_other) ... skipped 'no service'";
+    const files = ["tests/test_live.py", "tests/test_other.py"];
+    const other = live.replace("test_live", "test_other");
+    expect(settled(files, () => fixtures(live, other)).statuses).toEqual(["skipped", "skipped"]);
+    expect(settled(files, () => fixtures(live, module)).statuses).toEqual(["skipped", "skipped"]);
+    expect(settled(files, () => fixtures(live)).statuses).toEqual(["skipped", "failed"]);
+    const top = "setUpModule (test_top) ... skipped 'no service'";
+    expect(settled([files[0]!, "test_top.py"], () => fixtures(live, top)).statuses).toEqual([
+      "skipped",
+      "skipped",
+    ]);
+  });
+
+  test("one Go file is skipped although Go names its package", () => {
+    const go = (name: string) => () => ({
+      exitCode: 0,
+      stdout: `=== RUN   TestLive\n    live_test.go:6: no service\n--- SKIP: TestLive (0.00s)\nPASS\nok  \t${name}\t0.001s\n`,
+    });
+    const file = "pkg2/live_test.go";
+    expect(settled([file], go("command-line-arguments")).statuses).toEqual(["skipped"]);
+    // A package may be named like a file.
+    expect(settled([file], go("github.com/nats-io/nats.go")).statuses).toEqual(["skipped"]);
+    // Of two files the package does not say which one skipped itself.
+    const files = [file, "pkg2/other_test.go"];
+    expect(settled(files, go("command-line-arguments")).statuses).toEqual(["failed", "failed"]);
+  });
+
+  test("a skip in another file says nothing of the only one on the list", () => {
+    const { stderr } = bun(`bun test ./${SKIPS}`, false);
+    expect(settled([EMPTY], () => ({ exitCode: 0, stderr })).statuses).toEqual(["failed"]);
+  });
 });
 
 test("a package that runs as a whole speaks for each of its files", () => {
@@ -250,6 +344,16 @@ describe("output that is not clear keeps the failure", () => {
 
   test("a runner that exits with an error after only skips", () => {
     expect(settled([SKIPS], () => ({ ...skips, exitCode: 1 })).statuses).toEqual(["failed"]);
+  });
+
+  // The skips that are shown may hide a test that ran.
+  test.each<[string, (report: ReviewValidationTestReport) => void]>([
+    ["was cut", (report) => (report.summary!.partial = true)],
+    ["counts only a part", (report) => (report.summary!.lowerBound = true)],
+    ["leaves out a test", (report) => (report.omitted = 1)],
+  ])("an account of only skips that %s", (_, change) => {
+    expect(settled([SKIPS], () => skips).statuses).toEqual(["skipped"]);
+    expect(settled([SKIPS], () => skips, { change }).statuses).toEqual(["failed"]);
   });
 
   test("totals without the lines that count the skips", () => {

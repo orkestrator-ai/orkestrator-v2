@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { isModalDialogOpen } from "@/lib/app-shortcuts";
 
 const OpenFileSearchDialog = lazyWithPreload(
   async () => (await import("./OpenFileSearchDialog")).OpenFileSearchDialog,
@@ -43,7 +44,7 @@ export function OpenFileDialog({ enabled = true }: { enabled?: boolean } = {}) {
         event.key.toLowerCase() === "p"
       ) {
         event.preventDefault();
-        if (!open) {
+        if (!open && !isModalDialogOpen()) {
           const active = document.activeElement;
           opener.current = active instanceof HTMLElement ? active : null;
           setPendingQuery("");

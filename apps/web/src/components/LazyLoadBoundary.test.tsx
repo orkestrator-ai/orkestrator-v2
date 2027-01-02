@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { lazy, type ReactNode } from "react";
 import { lazyWithPreload } from "./lazy-with-preload";
+import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import {
   createLazyLoadFailureDiagnostic,
   isModuleLoadError,
@@ -9,6 +10,7 @@ import {
   LazyDialogLoadingFallback,
   LazyLoadBoundary,
   LazyLoadInlineErrorFallback,
+  LazyLoadOverlayErrorFallback,
   type LazyLoadFailureDiagnostic,
 } from "./LazyLoadBoundary";
 
@@ -449,6 +451,84 @@ describe("LazyLoadBoundary", () => {
     render(<LazyDialogLoadingFallback label="Loading settings…" delayMs={0} />);
 
     expect(screen.getByRole("status", { name: "Loading settings…" })).toBeTruthy();
+  });
+});
+
+describe("LazyLoadOverlayErrorFallback over an open dialog", () => {
+  const onOpenChange = mock((_open: boolean) => undefined);
+  const view = ({ failures = 0, prompt = true }: { failures?: number; prompt?: boolean }) => (
+    <>
+      {Array.from({ length: failures }, (_, index) => (
+        <LazyLoadOverlayErrorFallback
+          key={index}
+          isModuleLoadError={false}
+          onReload={() => undefined}
+          onRetry={() => undefined}
+        />
+      ))}
+      <Dialog open={prompt} onOpenChange={onOpenChange}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>SSH sign-in</DialogTitle>
+          <input aria-label="Password" />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+  const screens = () =>
+    Array.from(document.querySelectorAll<HTMLElement>("[data-load-failure-screen]"));
+  const password = () => screen.getByLabelText("Password");
+
+  test("keeps clicks and keys from the dialog, and gives focus back when it goes", () => {
+    onOpenChange.mockClear();
+    const { rerender } = render(view({}));
+    act(() => password().focus());
+    rerender(view({ failures: 1 }));
+    const [failure] = screens();
+    expect(document.activeElement).toBe(failure!);
+
+    const title = within(failure!).getByText("Something went wrong in this view");
+    fireEvent.pointerDown(title, { button: 0 });
+    fireEvent.click(title);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Focus the dialog asks for is refused, and a key that still reaches it is not its own.
+    act(() => password().focus());
+    expect(document.activeElement).toBe(failure!);
+    expect(fireEvent.keyDown(password(), { key: "Enter" })).toBe(false);
+
+    rerender(view({}));
+    expect(document.activeElement).toBe(password());
+    fireEvent.keyDown(password(), { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  test("Tab stays on the recovery buttons, and they keep their own keys", () => {
+    render(view({ failures: 1 }));
+    const [retry, reload] = ["Retry view", "Reload application"].map((name) =>
+      within(screens()[0]!).getByText(name),
+    );
+    for (const [shiftKey, button] of [
+      [false, retry],
+      [false, reload],
+      [false, retry],
+      [true, reload],
+    ] as const) {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey });
+      expect(document.activeElement).toBe(button!);
+    }
+    expect(fireEvent.keyDown(reload!, { key: "Enter" })).toBe(true);
+  });
+
+  test("keeps focus from a dialog that opens later, and passes it down a stack of failures", () => {
+    const { rerender } = render(view({ failures: 2, prompt: false }));
+    expect(document.activeElement).toBe(screens()[1]!);
+    rerender(view({ failures: 2 }));
+    expect(document.activeElement).toBe(screens()[1]!);
+    rerender(view({ failures: 1 }));
+    expect(document.activeElement).toBe(screens()[0]!);
+    rerender(view({}));
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
   });
 });
 

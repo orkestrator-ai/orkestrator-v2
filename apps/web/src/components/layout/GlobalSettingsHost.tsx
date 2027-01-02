@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { useAccountMachineStore } from "@/components/settings/account-machine";
-import { onAppShortcut } from "@/lib/app-shortcuts";
+import { isModalDialogOpen, onAppShortcut } from "@/lib/app-shortcuts";
 import { onGlobalSettingsCloseRequest, onGlobalSettingsRequest } from "@/lib/settings-navigation";
 import { useGlobalSettingsStore } from "@/stores/globalSettingsStore";
 import { LazySettingsPage } from "./lazy-settings-page";
@@ -36,7 +36,10 @@ export function GlobalSettingsHost() {
     [],
   );
   useEffect(
-    () => onAppShortcut("open-settings", () => useGlobalSettingsStore.getState().show()),
+    () =>
+      onAppShortcut("open-settings", () => {
+        if (!isModalDialogOpen()) useGlobalSettingsStore.getState().show();
+      }),
     [],
   );
   useEffect(() => onGlobalSettingsCloseRequest(closeGlobalSettings), []);

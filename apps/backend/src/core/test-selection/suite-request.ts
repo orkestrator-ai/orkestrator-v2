@@ -11,7 +11,20 @@
  * does not count, and the result says so with the sentence. A project that
  * needs an exact condition gives its rules file a `suites` rule.
  */
+import type { ChangeTestState } from "@orkestrator/protocol/change-tests";
 import { matchesAny } from "./config.js";
+import type { QuotedPassage } from "./quoted-passages.js";
+
+/** The sentences the steps quoted, to look up in the project's instructions and the ticket. */
+export function quotedRequests(state: ChangeTestState): string[] {
+  return [
+    ...new Set(
+      [state.submission, ...(state.handovers ?? []).map(({ list }) => list)].flatMap(
+        (list) => list?.fullSuiteRequest ?? [],
+      ),
+    ),
+  ];
+}
 
 export interface SuiteRequestChange {
   /** The files the change touches. */
@@ -293,7 +306,7 @@ const plain = (text: string): string =>
  * `passage` is the paragraph or list item that holds it. A list item is read
  * with the line that introduces its list.
  */
-export function sentenceAround(quote: string, passage: { text: string; intro?: string }): string {
+export function sentenceAround(quote: string, passage: QuotedPassage): string {
   const sentences = passage.text
     .replace(/\s+/g, " ")
     .replace(LIST_MARK, "")

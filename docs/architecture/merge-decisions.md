@@ -251,7 +251,8 @@ record.
    before them. No agent can correct the list here, so what Orkestrator finds
    runs and what the list lacks is a test gap. The check carries what the
    build's ticket asks to run (`ticketChecks`), so a command the build refused
-   to run is refused here too. The results count only when the workspace is
+   to run is refused here too, and a request for the full suite that a step
+   quoted from the ticket still counts. The results count only when the workspace is
    still that clean and on the commit afterwards; otherwise they are dropped and
    run again.
 4. It settles each failure with evidence, one after another:

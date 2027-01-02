@@ -63,7 +63,12 @@ import {
 } from "./selection.js";
 import { leftOutSuiteNote, MAX_TIMED_OUT_RUNS, suiteFailureReason } from "./settle.js";
 import { mergeSuiteForms, nameForm, separateForms, strengthOf } from "./suite-forms.js";
-import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
+import {
+  asksForThisChange,
+  quotedRequests,
+  sentenceAround,
+  type SuiteRequestChange,
+} from "./suite-request.js";
 import { joinPart, runWhole, widenParts } from "./test-parts.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
 import { insideRepository, isRoutineTestCommand } from "./ticket-trust.js";
@@ -288,17 +293,6 @@ export function listedTestFiles(state: ChangeTestState): string[] {
         list.tests.filter((test) => test.kind === "file").map((test) => test.target),
       ),
     ]),
-  ];
-}
-
-/** The sentences the steps quoted, for the scan to find in the project's instructions. */
-export function quotedRequests(state: ChangeTestState): string[] {
-  return [
-    ...new Set(
-      [state.submission, ...(state.handovers ?? []).map(({ list }) => list)].flatMap(
-        (list) => list?.fullSuiteRequest ?? [],
-      ),
-    ),
   ];
 }
 
@@ -871,14 +865,25 @@ export function checkTestList(input: {
       return;
     }
     const judged = requests.map((text) => {
-      const found = scan.quotes?.find((quote) => quote.text === text);
-      const sentences = found?.passages?.length
-        ? found.passages.map((passage) => sentenceAround(text, passage))
-        : [text];
-      const asking = sentences.some((sentence) =>
+      const sameText = (quote: { text: string }): boolean => quote.text === text;
+      const found = scan.quotes?.find(sameText);
+      // Each place that holds the words may set a condition of its own, and one
+      // that asks for this change is enough.
+      const places = [
+        ...(found?.passages ?? []).map((passage) => ({
+          where: passage.file,
+          sentence: sentenceAround(text, passage),
+        })),
+        ...(ticket?.quoted?.find(sameText)?.passages ?? []).map((passage) => ({
+          where: "The ticket",
+          sentence: sentenceAround(text, passage),
+        })),
+      ];
+      if (places.length === 0) places.push({ where: found?.file ?? "", sentence: text });
+      const asking = places.find(({ sentence }) =>
         asksForThisChange(sentence, suiteChange, suiteCommands),
       );
-      return { text, file: found?.file, sentence: sentences[0]!, asking };
+      return { text, ...(asking ?? places[0]!), asking: asking !== undefined };
     });
     // The newest sentence that holds for this change is the one to show.
     const holding = judged.findLast((entry) => entry.asking);
@@ -886,11 +891,11 @@ export function checkTestList(input: {
       refuseSuite(judged.at(-1)!, listed);
       return;
     }
-    const { text: request, file } = holding;
+    const { text: request, where } = holding;
     // The one the later checks go by, whatever a newer step quoted beside it.
     submission.fullSuiteRequest = request;
-    const why = file
-      ? `${file} asks for the full suite: “${request}”`
+    const why = where
+      ? `${where} asks for the full suite: “${request}”`
       : `A step quotes this request for the full suite: “${clip(request, 400)}” ${NOT_FOUND}, so it may come from the ticket.`;
     if (!suiteCommand && listed.length === 0) {
       notCovered.push(`${why} It did not run, because no command for it is known.`);
@@ -908,15 +913,15 @@ export function checkTestList(input: {
    * that cannot run less keeps it, because nothing else would test the change.
    */
   function refuseSuite(
-    quoted: { file?: string | null; sentence: string },
+    quoted: { where: string; sentence: string },
     listed: readonly ChangeTestItem[],
   ): void {
     if (ticket?.fullSuite) return;
     const quote = `“${clip(quoted.sentence, 250)}”`;
-    const where = quoted.file
-      ? `${quoted.file} says ${quote}`
+    const said = quoted.where
+      ? `${quoted.where} says ${quote}`
       : `A step quotes ${quote} ${NOT_FOUND}.`;
-    const unasked = `${where} Nothing in the changed files shows that this asks for the full suite for this change`;
+    const unasked = `${said} Nothing in the changed files shows that this asks for the full suite for this change`;
     const runsLess =
       submission.testFilesCommand !== null ||
       scan.bunProject ||

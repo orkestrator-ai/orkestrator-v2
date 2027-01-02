@@ -13,6 +13,8 @@ import {
   sectionsFromTicketText,
   ticketSectionKeyForHeading,
 } from "@orkestrator/protocol/ticket-sections";
+import { passagesOfQuote, type QuotedPassage } from "./quoted-passages.js";
+import { quotedRequests } from "./suite-request.js";
 import { unwrapped } from "./wrappers.js";
 
 export interface TicketCheckNote {
@@ -31,6 +33,8 @@ export interface TicketChecks {
   notRunnable: TicketCheckNote[];
   /** The line that asks for the full test suite in words, without its command. */
   fullSuite?: string;
+  /** Sentences a step quoted for the full suite that stand in the ticket, with the text around each. */
+  quoted?: Array<{ text: string; passages: QuotedPassage[] }>;
   /**
    * The text comes from outside this project's board (a Linear or GitHub
    * issue), where other people write it: its commands are data until the
@@ -484,13 +488,28 @@ function isCheckPart(part: string, wrappers: readonly string[]): boolean {
   );
 }
 
-/** What a build's ticket asks to run. A Linear or GitHub issue is text other people can write. */
+/**
+ * What a build's ticket asks to run, and where it holds the sentences the build's
+ * steps quoted. A Linear or GitHub issue is text other people can write.
+ */
 export function buildTicketChecks(
-  pipeline: Pick<BuildPipeline, "source" | "taskSnapshot">,
+  pipeline: Pick<BuildPipeline, "source" | "taskSnapshot" | "changeTests">,
 ): TicketChecks {
-  return ticketNamedChecks(pipeline.taskSnapshot, {
-    external: pipeline.source !== undefined && pipeline.source.type !== "kanban",
+  const { taskSnapshot: ticket, changeTests } = pipeline;
+  const quoted = (changeTests ? quotedRequests(changeTests) : []).flatMap((text) => {
+    const passages = [
+      ticket.description,
+      ticket.acceptanceCriteria,
+      ...ticket.comments.map((comment) => comment.text),
+    ].flatMap((source) => passagesOfQuote(text, source));
+    return passages.length > 0 ? [{ text, passages: passages.slice(0, 10) }] : [];
   });
+  return {
+    ...ticketNamedChecks(ticket, {
+      external: pipeline.source !== undefined && pipeline.source.type !== "kanban",
+    }),
+    ...(quoted.length > 0 ? { quoted } : {}),
+  };
 }
 
 /**

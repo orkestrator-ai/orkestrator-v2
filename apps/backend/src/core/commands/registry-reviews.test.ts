@@ -52,6 +52,21 @@ test("scan_change_tests looks for what rules out a part of the files it is given
   expect(await scanned(root, { listed: [BIG] })).not.toHaveProperty("parts");
 });
 
+test("scan_change_tests looks up the files and folders a list names", async () => {
+  const LISTED = "src/other.test.ts";
+  const root = projectOf({
+    [LISTED]: 'import { test } from "bun:test";\ntest("other", () => {});\n',
+    "src/till.ts": "export const till = 1;\n",
+  });
+  commit(root, { "src/till.ts": "export const till = 2;\n" });
+  const found = await scanned(root, { listed: [LISTED, "src/absent.test.ts", "src/"] });
+  expect(found.files.map(({ file }) => file)).toEqual([LISTED]);
+  expect(found.missing).toEqual(["src/absent.test.ts"]);
+  expect(found.directories).toEqual([{ path: "src/", files: [LISTED] }]);
+  // Nothing but the list leads to them.
+  expect(await scanned(root, {})).toMatchObject({ files: [], missing: [], directories: [] });
+});
+
 test("scan_change_tests compares earlier results with the commits made since", async () => {
   const root = projectOf({ "src/till.ts": "export const till = 1;\n" });
   const headRef = commit(root, { "src/till.ts": "export const till = 2;\n" });
@@ -64,10 +79,11 @@ describe("a sentence a step quotes for the full suite, looked up through scan_ch
   const TEST = "src/till.test.ts";
   const EVERY = "Run the full suite on every pull request.";
   /** The list of a change to `file`, whose Build quotes this sentence. */
-  const checked = async (file: string, quote: string) => {
+  const checked = async (file: string, quote: string, others: Record<string, string> = {}) => {
     const root = projectOf({
       "AGENTS.md": `# Rules\n\n- ${EVERY}\n\nWhen the scheduler changes, run everything twice.\n`,
       [TEST]: 'import { test } from "bun:test";\ntest("till", () => {});\n',
+      ...others,
     });
     commit(root, { [file]: "export const changed = 1;\n" });
     const state = handed(list([TEST], { fullSuiteRequest: quote }));
@@ -93,6 +109,24 @@ describe("a sentence a step quotes for the full suite, looked up through scan_ch
     const named = await checked("src/scheduler.ts", quote);
     expect(named.suite).toEqual(["all"]);
     expect(named.notes).toContain("AGENTS.md asks for the full suite");
+  });
+
+  test("one file's condition does not overrule another that asks for every change", async () => {
+    const quote = "Run the full suite.";
+    const conditional = "When the scheduler changes, run the full suite.";
+    const both = await checked("src/till.ts", quote, {
+      ".github/CONTRIBUTING.md": `${conditional}\n`,
+      "AGENTS.md": `${quote}\n`,
+    });
+    expect(both.suite).toEqual(["all"]);
+    expect(both.notes).toContain(`AGENTS.md asks for the full suite: “${quote}”`);
+    expect(both.notes).not.toContain("CONTRIBUTING.md");
+    const neither = await checked("src/till.ts", quote, {
+      ".github/CONTRIBUTING.md": `${conditional}\n`,
+      "docs/testing.md": "For storage changes, run the full suite.\n",
+    });
+    expect(neither.suite).toEqual([]);
+    expect(neither.notes).toContain(`.github/CONTRIBUTING.md says “${conditional}”`);
   });
 
   test("the note says when it is not there", async () => {

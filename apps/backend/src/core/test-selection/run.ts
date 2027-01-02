@@ -43,7 +43,7 @@ import {
   stopConcerns,
   stopForCapacity,
 } from "./capacity.js";
-import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
+import { checkTestList, earlierResults, listedTestFiles } from "./checker.js";
 import { changeTestConfigFor } from "./config.js";
 import { claimConcerns, claimedNames, judgeClaims } from "./failing-tests.js";
 import { MAX_TEST_LISTS, type EnvironmentTestLists, type TestListRequest } from "./list-tests.js";
@@ -58,6 +58,7 @@ import { partialUnits, partUnits, planTestRun, runnableItems } from "./planner.j
 import { FAILURE_WAIT_MS, TEST_RUN_PREFIX } from "./run-id.js";
 import type { ChangeTestScan } from "./scanner.js";
 import { chooseParts, partFiles, partRequests, unmarkParts } from "./test-parts.js";
+import { quotedRequests } from "./suite-request.js";
 import type { TicketChecks } from "./ticket-checks.js";
 import {
   judgeAgain,

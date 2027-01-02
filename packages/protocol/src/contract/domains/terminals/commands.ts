@@ -46,7 +46,8 @@ export const TerminalDeliveryResultSchema = Schema.UndefinedOr(
 
 /**
  * A resize answer. `delivered` keeps the input answer's meaning (the PTY is
- * there); `applied` says whether the dimensions were set, which they are not
+ * there), and is also true for a known session whose shell has yet to start,
+ * which then starts with the applied size; `applied` says whether the dimensions were set, which they are not
  * when another client owns the terminal's size, and `owned` whether the caller
  * owns it now. Older backends answered `delivered` alone, or nothing.
  */

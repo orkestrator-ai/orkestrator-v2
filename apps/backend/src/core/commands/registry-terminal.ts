@@ -228,7 +228,7 @@ import {
   reviewWorktreeProbeArgs,
 } from "../review/index.js";
 import { KeyedTrailingFlight } from "../keyed-trailing-flight.js";
-import type { TerminalHistory, TerminalSessionConfig } from "../terminals/index.js";
+import type { TerminalSessionConfig } from "../terminals/index.js";
 import {
   activeAgentAccountShellEnvironment,
   applyActiveAgentAccountsForContainerTerminal,
@@ -376,12 +376,17 @@ function refreshRequested(value: unknown): boolean {
 }
 
 /**
- * One size update or claim of a container or local PTY, through the session's
- * size owner (`terminals/size-ownership.ts`). A client that does not own the
- * size has its update refused in band (`applied: false`) rather than as an
- * error, because the PTY is there and a failure would read as a dead
+ * One size update or claim of a container, local or setup terminal, through the
+ * session's size owner (`terminals/size-ownership.ts`). A client that does not
+ * own the size has its update refused in band (`applied: false`) rather than as
+ * an error, because the PTY is there and a failure would read as a dead
  * terminal. The owner resending the size it last set (a claim repeated while
  * typing) changes nothing, so the PTY and its history are left alone.
+ *
+ * A window measures its pane as soon as it has the session, often before the
+ * shell runs. That size goes through the same owner and is kept for the shell
+ * to start with (`spawnTerminalProcess`); dropping it ran the first command at
+ * the size the session was created with.
  */
 function resizeTerminalSession(
   runtime: CommandContext["runtime"],
@@ -389,40 +394,33 @@ function resizeTerminalSession(
   claim: boolean,
 ): { delivered: boolean; applied?: boolean; owned?: boolean } {
   const id = args.sessionId;
-  const terminalProcess = runtime.terminals.process(id);
-  if (!terminalProcess) return { delivered: false };
+  const { terminals } = runtime;
+  const terminalProcess = terminals.process(id);
+  // Without a PTY, a known session's shell has yet to start. A setup terminal
+  // has no session config then, and is attachable from its preparation on.
+  if (
+    !terminalProcess &&
+    !terminals.sessionConfig(id) &&
+    !isTerminalSessionAttachable({ runtime }, id)
+  ) {
+    return { delivered: false };
+  }
   const cols = asTerminalDimension(args.cols, 80);
   const rows = asTerminalDimension(args.rows, 24);
-  const decision = runtime.terminals.sizeOwnership.decide(
+  const decision = terminals.sizeOwnership.decide(
     id,
     parseTerminalSizeClientId(args.clientId),
     claim,
     { cols, rows },
-    () => terminalProcess.resize(cols, rows),
+    () => {
+      if (terminalProcess) terminalProcess.resize(cols, rows);
+      else terminals.keepStartSize(id, { cols, rows });
+    },
   );
   if (!decision.apply) return { delivered: true, applied: false, owned: false };
-  if (!decision.unchanged) {
-    resizeTerminalHistoryBestEffort(runtime.terminals.history, id, cols, rows);
-  }
+  // A kept size reaches the history when the shell starts with it.
+  if (terminalProcess && !decision.unchanged) terminals.resizeHistory(id, cols, rows);
   return { delivered: true, applied: true, owned: decision.owned };
-}
-
-function resizeTerminalHistoryBestEffort(
-  history: TerminalHistory,
-  sessionId: string,
-  cols: number,
-  rows: number,
-): void {
-  try {
-    history.resize(sessionId, cols, rows);
-  } catch {
-    // History is an optional recovery surface. If its emulator rejects an
-    // unusual geometry, release that collector without failing a PTY resize
-    // that has already succeeded.
-    void Promise.resolve()
-      .then(() => history.dispose(sessionId))
-      .catch(() => undefined);
-  }
 }
 
 /**

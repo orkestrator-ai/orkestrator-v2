@@ -725,6 +725,13 @@ the backend keeps one size owner per session
   becomes the owner. A refused update answers `{ delivered: true, applied:
   false }`: the PTY is there, so it is not a failure.
 
+A window sends its real size as soon as it has the session, often before the
+shell runs. That size follows the same rule and is kept: the shell starts with the
+last size the rule let through, not the one the session was created with, and
+its sender owns the size from then on. This holds for local, container and setup
+terminals, whose start reads it in `spawnTerminalProcess`. Only a session the
+backend does not know answers `{ delivered: false }`.
+
 Every client keeps receiving output; only the geometry is owned. The window's
 id is kept in `sessionStorage` (`apps/web/src/lib/terminal-size-client.ts`), so a
 reload is still the same client. Fresh navigations mint an id even when a

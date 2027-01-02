@@ -245,25 +245,31 @@ export function spawnTerminalProcess(
     return existing;
   }
 
+  // A window's size that arrived before this shell wins over the size the
+  // session was created with. Read here, after every await of the start.
+  const startSize = terminals.startSize(id);
+  const { cols, rows } = startSize ?? options;
+
   if (isSetupTerminalSessionId(id)) {
     logSetupTerminal("setup.pty-spawning", {
       sessionId: id,
       command,
       argCount: args.length,
       cwd: options.cwd ?? null,
-      cols: options.cols,
-      rows: options.rows,
+      cols,
+      rows,
     });
   }
 
   const terminalProcess = spawnPty(command, args, {
-    cols: options.cols,
-    rows: options.rows,
+    cols,
+    rows,
     cwd: options.cwd,
     env: terminalEnv(options.env ?? withEnvironmentIsolation(process.env)),
   });
 
   terminals.registerProcess(id, terminalProcess);
+  if (startSize) terminals.resizeHistory(id, cols, rows);
   if (isSetupTerminalSessionId(id)) {
     logSetupTerminal("setup.pty-spawned", {
       sessionId: id,

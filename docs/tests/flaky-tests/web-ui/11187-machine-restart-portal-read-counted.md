@@ -33,8 +33,9 @@
   had been scheduled by this file. The other files matter only as load.
 - **Fix:** the stand-in answers the store's two reads by name and refuses a command
   it does not know. A caller may swallow that error, so `afterEach` also fails with
-  the command's name. `PortalStore.cancelScheduledRefresh()` stops the timer, and
-  `afterEach` calls it. Tests that only counted requests, or did not look at them, now
+  the command's name. `PortalStore.cancelScheduledRefresh()` stops the timer
+  and drops what it was to read, so no later read takes it along, and `afterEach`
+  calls it. Tests that only counted requests, or did not look at them, now
   compare them by name.
 - **Reproduced:** yes, with the unchanged file, from `apps/web`. The starved runs
   printed the recorded difference exactly.
@@ -51,4 +52,8 @@
 - **On purpose:** `what the portal reads again after a restart was cancelled is not
   taken for a request` waits for that read. With the old stand-in it failed 5 of 5
   with `["undefined", {}]`.
-- **Stress:** the "After" column above. The full web suite was not run for this record.
+- **Guarded:** `apps/web/src/lib/portal/portal-store.test.ts` checks that a cancelled
+  read neither happens nor joins the next one. Two tests in the owning file check that
+  its teardown cancels the read and names an unknown command.
+- **Stress:** the "After" column above, measured when `cancelScheduledRefresh()` only
+  stopped the timer. The full web suite was not run for this record.

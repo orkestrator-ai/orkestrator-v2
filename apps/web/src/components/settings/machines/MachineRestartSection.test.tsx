@@ -9,7 +9,8 @@ import {
   hostUpdateJobFixture as updateJob,
 } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { invoke } from "@/lib/native/backend";
-import { portalStore } from "@/lib/portal/portal-store";
+import { portalStore, REFRESH_DEBOUNCE_MS } from "@/lib/portal/portal-store";
+import { installControlledTimeout } from "../../../../../../tests/helpers/controlled-timeout";
 import { describeMachineRestart, MachineRestartSection } from "./MachineRestartSection";
 import type { MachineEntry } from "./machine-list";
 
@@ -43,10 +44,11 @@ const idle = {
  * send these, so they are answered with nothing and not recorded as asked.
  */
 const PORTAL_READS = new Set(["get_node_status", "get_node_summaries"]);
-/** Commands `host()` does not know. The caller may swallow its error, so `afterEach` tells too. */
+/** Commands `host()` does not know. The caller may swallow its error, so `endTest` tells too. */
 let unknownCommands: string[] = [];
 
-afterEach(() => {
+/** Runs after each test; fails it when the stand-in was sent a command it does not know. */
+function endTest(): void {
   cleanup();
   mock.restore();
   // The read a test's last write scheduled must not land in the next test.
@@ -55,8 +57,12 @@ afterEach(() => {
   invokeMock.mockImplementation(() => Promise.resolve());
   const unknown = unknownCommands;
   unknownCommands = [];
-  expect(unknown, "commands the stand-in does not know").toEqual([]);
-});
+  if (unknown.length > 0) {
+    throw new Error(`The stand-in was sent commands it does not know: ${unknown.join(", ")}.`);
+  }
+}
+
+afterEach(endTest);
 
 function refuse(command: string): never {
   unknownCommands.push(command);
@@ -302,6 +308,33 @@ test("what the portal reads again after a restart was cancelled is not taken for
   );
   expect(asked).toEqual([["cancel_host_restart", { jobId: waiting.id }]]);
   expect(screen.getByRole("status").textContent).toContain("cancelled");
+});
+
+test("the read a cancelled restart scheduled ends with its test", async () => {
+  const clock = installControlledTimeout(REFRESH_DEBOUNCE_MS, { label: "the portal's read" });
+  try {
+    const waiting = restartJob({ state: "waiting-for-idle", drain: "when-idle" });
+    host(snapshot({ restart: restartStatus({ job: waiting }) }), idle, () => ({
+      state: "cancelled",
+    }));
+    await show();
+    await press(await screen.findByRole("button", { name: "Cancel restart" }));
+    await waitFor(() => expect(clock.pendingCount()).toBe(1));
+    endTest();
+    expect(clock.pendingCount()).toBe(0);
+  } finally {
+    clock.restore();
+  }
+});
+
+test("a command the stand-in does not know fails the test by name, even when its error is swallowed", async () => {
+  const { asked } = host(snapshot({ restart: restartStatus() }));
+  await expect(invokeMock("made_up_read")).rejects.toThrow("made_up_read");
+  await invokeMock("invoke_on_node", { command: "made_up_write" }).catch(() => {});
+  expect(asked).toEqual([]);
+  expect(endTest).toThrow("made_up_read, made_up_write");
+  // Told once: the next test starts clean.
+  expect(endTest).not.toThrow();
 });
 
 test("a machine that does not come back says so, with how to restart it by hand", async () => {

@@ -15,8 +15,10 @@ export async function slowEveryFrame(page: Page) {
 }
 
 /**
- * Runs the page's frame callbacks once every `ms` from here on, and leaves its
- * timers on time: a busy host whose frames come late, without the work.
+ * Runs the page's frame callbacks at least `ms` apart from here on, and leaves
+ * its timers on time: a busy host whose frames come late, without the work. Each
+ * run has a drawn frame of its own, so also on a host that draws less often than
+ * that, scroll events and layout come between two runs as they do between frames.
  */
 export async function holdFramesBack(page: Page, ms: number) {
   await page.evaluate((ms) => {
@@ -30,8 +32,11 @@ export async function holdFramesBack(page: Page, ms: number) {
     window.cancelAnimationFrame = (asked) => {
       waiting.delete(asked);
     };
-    setInterval(() => {
+    const release = () => {
       nextFrame((time) => {
+        // Only now: a timer that did not wait for this frame could ask for several
+        // runs in one.
+        setTimeout(release, ms);
         // What a callback asks for comes with the next frame.
         const last = id;
         for (const [asked, callback] of waiting) {
@@ -40,7 +45,8 @@ export async function holdFramesBack(page: Page, ms: number) {
           callback(time);
         }
       });
-    }, ms);
+    };
+    setTimeout(release, ms);
   }, ms);
 }
 

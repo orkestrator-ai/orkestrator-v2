@@ -38,11 +38,17 @@
     probably because it dispatched the overdue `scroll` event before the overdue
     timer (not traced).
 - **Regression check:** `e2e/ScrollQuiet.spec.ts`. `the wait for corrections
-  outlasts a list whose frames are held back` runs the page's frame callbacks
-  every 400 ms. With the old wait it failed 14 of 14 times in each engine, and with
-  the new one it passed 14 of 14. `the wait for corrections ends with the hold on a
-  list that has settled` checks on the page's own clock that a settled list is
-  still waited for less than 300 ms.
+  outlasts a list whose frames are held back` runs the page's frame callbacks at
+  least 400 ms apart. With the old wait it failed 14 of 14 times in each engine, and
+  with the new one it passed 14 of 14. Those runs, and the stress runs below, came
+  before the review of this fix. Until then the callbacks ran on a 400 ms interval,
+  and a machine that drew no frame for 800 ms could run them twice in one frame.
+  Now each run waits for a drawn frame of its own, which `frames held back run once
+  for each frame that is drawn` checks. Two more cases run on the page's own clock:
+  `the wait for corrections ends with the hold on a list that has settled` checks
+  that a settled list is still waited for less than 300 ms, and `a scroll during the
+  wait for corrections starts the whole hold again` that a scroll 200 ms into the
+  wait is followed by the full 250 ms.
 - **Stress:** no failure in any of these, with `--retries=0`, both engines side by
   side and 2 or 3 workers each, on 18 cores that other work shared. Each ran as
   `ORKESTRATOR_E2E_BROWSER=<engine> bunx playwright test --config

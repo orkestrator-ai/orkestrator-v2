@@ -41,7 +41,14 @@ export function coordinatorNodeContext(
  * login check on a machine whose Orkestrator could have answered.
  */
 const MACHINE_READ_RULE =
-  "Machine setup: read get_node_diagnostics before you ask the user to run a command on a machine or to restart it: how Orkestrator runs and restarts there, tools, sign-ins, failures. Leave nodeId out for this machine. Ask only about what it lists as unknown or missing.\n";
+  "Machine setup: read get_node_diagnostics before you ask the user to run a command on a machine or to restart it: how Orkestrator runs and restarts there, tools, sign-ins, failures. Leave nodeId out for this machine. Ask only about what it lists as unknown or missing. When the user asks for a restart of Orkestrator, use restart_nodes.\n";
+
+/**
+ * `list_nodes` has the processor and memory only. A machine whose disk could
+ * not keep up read as half idle there, and got more work.
+ */
+const DISK_LOAD_RULE =
+  "A busy disk counts as load just as the processor does: before you start work on a machine, read machine in its get_node_diagnostics. A high busyPercent, slow writes or long pauses mean it is busy even with an idle processor; null is unknown, not idle. It also names what the machine lacks.";
 
 /**
  * What changes when the user asks for every free machine. Coordinators kept to
@@ -70,7 +77,7 @@ function nodeRole(status: NodeStatus, connectedNodes: number): string | null {
     return (
       `Nodes: this is a command node with ${connectedNodes} connected node${connectedNodes === 1 ? "" : "s"} (list_nodes). ` +
       `Every environment and workflow tool takes an optional nodeId and works on that node's copy of this project exactly as on this one: launch_environment, launch_job, send_prompt_to_tab, send_message, the tab reads, start_build_pipeline and the Multi Review tools. ` +
-      `A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. ${SPREAD_WORK_RULE} For another node take baseBranch and baseCommit from get_launch_options with its nodeId. ` +
+      `A node the user names always wins. Otherwise work on this node unless load or OS gives a clear reason to move: list_nodes reports each machine's OS and its average CPU and RAM over 5 minutes, 1 hour and 24 hours, so pick a machine with the OS the work needs and prefer a less loaded one, weighing the recent windows most. An average whose coveredSeconds is below its windowSeconds rests on less history, and an unavailable machine's load is unknown, not idle. ${DISK_LOAD_RULE} ${SPREAD_WORK_RULE} For another node take baseBranch and baseCommit from get_launch_options with its nodeId. ` +
       `list_environments shows this project's environments on the other nodes too; calls you are told to make about work on another node already carry its nodeId. ` +
       `Tickets: this project's board syncs to every connected node with a copy, under the same ticket ids, so to build on another node create the ticket (create_ticket, optionally with its nodeId) and call start_build_pipeline with that nodeId and the ticket's id. Do not relay that work through the node's own coordinator. ` +
       `A disconnected node gets ticket changes when it reconnects, but launches, builds and reviews on it are refused, not queued. ` +

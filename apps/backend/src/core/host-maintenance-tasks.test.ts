@@ -24,7 +24,12 @@ import {
   type EnsurePinnedToolchainsOptions,
   type PinnedToolchainResult,
 } from "@orkestrator/toolchain/manager";
-import { pinnedToolchainArtifacts, type ToolchainArtifact } from "@orkestrator/toolchain/manifest";
+import {
+  PINNED_TOOLCHAIN_VERSIONS,
+  PINNED_TOOL_VERSIONS,
+  pinnedToolchainArtifacts,
+  type ToolchainArtifact,
+} from "@orkestrator/toolchain/manifest";
 import {
   envWithManagedBinaries,
   resolveAgentBinary,
@@ -35,6 +40,7 @@ import { gitHubCli, GitHubCliSelection } from "./git/index.js";
 import { HostMaintenanceError, HostMaintenanceService } from "./host-maintenance.js";
 import {
   applyGhChannel,
+  createProgressDescriber,
   ensureEnvironmentImage,
   fetchReleasePins,
   installedLatestGh,
@@ -73,7 +79,10 @@ afterEach(async () => {
 function context(): CommandContext {
   return {
     hostMaintenance: service,
-    storage: { getDataDir: () => dataDir },
+    storage: {
+      getDataDir: () => dataDir,
+      loadConfig: async () => ({ global: { enabledAgentPlatforms: ["claude", "grok"] } }),
+    },
     runtime: { gitHubCli: selection },
     resourceRoot: dataDir,
     appRoot: dataDir,
@@ -528,6 +537,8 @@ describe("toolchain repair", () => {
     expect(await readFile(path.join(before, "claude"), "utf8")).toBe("");
     // The running set's tools are asked for too, so none of them is dropped.
     expect([...(plan.mock.calls[0]?.[0].keep ?? [])].sort()).toEqual(["claude", "gh"]);
+    // The settings in effect choose the rest, not only this machine's own file.
+    expect(plan.mock.calls[0]?.[0]).toMatchObject({ platforms: ["claude", "grok"] });
     // Only the added platform's models are loaded.
     expect(refreshModels.mock.calls.map((call) => call[1])).toEqual(["grok"]);
     expect(invalidateInventory).toHaveBeenCalledTimes(1);
@@ -760,6 +771,67 @@ describe("toolchain repair", () => {
     expect(await settled(task)).toMatchObject({ state: "succeeded" });
     expect(install).toHaveBeenCalledTimes(1);
   });
+});
+
+test("the install's progress adds up the tools that download at the same time", () => {
+  const { describe } = createProgressDescriber();
+  const event = (
+    phase: "downloading" | "verifying",
+    tool: "codex" | "grok",
+    bytesReceived?: number,
+    bytesTotal?: number,
+  ) =>
+    describe({
+      phase,
+      tool,
+      completedTools: 0,
+      totalTools: 2,
+      ...(bytesTotal ? { bytesReceived, bytesTotal } : {}),
+      message: `${phase} ${tool}`,
+    });
+  const { codex, grok } = PINNED_TOOLCHAIN_VERSIONS;
+  expect(event("downloading", "codex", 0, 30_000_000)).toBe(
+    `Downloading codex ${codex}… 0% of 30 MB`,
+  );
+  const both = `Downloading codex ${codex}, grok ${grok}…`;
+  expect(event("downloading", "grok", 0, 10_000_000)).toBe(`${both} 0% of 40 MB`);
+  expect(event("downloading", "codex", 29_999_999, 30_000_000)).toBe(`${both} 74% of 40 MB`);
+  // One tool that is done does not hide that the other still downloads.
+  expect(event("downloading", "codex", 30_000_000, 30_000_000)).toBe(`${both} 75% of 40 MB`);
+  expect(event("verifying", "codex")).toBe(`${both} 75% of 40 MB`);
+  expect(event("downloading", "grok", 10_000_000, 10_000_000)).toBe(`${both} 100% of 40 MB`);
+  expect(event("verifying", "grok")).toBe("verifying grok");
+});
+
+test("a tool that is left out no longer counts in the install's progress", () => {
+  const progress = createProgressDescriber();
+  const downloading = (tool: "gh" | "grok", bytesReceived: number, bytesTotal: number) =>
+    progress.describe({
+      phase: "downloading",
+      tool,
+      completedTools: 0,
+      totalTools: 2,
+      bytesReceived,
+      bytesTotal,
+      message: `downloading ${tool}`,
+    });
+  const { gh, grok } = PINNED_TOOL_VERSIONS;
+  downloading("gh", 5_000_000, 20_000_000);
+  expect(downloading("grok", 5_000_000, 10_000_000)).toContain("gh ");
+  // Its download failed while the provider's goes on.
+  expect(progress.omit("gh")).toBe(`Downloading grok ${grok}… 50% of 10 MB`);
+  expect(downloading("grok", 10_000_000, 10_000_000)).toBe(
+    `Downloading grok ${grok}… 100% of 10 MB`,
+  );
+  const after = (phase: "verifying" | "ready") =>
+    progress.describe({ phase, completedTools: 1, totalTools: 2, message: phase });
+  expect(after("verifying")).toBe("verifying");
+
+  // It failed after everything else was here, or nobody said that it did.
+  downloading("gh", 5_000_000, 20_000_000);
+  expect(after("verifying")).toBe(`Downloading grok ${grok}, gh ${gh}… 50% of 30 MB`);
+  expect(after("ready")).toBe("ready");
+  expect(progress.omit("gh")).toBe("Checking the downloaded tools");
 });
 
 test("a toolchain repair failure becomes a durable failed task", async () => {

@@ -419,7 +419,11 @@ Tailwind's CSS unoptimized and nothing minified.
   `ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`. Each starts a fresh preview of
   `ORKESTRATOR_E2E_FIXTURE_OUT_DIR` and checks the served entry page, including
   a job-specific marker and hashed asset URLs, against the build step's SHA-256
-  (`ORKESTRATOR_E2E_FIXTURE_DIGEST`). Each job owns its build. The
+  (`ORKESTRATOR_E2E_FIXTURE_DIGEST`). Each job owns its build, and the
+  script gives Vite a cache directory of its own
+  (`ORKESTRATOR_VITE_CACHE_DIR`): Vite keeps its lock against a second build
+  or preview of one project there, so two builds in one checkout can run at
+  once. The
   Chromium interaction timing probe keeps its own config and synthetic pages.
 - Playwright refuses an occupied preview port at launch.
   Before any spec runs, global setup also checks the preview's per-run
@@ -1568,7 +1572,9 @@ The Electron specs under `e2e/agent-testing/` do the same through
 every launch, Playwright's `electron.launch` or a bare spawn of the Electron
 binary, builds its `env` there (`packagedLaunchEnvironment` calls it), which
 sets the variable to `off` unless the spec passes its own value. The runner's
-own value is ignored. Agent-test backends keep the variable
+own value is ignored. `ORKESTRATOR_AUTOMATIC_TOOL_INSTALL` is `off` there by the
+same rule, so a backend that is not agent-test flavoured does not download the
+real agent tools over a spec's fakes. Agent-test backends keep the variable
 (`AGENT_TEST_SAFE_ENV_NAMES`). `tests/unit/electron-spec-environment.test.ts`
 fails on a launch that builds its `env` any other way, including one with no
 `env` at all. Besides the leaked network (todo 7470), the probe's container
@@ -1621,10 +1627,15 @@ into every command running alongside it.
 A test that needs a port binds port 0 in the component under test and reads the
 bound port back, or keeps its own probe server bound until the port's owner
 takes over. Binding port 0, closing the server and handing the number on lets
-another process take the port first; where a component cannot bind port 0
-itself, retry on `EADDRINUSE` with `retryOnAddressInUse`
-(`@orkestrator/protocol/testing/ports`). The `released-port-rebind` source
-guard refuses new instances ([linting.md](linting.md#source-guards)).
+another process take the port first. Where a component must be told its port
+before it starts, take the number from `freeLoopbackPort` or `freeLoopbackPorts`
+and call `releaseLoopbackPorts` once the server has stopped, in `afterEach` or
+in the helper that stops it. They pick from 32000–32767, below the default
+ranges Linux and macOS assign ports from and above the blocks reserved for
+environments, and claim each port so that no other caller on the machine gets it
+until it is released or the process ends. Where the port has to come from the
+system's own range, retry on `EADDRINUSE` with `retryOnAddressInUse`. All are in `@orkestrator/protocol/testing/ports`. The
+`released-port-rebind` source guard refuses new instances ([linting.md](linting.md#source-guards)).
 
 `--parallel` isolates test files. A test that passes only after a sibling file
 has installed a mock or global is not self-contained and should be fixed. Do not
@@ -2460,9 +2471,9 @@ Applying them here:
   the launcher `childEnvironment()`, and a backend
   `isolatedBackendEnvironment(home)`, both from
   `tests/helpers/child-environment.ts`. The second also turns off the boot
-  Docker probe and refuses a portable worker's environment. Pass one even with
-  nothing to override: `Bun.spawn` without `env` hands over everything the test
-  process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
+  Docker probe and the automatic download of missing agent tools, and refuses a
+  portable worker's environment. Pass one even with nothing to override:
+  `Bun.spawn` without `env` hands over everything the test process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
 - **A fake script never waits without an end.** A test that fails early never
   writes the file its fake waits for, and a fake that the backend started leads
   its own process group, so nothing stops it: one polled for 15 hours. Take the

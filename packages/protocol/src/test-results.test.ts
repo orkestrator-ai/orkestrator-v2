@@ -351,6 +351,18 @@ describe("test results", () => {
     );
     expect(testResultsText(results)).toContain("1 failed without this change too.");
   });
+
+  test("nor is a check that fails on the target branch too", () => {
+    const check = item("check", "lint", ["r1", "check-01"], {
+      status: "failed",
+      verdict: "unrelated",
+      alreadyBroken: true,
+    });
+    const results = testResults(state([check]), [
+      run("r1", [command("check-01", { status: "failed" })]),
+    ]);
+    expect(testResultsText(results)).toContain("1 failed without this change too.");
+  });
 });
 
 describe("one command's count", () => {

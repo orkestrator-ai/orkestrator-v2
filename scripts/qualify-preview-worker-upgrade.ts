@@ -106,6 +106,8 @@ async function start(): Promise<TranscriptArtifactCapabilities> {
         XDG_STATE_HOME: path.join(scratch, "state"),
         ORKESTRATOR_DATA_DIR: dataDir,
         ORKESTRATOR_CONTROL_MCP_PORT: String(controlPort),
+        // This run needs no agent: do not download the pinned tools into it.
+        ORKESTRATOR_AUTOMATIC_TOOL_INSTALL: "off",
         ORKESTRATOR_ARTIFACT_PREVIEW_DOCKER: path.join(scratch, "docker"),
       },
       // The backend owns a private log; never print gateway credentials or logs.

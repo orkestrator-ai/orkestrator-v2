@@ -60,6 +60,9 @@ import { stopProjectGitMirrorRefreshes } from "./project-git-mirror.js";
 import type { InstalledApplicationLogging } from "@orkestrator/protocol/node/application-logging";
 import { listRunningBridgeTargets } from "./log-policy-bridges.js";
 import { startLogPolicyService } from "./log-policy-service.js";
+import { isOwnToolchainBinDir } from "@orkestrator/toolchain/layout";
+import { AutomaticToolInstaller, automaticToolInstallAllowed } from "./automatic-tool-install.js";
+import { repairHostToolchain } from "./host-toolchain-repair.js";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { goalWorkspaceFingerprint, runGoalCheck } from "./native-agent/goal-check.js";
 import { NativeAgentGoalVerifier } from "./native-agent/goal-verifier.js";
@@ -96,7 +99,7 @@ import {
   mcpRolloutLoader,
 } from "./commands/registry-mcp.js";
 import { createCommandRegistry } from "./commands/registry.js";
-import { requireGitHubToken } from "./commands/index.js";
+import { requestingTurnRuns, requireGitHubToken } from "./commands/index.js";
 import {
   scheduleMergeCleanupRecovery,
   tmuxLocalClaudeConfigDirectory,
@@ -169,7 +172,7 @@ import {
   createWorkflowSummaryReader,
   pushInlineChangesEnabled,
 } from "./push/index.js";
-import { pickInheritedGlobalSettings } from "@orkestrator/protocol/controller-settings";
+import { pickHandedDownSettings } from "@orkestrator/protocol/controller-settings";
 import type { NodeMode } from "@orkestrator/protocol/command-nodes";
 import { stoppedWorkerMailHook } from "./agent-mail-stopped-worker.js";
 import {
@@ -209,6 +212,7 @@ import type { RecurringJobKind } from "@orkestrator/protocol/recurring-work";
 import { recurringWorkMetrics, recurringDiagnosticsRegistry } from "./recurring/index.js";
 import { BackendDiagnostics } from "./backend-diagnostics.js";
 import { pauseBackgroundCheckpoints } from "./storage/index.js";
+import { createMachineCondition } from "./machine-condition/from-context.js";
 import { nativeSessionInvalidationMetrics } from "./native-session-invalidation-metrics.js";
 import { WorkAdmissionPool } from "./work-admission.js";
 import {
@@ -292,7 +296,7 @@ import { APP_VERSION, BUILD_COMMIT, DOCKER_IMAGE } from "./constants.js";
 import { type BackendProfile } from "@orkestrator/protocol/backend-profile";
 import { HostMaintenanceService } from "./host-maintenance.js";
 import { readImageStatus, readRestartImpact, readToolStatus } from "./host-maintenance-readers.js";
-import { readNodeSetup } from "./node-setup.js";
+import { readNodeSetup, readRestartFacts } from "./node-setup.js";
 import { applyGhChannel, fetchReleasePins } from "./host-maintenance-tasks.js";
 import {
   ControlMcpServer,
@@ -507,6 +511,7 @@ export class OrkestratorBackend {
   private readonly runtime: BackendRuntime;
   private readonly applicationLogging: InstalledApplicationLogging | null;
   private stopLogPolicyListener: (() => void) | null = null;
+  private automaticToolInstaller: AutomaticToolInstaller | null = null;
   private readonly environmentLifecycleDrainTimeoutMs: number;
   private readonly webAnnotationsCloseTimeoutMs: number;
   private readonly workflowResults: WorkflowResultService;
@@ -813,6 +818,7 @@ export class OrkestratorBackend {
         load: () => storage.machineLoadHistory.loadMachineLoadHistory(),
         save: (document) => storage.machineLoadHistory.saveMachineLoadHistory(document),
       },
+      alsoSample: async () => this.context.machineCondition?.sampleDisks(),
     });
     this.compatibilityPathSink = compatibilityPathUsageDatabaseSink(options.dataDir);
     compatibilityPathUsage.attach(this.compatibilityPathSink);
@@ -825,6 +831,8 @@ export class OrkestratorBackend {
       version: APP_VERSION,
       emit,
       rollbackEvidence: options.hostRollbackEvidence,
+      restart: readRestartFacts(options.runsAs, options.dataDir),
+      startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
       onCheck: (latestVersion, isCurrent) => {
         if (!latestVersion || latestVersion === APP_VERSION) return;
         void fetchReleasePins(latestVersion).then((pins) => {
@@ -1056,6 +1064,7 @@ export class OrkestratorBackend {
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
     context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
     context.readSetup = () => readNodeSetup(context);
+    context.machineCondition = createMachineCondition(context);
     this.hostMaintenance.setReaders({
       impact: () => readRestartImpact(context),
       tools: () => readToolStatus(context, this.hostMaintenance.ghChannel()),
@@ -1208,8 +1217,8 @@ export class OrkestratorBackend {
       ...((options.nodeLinks?.createSsh ?? createNodeSshFactory(options.dataDir))
         ? { createSsh: options.nodeLinks?.createSsh ?? createNodeSshFactory(options.dataDir)! }
         : {}),
-      inheritableSettings: async () =>
-        pickInheritedGlobalSettings((await storage.loadConfig()).global),
+      inheritableSettings: async () => pickHandedDownSettings((await storage.loadConfig()).global),
+      enableAgentPlatforms: (platforms) => storage.enableAgentPlatforms(platforms),
       onInheritedSettingsChanged: () => {
         storage.announceInheritedSettingsChanged();
         for (const platform of AGENT_ACCOUNT_PLATFORMS) {
@@ -1258,6 +1267,7 @@ export class OrkestratorBackend {
       portal: this.nodePortal,
       invoke: (command, args = {}) => this.invoke(command, args),
       emit,
+      requestingTurnRuns: (request) => requestingTurnRuns(context, request),
     });
     context.nodeCoordination = this.nodeCoordination;
     context.homeStatus = new HomeStatusSender(context);
@@ -4064,6 +4074,28 @@ export class OrkestratorBackend {
   }
 
   /**
+   * Installs the tool of each provider enabled here that has none, now and
+   * whenever the settings change. Called once the backend is ready, so nothing
+   * waits for it. Off where {@link automaticToolInstallAllowed} says so, and
+   * while the backend runs on a tool directory that somebody supplied.
+   */
+  startAutomaticToolInstalls(env: Readonly<NodeJS.ProcessEnv> = process.env): void {
+    if (this.shuttingDown || this.automaticToolInstaller) return;
+    if (!automaticToolInstallAllowed(env)) return;
+    const installer = new AutomaticToolInstaller({
+      storage: this.context.storage,
+      maintenance: this.hostMaintenance,
+      hasTool: (name) => resolveManagedBinary(this.context, name) !== undefined,
+      usesOwnSet: () =>
+        isOwnToolchainBinDir(this.context.storage.getDataDir(), this.context.toolchainBinDir),
+      install: (options) => repairHostToolchain(this.context, options),
+    });
+    this.automaticToolInstaller = installer;
+    this.context.pendingToolInstallRetry = () => installer.pendingRetry();
+    installer.start();
+  }
+
+  /**
    * This machine's diagnostics for its own coordinator. No other machine is
    * involved, so there is no link to prove; the gateway's token is removed
    * from the answer as it is for a linked command node.
@@ -4131,6 +4163,7 @@ export class OrkestratorBackend {
       this.stopLogPolicyListener?.();
       this.runtime.logPolicy?.stop();
     });
+    stopStepNow("automatic-tool-install", () => this.automaticToolInstaller?.stop());
     // Bounded and never rejects: a running host check removes its probe
     // network (or shutdown removes it) before the process exits.
     const reachabilitySettled = beginShutdownStep(async () => {

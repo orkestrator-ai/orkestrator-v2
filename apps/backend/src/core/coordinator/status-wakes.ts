@@ -104,6 +104,7 @@ import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { reviewTestNotice } from "./review-test-status.js";
 export { buildPipelineStatus };
 import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
+import { splitKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("coordinator");
@@ -186,6 +187,23 @@ export interface CoordinatorStatusResource {
 
 function count(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
+}
+
+/**
+ * Failed checks and limitations Orkestrator kept in a Fix report's notes, in
+ * at most `room` lines. The last line counts those without one of their own.
+ */
+function keptReportEntries(notes: unknown, room: number): string[] {
+  const { kept, count } = splitKeptEntryNotes(
+    Array.isArray(notes) ? notes.filter((note): note is string => typeof note === "string") : [],
+  );
+  const shown = kept.length <= room ? kept : kept.slice(0, room - 1);
+  return [
+    ...shown.map((entry) => boundedLine(`Left out of its report: ${entry}`)),
+    ...(shown.length < kept.length
+      ? [`Left out of its report: ${count - shown.length} more; the review shows them.`]
+      : []),
+  ];
 }
 
 /** "2 P0, 1 P1" for a structured review report's issues. */
@@ -362,7 +380,7 @@ export function multiReviewStatus(
         details: prLaunchMessage ? [`Error: ${prLaunchMessage}`] : [],
         tools: cleanReviewPr
           ? [read]
-          : [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+          : [read, `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`],
         mode: "settled",
       };
     return null;
@@ -403,27 +421,30 @@ export function multiReviewStatus(
     // A structured Address Findings completes the review and queues its PR in the same save.
     if (prLaunch?.state === "pending") return null;
     const fix = record(snapshot.addressFindingsResult) ? snapshot.addressFindingsResult : undefined;
+    const outcome = [
+      ...(fix && text(fix.summary)
+        ? [`Address Findings: ${boundedLine(fix.summary as string)}`]
+        : []),
+      ...(fix ? [`Files changed: ${count(fix.filesChanged)}`] : []),
+      ...(prLaunch?.state === "launched"
+        ? [
+            graphEngine
+              ? "The graph run opened the pull request."
+              : `PR session started${text(prLaunch.tabId) ? ` in tab ${prLaunch.tabId as string}` : ""}.`,
+          ]
+        : prLaunch
+          ? [`No PR session started${prLaunchMessage ? `: ${prLaunchMessage}` : "."}`]
+          : []),
+    ];
     return {
       key: "completed",
       state: "completed",
       tone: "success",
       terminal: true,
       headline: "completed",
-      details: [
-        ...(fix && text(fix.summary)
-          ? [`Address Findings: ${boundedLine(fix.summary as string)}`]
-          : []),
-        ...(fix ? [`Files changed: ${count(fix.filesChanged)}`] : []),
-        ...(prLaunch?.state === "launched"
-          ? [
-              graphEngine
-                ? "The graph run opened the pull request."
-                : `PR session started${text(prLaunch.tabId) ? ` in tab ${prLaunch.tabId as string}` : ""}.`,
-            ]
-          : prLaunch
-            ? [`No PR session started${prLaunchMessage ? `: ${prLaunchMessage}` : "."}`]
-            : []),
-      ],
+      // The outcome first: a notice shows a fixed number of lines, and may put
+      // the name of a connected node among them.
+      details: [...outcome, ...keptReportEntries(fix?.notes, MAX_DETAILS - 1 - outcome.length)],
       tools: [read],
       mode: "off",
     };
@@ -566,7 +587,7 @@ export function multiReviewStatus(
         return testStatus(
           addressFindingsKey,
           [],
-          [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+          [read, `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`],
         );
       }
       return {
@@ -587,7 +608,10 @@ export function multiReviewStatus(
             ? [`No PR session started${prLaunchMessage ? `: ${prLaunchMessage}` : "."}`]
             : []),
         ],
-        tools: [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+        tools: [
+          read,
+          `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`,
+        ],
         mode: "settled",
       };
     }
@@ -602,7 +626,10 @@ export function multiReviewStatus(
           ...(text(fixSession.error) ? [`Error: ${boundedLine(fixSession.error as string)}`] : []),
           ...(autoPr ? ["No PR session will start."] : []),
         ],
-        tools: [read, `open_multi_review_address_findings { "workflowId": "${workflowId}" }`],
+        tools: [
+          read,
+          `open_multi_review { "workflowId": "${workflowId}", "addressFindings": true }`,
+        ],
         mode: "settled",
       };
     }

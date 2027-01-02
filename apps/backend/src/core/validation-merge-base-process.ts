@@ -9,6 +9,10 @@ export interface MergeBaseRerunResult {
   truncated?: boolean;
   /** False when the caller cannot prove the step's process group stopped. */
   quiescent?: boolean;
+  /** The signal that ended the step, when one did. */
+  signal?: string | null;
+  /** True when the step ended but what it had started did not, so its exit code says nothing. */
+  leftovers?: boolean;
 }
 
 export type MergeBaseRerunExec = (
@@ -28,8 +32,12 @@ const path = require("node:path");
 const fs = require("node:fs");
 const [budget, script, ...args] = process.argv.slice(1);
 const bytesLimit = 1024 * 1024;
+// A process that is just ending, and a busy machine that is slow to list its
+// processes, both look like one the step left behind. Only time tells them apart.
+const leftoverGraceMs = 2_000;
 let bytes = 0, truncated = false, timedOut = false, exited = false, closed = false;
-let exitCode = null, missing = false;
+let exitCode = null, signal = null, missing = false;
+let leftoversSince, leftovers = false;
 const stdout = [], stderr = [];
 const child = spawn("bash", ["-c", script, "merge-base-rerun", ...args], {
   detached: true,
@@ -48,11 +56,11 @@ function collect(buffer) {
 child.stdout.on("data", collect(stdout));
 child.stderr.on("data", collect(stderr));
 child.on("error", error => { missing = error.code === "ENOENT"; exited = true; });
-child.on("exit", code => { exitCode = code; exited = true; });
+child.on("exit", (code, by) => { exitCode = code; if (!stopAt) signal = by; exited = true; });
 child.on("close", () => { closed = true; });
-const signalGroup = signal => {
+const signalGroup = name => {
   if (!child.pid) return;
-  try { process.kill(-child.pid, signal); } catch {}
+  try { process.kill(-child.pid, name); } catch {}
 };
 let stopAt;
 function stop() {
@@ -95,11 +103,15 @@ const timer = setInterval(() => {
     stop();
   }
   if (truncated) stop();
-  if (exited && groupAlive()) {
-    exitCode = null;
-    stop();
-  }
   const quiescent = exited && !groupAlive();
+  if (exited && !quiescent && !stopAt) {
+    leftoversSince ??= Date.now();
+    if (Date.now() - leftoversSince >= leftoverGraceMs) {
+      leftovers = true;
+      exitCode = null;
+      stop();
+    }
+  }
   if (!(quiescent && closed) && !(stopAt && Date.now() >= stopAt)) return;
   clearInterval(timer);
   child.stdout.destroy();
@@ -111,6 +123,8 @@ const timer = setInterval(() => {
     timedOut,
     truncated: truncated || !closed,
     quiescent: quiescent && closed,
+    signal,
+    leftovers,
   }));
   // Do not wait indefinitely on an unconfirmed child. The caller keeps the
   // checkout in place and will not use any of this step's observations.

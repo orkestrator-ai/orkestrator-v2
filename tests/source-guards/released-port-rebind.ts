@@ -271,8 +271,9 @@ export const releasedPortRebind: SourceGuard = {
     "Binding port 0, reading the port and closing the server hands out a port nobody holds; " +
     "another process can take it before it is bound again (flake cases 1654, 1410, 0514, " +
     "1202). Bind port 0 in the component itself and read back the bound port, keep the " +
-    "probing server bound until the port's real owner takes over, or retry on EADDRINUSE " +
-    "with retryOnAddressInUse from @orkestrator/protocol/testing/ports.",
+    "probing server bound until the port's real owner takes over, take a claimed port from " +
+    "freeLoopbackPort, or retry on EADDRINUSE with retryOnAddressInUse (both from " +
+    "@orkestrator/protocol/testing/ports).",
   appliesTo: () => true,
   // Split into literal-anchored checks: one alternation over every name is several times slower.
   mayOffend: (source) =>

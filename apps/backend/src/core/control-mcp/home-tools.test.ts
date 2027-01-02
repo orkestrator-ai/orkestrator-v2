@@ -142,6 +142,23 @@ describe("Orkestrator home credential", () => {
       expect((await rpc(side.url, side.token, "tools/list")).response.status).toBe(401);
     }
   });
+  test("a home read takes an unneeded request ID and refuses a misspelt field", async () => {
+    const { url, token } = open("main");
+    harness.overrides.set("read_orkestrator_home", () => ({ content: "test", nextOffset: null }));
+    const read = async (args: Record<string, unknown>) =>
+      (await rpc(url, token, "tools/call", { name: "read_home_file", arguments: args })).body;
+    const plain = (await read({ path: "~/sample" })).result;
+    expect(plain?.structuredContent?.content).toBe("test");
+    expect((await read({ path: "~/sample", requestId: "read-1" })).result).toEqual(plain);
+    const calls = () =>
+      harness.invocations.filter(({ command }) => command === "read_orkestrator_home").length;
+    const before = calls();
+    const refused = await read({ path: "~/sample", ofset: 5 });
+    expect(refused.result?.isError === true || refused.error !== undefined).toBe(true);
+    expect(JSON.stringify(refused)).toContain("ofset");
+    expect(JSON.stringify(refused)).toContain("Not a field of this tool. It takes");
+    expect(calls()).toBe(before);
+  });
   test("a single live conversation loses access on the very next call and regains it when enabled", async () => {
     const { url, token } = open("main");
     await withTemporaryStorage(async (storage) => {

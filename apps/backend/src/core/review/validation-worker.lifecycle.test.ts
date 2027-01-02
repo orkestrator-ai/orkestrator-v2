@@ -263,7 +263,13 @@ test("stopping one command keeps its partial output and lets the rest of the run
     command("independent", "printf independent"),
   ]);
   await control(root, run);
-  await observeUntil(root, run, (next) => next.results[0]!.status === "running", 3_000);
+  // "running" comes before the command's shell has started, so wait for its output.
+  await observeUntil(
+    root,
+    run,
+    (next) => next.results[0]!.status === "running" && next.results[0]!.lastOutputAt !== undefined,
+    5_000,
+  );
   await observeUntil(root, run, (next) => next.results[3]!.status === "passed", 3_000);
 
   // The command waiting behind the slow one is skipped before it starts.

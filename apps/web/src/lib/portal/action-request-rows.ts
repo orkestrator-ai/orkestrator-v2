@@ -18,6 +18,7 @@ export const SUPPORTED_ACTION_KINDS: ReadonlySet<string> = new Set<NodeActionReq
   "switch-agent-account",
   "answer-worker-question",
   "message-project-home",
+  "restart-machines",
 ]);
 
 /** A pending request this window cannot review: shown as a notice, never resolved here. */
@@ -76,6 +77,21 @@ function validDeletion(value: unknown): boolean {
   );
 }
 
+/** What a restart would interrupt on one machine; null when its owner could not read it. */
+function validImpact(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isRecord(value) &&
+      ["workingAgents", "waitingAgents", "activePipelines", "terminals"].every(
+        (key) => typeof value[key] === "number",
+      ) &&
+      ["unknownAgents", "containerTerminals"].every(
+        (key) => value[key] === undefined || typeof value[key] === "number",
+      ))
+  );
+}
+
 /** The data each kind's review renders, checked before it can reach a dialog. */
 function validKindData(row: Record<string, unknown>, kind: string): boolean {
   switch (kind) {
@@ -114,6 +130,20 @@ function validKindData(row: Record<string, unknown>, kind: string): boolean {
       return parseWorkerQuestionRelay(row.workerQuestion) !== null;
     case "message-project-home":
       return parseProjectHomeMessage(row.projectHomeMessage) !== null;
+    case "restart-machines": {
+      const targets = row.targets as Record<string, unknown>[];
+      const machines = isRecord(row.machineRestarts) ? row.machineRestarts.machines : null;
+      return (
+        Array.isArray(machines) &&
+        machines.length === targets.length &&
+        machines.every(
+          (machine, index) =>
+            isRecord(machine) &&
+            machine.nodeId === targets[index]!.nodeId &&
+            validImpact(machine.impact),
+        )
+      );
+    }
     case "create-project":
       return row.requestedBy === undefined || isRecord(row.requestedBy);
     default:

@@ -24,6 +24,7 @@ import {
   testsLastPipeline,
   fullMachinePipeline,
   lostRunnerPipeline,
+  notReadyPipeline,
   silentRunnerPipeline,
   twiceTestedPipeline,
   untestedPipeline,
@@ -64,6 +65,7 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   review; `tests-last-running` is in its Test step after a repair, and
  *   `tests-last-skipped` is an older one, paused on a test file that skipped
  *   itself; `tests-last-gaps` finished with checks that have no pass;
+ *   `tests-last-not-ready` finished with a check its change still breaks;
  *   `tests-last-none` needed no test; `tests-last-twice` ran a failing suite
  *   again after a fix; `tests-last-waiting` waits for a full machine, and
  *   `tests-last-no-room` waited so long that its Test step did not complete;
@@ -535,6 +537,7 @@ function scenario(): BuildPipeline {
   if (name === "tests-last-silent") return base(silentRunnerPipeline(stage, at));
   if (name === "tests-last-skipped") return base(skippedTestPipeline(stage, at));
   if (name === "tests-last-gaps") return base(gapTestPipeline(stage, at));
+  if (name === "tests-last-not-ready") return base(notReadyPipeline(stage, at));
   if (name === "tests-last-none") return base(untestedPipeline(stage, at));
   if (name === "tests-last-twice") return base(twiceTestedPipeline(stage, at));
   if (name === "reviewer-rerun") return reviewerRerun();

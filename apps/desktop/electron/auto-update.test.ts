@@ -456,6 +456,16 @@ describe("remote update staging", () => {
     expect(harness.updater.quitAndInstall).toHaveBeenCalledWith(true, true);
   });
 
+  test("a plain restart goes into the update that is already downloaded, if there is one", async () => {
+    const harness = createHarness();
+    expect(await harness.controller.restartIntoStaged()).toBe(false);
+    expect(harness.updater.quitAndInstall).not.toHaveBeenCalled();
+    downloading(harness, "2.20.0");
+    await harness.controller.stageForRemote();
+    expect(await harness.controller.restartIntoStaged()).toBe(true);
+    expect(harness.updater.quitAndInstall).toHaveBeenCalledWith(true, true);
+  });
+
   test("a failed check is reported with its error", async () => {
     const harness = createHarness(new Error("offline"));
     await harness.controller.checkSilently();

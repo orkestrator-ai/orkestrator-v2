@@ -51,7 +51,7 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
       unavailable: "Auto-update could not be set up in this session.",
       "update.failed":
         "electron-updater reported an update error. Transient check failures are warnings.",
-      "standalone.restarting": "A standalone backend is restarting into a new version.",
+      "standalone.restarting": "A standalone backend is restarting, usually into a new version.",
     },
   },
 });

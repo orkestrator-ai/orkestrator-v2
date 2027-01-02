@@ -6,8 +6,9 @@
  * a new required field, and an argument the current parser refuses).
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AdapterList } from "@orkestrator/protocol/contract/client-adapters";
@@ -38,6 +39,7 @@ import type { RetirementSchedule } from "../../scripts/contract-ci-retirements";
 import {
   checkSchemaStore,
   documentDigest,
+  findSchemaInHistory,
   importableSchemaNode,
   isUnconstrainedRefusal,
   loadFixtureGenerator,
@@ -60,6 +62,7 @@ import {
   type ReleaseContract,
   type ReleaseIndex,
 } from "../../scripts/contract-snapshots";
+import { withoutRepositoryVariables } from "../../scripts/test-prove-checkout";
 
 // One test loads the real registry in a sandboxed child process.
 setDefaultTimeout(30_000);
@@ -865,6 +868,283 @@ describe("argument schemas", () => {
     );
     expect(report.failures.map((failure) => failure.releases)).toEqual([["2.40.0"]]);
     expect(report.failures[0]!.message).toContain("record_domain_adapter_usage");
+  });
+});
+
+describe("a missing schema that a release still needs", () => {
+  const released = objectSchema({ to: { type: "string" } }, ["to"]);
+  const replacement = objectSchema({ to: { type: "string" }, body: { type: "string" } }, ["to"]);
+  const digest = documentDigest(released);
+  const needed = new Map([[digest, ["send (2.40.0)"]]]);
+  const file = `packages/protocol/contracts/${schemaStoreFile(digest)}`;
+
+  function run(cwd: string, command: string, args: readonly string[]): string {
+    const result = spawnSync(command, args, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...withoutRepositoryVariables(process.env),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    if (result.status !== 0) throw new Error(`${command} ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout.trim();
+  }
+
+  async function repository() {
+    const dir = await temporaryDir();
+    const contracts = path.join(dir, "packages/protocol/contracts");
+    await mkdir(contracts, { recursive: true });
+    const git = (...args: string[]) =>
+      run(dir, "git", [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        ...args,
+      ]);
+    const commit = (message: string) => {
+      git("add", "-A");
+      git("commit", "-q", "--allow-empty", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "main");
+    return { dir, contracts, git, commit };
+  }
+
+  function restoreCommand(problems: readonly string[]): string {
+    const command = /`(git restore [^`]+)`/u.exec(problems.join("\n"))?.[1];
+    if (command === undefined) throw new Error(`no restore command in: ${problems.join("\n")}`);
+    return command;
+  }
+
+  test("names the file and a command that makes the check pass", async () => {
+    const { dir, contracts, commit } = await repository();
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    expect(writeSchemaStore(contracts, [replacement], []).removed).toEqual([
+      schemaStoreFile(digest),
+    ]);
+    commit("replace the schema");
+
+    const problems = checkSchemaStore(contracts, needed);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`${file} is missing`);
+    const command = restoreCommand(problems);
+    expect(command).toBe(`git restore --source=${added} -- ${file}`);
+    // The check itself restores nothing.
+    expect(existsSync(path.join(dir, file))).toBe(false);
+
+    run(dir, "sh", ["-c", command]);
+    expect(checkSchemaStore(contracts, needed)).toEqual([]);
+  });
+
+  test("finds it in the base branch of a shallow pull request merge, as in CI", async () => {
+    const { dir, contracts, git, commit } = await repository();
+    writeSchemaStore(contracts, [released], []);
+    commit("add the schema");
+    git("switch", "-q", "-c", "feature");
+    writeSchemaStore(contracts, [replacement], []);
+    commit("replace the schema");
+    git("switch", "-q", "main");
+    const base = commit("release");
+    git("merge", "-q", "--no-ff", "-m", "merge", "feature");
+
+    const clone = path.join(await temporaryDir(), "clone");
+    git("clone", "-q", "--depth", "2", `file://${dir}`, clone);
+    const cloned = path.join(clone, "packages/protocol/contracts");
+    const command = restoreCommand(checkSchemaStore(cloned, needed));
+    expect(command).toContain(base);
+    run(clone, "sh", ["-c", command]);
+    expect(checkSchemaStore(cloned, needed)).toEqual([]);
+  });
+
+  test("finds it on a branch HEAD does not contain", async () => {
+    const { contracts, git, commit } = await repository();
+    // Keeps the directory when the branch with the schema is left.
+    await writeFile(path.join(contracts, "manifest.json"), "{}");
+    commit("start");
+    git("switch", "-q", "-c", "other");
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    git("switch", "-q", "main");
+    expect(findSchemaInHistory(contracts, digest)).toEqual({ kind: "found", commit: added });
+  });
+
+  test("skips a commit whose file does not match the digest", async () => {
+    const { dir, contracts, commit } = await repository();
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    await writeFile(path.join(dir, file), storedSchemaText(replacement));
+    commit("damage the schema");
+    await rm(path.join(dir, file));
+    commit("remove the schema");
+    expect(findSchemaInHistory(contracts, digest)).toEqual({ kind: "found", commit: added });
+  });
+
+  test("finds a signed commit when the user's Git shows signatures in the log", async () => {
+    const { contracts, git, commit } = await repository();
+    // Signs anything and, like gpg, reports a verification on standard error.
+    const gpg = path.join(await temporaryDir(), "gpg");
+    await writeFile(
+      gpg,
+      [
+        "#!/bin/sh",
+        "cat >/dev/null",
+        'case "$*" in',
+        '  *--verify*) echo "gpg: Good signature from Fixture" >&2 ;;',
+        "  *)",
+        '    echo "[GNUPG:] SIG_CREATED D" >&2',
+        '    printf -- "-----BEGIN PGP SIGNATURE-----\\n\\nZml4dHVyZQ==\\n-----END PGP SIGNATURE-----\\n"',
+        "    ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    await chmod(gpg, 0o755);
+    git("config", "gpg.program", gpg);
+    git("config", "user.signingKey", "fixture");
+    git("config", "commit.gpgSign", "true");
+    git("config", "log.showSignature", "true");
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    // The fixture shows what the search has to cope with.
+    expect(git("log", "-1", "--format=%H")).toContain("gpg: Good signature");
+    writeSchemaStore(contracts, [replacement], []);
+    commit("replace the schema");
+    expect(findSchemaInHistory(contracts, digest)).toEqual({ kind: "found", commit: added });
+  });
+
+  test("skips a commit Git cannot read, and says so when no other commit has it", async () => {
+    const { dir, contracts, git, commit } = await repository();
+    const removeBlob = async (revision: string) => {
+      const blob = git("rev-parse", `${revision}:${file}`);
+      await rm(path.join(dir, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+    };
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    await writeFile(path.join(dir, file), storedSchemaText(replacement));
+    const damaged = commit("damage the schema");
+    await rm(path.join(dir, file));
+    commit("remove the schema");
+
+    await removeBlob(damaged);
+    expect(findSchemaInHistory(contracts, digest)).toEqual({ kind: "found", commit: added });
+
+    // The commit that cannot be read may hold it, so this is not "no commit holds it".
+    await removeBlob(added);
+    expect(findSchemaInHistory(contracts, digest).kind).toBe("unavailable");
+    expect(checkSchemaStore(contracts, needed).join("\n")).toContain("Git could not be searched");
+  });
+
+  test("finds it on another branch when HEAD has no commit yet", async () => {
+    const { contracts, git, commit } = await repository();
+    writeSchemaStore(contracts, [released], []);
+    const added = commit("add the schema");
+    git("symbolic-ref", "HEAD", "refs/heads/unborn");
+    expect(findSchemaInHistory(contracts, digest)).toEqual({ kind: "found", commit: added });
+  });
+
+  test("says so and still fails when no reachable commit holds it", async () => {
+    const { dir, contracts, git, commit } = await repository();
+    commit("start");
+    commit("next");
+    const [problem, ...rest] = checkSchemaStore(contracts, needed);
+    expect(rest).toEqual([]);
+    expect(problem).toContain(`${file} is missing`);
+    expect(problem).toContain("No commit reachable in this clone holds it");
+    expect(problem).not.toContain("git restore");
+    expect(problem).not.toContain("shallow");
+
+    const clone = path.join(await temporaryDir(), "clone");
+    git("clone", "-q", "--depth", "1", `file://${dir}`, clone);
+    await mkdir(path.join(clone, "packages/protocol/contracts"), { recursive: true });
+    expect(
+      checkSchemaStore(path.join(clone, "packages/protocol/contracts"), needed).join("\n"),
+    ).toContain("git fetch --unshallow origin");
+  });
+
+  test("says when Git cannot be searched", async () => {
+    const problems = checkSchemaStore(path.join(await temporaryDir(), "absent"), needed);
+    expect(problems.join("\n")).toContain("Git could not be searched for it");
+  });
+
+  test("a schema of the current code still comes from contract:manifest", async () => {
+    const { contracts } = await repository();
+    const problems = checkSchemaStore(contracts, needed, new Set([digest])).join("\n");
+    expect(problems).toContain("run `mise run contract:manifest` and commit");
+    expect(problems).not.toContain("cannot write it");
+  });
+
+  test("runContractCi tells a release's schema from one of the current code", async () => {
+    const { dir, contracts, commit } = await repository();
+    const entry = (document: JsonSchemaDocument) => ({
+      since: 1,
+      access: "admin" as const,
+      read: false,
+      critical: [],
+      argsDigest: documentDigest(document),
+      resultDigest: "sha256:r",
+    });
+    const domains = { "node-mail": { version: 1, min: 1 } };
+    writeReleaseSnapshot(contracts, {
+      version: "2.40.0",
+      preContract: false,
+      source: "manifest",
+      commands: [["send", { domain: "node-mail", entry: entry(released) }]],
+      domains,
+    });
+    writeReleaseIndex(
+      contracts,
+      index([{ version: "2.40.0", publishedAt: "2026-12-01T00:00:00Z" }]),
+    );
+    await writeFile(
+      path.join(contracts, "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        domains,
+        commands: { send: { domain: "node-mail", ...entry(replacement) } },
+      }),
+    );
+    await writeFile(
+      path.join(contracts, "adapters.json"),
+      JSON.stringify(adapterList({ "node-mail": { current: 1, adapters: [1] } })),
+    );
+    await mkdir(path.join(dir, "docs/architecture"), { recursive: true });
+    await writeFile(
+      path.join(dir, "docs/architecture/version-compatibility.md"),
+      [...HEADER, ""].join("\n"),
+    );
+    // Git has both schemas, so only the current digests decide the advice.
+    writeSchemaStore(contracts, [released, replacement], []);
+    const added = commit("add both schemas");
+    const currentFile = schemaStoreFile(documentDigest(replacement));
+    await rm(path.join(dir, file));
+    await rm(path.join(contracts, currentFile));
+
+    const lines: string[] = [];
+    const status = await runContractCi({
+      root: dir,
+      now: new Date("2026-12-10T12:00:00Z"),
+      stage2: false,
+      counterIds: [],
+      legacyCapabilityCommands: {},
+      oneTimeFloor: null,
+      log: (line) => lines.push(line),
+    });
+    expect(status).toBe(1);
+    const problems = lines
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.includes("No stored argument schema"));
+    expect(problems).toHaveLength(2);
+    const ofRelease = problems.find((line) => line.includes("send (2.40.0)"));
+    const ofCurrent = problems.find((line) => line.includes("send (current)"));
+    expect(ofRelease).toContain(`\`git restore --source=${added} -- ${file}\``);
+    expect(ofRelease).not.toContain("run `mise run contract:manifest` and commit");
+    expect(ofCurrent).toContain("run `mise run contract:manifest` and commit");
+    expect(ofCurrent).not.toContain("git restore");
   });
 });
 

@@ -40,6 +40,7 @@ import type {
   HostTask,
   HostUpdateJob,
 } from "../../../host-maintenance.js";
+import type { HostRestartJob } from "../../../host-restart.js";
 import type { MachineLoadReport, MachineLoadWindow } from "../../../machine-load.js";
 import type {
   ResourceChange,
@@ -96,6 +97,19 @@ export const HostRestartImpactSchema: ModelSchema<HostRestartImpact> =
     measuredAt: Schema.String,
   });
 
+export const HostRestartJobSchema: ModelSchema<HostRestartJob> = modelRecord<HostRestartJob>()({
+  id: Schema.String,
+  requestId: Schema.String,
+  state: Schema.String,
+  drain: Schema.String,
+  fromStartedAt: Schema.String,
+  fromVersion: Schema.String,
+  startedAt: NullableString,
+  version: NullableString,
+  requestedAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
 export const HostMaintenanceSnapshotSchema: ModelSchema<HostMaintenanceSnapshot> =
   modelRecord<HostMaintenanceSnapshot>()({
     revision: Count,
@@ -109,11 +123,26 @@ export const HostMaintenanceSnapshotSchema: ModelSchema<HostMaintenanceSnapshot>
     ghChannel: Schema.String,
     updateChannel: Schema.String,
     impact: Schema.optionalKey(HostRestartImpactSchema),
+    restart: Schema.optionalKey(
+      Schema.Struct({
+        available: Schema.Boolean,
+        reason: NullableString,
+        byHand: NullableString,
+        startedAt: Schema.String,
+        job: Schema.NullOr(HostRestartJobSchema),
+      }),
+    ),
   });
 
 /** `request_host_update` and `cancel_host_update`: the job and the snapshot after it. */
 export const HostUpdateJobResultSchema = Schema.Struct({
   job: HostUpdateJobSchema,
+  snapshot: HostMaintenanceSnapshotSchema,
+});
+
+/** `request_host_restart` and `cancel_host_restart`: the job and the snapshot after it. */
+export const HostRestartJobResultSchema = Schema.Struct({
+  job: HostRestartJobSchema,
   snapshot: HostMaintenanceSnapshotSchema,
 });
 

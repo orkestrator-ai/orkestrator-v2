@@ -25,6 +25,7 @@ import {
   verifyReviewDiffArtifact,
   verifyValidationArtifacts,
 } from "../review/index.js";
+import type { FailedCheck } from "../validation-check-cause.js";
 import { triageValidationFailures } from "../validation-failure-triage-service.js";
 import { buildValidationReport } from "@orkestrator/protocol/validation-report";
 import { promises as fs } from "node:fs";
@@ -1083,6 +1084,12 @@ export async function generateReviewPackage(
     validationPlan?: ReviewValidationPlan;
     /** False keeps the target branch's GitHub checks out of the failure triage. */
     targetCi?: boolean;
+    /**
+     * The failed format, lint, type and guard checks to explain, by the package's
+     * command. They may run again, so only a backend caller that holds the run's own
+     * record passes them (`seal-change-tests.ts`), never a command's arguments.
+     */
+    failedChecks?: FailedCheck[];
   } = {},
 ): Promise<ReviewPackageReference> {
   const environment = await context.storage.getEnvironment(environmentId);
@@ -1250,6 +1257,10 @@ export async function generateReviewPackage(
           ]
         : [],
     ),
+    checks: {
+      addedFiles: changedFiles.flatMap(({ path, status }) => (status === "A" ? [path] : [])),
+      failed: options.failedChecks ?? [],
+    },
   });
 
   // Nothing above reads file contents, so the window this closes is short. It

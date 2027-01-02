@@ -56,6 +56,7 @@ import {
   CoordinatorSnapshotSchema,
   CoordinatorViewOutcomeSchema,
   CoordinatorWorkflowAssociationSchema,
+  MachineRestartRequestSchema,
   MultiReviewActionResultSchema,
   NullableCoordinatorEnvironmentSchema,
   NullableCoordinatorSnapshotSchema,
@@ -622,7 +623,7 @@ export const openCoordinatorMultiReviewCommand = defineCommand({
 
 /**
  * Opens a review's Address Findings tab (the coordinator tool
- * `open_multi_review_address_findings`). The backend command keeps its
+ * `open_multi_review` with `addressFindings`). The backend command keeps its
  * registered name: renaming it is a removal, which needs a coordinator domain
  * bump, and only Orkestrator itself calls it.
  */
@@ -1009,6 +1010,21 @@ export const resumeControllerMultiReviewCommand = defineCommand({
   }),
   result: ControllerMultiReviewResumeSchema,
   critical: ["keepUserPause"],
+});
+
+/** Restarts Orkestrator on machines the user named, for a coordinator (`restart_nodes`). */
+export const restartCoordinatorMachinesCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "restart_coordinator_machines",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: MachineRestartRequestSchema,
+  critical: [],
 });
 
 /** Restarts a step of a failed build pipeline. */
@@ -1483,6 +1499,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   listControllerWorkerCommandsCommand,
   runControllerWorkerCommandCommand,
   restartCoordinatorBuildPipelineStepCommand,
+  restartCoordinatorMachinesCommand,
   resumeCoordinatorMultiReviewCommand,
   resumeControllerMultiReviewCommand,
   restartControllerBuildPipelineStepCommand,

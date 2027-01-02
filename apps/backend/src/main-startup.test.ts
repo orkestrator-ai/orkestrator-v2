@@ -72,6 +72,12 @@ describe("main.ts service composition", () => {
       "exit:0",
     ]);
   });
+  test("missing agent tools are installed once ready, and never by an isolated test profile", () => {
+    const events = run("production");
+    expect(events.filter((event) => event === "tool-installs:start")).toHaveLength(1);
+    expect(events.indexOf("tool-installs:start")).toBeGreaterThan(events.indexOf("stdout:ready"));
+    expect(run("success")).not.toContain("tool-installs:start");
+  });
   test("an update's restart is recorded once, before anything stops", () => {
     const events = run("updater-restarts");
     expect(events.filter((event) => event === "planned-stop:recorded")).toHaveLength(1);

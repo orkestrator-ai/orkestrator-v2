@@ -52,6 +52,7 @@ import {
 import { parseAddressFindingsResult, type ReviewAddressFindingsResult } from "../review/index.js";
 import { type BuildPipelineProvider, ProviderUnavailableError } from "./provider.js";
 import { buildPipelineKanbanUpdate } from "./kanban-lifecycle.js";
+import { acceptedFixReport } from "./address-findings-report.js";
 import { archiveValidationRun } from "./validation-history.js";
 import { validationStallReason } from "./validation-stall.js";
 import {
@@ -240,7 +241,9 @@ export class BuildPipelineRecovery {
       );
     }
     session.structuredResultStatus = "accepted";
-    session.addressFindingsResult = boundPipelineAddressFindingsResult(addressFindingsResult);
+    session.addressFindingsResult = boundPipelineAddressFindingsResult(
+      acceptedFixReport(session, addressFindingsResult),
+    );
     this.ctx.stageWorkflowResultConsumption(pipeline, session, requestId);
     await this.stageSupervisor.startStage(pipeline, "verify", "verifying");
     await this.ctx.consumeWorkflowResult(pipeline, session, requestId);

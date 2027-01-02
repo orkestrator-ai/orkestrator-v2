@@ -1,3 +1,4 @@
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import {
   changeTests,
@@ -47,8 +48,17 @@ export function testsLastPipeline(
         complete: true,
         summary: "Rounded totals per line instead of per invoice.",
         filesChanged: ["src/totals.ts", "tests/unit/totals.test.ts"],
-        commandsRun: [],
-        notes: [],
+        commandsRun: [
+          {
+            command: "bun test tests/unit/totals.test.ts",
+            result: "passed",
+            summary: "12 passed.",
+          },
+        ],
+        notes: [
+          `${KEPT_ENTRY_NOTE_PREFIX}failed check \`bun test tests/browser/invoice.test.ts\` (The browser did not start.)`,
+          "The old rounding helper stays for the archive import.",
+        ],
         limitations: [],
       },
     }),
@@ -219,6 +229,39 @@ export function gapTestPipeline(
       gap: "Every test in this file skipped itself.",
     })),
   );
+  return {
+    ...testsLastPipeline(false, stage, at),
+    testRules: "required",
+    changeTests: list,
+  };
+}
+
+/**
+ * A finished build whose change still breaks a check after the last Fix, so its
+ * pull request opened and is not ready.
+ */
+export function notReadyPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const list = changeTests({ rules: "required", status: "finished" });
+  list.items.push({
+    id: "t4",
+    kind: "check",
+    target: "bun run lint",
+    addedBy: "build",
+    reason: "Lint",
+    status: "failed",
+    verdict: "related",
+    caused: true,
+    fixAsked: true,
+    unrepaired: true,
+    headRef: list.headRef!,
+    attempts: 3,
+    durationMs: 4_100,
+    detail:
+      "Exit code 1. Its error names `src/totals.ts`, which this change added. The error: src/totals.ts:12:7: error: 'rounded' is assigned a value but never used",
+  });
   return {
     ...testsLastPipeline(false, stage, at),
     testRules: "required",

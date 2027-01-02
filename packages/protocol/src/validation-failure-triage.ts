@@ -129,6 +129,28 @@ export interface TriagedValidationFailure {
   changedPathHops?: number;
 }
 
+/**
+ * - `change`: the change made the check fail.
+ * - `target`: it fails the same way without the change, on the target branch.
+ * - `unclear`: what was tried does not tell.
+ */
+export const VALIDATION_CHECK_CAUSES = ["change", "target", "unclear"] as const;
+
+/**
+ * Why a failed format, lint, type or guard check failed. Such a check names no
+ * test, so the verdicts on tests say nothing about it
+ * (`docs/architecture/test-step.md`, "Why a check failed").
+ */
+export interface ValidationCheckCause {
+  cause: (typeof VALIDATION_CHECK_CAUSES)[number];
+  /** What was tried to find the cause and what it showed, in whole sentences. */
+  tried: string;
+  /** The lines of its output that say what is wrong, when some were recognised. */
+  error?: string;
+}
+
+export const VALIDATION_CHECK_CAUSE_TEXT_LENGTH = 250;
+
 export interface TriagedValidationCommand {
   /** Exactly the package's `validation[].command` this entry explains. */
   command: string;
@@ -145,6 +167,8 @@ export interface TriagedValidationCommand {
   unattributedReason?: string;
   /** The runner reported an error outside any test, such as one between two tests. */
   outsideTests?: true;
+  /** Only for a failed check, and only where the caller named it as one. */
+  check?: ValidationCheckCause;
 }
 
 export interface ValidationFailureTriage {
@@ -279,6 +303,18 @@ function isTriagedFailure(value: unknown): value is TriagedValidationFailure {
   );
 }
 
+export function isValidationCheckCause(value: unknown): value is ValidationCheckCause {
+  const short = (text: unknown): boolean =>
+    isBoundedText(text) && text.length <= VALIDATION_CHECK_CAUSE_TEXT_LENGTH;
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["cause", "tried", "error"]) &&
+    (VALIDATION_CHECK_CAUSES as readonly unknown[]).includes(value.cause) &&
+    short(value.tried) &&
+    (value.error === undefined || short(value.error))
+  );
+}
+
 function isTriagedCommand(value: unknown): value is TriagedValidationCommand {
   return (
     isRecord(value) &&
@@ -289,6 +325,7 @@ function isTriagedCommand(value: unknown): value is TriagedValidationCommand {
       "unattributed",
       "unattributedReason",
       "outsideTests",
+      "check",
     ]) &&
     typeof value.command === "string" &&
     value.command.length > 0 &&
@@ -298,7 +335,8 @@ function isTriagedCommand(value: unknown): value is TriagedValidationCommand {
     isCount(value.omittedFailures) &&
     typeof value.unattributed === "boolean" &&
     (value.unattributedReason === undefined || isBoundedText(value.unattributedReason)) &&
-    (value.outsideTests === undefined || value.outsideTests === true)
+    (value.outsideTests === undefined || value.outsideTests === true) &&
+    (value.check === undefined || isValidationCheckCause(value.check))
   );
 }
 

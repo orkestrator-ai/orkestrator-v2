@@ -237,6 +237,145 @@ describe("Codex app-server configuration", () => {
     expect(JSON.stringify(overrides)).not.toContain("project-secret");
   });
 
+  test("points a coordinator's Git at empty settings, and no other session's", () => {
+    const overrides = codexAppServerConfigOverrides(COORDINATOR_ENV);
+    expect(overrides).toMatchObject({
+      "shell_environment_policy.set.GIT_CONFIG_GLOBAL": '"/dev/null"',
+      "shell_environment_policy.set.GIT_CONFIG_NOSYSTEM": '"1"',
+    });
+    // It replaces reading the user's file; it does not grant it.
+    expect(overrides["permissions.coordinator-conversation-1.filesystem"]).not.toContain(
+      ".gitconfig",
+    );
+    expect(Object.keys(codexAppServerConfigOverrides({})).join()).not.toContain("GIT_CONFIG");
+  });
+
+  const GIT_FOLDER = "/Applications/Xcode.app/Contents/Developer/usr/bin";
+
+  test("puts the developer tools' Git first for a coordinator on macOS", () => {
+    const env = { ...COORDINATOR_ENV, PATH: "/usr/bin:/bin" };
+    const plain = codexAppServerConfigOverrides(env, "darwin");
+    const found = codexAppServerConfigOverrides(env, "darwin", {
+      directory: GIT_FOLDER,
+      launcher: false,
+    });
+    // Nothing else changes, the permission profile included.
+    expect(found).toEqual({
+      ...plain,
+      "shell_environment_policy.set.PATH": `"${GIT_FOLDER}:/usr/bin:/bin"`,
+      allow_login_shell: "false",
+    });
+    // Without developer tools, PATH and the login shell stay Codex's own.
+    expect(plain["shell_environment_policy.set.PATH"]).toBeUndefined();
+    expect(plain.allow_login_shell).toBeUndefined();
+
+    const launched = codexAppServerConfigOverrides(env, "darwin", {
+      directory: "/data/launcher",
+      launcher: true,
+    });
+    expect(launched).toMatchObject({
+      "shell_environment_policy.set.PATH": '"/data/launcher:/usr/bin:/bin"',
+      "shell_environment_policy.set.GIT_ATTR_NOSYSTEM": '"1"',
+    });
+    const withoutPath = codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin", {
+      directory: GIT_FOLDER,
+      launcher: false,
+    });
+    expect(withoutPath["shell_environment_policy.set.PATH"]).toBe(
+      `"${GIT_FOLDER}:/usr/bin:/bin:/usr/sbin:/sbin"`,
+    );
+  });
+
+  test("keeps a PATH the configuration excludes out of a coordinator's commands", async () => {
+    const home = await mkdtemp(join(tmpdir(), "codex-path-exclude-"));
+    const env = { ...COORDINATOR_ENV, CODEX_HOME: home, PATH: "/private-sentinel/bin:/usr/bin" };
+    const pathFor = async (pattern: string) => {
+      await writeFile(
+        join(home, "config.toml"),
+        `[shell_environment_policy]\nexclude = [${JSON.stringify(pattern)}]\n`,
+      );
+      return codexAppServerConfigOverrides(env, "darwin", {
+        directory: GIT_FOLDER,
+        launcher: false,
+      })["shell_environment_policy.set.PATH"];
+    };
+    try {
+      for (const pattern of ["PATH", "path", "PA*", "*", "?ATH"]) {
+        expect(await pathFor(pattern)).toBe(`"${GIT_FOLDER}:/usr/bin:/bin:/usr/sbin:/sbin"`);
+      }
+      // These cover other variables only: a pattern names the whole variable.
+      for (const pattern of ["PAT", "*_PATH", "P.*", "PATH?", "[P]ATH"]) {
+        expect(await pathFor(pattern)).toBe(`"${GIT_FOLDER}:/private-sentinel/bin:/usr/bin"`);
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("hides the user's ignore and attributes files from a coordinator's Git, and not the repository's", async () => {
+    const overrides = codexAppServerConfigOverrides(COORDINATOR_ENV, "darwin");
+    const prefix = "shell_environment_policy.set.";
+    const set = Object.fromEntries(
+      Object.entries(overrides)
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => [key.slice(prefix.length), JSON.parse(value) as string]),
+    );
+    expect(set).toEqual({
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      XDG_CONFIG_HOME: "/dev/null",
+    });
+
+    const root = await realpath(await mkdtemp(join(tmpdir(), "codex-git-settings-")));
+    try {
+      const home = join(root, "home");
+      const repository = join(root, "repository");
+      await mkdir(join(home, ".config", "git"), { recursive: true });
+      await mkdir(repository);
+      await writeFile(join(home, ".config", "git", "ignore"), "user-ignored.txt\n");
+      await writeFile(join(home, ".config", "git", "attributes"), "* user-attribute\n");
+      await writeFile(join(repository, "user-ignored.txt"), "");
+      await writeFile(join(repository, "repository-ignored.txt"), "");
+      await writeFile(join(repository, "ignore"), "repository-ignored.txt\n");
+      await writeFile(join(repository, "attributes"), "* repository-attribute\n");
+      const git = (...args: string[]) => {
+        const run = Bun.spawnSync(["git", "-C", repository, ...args], {
+          env: { PATH: process.env.PATH, HOME: home, ...set },
+        });
+        expect(run.stderr.toString()).toBe("");
+        expect(run.exitCode).toBe(0);
+        return run.stdout.toString();
+      };
+      git("init", "--quiet", "--initial-branch=main");
+      expect(git("status", "--short")).toContain("user-ignored.txt");
+      expect(git("check-attr", "-a", "ignore")).toBe("");
+
+      git("config", "core.excludesFile", join(repository, "ignore"));
+      git("config", "core.attributesFile", join(repository, "attributes"));
+      const status = git("status", "--short");
+      expect(status).toContain("user-ignored.txt");
+      expect(status).not.toContain("repository-ignored.txt");
+      expect(git("check-attr", "-a", "ignore")).toBe("ignore: repository-attribute: set\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("changes nothing about Git on Linux, or for a session that is no coordinator", () => {
+    const git = { directory: GIT_FOLDER, launcher: true };
+    const set = (overrides: Record<string, string>) =>
+      Object.keys(overrides).filter((key) => key.startsWith("shell_environment_policy.set."));
+    const linux = codexAppServerConfigOverrides(COORDINATOR_ENV, "linux", git);
+    expect(set(linux)).toEqual([
+      "shell_environment_policy.set.GIT_CONFIG_GLOBAL",
+      "shell_environment_policy.set.GIT_CONFIG_NOSYSTEM",
+    ]);
+    expect(linux.allow_login_shell).toBeUndefined();
+    const worker = codexAppServerConfigOverrides({}, "darwin", git);
+    expect(set(worker)).toEqual([]);
+    expect(worker.allow_login_shell).toBeUndefined();
+  });
+
   test("grants read on the conversation's attachment directory, and only when one is named", () => {
     // A coordinator's attachments are staged outside the checkout, so without
     // this grant a pasted image resolves to a path the profile denies.

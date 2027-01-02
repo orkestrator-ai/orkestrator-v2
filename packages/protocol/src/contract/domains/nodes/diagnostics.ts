@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { nodesDomain } from "./domain.js";
+import { busyProcessSchema, machineConditionSchema } from "./machine.js";
 import { nodeSetupSchema } from "./setup.js";
 
 export const NODE_LOG_LIMITS = {
@@ -30,9 +31,14 @@ export const nodeDiagnosticsSchema = Schema.Struct({
   heartbeatsOmitted: Schema.optionalKey(Schema.Number),
   /** How Orkestrator is set up there, when `setup` asked for it. */
   setup: Schema.optionalKey(nodeSetupSchema),
+  /** What it can run, its disks and the backend's pauses, when `machine` asked for it. */
+  machine: Schema.optionalKey(machineConditionSchema),
+  /** The busiest first, for `machine` with the link proof. Null: could not be read. */
+  processes: Schema.optionalKey(Schema.NullOr(Schema.Array(busyProcessSchema))),
   /**
-   * Parts left empty in an answer that `setup` asked for, and why: `link` (the
-   * caller did not prove it is an attached command node) or `unreadable`.
+   * Parts left empty in an answer that `setup` or `machine` asked for, and why:
+   * `link` (the caller did not prove it is an attached command node),
+   * `unreadable` or `not-asked` (`machineOnly`).
    */
   withheld: Schema.optionalKey(
     Schema.Struct({ reason: Schema.String, parts: Schema.Array(Schema.String) }),
@@ -95,6 +101,15 @@ export const getNodeDiagnosticsCommand = defineCommand({
      * of a refusal. A leaf that predates it ignores it.
      */
     setup: Schema.optionalKey(Schema.Boolean),
+    /**
+     * Also say what the machine can run, how its disks do and, with the link
+     * proof, which processes keep it busy. A leaf that predates it ignores it.
+     */
+    machine: Schema.optionalKey(Schema.Boolean),
+    /** Further programs and libraries to look for, by name. Nothing here is ever run. */
+    lookFor: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** With `machine`: only what it can run, its disks and pauses. Reads no log and no process. */
+    machineOnly: Schema.optionalKey(Schema.Boolean),
     /** Leave heartbeat lines out of `logs` and count them. Ignored by an older leaf. */
     omitHeartbeats: Schema.optionalKey(Schema.Boolean),
   }),

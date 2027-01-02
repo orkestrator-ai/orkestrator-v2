@@ -24,7 +24,9 @@ import {
   needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
+  unrepairedChecks,
 } from "@orkestrator/protocol/change-tests";
+import { unrepairedCheckLine } from "@orkestrator/protocol/test-gaps";
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
@@ -101,7 +103,8 @@ export const NOT_TESTED_REPORT =
   "No build pipeline or Multi Review tested this pull request. It merged on the setting alone.";
 
 /**
- * - `checks-required`: the setting is on, so GitHub's checks decide as well.
+ * - `checks-required`: the setting is on, so GitHub's checks decide as well. Auto-merge
+ *   is refused all the same at a commit whose build left a check failing.
  * - `ready`: merge now; `report` says what the merge leaves open.
  * - `testing`: affected tests run first. Nobody has to start or retry them.
  * - `refused`: it does not merge by itself.
@@ -313,7 +316,8 @@ export class MergeDecisionService {
 
   /** Whether this commit of the environment's pull request may merge now. */
   async decide(input: MergeDecisionInput): Promise<MergeDecision> {
-    if (await this.requiresChecks()) return { kind: "checks-required" };
+    if (await this.requiresChecks())
+      return (await this.refusedForCheck(input)) ?? { kind: "checks-required" };
     const { storage } = this.deps;
     const stored = await storage.getEnvironment(input.environmentId);
     if (!stored || stored.prUrl?.toLowerCase() !== input.prUrl.toLowerCase())
@@ -324,6 +328,8 @@ export class MergeDecisionService {
     const environment = onBranch(stored, headBranch);
     const evidence = await readPipelineEvidence(storage, environment);
     if (!evidence) return { kind: "ready", report: [NOT_TESTED_REPORT] };
+    if (evidence.status !== "passed" && leavesCheckFailing(evidence, input.headSha))
+      return { kind: "refused", reason: unrepairedReason(evidence), cause: "failed" };
     if (evidence.status !== "passed")
       return {
         kind: "refused",
@@ -407,7 +413,10 @@ export class MergeDecisionService {
       if (checked.updateTarget || checked.outcome === "conflict") return begin(owed, true);
     } else if (checked?.spared || (check?.headSha ?? evidence.headSha) !== input.headSha) {
       owed = "The pull request has commits the pipeline did not test.";
-    } else if (!checked && evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
+    } else if (!checked && unrepairedChecks(evidence.tests).length > 0)
+      // The build asked Fix as often as it may, so the same commit fails again.
+      return { kind: "refused", reason: unrepairedReason(evidence), cause: "failed" };
+    else if (!checked && evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0)
       return begin("A failed test runs again on its own, to see whether the change causes it.");
     if (owed) {
       // Asked again each time: a check can have started anew since the last answer.
@@ -473,6 +482,22 @@ export class MergeDecisionService {
         true,
       );
     return ready();
+  }
+
+  /**
+   * GitHub need not run a check the build left failing, so its own checks do not
+   * stop Auto-merge there. A person or a coordinator who asks for the merge
+   * themselves is shown it and decides.
+   */
+  private async refusedForCheck(input: MergeDecisionInput): Promise<MergeDecision | undefined> {
+    if (input.origin.kind !== "auto-merge") return undefined;
+    const { storage } = this.deps;
+    const environment = await storage.getEnvironment(input.environmentId);
+    if (!environment || environment.prUrl?.toLowerCase() !== input.prUrl.toLowerCase())
+      return undefined;
+    const evidence = await readPipelineEvidence(storage, onBranch(environment, input.headBranch));
+    if (!evidence || !leavesCheckFailing(evidence, input.headSha)) return undefined;
+    return { kind: "refused", reason: unrepairedReason(evidence), cause: "failed" };
   }
 
   /** The rounds with the target branch this pull request had, whichever results they followed. */
@@ -1384,12 +1409,32 @@ export function mergeReport(
   ];
 }
 
+/** Which check the build left failing, and why. */
+const unrepairedReason = ({ tests }: PipelineEvidence): string =>
+  unrepairedCheckLine(tests, PR_PIPELINE_REASON_MAX) ?? "A check still fails.";
+
+/** Whether the build tested this commit and a check still fails there because of the change. */
+const leavesCheckFailing = (evidence: PipelineEvidence, head: string): boolean =>
+  evidence.headSha === head && unrepairedChecks(evidence.tests).length > 0;
+
 export function pipelineResult(
   prUrl: string,
   evidence: PipelineEvidence,
   check: MergeCheckRecord | undefined,
   head: string | null,
 ): PrPipelineResult {
+  // First, whatever else is going on: a build that still writes its notes, or a check of
+  // commits the branch no longer has, changes nothing about the commit shown now.
+  const itsCommit = head ?? (check ? undefined : evidence.headSha);
+  const checkedItself = head !== null && (check?.headSha === head || check?.mergedFrom === head);
+  if (itsCommit && !checkedItself && leavesCheckFailing(evidence, itsCommit))
+    return {
+      status: "failed",
+      prUrl,
+      source: evidence.source,
+      headSha: itsCommit,
+      reason: unrepairedReason(evidence),
+    };
   if (evidence.status !== "passed")
     return {
       status: evidence.status,
@@ -1398,10 +1443,9 @@ export function pipelineResult(
       ...(evidence.reason ? { reason: evidence.reason } : {}),
     };
   if (!check) {
+    const current = evidence.headSha !== undefined && (head === null || head === evidence.headSha);
     const tested =
-      evidence.headSha !== undefined &&
-      (head === null || head === evidence.headSha) &&
-      !(evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0);
+      current && !(evidence.tests && blockingChangeTestFailures(evidence.tests).length > 0);
     return {
       status: tested ? "passed" : "untested",
       prUrl,

@@ -1,4 +1,5 @@
 import {
+  cancelHostRestartCommand,
   cancelHostUpdateCommand,
   getFleetUpdatePolicyCommand,
   getFleetUpdateCommand,
@@ -6,6 +7,7 @@ import {
   getHostMaintenanceCommand,
   getHostRestartImpactCommand,
   requestHostUpdateCheckCommand,
+  requestHostRestartCommand,
   requestHostUpdateCommand,
   setFleetUpdatePolicyCommand,
   setHostGhChannelCommand,
@@ -13,7 +15,7 @@ import {
   startHostImageUpdateCommand,
   startHostToolchainRepairCommand,
 } from "@orkestrator/protocol/contract/domains/system";
-import { isHostUpdateChannel } from "@orkestrator/protocol/host-maintenance";
+import { isHostUpdateChannel, type HostUpdateDrain } from "@orkestrator/protocol/host-maintenance";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import type { HostMaintenanceService } from "../host-maintenance.js";
@@ -29,6 +31,23 @@ function optionalString(value: unknown, name: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new Error(`${name} must be a string`);
   return value;
+}
+
+function drainOptions(args: { drain?: unknown; maxWaitSeconds?: unknown }): {
+  drain?: HostUpdateDrain;
+  maxWaitSeconds?: number;
+} {
+  const { drain, maxWaitSeconds } = args;
+  if (drain !== undefined && drain !== "now" && drain !== "when-idle") {
+    throw new Error("drain must be now or when-idle");
+  }
+  if (maxWaitSeconds !== undefined && typeof maxWaitSeconds !== "number") {
+    throw new Error("maxWaitSeconds must be a number");
+  }
+  return {
+    ...(drain ? { drain } : {}),
+    ...(maxWaitSeconds === undefined ? {} : { maxWaitSeconds }),
+  };
 }
 
 /**
@@ -64,23 +83,25 @@ export function registerHostMaintenanceCommands(register: CommandRegistrar): voi
   register(requestHostUpdateCheckCommand, (_args, context) => service(context).requestCheck());
   register(requestHostUpdateCommand, (args, context) => {
     const version = optionalString(args.version, "version");
-    if (args.drain !== undefined && args.drain !== "now" && args.drain !== "when-idle") {
-      throw new Error("drain must be now or when-idle");
-    }
-    if (args.maxWaitSeconds !== undefined && typeof args.maxWaitSeconds !== "number") {
-      throw new Error("maxWaitSeconds must be a number");
-    }
+    const options = drainOptions(args);
     const maintenance = service(context);
-    const job = maintenance.requestUpdate({
-      requestedVersion: version ?? null,
-      ...(args.drain ? { drain: args.drain } : {}),
-      ...(typeof args.maxWaitSeconds === "number" ? { maxWaitSeconds: args.maxWaitSeconds } : {}),
-    });
+    const job = maintenance.requestUpdate({ requestedVersion: version ?? null, ...options });
     return { job, snapshot: maintenance.snapshot() };
   });
   register(cancelHostUpdateCommand, (args, context) => {
     const maintenance = service(context);
     const job = maintenance.cancelUpdate(optionalString(args.jobId, "jobId"));
+    return { job, snapshot: maintenance.snapshot() };
+  });
+  register(requestHostRestartCommand, (args, context) => {
+    const options = drainOptions(args);
+    const maintenance = service(context);
+    const job = maintenance.requestRestart({ requestId: args.requestId, ...options });
+    return { job, snapshot: maintenance.snapshot() };
+  });
+  register(cancelHostRestartCommand, (args, context) => {
+    const maintenance = service(context);
+    const job = maintenance.cancelRestart(args.jobId);
     return { job, snapshot: maintenance.snapshot() };
   });
   register(startHostToolchainRepairCommand, (_args, context) => repairHostToolchain(context));

@@ -91,6 +91,7 @@ export {
   REVIEW_PREPARATION_OUTPUT_CONTRACT,
   type ReviewWorktreeSnapshot,
   reworkTaskPrompt,
+  FIX_REPORT_REPAIR_PRESERVE_INSTRUCTION,
   structuredReportRepairPrompt,
   verificationTaskPrompt,
   worktreeSnapshotSection,

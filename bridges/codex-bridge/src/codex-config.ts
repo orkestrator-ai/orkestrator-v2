@@ -27,7 +27,8 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 
-import { configuredShellExclusions } from "./shell-exclusions.js";
+import type { CoordinatorGit } from "./coordinator-git.js";
+import { configuredShellExclusions, shellExclusionsCover } from "./shell-exclusions.js";
 
 import { ORKESTRATOR_MCP_STARTUP_TIMEOUT_SEC } from "./engine/mcp-tool-availability.js";
 
@@ -660,6 +661,8 @@ function isLexicallyWithin(path: string, parent: string): boolean {
 export function codexAppServerConfigOverrides(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  /** `findCoordinatorGit`'s answer, which the caller looks up once. */
+  coordinatorGit?: CoordinatorGit,
 ): Record<string, string> {
   const userExclusions = configuredShellExclusions(env);
   const childLimit = resolveCodexMaxConcurrentThreads(env[CODEX_MAX_CONCURRENT_THREADS_ENV]);
@@ -708,7 +711,8 @@ export function codexAppServerConfigOverrides(
     // the path Codex is handed for a `local_image` resolves through neither the
     // workspace root nor the runtime root. Granting read on that one
     // conversation-scoped directory is what makes an attached image legible;
-    // it contains nothing but images the user attached to this conversation.
+    // it contains nothing but images the user attached to this conversation
+    // and, on some Macs, a launcher for Git (`coordinator-git.ts`).
     const attachmentRoot = env[BRIDGE_ATTACHMENT_ROOT_ENV]?.trim();
     if (
       !permissionProfile ||
@@ -844,6 +848,40 @@ export function codexAppServerConfigOverrides(
     overrides["shell_environment_policy.exclude"] = JSON.stringify([
       ...new Set([...userExclusions, ...CODEX_COORDINATOR_SHELL_EXCLUDE]),
     ]);
+    // The profile does not let a command read the user's Git settings, and where
+    // the sandbox refuses that read (macOS) Git stops with an error, whatever it
+    // was asked. Empty settings let it work and grant nothing. The system file
+    // can lie outside the readable roots too.
+    overrides["shell_environment_policy.set.GIT_CONFIG_GLOBAL"] = JSON.stringify("/dev/null");
+    overrides["shell_environment_policy.set.GIT_CONFIG_NOSYSTEM"] = JSON.stringify("1");
+    if (platform === "darwin") {
+      // Git also looks for the user's ignore and attributes files in their
+      // default place, and warns when the sandbox refuses one. Linux hides them
+      // instead, so Git finds nothing there and stays silent. Below a file there
+      // is nothing either, so this moves the default place to one that is always
+      // empty. Settings for the two files (`GIT_CONFIG_COUNT`) would outrank the
+      // repository's own. Other programs lose nothing: the profile refuses
+      // `~/.config` anyway.
+      overrides["shell_environment_policy.set.XDG_CONFIG_HOME"] = JSON.stringify("/dev/null");
+      if (coordinatorGit) {
+        // Codex applies `set` after `exclude`, so a PATH the user's
+        // configuration withholds must not come back through this one.
+        const inherited = shellExclusionsCover(userExclusions, "PATH") ? undefined : env.PATH;
+        // The backend gave this process the PATH of the user's own login shell
+        // (`fix-path.ts`), so commands still find what their profile adds.
+        overrides["shell_environment_policy.set.PATH"] = JSON.stringify(
+          [coordinatorGit.directory, inherited || "/usr/bin:/bin:/usr/sbin:/sbin"].join(":"),
+        );
+        // macOS's login profile moves the system folders, and with them the
+        // stand-in `/usr/bin/git`, to the front of PATH. Codex hides that only
+        // once it has a snapshot of the user's shell.
+        overrides.allow_login_shell = "false";
+        // The launcher's Git cannot read its own attributes file either.
+        if (coordinatorGit.launcher) {
+          overrides["shell_environment_policy.set.GIT_ATTR_NOSYSTEM"] = JSON.stringify("1");
+        }
+      }
+    }
   }
   if (rawUrl && token) {
     try {

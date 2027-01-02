@@ -441,10 +441,21 @@ describe("buildCoordinatorContext", () => {
     // the role, scope, tools and visuals lines.
     // The stored standing instruction adds a sentence to the standing-work rule
     // (2027-01-01), paid for by trimming wording elsewhere in that rule.
+    // Naming the search for a shell adds 34 (2027-01-01), paid for in the role and scope lines.
     expect(buildCoordinatorContext(longest).length).toBeLessThan(11_980);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_250);
   });
+});
+
+test("the scope line names git grep for a shell only, which some coordinators lack", () => {
+  for (const delegation of [
+    main,
+    { kind: "side", title: "Side 1", messagingEnabled: true },
+  ] as const)
+    expect(buildCoordinatorContext(input({ delegation }))).toContain(
+      "quick reads and searches (in a shell `git grep`, not `rg`).",
+    );
 });
 
 describe("the standing instruction line", () => {

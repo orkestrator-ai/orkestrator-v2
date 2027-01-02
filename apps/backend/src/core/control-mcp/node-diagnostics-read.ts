@@ -82,7 +82,7 @@ function reasonOf(error: unknown): Reason {
 
 function why(reason: Reason, timeoutMs: number): string {
   return reason === "timeout"
-    ? `that machine did not answer within ${timeoutMs / 1000} seconds. It may be busy; try again.`
+    ? `that machine did not answer within ${Math.round(timeoutMs / 100) / 10} seconds. It may be busy; try again.`
     : REASONS[reason];
 }
 
@@ -105,6 +105,30 @@ function withoutIdentity(snapshot: NodeDiagnostics): NodeDiagnostics {
       message: redactIdentity(failure.message),
       output: failure.output.map(redactIdentity),
     })),
+    ...(snapshot.machine
+      ? {
+          machine: {
+            ...snapshot.machine,
+            canRun: snapshot.machine.canRun.map((entry) => ({
+              ...entry,
+              ...(entry.note === undefined ? {} : { note: redactIdentity(entry.note) }),
+            })),
+          },
+        }
+      : {}),
+    ...(snapshot.processes
+      ? {
+          processes: snapshot.processes.map((entry) => ({
+            ...entry,
+            name: redactIdentity(entry.name),
+            belongsTo: entry.belongsTo.map((owner) => ({
+              ...owner,
+              id: owner.id && redactIdentity(owner.id),
+              name: owner.name && redactIdentity(owner.name),
+            })),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -153,6 +177,11 @@ const ONLY_DIAGNOSTICS: ReadonlySet<Reason> = new Set<Reason>([
   "bad-answer",
   "unknown",
 ]);
+const MACHINE_PART = "machine and processes: what it can run, its disks and what keeps it busy";
+const NO_MACHINE_PART = {
+  part: MACHINE_PART,
+  why: "that machine did not send it, as an older Orkestrator version does not. Update it.",
+};
 const OLDER_VERSION =
   "that machine runs an older Orkestrator version. Update it to get the rest; setup.unknown lists what is missing.";
 
@@ -182,7 +211,8 @@ function withoutOutput({ failures, ...rest }: Omit<NodeDiagnostics, "withheld">)
 
 /**
  * What a coordinator reads about one machine: how Orkestrator is set up there,
- * and its logs and failures when the machine lets this command node have them.
+ * what it can run and how its disks do, and its logs, failures and busiest
+ * processes when the machine lets this command node have them.
  * A refusal of those alone does not fail the read. The answer then has no
  * `logs` at all, so nobody takes an empty list for a quiet machine, and
  * `missing` says why.
@@ -201,7 +231,7 @@ export async function readMachineDiagnostics(
     snapshot = await readNodeDiagnosticsFrom(
       invoke,
       nodeId,
-      { ...options, setup: true, ...(heartbeats ? {} : { omitHeartbeats: true }) },
+      { ...options, setup: true, machine: true, ...(heartbeats ? {} : { omitHeartbeats: true }) },
       timeoutMs,
     );
     if (!heartbeats) snapshot = withoutHeartbeats(snapshot);
@@ -212,12 +242,16 @@ export async function readMachineDiagnostics(
   if (snapshot?.setup || nodeId === null) {
     const { withheld, ...read } = snapshot!;
     const answer = withoutOutput(read);
-    if (!withheld) return answer;
+    const older = read.machine ? [] : [NO_MACHINE_PART];
+    if (!withheld) return { ...answer, ...(older.length ? { missing: older } : {}) };
     const { logs: _, truncated: __, failures: ___, heartbeatsOmitted: ____, ...rest } = answer;
     const reason = Object.hasOwn(REASONS, withheld.reason)
       ? (withheld.reason as keyof typeof REASONS)
       : "unknown";
-    return { ...rest, missing: withheld.parts.map((part) => ({ part, why: REASONS[reason] })) };
+    return {
+      ...rest,
+      missing: [...withheld.parts.map((part) => ({ part, why: REASONS[reason] })), ...older],
+    };
   }
   const startedAt = snapshot
     ? new Date(Date.parse(snapshot.capturedAt) - snapshot.uptimeSeconds * 1000)
@@ -243,6 +277,7 @@ export async function readMachineDiagnostics(
           part,
           why: reason,
         })),
+        NO_MACHINE_PART,
         ...(setup.unknown.length ? [{ part: "some of setup", why: OLDER_VERSION }] : []),
       ],
     };
@@ -250,6 +285,6 @@ export async function readMachineDiagnostics(
   return {
     ...withoutOutput(snapshot),
     ...(setup ? { setup } : {}),
-    missing: [{ part: setup ? "some of setup" : "setup", why: OLDER_VERSION }],
+    missing: [{ part: setup ? "some of setup" : "setup", why: OLDER_VERSION }, NO_MACHINE_PART],
   };
 }

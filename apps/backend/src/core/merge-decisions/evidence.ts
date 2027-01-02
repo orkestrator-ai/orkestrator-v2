@@ -14,6 +14,7 @@ import {
   blockingChangeTestFailures,
   changeTestHoldWords,
   requiresChangeTests,
+  unrepairedChecks,
   unsettledChangeTests,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -81,6 +82,18 @@ const onlyPullRequestFailed = (pipeline: BuildPipeline): boolean =>
   pipeline.delivery?.policy !== "push-no-pr" &&
   !isCancelledBuildPipeline(pipeline);
 
+/**
+ * What a build that has not ended already knows: its Test step is over and a check
+ * still fails because of the change. Its pull request can be open by then, while the
+ * build writes its notes or waits, and that commit may not merge for it.
+ */
+function knownFailure({ changeTests }: BuildPipeline): Pick<PipelineEvidence, "headSha" | "tests"> {
+  const headSha = commit(changeTests?.headRef);
+  return changeTests && headSha && unrepairedChecks(changeTests).length > 0
+    ? { headSha, tests: changeTests }
+    : {};
+}
+
 const WITHOUT_LIST = "This is the check before a merge, which no agent takes part in.";
 
 export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence {
@@ -107,16 +120,17 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
         : {}),
     };
   }
+  const unfinished = { ...base, ...knownFailure(pipeline) };
   if (isActiveBuildPhase(pipeline.phase))
     return {
-      ...base,
+      ...unfinished,
       status: "running",
       reason: testsWait(pipeline.changeTests, "build pipeline"),
     };
   if (pipeline.phase === "paused")
-    return { ...base, status: "running", reason: "Its build pipeline is paused." };
+    return { ...unfinished, status: "running", reason: "Its build pipeline is paused." };
   return {
-    ...base,
+    ...unfinished,
     status: "failed",
     reason: isCancelledBuildPipeline(pipeline)
       ? "Its build pipeline was cancelled."

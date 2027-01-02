@@ -273,21 +273,19 @@ test("a side-agent mail credential cannot deliver remote mail", async () => {
 test("remote mutations reject foreign environments and the project checkout before dispatch", async () => {
   const { call, routed } = await setup();
   for (const environmentId of ["other-project", "project-home"]) {
-    for (const name of [
-      "start_environment",
-      "stop_environment",
-      "send_prompt_to_tab",
-      "launch_job",
-    ]) {
-      const result = await call(name, {
-        nodeId: "bk_leaf",
-        environmentId,
-        tabId: "startup-agent",
-        agent: "codex",
-        requestId: `${name}-${environmentId}`,
-        prompt: "Work",
-      });
+    for (const [name, args] of [
+      ["start_environment", {}],
+      ["stop_environment", {}],
+      [
+        "send_prompt_to_tab",
+        { tabId: "startup-agent", requestId: `prompt-${environmentId}`, prompt: "Work" },
+      ],
+      ["launch_job", { agent: "codex", requestId: `job-${environmentId}`, prompt: "Work" }],
+    ] as const) {
+      const result = await call(name, { nodeId: "bk_leaf", environmentId, ...args });
       expect(result.body.result?.isError).toBe(true);
+      // Refused for the environment, not for its arguments.
+      expect(JSON.stringify(result.body)).not.toContain("Invalid arguments");
     }
   }
   expect(routed.every((item) => item.command === "get_environment")).toBe(true);
@@ -298,18 +296,16 @@ test("remote mutations reject foreign environments and the project checkout befo
 test("remote workflow mutations reject resources from another project", async () => {
   const { call, workflows, routed } = await setup();
   workflows.set("foreign", { snapshot: { id: "foreign", projectId: "p-other", phase: "running" } });
-  for (const name of [
-    "pause_build_pipeline",
-    "resume_build_pipeline",
-    "cancel_build_pipeline",
-    "cancel_multi_review",
-  ]) {
-    const result = await call(name, {
-      nodeId: "bk_leaf",
-      pipelineId: "foreign",
-      workflowId: "foreign",
-    });
+  for (const [name, id] of [
+    ["pause_build_pipeline", { pipelineId: "foreign" }],
+    ["resume_build_pipeline", { pipelineId: "foreign" }],
+    ["cancel_build_pipeline", { pipelineId: "foreign" }],
+    ["cancel_multi_review", { workflowId: "foreign" }],
+  ] as const) {
+    const result = await call(name, { nodeId: "bk_leaf", ...id });
     expect(result.body.result?.isError).toBe(true);
+    // Refused for the project it read, not for its arguments.
+    expect(JSON.stringify(result.body)).not.toContain("Invalid arguments");
   }
   expect(
     routed.every(
@@ -362,8 +358,12 @@ test("authorized remote state changes stay on the matching project and node", as
   workflows.set("own", {
     snapshot: { id: "own", projectId: "p-leaf", environmentId: "leaf-only", phase: "running" },
   });
-  for (const name of ["pause_build_pipeline", "cancel_build_pipeline", "cancel_multi_review"]) {
-    const response = await call(name, { nodeId: "bk_leaf", pipelineId: "own", workflowId: "own" });
+  for (const [name, id] of [
+    ["pause_build_pipeline", { pipelineId: "own" }],
+    ["cancel_build_pipeline", { pipelineId: "own" }],
+    ["cancel_multi_review", { workflowId: "own" }],
+  ] as const) {
+    const response = await call(name, { nodeId: "bk_leaf", ...id });
     expect(response.body.result?.isError).not.toBe(true);
     expect(routed.some((item) => item.command === name)).toBe(true);
   }

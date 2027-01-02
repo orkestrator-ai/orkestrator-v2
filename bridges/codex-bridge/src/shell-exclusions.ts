@@ -59,6 +59,20 @@ export function configuredShellExclusions(env: NodeJS.ProcessEnv): string[] {
   return [...exclusions];
 }
 
+/**
+ * Whether one of the patterns covers a variable, as Codex matches them: the
+ * whole name, in any case, with `*` and `?` as the only wildcards.
+ */
+export function shellExclusionsCover(patterns: readonly string[], name: string): boolean {
+  return patterns.some((pattern) => {
+    const source = pattern
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*+/g, ".*")
+      .replaceAll("?", ".");
+    return new RegExp(`^${source}$`, "is").test(name);
+  });
+}
+
 function collect(config: unknown, exclusions: Set<string>): void {
   if (!config || typeof config !== "object" || Array.isArray(config)) return;
   const table = config as Record<string, unknown>;

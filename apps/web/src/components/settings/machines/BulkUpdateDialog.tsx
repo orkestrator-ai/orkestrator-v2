@@ -20,7 +20,8 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Z_FULLSCREEN_DIALOG, Z_FULLSCREEN_DIALOG_POPOVER } from "@/constants/z-index";
-import { describeRestartImpact, IDLE_WAITS } from "../HostUpdatesPanel";
+import { IDLE_WAITS } from "../HostUpdatesPanel";
+import { describeRestartImpact } from "../restart-impact";
 import { machineMaintenanceClient } from "./machine-access";
 import type { MachineEntry } from "./machine-list";
 import { MachineStatusDot } from "./machine-ui";

@@ -209,17 +209,14 @@ describe("Control MCP GitHub tools", () => {
     expect(Object.keys(tool?.inputSchema?.properties ?? {})).not.toContain("repository");
     expect(Object.keys(tool?.inputSchema?.properties ?? {})).not.toContain("projectId");
     const before = invocations.length;
-    await call("github_write", {
-      kind: "comment",
-      number: 3,
-      body: "Hello",
-      repository: "someone/else",
+    const answer = await rpc(descriptor.url, descriptor.token, "tools/call", {
+      name: "github_write",
+      arguments: { kind: "comment", number: 3, body: "Hello", repository: "someone/else" },
     });
-    // Whatever the decode does with the stray key, nothing reaches another repository.
-    for (const entry of invocations.slice(before)) {
-      expect(entry.args.repository).toBeUndefined();
-      expect(entry.args.owner).toBeUndefined();
-    }
+    expect(JSON.stringify(answer.body)).toContain("Not a field of this tool");
+    expect(invocations.slice(before).filter(({ command }) => command.includes("github"))).toEqual(
+      [],
+    );
   });
 
   test("merge binds the PR number to the authenticated coordinator", async () => {

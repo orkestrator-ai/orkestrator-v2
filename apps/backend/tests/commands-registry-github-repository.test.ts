@@ -128,6 +128,29 @@ describe("GitHub repository commands", () => {
     expect(requests).toEqual([]);
   });
 
+  test("commits are compared in the project's own repository only", async () => {
+    const compareIn = (world: ReturnType<typeof setup>, repository: string) =>
+      Promise.resolve(
+        world.commands.get("read_github_api")?.(
+          { projectId: "project-1", path: `/repos/${repository}/compare/main...feature` },
+          world.context,
+        ),
+      );
+    const world = setup();
+    // The fake answers 401: what matters is that the request was sent.
+    await expect(compareIn(world, "acme/repo")).rejects.toThrow();
+    const sent = [{ method: "GET", path: "/repos/acme/repo/compare/main...feature" }];
+    expect(world.requests).toEqual(sent);
+    await expect(compareIn(world, "other/thing")).rejects.toThrow(
+      "own repository can be compared: acme/repo",
+    );
+    expect(world.requests).toEqual(sent);
+
+    const remoteless = setup("git@example.invalid:secret/repo.git");
+    await expect(compareIn(remoteless, "acme/repo")).rejects.toThrow("has none on GitHub");
+    expect(remoteless.requests).toEqual([]);
+  });
+
   test("a GitHub failure never echoes the token", async () => {
     const { context, commands } = setup();
     const failure = await Promise.resolve(

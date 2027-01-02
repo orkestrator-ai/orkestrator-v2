@@ -32,9 +32,9 @@ import {
 import {
   askFixFor,
   handOverTests,
+  holdingChangeTests,
   needsChangeTestPass,
   newChangeTestState,
-  openChangeTests,
   requiresChangeTests,
   type ChangeTestItem,
   type ChangeTestState,
@@ -57,8 +57,10 @@ import {
   writeEnvironmentReviewArtifact,
 } from "../commands/review.js";
 import { parseReviewPackageReference } from "../review/index.js";
+import { acceptedFixReport } from "./address-findings-report.js";
 import {
   buildTicketChecks,
+  goOnUnrepaired,
   nameItems,
   recordTestGaps,
   requeueForRetry,
@@ -290,7 +292,9 @@ export class BuildPipelineTestStep {
       throw new Error(`The step handed over a malformed result: ${errorMessage(error)}`);
     }
     session.structuredResultStatus = "accepted";
-    session.implementationReport = boundPipelineAddressFindingsResult(handover.result);
+    session.implementationReport = boundPipelineAddressFindingsResult(
+      acceptedFixReport(session, handover.result),
+    );
     if (session.phase === "address-findings") {
       session.addressFindingsReportKind = PIPELINE_ADDRESS_FINDINGS_REPORT_KIND;
       session.addressFindingsResult = session.implementationReport;
@@ -442,6 +446,9 @@ export class BuildPipelineTestStep {
    * While others still wait for the machine (`waiting`) a failure goes to Fix all
    * the same, and they run against the repaired code. Nothing but Fix, or a stop
    * for the failure itself, may follow then: the change is not tested yet.
+   *
+   * A format, lint, type or guard check the change broke stops nothing once no Fix
+   * is left for it: the pull request opens, says what is wrong and is not ready.
    */
   private async finish(pipeline: BuildPipeline, waiting = false): Promise<void> {
     const state = pipeline.changeTests!;
@@ -452,7 +459,7 @@ export class BuildPipelineTestStep {
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
-    const open = openChangeTests(state).filter((item) => !waiting || item.status !== "pending");
+    const open = holdingChangeTests(state).filter((item) => !waiting || item.status !== "pending");
     // Fix has to resolve these however often they come back.
     const required = open.filter((item) =>
       strict ? needsChangeTestPass(item) : item.status !== "failed" || item.verdict === "related",
@@ -471,13 +478,18 @@ export class BuildPipelineTestStep {
       }
       await this.host.startStage(pipeline, "verify", "verifying");
     };
+    // Nothing is left that stops the build without a Fix.
+    const mayGoOn = required.every(
+      (item) => strict && item.kind === "check" && item.status === "failed",
+    );
     if (required.length === 0 && once.length === 0) {
       delete state.repair;
       await goOn();
       return;
     }
     if (state.repair && state.repair.headRef === state.headRef) {
-      if (required.length === 0) {
+      if (mayGoOn) {
+        goOnUnrepaired(required);
         await goOn();
         return;
       }
@@ -496,7 +508,8 @@ export class BuildPipelineTestStep {
       strict && required.length === 0 && once.some((item) => item.alreadyBroken !== true);
     const spent = forGaps ? (state.gapRounds ?? 0) : pipelineRoundsUsed(pipeline);
     if (spent >= pipeline.maxIterations) {
-      if (required.length === 0) {
+      if (mayGoOn) {
+        goOnUnrepaired(required);
         await goOn();
         return;
       }

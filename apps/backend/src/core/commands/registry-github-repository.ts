@@ -22,6 +22,7 @@ import {
   rerunGitHubProjectWorkflowRunCommand,
   updateGitHubProjectIssueCommand,
 } from "@orkestrator/protocol/contract/domains/pull-requests";
+import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import type { CommandContext } from "./context.js";
 import { requireGitHubProject, requireGitHubToken } from "./helpers.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
@@ -130,13 +131,14 @@ export function registerGitHubRepositoryCommands(
     ),
   );
   // Not about one repository, so a project without a GitHub remote may use it.
+  // Only a comparison of commits is held to the project's own.
   register(readGitHubApiCommand, async (args, context) => {
-    if (!(await context.storage.getProject(args.projectId))) {
-      throw new Error(`Project not found: ${args.projectId}`);
-    }
+    const project = await context.storage.getProject(args.projectId);
+    if (!project) throw new Error(`Project not found: ${args.projectId}`);
     const token = await requireGitHubToken(context);
+    const own = parseGitHubRepositoryRemote(project.gitUrl);
     try {
-      return await readGitHubApi(token, args);
+      return await readGitHubApi(token, args, undefined, own.ok ? [own.repository] : []);
     } catch (error) {
       throw gitHubFailure(error, token);
     }

@@ -70,7 +70,7 @@ export interface PortalState {
   outcomesRevision: number;
 }
 
-const REFRESH_DEBOUNCE_MS = 100;
+export const REFRESH_DEBOUNCE_MS = 100;
 
 /** Structural equality of two JSON-shaped values; the portal's state is plain data. */
 function sameData(left: unknown, right: unknown): boolean {
@@ -270,8 +270,8 @@ export class PortalStore {
       if (this.started > 0) return;
       for (const stop of this.unlisteners) stop();
       this.unlisteners = [];
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
+      // What is owed stays owed: the next read of any kind includes it.
+      this.stopRefreshTimer();
     };
   }
 
@@ -300,6 +300,24 @@ export class PortalStore {
       this.refreshTimer = null;
       void this.flush();
     }, REFRESH_DEBOUNCE_MS);
+  }
+
+  private stopRefreshTimer(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+  }
+
+  /**
+   * Drops a scheduled read: its timer, and what it was to read, which the next
+   * read would otherwise take along. A read already under way still finishes.
+   * A routed write schedules one even when nothing observes the store, so a
+   * test that writes calls this after it, or the read lands in whichever test
+   * runs next (flaky case 11187).
+   */
+  cancelScheduledRefresh(): void {
+    this.stopRefreshTimer();
+    this.fullPending = false;
+    this.pendingNodes.clear();
   }
 
   /** Read everything now. */

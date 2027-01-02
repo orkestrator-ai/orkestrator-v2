@@ -43,6 +43,7 @@ import {
   type RepositoryEntry,
 } from "@/lib/federation/environment-list";
 import { openMachineWorkspace, openRepository } from "@/lib/federation/open-workspace";
+import { noteDrawerNavigation } from "@/lib/mobile-shell";
 import {
   repositoryCoordinatorActivity,
   repositoryOpenTarget,
@@ -240,7 +241,10 @@ export function RepositoryEnvironmentList({
     const byMachine = membersInMachineOrder(entry.members, machines);
     const collapsed = collapsedFolderKeys.includes(repositoryCollapseKey(entry.key));
     const coordinatorGated = opens.machine.bound && leafMode;
-    const open = (coordinator = false) =>
+    // Each choice closes the phone drawer itself: choosing the project that is
+    // still loading changes no selection.
+    const open = (coordinator = false) => {
+      noteDrawerNavigation();
       openRepository({
         commandHasCopy: entry.allMembers.some((member) => member.machine.backendId === selfId),
         onCommandNode: opens.machine.backendId === selfId,
@@ -252,6 +256,7 @@ export function RepositoryEnvironmentList({
         coordinator,
         title: opens.name,
       });
+    };
     const create = (member: RepositoryEntry["members"][number]) =>
       member.machine.bound
         ? bound.onCreate(member.project.ref.projectId)
@@ -268,7 +273,10 @@ export function RepositoryEnvironmentList({
       machineName: opens.machine.name,
       writable: isMachineWritable(opens.machine),
       ...(coordinatorGated ? {} : { openCoordinator: () => open(true) }),
-      openBoard: () => openMachineWorkspace({ ...target, boardTab: "kanban" }),
+      openBoard: () => {
+        noteDrawerNavigation();
+        openMachineWorkspace({ ...target, boardTab: "kanban" });
+      },
       ...(githubUrl ? { openGithub: () => openWebPage(githubUrl) } : {}),
       openSettings: () => openMachineWorkspace({ ...target, dialog: "repository-settings" }),
       newEnvironment: () => create(opens),

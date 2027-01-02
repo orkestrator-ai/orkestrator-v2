@@ -187,8 +187,8 @@ export function MobileAppShellLayout({
     if (sameProject && previousSelection.selectedEnvironmentId === selectedEnvironmentId) return;
     // The chosen project's Home is selected when the backend answers
     // (`useProjectHomeActivation`). The choice itself already closed the
-    // drawer and the tools, so one that is open now was opened since. A Home
-    // the user picks in the drawer closes it through `noteDrawerNavigation`.
+    // drawer and the tools, so one that is open now was opened since. A project
+    // or Home picked in the drawer closes it through `noteDrawerNavigation`.
     if (
       sameProject &&
       selectedEnvironmentIsHome &&
@@ -207,8 +207,9 @@ export function MobileAppShellLayout({
     titleTooltipWasOpenOnPointerDownRef.current = false;
   }, [selectedNodeId, selectedEnvironmentId, selectedProjectId, selectedEnvironmentIsHome]);
 
-  // Choosing the environment already shown changes no selection; the drawer
-  // still gives way to it (a reload restores the selection, plan item 3006).
+  // Choosing the environment already shown, or the project still loading,
+  // changes no selection; the drawer still gives way to it (a reload restores
+  // the selection, plan item 3006).
   useEffect(
     () =>
       onDrawerNavigation(() => {

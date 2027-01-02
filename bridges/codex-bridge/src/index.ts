@@ -60,6 +60,7 @@ import { normalizeExplicitSessionTitle } from "./session-title-index.js";
 import { AppServerRuntime, SESSION_CLOSING_ERROR } from "./app-server-runtime.js";
 import { AppServerEngine, type AppServerEngineOptions } from "./engine/app-server-engine.js";
 import { codexAppServerConfigOverrides, codexCoordinatorSkillExtraRoots } from "./codex-config.js";
+import { findCoordinatorGit } from "./coordinator-git.js";
 import { APPROVAL_DECISIONS, isApprovalDecision } from "./app-server/approvals.js";
 import { isCodexEngineFailure } from "./app-server/errors.js";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
@@ -536,6 +537,7 @@ type AppServerEngineFactory = (options: AppServerEngineOptions) => AppServerEngi
 function createCodexEngine(
   env: NodeJS.ProcessEnv = process.env,
   createEngine: AppServerEngineFactory = (options) => new AppServerEngine(options),
+  findGit: typeof findCoordinatorGit = findCoordinatorGit,
 ): AppServerEngine {
   return createEngine({
     codexPath: env.CODEX_PATH || "codex",
@@ -546,7 +548,7 @@ function createCodexEngine(
       title: "Orkestrator",
       version: env.ORKESTRATOR_VERSION || "0.0.0",
     },
-    configOverrides: codexAppServerConfigOverrides(env),
+    configOverrides: codexAppServerConfigOverrides(env, process.platform, findGit(env)),
     skillExtraRoots: codexCoordinatorSkillExtraRoots(env, getWorkingDirectory()),
   });
 }

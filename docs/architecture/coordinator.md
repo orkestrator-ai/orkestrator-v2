@@ -1591,7 +1591,29 @@ What each enforced platform actually does:
   with empty user and system settings, because the profile denies those files and
   macOS makes Git stop on them; the user's settings stay
   unread, and the profile never grants that file (`codex-config.ts`,
-  `live-coordinator-skills.test.ts`).
+  `live-coordinator-skills.test.ts`). On macOS `XDG_CONFIG_HOME` is `/dev/null`
+  too, so Git finds no ignore or attributes file of the user's and prints no
+  warning about one. Do not set `core.excludesFile` or `core.attributesFile`
+  through `GIT_CONFIG_COUNT` instead: those outrank the repository's own
+  settings, which must keep working.
+  `/usr/bin/git` on macOS only looks up the real Git through Xcode, and the
+  profile refuses the file that would remember the answer, so each command took
+  seconds. The bridge therefore finds the selected developer tools' Git once, at
+  its start, and puts its folder first in the commands' `PATH`
+  (`coordinator-git.ts`). Commands then run without a login shell, because
+  macOS's login profile puts `/usr/bin` first again. They keep the directories the
+  user's shell profile adds, because the backend asks the login shell for its
+  `PATH` at startup (`fix-path.ts`) and the bridge inherits the answer; aliases
+  and functions are not loaded. When a configured
+  `shell_environment_policy.exclude` covers `PATH`, commands get only Git's folder
+  and the system folders. The profile lets commands
+  run but not see a Git outside `/Applications`, such as that of the Command Line
+  Tools, and a shell skips a program it cannot see. For such a Git the bridge
+  writes a launcher to `.orkestrator-git` in the conversation's attachment
+  directory, which commands can already read. It writes none when a link stands in
+  that path, and then Git stays the slow one. Without developer tools `PATH` and
+  the login shell stay as they were. Do not look for Git with `xcrun`, which
+  opens an install dialog on such a Mac, and do not grant the tools' folder.
 - **Claude** runs with the SDK command sandbox on and `allowUnsandboxedCommands`
   off, a permission mode capped by the deny policy (`plan` while the composer
   is in plan mode, which a fresh coordinator composer selects, otherwise
@@ -2444,7 +2466,9 @@ to. A bridge otherwise confines an attachment path to its session's workspace,
 so each coordinator bridge is launched with
 `ORKESTRATOR_BRIDGE_ATTACHMENT_ROOT` naming that one directory as a second
 readable root; Codex additionally grants it `read` in the conversation's
-permission profile. Like the execution policy, this is process configuration —
+permission profile. On some Macs a Codex coordinator's directory also holds its
+Git launcher (`.orkestrator-git`, see Codex under
+[Provider qualification](#provider-qualification)). Like the execution policy, this is process configuration —
 a request body cannot name a root of its own — and it is scoped to the one
 conversation. Deleting the project removes them with the rest of the coordinator
 runtime.

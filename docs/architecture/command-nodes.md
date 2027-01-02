@@ -1083,7 +1083,7 @@ When the coordinator's read fails, or one part of it does,
 - it did not answer within 20 seconds;
 - it refused the filters;
 - it does not recognise this command node's link, which the user
-  [repairs](#repair-a-machines-link);
+  [repairs](#repair-a-machines-link) when the command node did not do so itself;
 - it could not collect its own diagnostics;
 - its answer was too large or unreadable.
 
@@ -1331,8 +1331,10 @@ the link next connects, within about 30 seconds of the leaf's restart, and the
 key stays trusted.
 
 A leaf without a trusted key for the command node, or one that has not been
-updated, keeps its binding. If that proof is lost, the user
-[repairs the link](#repair-a-machines-link). A holder of the leaf's gateway
+updated, keeps its binding. If that proof is lost, the command node
+[repairs the link by itself](#repair-without-the-user) when the leaf says that
+the bound proof has no mark and nothing there would end. In every other case the
+user [repairs the link](#repair-a-machines-link). A holder of the leaf's gateway
 bearer alone cannot replace a binding with its own attachment. It can still
 detach that controller, or have the leaf release its proof as the repair does.
 Either also clears the trusted key.
@@ -1409,16 +1411,60 @@ too, so a coordinator's read does not take the button away. A leaf that predates
 after the first refused read. An older leaf is repaired with commands it already
 has.
 
+#### Repair without the user
+
+Most refused links have nothing to decide about, so the command node repairs
+those itself when it connects (`NodeLinkRepair.repairByItself`). It does so only
+when all of this holds:
+
+- The machine is connected and refused this command node's proof on this
+  connection (`linkAccepted: false`).
+- In the same answer it said that the proof it holds has no mark of a lasting
+  one (`boundLinkStable: false`). A leaf that leaves the field out cannot say,
+  and is left to the user.
+- It has the `node-link-release` capability, so it stays attached and no ticket
+  change, message or file transfer is at risk. An older leaf would have to detach.
+- It trusts no key for this command node. Steps 1 and 2 above run as for the
+  user, and any loss ends the attempt.
+
+`detach_controller` then also carries `unmarkedOnly`. The leaf keeps a proof
+that was marked as lasting since it answered, and a key that was trusted since,
+in the same write that would release them.
+
+A lasting proof that is not this command node's is never replaced this way. It
+can mean that someone else holds the leaf's gateway token, and the user has to
+see that the machine refuses its logs.
+
+The command node looks once per connection. It asks a leaf to let go at most
+once while its process runs and the machine stays registered, whether that
+worked or not: a failed attempt drops the connection, so a try on every
+connection would be a loop. If only the answer was lost, the next connection
+attaches with the current proof, and that counts as repaired. Nor can two command nodes take a binding from each
+other in turns, because a repaired binding is a lasting one. After a failure,
+or when a loss was found, **Repair link** is offered as before. A user who
+presses it while an automatic repair runs waits for that one.
+
+The command node writes `link.auto-repaired`, `link.auto-repair-held` or
+`link.auto-repair-failed` to its log, with the machine's ID and no proof or
+token. It keeps the time of a repair in the registry record
+(`linkRepairedAt`) until a window takes it with
+`take_node_link_repair_notice {nodeId}`. Only the first caller is answered
+`taken: true`, and that window names the machine in a notice that stays until it
+is closed (`LinkRepairedNotice`). A hidden window does not ask, so the notice
+waits until the user looks at the app, also across a restart of the command
+node. If the answer to that one call is lost, the notice is not shown again.
+
 **What an attacker gains.** The leaf's rules for a binding are unchanged.
 `linkOnly` clears no more than the detach any holder of the gateway token can
 already send, and ends the trusted key and its shells as that does.
 
 | Who | Before | With the repair |
 | --- | --- | --- |
-| A client with only the leaf's gateway token | Cannot replace a binding. Can detach the controller, and then bind its own proof. | The same, with or without `linkOnly`. Attaching now also says whether its own proof is the bound one, which a diagnostics read already told it. `repair_node_link` on a leaf is refused. |
+| A client with only the leaf's gateway token | Cannot replace a binding. Can detach the controller, and then bind its own proof. | The same, with or without `linkOnly`. Attaching now also says whether its own proof is the bound one, which a diagnostics read already told it, and if not, whether the bound one is marked as lasting. That is new to it, but it is no digest and allows nothing. `unmarkedOnly` only makes a release do less. `repair_node_link` and `take_node_link_repair_notice` cross no link, grant or relay. |
+| The same client, binding an unmarked proof of its own after a detach | The command node's logs were refused until the user repaired the link | The command node takes the binding back by itself, once. A second time, or with a proof marked as lasting, the user sees the refusal |
 | The same client, racing the gap between the two requests | Could do the same after its own detach | Can bind first. The final read then fails and the user is told to change the token. |
 | Another command node of the same leaf | Has its own binding | Its binding is not read or changed. |
-| The coordinator, an agent, a workspace grant or a command relayed from another node | Cannot forget or add a machine | Cannot repair one. The reason in the coordinator's answer names the button. |
+| The coordinator, an agent, a workspace grant or a command relayed from another node | Cannot forget or add a machine | Cannot repair one, start an automatic repair or take its notice. The reason in the coordinator's answer names the button. |
 | An administrator of the command node | Can forget and add the machine | Can repair it. The trusted key is dropped either way, and only the leaf's user trusts a key again. |
 
 ## Usage readings across nodes

@@ -7,6 +7,7 @@ import {
 import type { MachineView } from "../../apps/web/src/lib/federation/aggregate";
 import { useMachineViews } from "../../apps/web/src/components/federation/useMachineViews";
 import { AppDialogHost } from "../../apps/web/src/components/layout/AppDialogHost";
+import { LinkRepairedNotice } from "../../apps/web/src/components/layout/LinkRepairedNotice";
 import { SystemUsageIndicator } from "../../apps/web/src/components/layout/SystemUsageIndicator";
 import { portalStore } from "../../apps/web/src/lib/portal/portal-store";
 import { onGlobalSettingsCloseRequest } from "../../apps/web/src/lib/settings-navigation";
@@ -16,6 +17,7 @@ import { getWindowScope } from "../../apps/web/src/lib/node-scope/app-window-sco
 import type { Environment } from "../../apps/web/src/types";
 import type { ConnectionList, ConnectToRemoteInput } from "@orkestrator/protocol/connections";
 import { FullscreenSettingsLayout } from "../../apps/web/src/components/settings/FullscreenSettingsLayout";
+import { Toaster } from "../../apps/web/src/components/ui/sonner";
 import { MachinesSettings } from "../../apps/web/src/components/settings/machines/MachinesSettings";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 
@@ -80,6 +82,11 @@ const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 const refusedMode = new URLSearchParams(window.location.search).get("refused");
 const repairEnds = (refusedMode ?? "").split(",").filter(Boolean);
 let linkRefused = refusedMode !== null;
+
+// `?repaired`: the command node repaired the link to the other machine by itself,
+// and tells it once. Kept across a reload, as the command node does.
+const repairedMode = new URLSearchParams(window.location.search).has("repaired");
+const REPAIR_TAKEN_KEY = "machines-fixture-repair-taken";
 
 const deskNode = {
   nodeId: "bk_desk",
@@ -492,8 +499,30 @@ function installMachinesFixture() {
                     freshness: "current",
                     loadedAt: 1,
                   }))
-                : [],
+                : repairedMode
+                  ? [
+                      {
+                        nodeId: deskNode.nodeId,
+                        view: {
+                          ...deskNode,
+                          ...(sessionStorage.getItem(REPAIR_TAKEN_KEY)
+                            ? {}
+                            : { linkRepairedAt: "2027-01-02T00:00:00.000Z" }),
+                        },
+                        projects: [],
+                        environments: [],
+                        truncated: false,
+                        freshness: "current",
+                        loadedAt: 1,
+                      },
+                    ]
+                  : [],
             };
+          case "take_node_link_repair_notice": {
+            const taken = sessionStorage.getItem(REPAIR_TAKEN_KEY) === null;
+            sessionStorage.setItem(REPAIR_TAKEN_KEY, "1");
+            return { taken };
+          }
           case "get_portal_layout":
             return {
               revision: 1,
@@ -682,6 +711,17 @@ export function MachinesSettingsFixture() {
           <SystemUsageIndicator />
         </header>
         <FleetCpuReadings />
+        <main className="p-4">
+          <MachinesSettings />
+        </main>
+      </FederationProvider>
+    );
+  }
+  if (repairedMode) {
+    return (
+      <FederationProvider>
+        <LinkRepairedNotice />
+        <Toaster />
         <main className="p-4">
           <MachinesSettings />
         </main>

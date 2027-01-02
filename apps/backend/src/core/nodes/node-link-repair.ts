@@ -7,14 +7,24 @@ import type {
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { Schema } from "effect";
 
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { runWithTimeout } from "../abortable-timing.js";
 import { isLinkRefusal, readableDiagnostics } from "./diagnostics-link.js";
 import type { NodeLink } from "./node-link.js";
 
+const log = createLogger("nodes");
+
 /** What a repair needs of a node's link; tests hand in a smaller one. */
 export type RepairableLink = Pick<
   NodeLink,
-  "nodeId" | "displayName" | "connected" | "hello" | "view" | "invoke" | "rebind"
+  | "nodeId"
+  | "displayName"
+  | "connected"
+  | "hello"
+  | "view"
+  | "boundToUnmarkedProof"
+  | "invoke"
+  | "rebind"
 >;
 
 export interface NodeLinkRepairDeps {
@@ -29,6 +39,8 @@ export interface NodeLinkRepairDeps {
   holdTicketSync(nodeId: BackendId, timeoutMs: number): Promise<() => void>;
   /** Collect the mail waiting on the node. */
   collectMail(nodeId: BackendId): Promise<unknown>;
+  /** A link was repaired without the user, who is told of it once. */
+  repairedByItself(nodeId: BackendId): Promise<void>;
   timeoutMs?: number;
 }
 
@@ -53,7 +65,7 @@ interface Checked {
 }
 
 /**
- * The user's Repair link (docs/architecture/command-nodes.md, "Repair a
+ * Repair link, by the user or by itself (docs/architecture/command-nodes.md, "Repair a
  * machine's link"): a connected leaf bound to another link proof refuses its
  * logs, so have it let go of that proof and attach again over the live link.
  * The registry record, the routing and everything followed there stay as they
@@ -62,18 +74,29 @@ interface Checked {
  * It asks the leaf for nothing it would not do for forget and add, so the rule
  * that protects a working binding is unchanged. A binding that works is never
  * replaced: the leaf has to refuse a read first, on the connection it is then
- * replaced on.
+ * replaced on. {@link repairByItself} holds the narrower rules for a repair
+ * nobody asked for.
  */
 export class NodeLinkRepair {
   private readonly running = new Set<BackendId>();
+  /** The repairs of {@link repairByItself} among them. They never reject. */
+  private readonly automatic = new Map<BackendId, Promise<void>>();
+  /** The connection each link was last looked at on, and the links it was tried for. */
+  private readonly looked = new WeakMap<RepairableLink, number>();
+  private readonly tried = new WeakSet<RepairableLink>();
+  /** Tried, and the connection was lost before it was known whether that worked. */
+  private readonly unfinished = new WeakSet<RepairableLink>();
 
   constructor(private readonly deps: NodeLinkRepairDeps) {}
 
   async repair(nodeId: unknown, accepted: unknown): Promise<NodeLinkRepairResult> {
     const link = await this.deps.link(nodeId);
+    // The user need not know that one runs: wait, then see what is left to do.
+    await this.automatic.get(link.nodeId);
     if (this.running.has(link.nodeId))
       throw new Error(`The link of ${link.displayName} is already being repaired.`);
     this.running.add(link.nodeId);
+    this.unfinished.delete(link);
     try {
       const agreed = Array.isArray(accepted) ? accepted : [];
       return await (staysAttached(link)
@@ -82,6 +105,89 @@ export class NodeLinkRepair {
     } finally {
       this.running.delete(link.nodeId);
     }
+  }
+
+  /**
+   * Repair a link that an older version left bound to a temporary proof, when
+   * that ends nothing on the leaf. Called on every change of any link.
+   *
+   * Only for a leaf that says on this connection that its proof lacks the mark
+   * of a lasting one. A lasting proof that is not ours can mean that someone
+   * else holds the leaf's token, so the user has to see it. Anything a repair
+   * would end is the user's to give up. The leaf checks both again itself.
+   *
+   * It looks once per connection, and asks a leaf to let go at most once as
+   * long as this process runs and the machine stays registered. A failed
+   * attempt drops the connection, so trying on each new one would be a loop, and
+   * so would two command nodes that take the binding from each other. The
+   * user's Repair link is not limited by this.
+   */
+  repairByItself(link: RepairableLink): Promise<void> {
+    const { nodeId } = link;
+    const { epoch, linkRefused } = link.view;
+    if (!link.connected) return Promise.resolve();
+    // Connecting attached again, and the leaf had let go: it worked after all.
+    if (this.unfinished.delete(link) && !linkRefused) return this.repaired(nodeId);
+    if (
+      !link.boundToUnmarkedProof ||
+      !staysAttached(link) ||
+      this.tried.has(link) ||
+      this.looked.get(link) === epoch ||
+      this.running.has(nodeId)
+    )
+      return Promise.resolve();
+    this.looked.set(link, epoch);
+    this.running.add(nodeId);
+    const run = this.tryByItself(link, epoch)
+      .catch((error: unknown) => {
+        log.warn("link.auto-repair-failed", {
+          nodeId,
+          error: formatLogError(error, { message: false }),
+        });
+      })
+      .finally(() => {
+        this.running.delete(nodeId);
+        this.automatic.delete(nodeId);
+        // A connection that was made meanwhile has not been looked at.
+        void this.repairByItself(link);
+      });
+    this.automatic.set(nodeId, run);
+    return run;
+  }
+
+  private async tryByItself(link: RepairableLink, epoch: number): Promise<void> {
+    const { nodeId } = link;
+    if ((await this.deps.link(nodeId)) !== link) return;
+    const checked = await this.check(link, []);
+    if ("outcome" in checked) {
+      if (checked.outcome === "confirm")
+        log.info("link.auto-repair-held", { nodeId, reason: checked.ends.join(",") });
+      return;
+    }
+    if (link.view.epoch !== epoch) return;
+    this.tried.add(link);
+    const outcome = await link
+      .rebind({ epoch, endTrustedKey: false, unmarkedOnly: true })
+      .catch((error: unknown) => {
+        this.unfinished.add(link);
+        throw error;
+      });
+    if (outcome !== "rebound") {
+      log.info("link.auto-repair-held", { nodeId, reason: outcome });
+      return;
+    }
+    await this.assertAccepted(link);
+    await this.repaired(nodeId);
+  }
+
+  private async repaired(nodeId: BackendId): Promise<void> {
+    log.info("link.auto-repaired", { nodeId });
+    await this.deps.repairedByItself(nodeId).catch((error: unknown) => {
+      log.warn("link.auto-repair-notice-failed", {
+        nodeId,
+        error: formatLogError(error, { message: false }),
+      });
+    });
   }
 
   private async replaceProof(
@@ -157,13 +263,18 @@ export class NodeLinkRepair {
     // Trusted since the check: the leaf kept it, and the user has not agreed to end it.
     if ((await link.rebind({ epoch, endTrustedKey })) === "key-trusted")
       return { outcome: "confirm", ends: ["remote-access-key", ...ends] };
+    await this.assertAccepted(link);
+    return { outcome: "repaired", ends };
+  }
+
+  /** After a rebind: an error when the leaf still refuses its logs. */
+  private async assertAccepted(link: RepairableLink): Promise<void> {
     if (await this.refuses(link, "Its link was attached again.")) {
       const name = link.displayName;
       throw new Error(
         `${name} was attached again but still refuses its logs. Another program may be using its gateway token: change the token on ${name}, enter the new one here, and repair the link again.`,
       );
     }
-    return { outcome: "repaired", ends };
   }
 
   /**

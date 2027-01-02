@@ -44,6 +44,7 @@ import { projectStore, useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
 import { inEnvironment } from "@/lib/attention-list";
 import { AutomationObserver, type OnAutomationRead } from "./AutomationAlertObserver";
+import { LinkRepairedNotice } from "./LinkRepairedNotice";
 import {
   UnfinishedDeletionObserver,
   type OnUnfinishedDeletionRead,
@@ -630,6 +631,7 @@ export function AlertObserver() {
   }, [scope, projects, environments, authoritative]);
   return (
     <>
+      <LinkRepairedNotice />
       <AccountObserver nodeId={null} onRead={onRead} />
       <AutomationObserver nodeId={null} onRead={onAutomationRead} />
       <UnfinishedDeletionObserver nodeId={null} onRead={onDeletionRead} />

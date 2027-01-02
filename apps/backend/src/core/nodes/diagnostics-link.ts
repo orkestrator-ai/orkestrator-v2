@@ -86,6 +86,15 @@ export interface LinkRelease {
   /** Of the caller's own proof. */
   linkDigest?: unknown;
   endTrustedKey: boolean;
+  /** Nobody was asked: keep a proof that is marked as lasting. */
+  unmarkedOnly?: boolean;
+}
+
+/** What a release did, or why it changed nothing. */
+export interface LinkReleaseResult {
+  next: NodeAttachments | null;
+  keyTrusted: boolean;
+  linkStable: boolean;
 }
 
 /**
@@ -93,23 +102,24 @@ export interface LinkRelease {
  * that its next attachment binds the proof it brings. The controller stays
  * attached. This is the part of a detach that a repair needs, and it gives its
  * caller no more than detaching and attaching again does. `next` is null when
- * nothing changes: the caller's proof is the bound one already, or the user has
- * not agreed to end a trusted key.
+ * nothing changes: the caller's proof is the bound one already, the user has
+ * not agreed to end a trusted key, or a repair without the user met a lasting
+ * proof. Checked here, in the same write, because both may have changed since
+ * the command node looked.
  */
-export function releaseLink(
-  current: NodeAttachments,
-  release: LinkRelease,
-): { next: NodeAttachments | null; keyTrusted: boolean } {
+export function releaseLink(current: NodeAttachments, release: LinkRelease): LinkReleaseResult {
+  const kept = { next: null, keyTrusted: false, linkStable: false };
   const bound = current.controllers.find((entry) => entry.controllerId === release.controllerId);
-  if (!bound?.linkDigest || bound.linkDigest === release.linkDigest)
-    return { next: null, keyTrusted: false };
-  if (bound.shellSignerDigest && !release.endTrustedKey) return { next: null, keyTrusted: true };
-  const { linkDigest: _digest, linkStable: _stable, shellSignerDigest: _signer, ...kept } = bound;
+  if (!bound?.linkDigest || bound.linkDigest === release.linkDigest) return kept;
+  if (release.unmarkedOnly && bound.linkStable) return { ...kept, linkStable: true };
+  if (bound.shellSignerDigest && !release.endTrustedKey) return { ...kept, keyTrusted: true };
+  const { linkDigest: _digest, linkStable: _stable, shellSignerDigest: _signer, ...rest } = bound;
   return {
     next: {
       ...current,
-      controllers: current.controllers.map((entry) => (entry === bound ? kept : entry)),
+      controllers: current.controllers.map((entry) => (entry === bound ? rest : entry)),
     },
     keyTrusted: false,
+    linkStable: false,
   };
 }

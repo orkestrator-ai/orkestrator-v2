@@ -216,6 +216,17 @@ export interface NodeLinkDeps {
   onIdentity?(installationId: BackendId): Promise<"adopted" | "refused">;
 }
 
+export interface RebindOptions {
+  /** The connection the caller checked. */
+  epoch?: number;
+  endTrustedKey?: boolean;
+  /** Nobody was asked, so the leaf keeps a proof that is marked as lasting. */
+  unmarkedOnly?: boolean;
+}
+
+/** Anything but `rebound` changed nothing on the leaf. */
+export type RebindOutcome = "rebound" | "key-trusted" | "lasting-proof";
+
 interface ActiveRoute {
   route: NodeRoute;
   opened: OpenedRoute;
@@ -242,6 +253,8 @@ export class NodeLink {
   private proofOffered = false;
   /** The leaf is bound to another proof. Kept until it says otherwise. */
   private linkRefused = false;
+  /** With `linkRefused`: this connection's attachment said that the bound proof is unmarked. */
+  private unmarkedProof = false;
   private record: NodeRecord;
   private readonly deps: NodeLinkDeps;
   private readonly fetchImpl: typeof fetch;
@@ -296,6 +309,7 @@ export class NodeLink {
     // The proof names the leaf, so one made for the old identity is not its proof.
     this.knownLinkProof = undefined;
     this.linkRefused = false;
+    this.unmarkedProof = false;
   }
 
   get nodeId(): BackendId {
@@ -312,6 +326,15 @@ export class NodeLink {
     if (this.lastError) view.lastError = { ...this.lastError };
     if (this.linkRefused) view.linkRefused = true;
     return view;
+  }
+
+  /**
+   * The leaf refuses this command node's proof, and said on this connection
+   * that the one it holds lacks the mark of a lasting proof
+   * (`AttachControllerResult.boundLinkStable`).
+   */
+  get boundToUnmarkedProof(): boolean {
+    return this.linkRefused && this.unmarkedProof;
   }
 
   get connected(): boolean {
@@ -387,13 +410,14 @@ export class NodeLink {
   }
 
   /**
-   * The user's Repair link: clear the proof the leaf is bound to and attach
-   * again with this command node's own, both over the live route.
+   * A repair, by the user or by itself: clear the proof the leaf is bound to and
+   * attach again with this command node's own, both over the live route.
    *
    * A leaf that advertises `node-link-release` stays attached meanwhile, so
    * mail, ticket changes and transfers there keep their destination. It answers
    * `key-trusted`, with nothing changed, when that would end a trusted key and
-   * `endTrustedKey` is not set. An older leaf has to detach, and has no command
+   * `endTrustedKey` is not set, and `lasting-proof` when `unmarkedOnly` is set and
+   * the bound proof is marked as a lasting one. An older leaf has to detach, and has no command
    * node for one round trip. Neither gives a holder of the leaf's token a way to
    * replace a binding that detaching and attaching did not.
    *
@@ -403,9 +427,7 @@ export class NodeLink {
    * one. Once the leaf may have let go, any failure reconnects, and connecting
    * attaches again.
    */
-  async rebind(
-    options: { epoch?: number; endTrustedKey?: boolean } = {},
-  ): Promise<"rebound" | "key-trusted"> {
+  async rebind(options: RebindOptions = {}): Promise<RebindOutcome> {
     const proof = await this.linkProof();
     if (!proof)
       throw new NodeUnavailableError("This machine is still starting. Try again in a moment.");
@@ -414,7 +436,7 @@ export class NodeLink {
       throw new NodeUnavailableError(
         `The connection to ${this.label()} changed. Nothing was changed there. Try again in a moment.`,
       );
-    const run = this.replaceBinding(active, token, proof, options.endTrustedKey === true);
+    const run = this.replaceBinding(active, token, proof, options);
     const settled = run.then(
       () => undefined,
       () => undefined,
@@ -436,29 +458,38 @@ export class NodeLink {
     active: ActiveRoute,
     token: string,
     proof: string,
-    endTrustedKey: boolean,
-  ): Promise<"rebound" | "key-trusted"> {
+    options: RebindOptions,
+  ): Promise<RebindOutcome> {
     const { baseUrl } = active.opened;
     // A heartbeat that the leaf answers in between says "not attached", which
     // would drop this connection. Outdate one in flight and start again after.
     this.attempt += 1;
     this.clearTimers();
     try {
-      const released = await this.request<{ detached: boolean; keyTrusted?: boolean }>(
+      const released = await this.request<{
+        detached: boolean;
+        keyTrusted?: boolean;
+        linkStable?: boolean;
+      }>(
         baseUrl,
         token,
         "detach_controller",
         {
           controllerId: this.deps.selfId,
           ...(hasBackendCapability(active.hello, BACKEND_CAPABILITIES.nodeLinkRelease)
-            ? { linkOnly: true, linkDigest: linkProofDigest(proof), endTrustedKey }
+            ? {
+                linkOnly: true,
+                linkDigest: linkProofDigest(proof),
+                endTrustedKey: options.endTrustedKey === true,
+                ...(options.unmarkedOnly ? { unmarkedOnly: true } : {}),
+              }
             : {}),
         },
         { active, timeoutMs: REBIND_TIMEOUT_MS },
       );
-      if (released?.keyTrusted) {
+      if (released?.keyTrusted || released?.linkStable) {
         if (this.active === active) this.scheduleHeartbeat();
-        return "key-trusted";
+        return released.keyTrusted ? "key-trusted" : "lasting-proof";
       }
       // `active`: a link stopped, forgotten or rerouted by now attaches nothing.
       const attached = await this.attach(baseUrl, token, { active, timeoutMs: REBIND_TIMEOUT_MS });
@@ -492,10 +523,11 @@ export class NodeLink {
     return "rebound";
   }
 
-  /** What the leaf last said about this command node's proof. */
-  private noteLink(refused: boolean): void {
-    if (this.linkRefused === refused) return;
+  /** What the leaf last said about this command node's proof, and on attaching about the bound one. */
+  private noteLink(refused: boolean, unmarkedProof = refused && this.unmarkedProof): void {
+    if (this.linkRefused === refused && this.unmarkedProof === unmarkedProof) return;
     this.linkRefused = refused;
+    this.unmarkedProof = unmarkedProof;
     this.deps.onChange();
   }
 
@@ -843,7 +875,11 @@ export class NodeLink {
         },
         { ...options, proof },
       );
-      if (typeof result?.linkAccepted === "boolean") this.noteLink(!result.linkAccepted);
+      if (typeof result?.linkAccepted === "boolean")
+        this.noteLink(
+          !result.linkAccepted,
+          !result.linkAccepted && result.boundLinkStable === false,
+        );
       return {
         state: {
           status: "attached",
@@ -1166,6 +1202,7 @@ export class NodeLink {
     const active = this.active;
     this.active = null;
     this.proofOffered = false;
+    this.unmarkedProof = false;
     if (!active) return;
     this.github.invalidate();
     active.unsubscribeClosed?.();

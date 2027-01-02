@@ -270,8 +270,7 @@ export class PortalStore {
       if (this.started > 0) return;
       for (const stop of this.unlisteners) stop();
       this.unlisteners = [];
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
+      this.cancelScheduledRefresh();
     };
   }
 
@@ -300,6 +299,16 @@ export class PortalStore {
       this.refreshTimer = null;
       void this.flush();
     }, REFRESH_DEBOUNCE_MS);
+  }
+
+  /**
+   * Stops the timer of a scheduled read. A routed write schedules one even
+   * when nothing observes the store, so a test that writes calls this after
+   * it, or the read lands in whichever test runs next (flaky case 11187).
+   */
+  cancelScheduledRefresh(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
   }
 
   /** Read everything now. */

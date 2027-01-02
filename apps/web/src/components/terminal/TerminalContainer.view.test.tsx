@@ -935,6 +935,41 @@ describe("TerminalContainer", () => {
     },
   );
 
+  test.each([
+    { outcome: "empty", read: () => Promise.resolve(null) },
+    { outcome: "rejected", read: () => Promise.reject(new Error("backend unavailable")) },
+  ])(
+    "a tab opened before an $outcome first hydration keeps its place and takes the container id",
+    async ({ read }) => {
+      // Without the id the backend refuses every save of this layout as stale.
+      getPaneLayoutMock.mockImplementation(read);
+      appCommandStore(paneLayoutStore).getState().setActiveEnvironment("env-hidden");
+      appCommandStore(paneLayoutStore)
+        .getState()
+        .addTab(
+          "default",
+          { id: "opened-early", type: "file", fileData: { filePath: "notes.md" } } as TabInfo,
+          "env-hidden",
+        );
+      expect(
+        appCommandStore(paneLayoutStore).getState().environments.get("env-hidden")?.containerId,
+      ).toBeNull();
+
+      renderHiddenTerminal();
+
+      await waitFor(() =>
+        expect(appCommandStore(paneLayoutStore).getState().hydration.get("env-hidden")).toBe(
+          "done",
+        ),
+      );
+      const pane = appCommandStore(paneLayoutStore).getState().environments.get("env-hidden");
+      expect(pane?.containerId).toBe("container-hidden");
+      expect(pane?.root.kind === "leaf" ? pane.root.tabs.map((tab) => tab.id) : []).toContain(
+        "opened-early",
+      );
+    },
+  );
+
   test.each([null, new Error("backend unavailable")] as const)(
     "registers the pane environment after a %s first hydration so a later snapshot can apply",
     async (firstResult) => {

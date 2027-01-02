@@ -1,6 +1,7 @@
-import type { FullConfig, Reporter } from "@playwright/test/reporter";
+import type { FullConfig, Reporter, TestCase, TestResult } from "@playwright/test/reporter";
 import { sanitizeRunArtifacts, type ArtifactSuite } from "./global-teardown";
 import { networkChurnReport } from "./network-churn-report";
+import { stepTimesReport } from "./step-times-report";
 
 /**
  * Redacts the suite's artifacts once every reporter has written its output.
@@ -9,6 +10,8 @@ import { networkChurnReport } from "./network-churn-report";
  * reporter's `results.json`, whose error call logs carry the gateway cookie of
  * a request that failed (a backend that went away mid-test, for example).
  * `onExit` runs after every reporter's `onEnd`. List this reporter last.
+ *
+ * It also says where each failed case spent its time, as soon as the case ends.
  */
 export default class ArtifactSanitizingReporter implements Reporter {
   private readonly suite: ArtifactSuite;
@@ -25,6 +28,11 @@ export default class ArtifactSanitizingReporter implements Reporter {
 
   onBegin(config: FullConfig): void {
     this.artifactsDirectory = config.projects[0]?.outputDir ?? "";
+  }
+
+  onTestEnd(test: TestCase, result: TestResult): void {
+    const report = stepTimesReport(test, result);
+    if (report) console.log(`\n${report}`);
   }
 
   async onExit(): Promise<void> {

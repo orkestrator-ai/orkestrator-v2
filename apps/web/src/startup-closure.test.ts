@@ -401,8 +401,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * dialogs import, took them and the `node-mail` contract (30 KB) off the
  * startup path: 795 modules and 6,915,000 bytes, under the unchanged budget.
  * Merged with main at d9e39125f it measures 795 modules and 6,914,163 bytes.
+ * The branch that keeps early tabs, merged with main at 1f263547f, measures
+ * 795 modules and 6,918,133 bytes, under the unchanged budget.
  * The exact report formats branch merged with main at 229fc3ad6 measures 797
  * modules and 6,931,867 bytes.
+ * Merged with main at ad5a36fce (both changes) it measures 797 modules and
+ * 6,933,253 bytes.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

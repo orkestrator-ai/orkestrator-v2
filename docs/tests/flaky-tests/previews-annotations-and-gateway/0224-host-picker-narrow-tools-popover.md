@@ -1008,3 +1008,6 @@ The failure of 2026-12-31, a toggle that could not be clicked during a slow star
 another cause, which is likely and not proved: the suite's old module route. All runs
 above used the new route on a busy host and none showed it. If it returns, reopen this
 case for that failure.
+
+**Browser test.** `e2e/agent-testing/mobile-drawer-home.spec.ts` keeps this order on every
+run: it holds the Home's answer until the drawer is open again.

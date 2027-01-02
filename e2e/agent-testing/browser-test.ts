@@ -36,7 +36,7 @@ export * from "@playwright/test";
  * `modulesThroughChromium`, so a gateway fault that only a browser sees still
  * shows there.
  */
-export const test = base.extend<{ modulesThroughChromium: boolean }>({
+export const test = base.extend<{ modulesThroughChromium: boolean; cleanup: RegisterCleanup }>({
   /**
    * Leaves the default context's module loads on Chromium's own network path.
    * Only a case that is about that path sets it, and it must survive a load
@@ -44,7 +44,36 @@ export const test = base.extend<{ modulesThroughChromium: boolean }>({
    */
   modulesThroughChromium: [false, { option: true }],
   context: browserContextFixture,
+  /**
+   * Registers what undoes a step; it runs after the case, the latest first. Use
+   * it in place of a `finally` in the case's body. When a case runs out of time,
+   * a `finally` runs before the case ends, so Playwright reports the clean-up's
+   * own call as what was waiting and drops the step that used up the time (flake
+   * 10848). It depends on `page`, which is still open while it runs.
+   */
+  cleanup: async ({ page: _page }, use) => {
+    const tasks: CleanupTask[] = [];
+    await use((task) => void tasks.push(task));
+    await runCleanup(tasks);
+  },
 });
+
+export type CleanupTask = () => Promise<unknown>;
+export type RegisterCleanup = (task: CleanupTask) => void;
+
+/** Runs every task, the latest first. One that fails does not keep the others from running. */
+export async function runCleanup(tasks: readonly CleanupTask[]): Promise<void> {
+  const errors: unknown[] = [];
+  for (const task of tasks.toReversed()) {
+    try {
+      await task();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(String).join("\n"));
+}
 
 export async function browserContextFixture(
   { context, modulesThroughChromium }: { context: BrowserContext; modulesThroughChromium: boolean },

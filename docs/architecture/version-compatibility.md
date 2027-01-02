@@ -1475,6 +1475,17 @@ export const nodeMailClient = domainClient(nodeMail, {
   registry command, manifest or snapshot references. Commit the new files
   with the manifest.
 
+  **Restoring a missing schema.** A branch that replaces an unreleased schema
+  removes its file; if a release is made before the branch merges, that
+  release still needs it. `contract:manifest` writes only the current code's
+  schemas, so it cannot bring the file back. `contract:ci` then searches Git
+  (HEAD's history, then every ref), names the missing file and prints the
+  `git restore --source=<commit> -- <file>` that restores it, for a commit
+  whose copy matches the digest. Run it at the repository root and commit the
+  file. When no reachable commit holds the schema, or Git cannot read one that
+  may hold it, the job says so. It fails in every case and never restores the
+  file itself.
+
   **Stage 2** (`CONTRACT_CI_STAGE_2` in the script, on since plan item
   7001, the first
   non-pilot domain, 2026-11-07; `--stage2` still forces it). For each defined command of an in-window release whose domain

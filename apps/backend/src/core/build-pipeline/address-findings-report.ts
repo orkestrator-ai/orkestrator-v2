@@ -13,7 +13,17 @@ import {
   type BuildPipeline,
   type PipelineSession,
 } from "@orkestrator/protocol/build-pipeline";
+import { disownKeptEntryNotes } from "@orkestrator/protocol/fix-report-entries";
 import type { VerificationAddressFindingsReport } from "./prompts.js";
+
+/**
+ * A stage's accepted report as its session keeps it. A result slot already
+ * told the agent's notes from the ones Orkestrator added; a report on the
+ * provider's structured output is the agent's text and nothing else.
+ */
+export function acceptedFixReport<T>(session: PipelineSession, report: T): T {
+  return session.resultTransport === "tool-v1" ? report : disownKeptEntryNotes(report);
+}
 
 /**
  * This round's live Address session after its latest review, or undefined.

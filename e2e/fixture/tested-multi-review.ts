@@ -1,3 +1,4 @@
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import {
   changeTests,
@@ -28,6 +29,21 @@ export function testedMultiReview(
     validationRun: undefined,
     autoPr: true,
     testing: { order: "after-fixes" },
+    reviewPackage: {
+      kind: "file",
+      id: "fixture-package",
+      round: 1,
+      preparedAt: workflow.createdAt,
+      targetBranch: workflow.targetBranch,
+      baseRef: "a".repeat(40),
+      headRef: "b".repeat(40),
+      filePath: ".orkestrator/review-packages/fixture-package.json",
+      sha256: "c".repeat(64),
+      bytes: 2048,
+      changedFileCount: 2,
+      // What preparation left out of its accepted hand-over.
+      limitations: [`${KEPT_ENTRY_NOTE_PREFIX}limitation: The import path has no test.`],
+    },
   };
   if (state === "waiting") return base;
   const startedAt = new Date(Date.now() - 40_000).toISOString();

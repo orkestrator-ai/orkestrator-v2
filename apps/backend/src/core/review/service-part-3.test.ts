@@ -8,6 +8,7 @@ import { REVIEW_VALIDATION_PLAN_SCHEMA } from "./validation-prompts.js";
 import { randomUUID } from "node:crypto";
 import { captureReviewWorktreeSnapshot } from "./fanout.js";
 import { testGeneratedReviewPackage } from "../build-pipeline/test-fixtures.js";
+import { FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import { expect, jest, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,9 +39,11 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 import { AmbiguousPromptDispatchError } from "../build-pipeline/provider.js";
 import { ProviderUnreachableError } from "../agent-provider-contract.js";
+import { KEPT_ENTRY_NOTE_PREFIX } from "@orkestrator/protocol/fix-report-entries";
 import { MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "@orkestrator/protocol/review-results";
 import { StorageService } from "../storage/service.js";
 import { createCommandRegistry } from "../commands/registry.js";
+import { WorkflowResultService } from "../workflows/index.js";
 import type { CommandContext } from "../commands/context.js";
 import { MultiReviewService, workflowCompletion, workflowCompletionOutcome } from "./service.js";
 import { ValidationRunEndedError } from "./validation-status.js";
@@ -48,9 +51,11 @@ import { BackendRuntime } from "../backend-runtime.js";
 import {
   BLOCKED_REASON,
   Provider,
+  REVIEW_FINGERPRINT,
   REVIEW_HEAD,
   autoPrInvoker,
   consolidatedReport,
+  fixtureAddressFindingsVerifier,
   mutateStoredWorkflow,
   reportedFinding,
   seedLegacyFixingWorkflow,
@@ -318,9 +323,145 @@ test("MultiReviewService asks the Address Findings model to correct an invalid f
     );
     expect(repair?.prompt).toContain("Address Findings result");
     expect(repair?.prompt).toContain("Fix result cannot be complete");
+    // The prompt names the entry, and the repaired report that drops it still shows it.
+    expect(repair?.prompt).toContain("A blocker remains");
+    expect(repair?.prompt).toContain("Never remove a failed command or a limitation");
+    expect(completed?.addressFindingsResult?.notes[0]).toBe(
+      `${KEPT_ENTRY_NOTE_PREFIX}limitation: A blocker remains`,
+    );
     expect(repair?.prompt).toContain('"complete"');
     expect(repair?.prompt).toContain("<structured-review-expected-schema-json>");
   });
+});
+
+test("MultiReviewService keeps what a repair dropped when the backend restarts in between", async () => {
+  const provider = new Provider();
+  provider.invalidAddressFindingsResults = 1;
+  const environmentId = "env-fix-repair-restart";
+  await withService(
+    environmentId,
+    provider,
+    async ({ dataDir, service, storage, snapshot, workflowResults }) => {
+      const workflowId = await seedLegacyFixingWorkflow(storage, environmentId);
+      await waitUntil(async () => {
+        await service.advanceNow(workflowId);
+        return (await snapshot(workflowId))?.activeRequest?.schemaRepairAttempts === 1;
+      });
+      await service.shutdown();
+      workflowResults!.closeStorage();
+
+      // Nothing but the two stores on disk comes with it.
+      const restoredStorage = new StorageService(dataDir);
+      await restoredStorage.init();
+      const restoredResults = new WorkflowResultService(dataDir);
+      const restored = new MultiReviewService(restoredStorage, stableReviewInvoker, {
+        autoAdvance: false,
+        verifyAddressFindingsPackage: fixtureAddressFindingsVerifier(),
+        provider: async () => provider,
+        workflowResults: restoredResults,
+      });
+      const read = async () =>
+        (await restoredStorage.getMultiReviewWorkflow(workflowId))?.snapshot as MultiReviewWorkflow;
+      try {
+        await restored.init();
+        await waitUntil(async () => {
+          await restored.advanceNow(workflowId);
+          return (await read()).phase === "completed";
+        });
+        const done = await read();
+        expect(done.addressFindingsResult?.notes).toEqual([
+          `${KEPT_ENTRY_NOTE_PREFIX}limitation: A blocker remains`,
+        ]);
+        // The saved report holds the entry now, so the memory of it is gone.
+        const session = done.addressFindingsSession!;
+        expect(
+          restoredResults.refusedReportEntries(
+            `refused-report:${workflowId}:${session.sessionKey}:address-findings`,
+          ),
+        ).toEqual([]);
+      } finally {
+        await restored.shutdown();
+        restoredResults.closeStorage();
+      }
+    },
+  );
+});
+
+test("MultiReviewService keeps an entry refused before a pause when the resumed turn drops it", async () => {
+  const provider = new Provider(false);
+  provider.statusValue = "running";
+  const environmentId = "env-prepare-pause-entries";
+  const scope = { environmentId, projectId: "project-1" };
+  const handover = {
+    complete: true,
+    summary: "The change is committed and ready for review",
+    filesChanged: ["src/app.ts"],
+    commandsRun: [],
+    notes: [],
+    limitations: [] as string[],
+    testList: testList(["src/app.test.ts"], { fullSuiteRequest: null, cannotRunHere: [] }),
+  };
+  const repo = new FakeRepository();
+  const pr = autoPrInvoker();
+  let packaged: string[] | undefined;
+  await withService(
+    environmentId,
+    provider,
+    async ({ service, snapshot, start, workflowResults }) => {
+      const workflowId = (await start()).id;
+      const sentAfter = async (previous?: string) => {
+        await waitUntil(async () => {
+          await service.advanceNow(workflowId);
+          const request = (await snapshot(workflowId))?.activeRequest;
+          return request?.state === "sent" && request.requestId !== previous;
+        }, 10_000);
+        return (await snapshot(workflowId))!.activeRequest!;
+      };
+      const first = await sentAfter();
+      expect(first).toMatchObject({ kind: "prepare", resultTransport: "tool-v1" });
+      expect(
+        await workflowResults!.submit(scope, first.requestId, {
+          ...handover,
+          limitations: ["Not tested on Windows."],
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { issues: [{ path: "$.complete" }, { path: "$.limitations[0]" }] },
+      });
+      // The provider confirms the stop; the resumed turn runs until it has reported.
+      provider.statusValue = "idle";
+      await service.pauseStep(workflowId, "prepare");
+      await service.resumeStep(workflowId, "prepare");
+      provider.statusValue = "running";
+      const second = await sentAfter(first.requestId);
+      expect(await workflowResults!.submit(scope, second.requestId, handover)).toMatchObject({
+        ok: true,
+      });
+      provider.statusValue = "idle";
+      await waitUntil(async () => {
+        await service.advanceNow(workflowId);
+        return packaged !== undefined;
+      }, 10_000);
+      // The package's limitations are all that is stored of a preparation's report.
+      expect(packaged).toContain(`${KEPT_ENTRY_NOTE_PREFIX}limitation: Not tested on Windows.`);
+    },
+    {
+      toolMode: true,
+      packageFlow: true,
+      testOrder: "after-fixes",
+      invoke: async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+        if (command === "generate_review_package")
+          packaged = (args.preparation as { limitations: string[] }).limitations;
+        const answered = repo.intercept(command, args);
+        if (answered === undefined) return pr.invoke<T>(command, args);
+        return (
+          command === "get_environment_uncommitted_paths"
+            ? { fingerprint: REVIEW_FINGERPRINT, ...(answered as object) }
+            : answered
+        ) as T;
+      },
+    },
+  );
 });
 
 test("MultiReviewService does not treat provider fix failures as schema repair work", async () => {

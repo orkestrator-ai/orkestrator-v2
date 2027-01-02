@@ -9,8 +9,8 @@ import { startCheck } from "./run-check";
  */
 export const silence = 60_000;
 /**
- * No check goes on longer than this, whatever it prints. The longest one took 81
- * seconds on a Mac with 18 cores at a load average above 200.
+ * No check goes on longer than this, whatever it prints. The longest one took 99
+ * seconds on a Mac with 18 cores at a load average above 300.
  */
 export const limit = 150_000;
 /**

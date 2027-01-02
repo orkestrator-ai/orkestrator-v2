@@ -233,46 +233,87 @@ time and is part of every load average below.
     `portable-worker-updates`.
 - **The same checks:** a list of every round, from copies of the old and the new
   scripts under dash, has the same 354 interruption points, none missing and none
-  new. That each scenario both finished and rolled back is now checked over its runs
-  together. Before, the helper's parts checked it in each of three runs.
-- **Reproduced:** yes. The load was 36 busy loops and 108 loops that only start
-  `/usr/bin/true`: `bun scripts/test-under-contention.ts --burners 36 -- <script>`,
-  where the script starts the 108 loops, runs the command and stops them. It brought
-  the load average to 170 to 270, about twice that of the night. With the two cases
-  below under bash side by side, the old files stopped both at the limit (150,474 and
-  150,766 ms, `FAILED: stopped by a signal, such as at the time limit`). The new ones
-  passed both, in 72.8 s for the whole run.
+  new. The tests now check this themselves: each run records its rounds, and the part
+  fails when a call was left out or taken twice, or when no round went past the last
+  one. Each scenario of `ork-worker` must both finish and roll back over its runs
+  together. For the helper, each third of the calls must do both, as in the three
+  runs that it had before. The part `assertions` shows that these checks fail when
+  they should.
+- **Reproduced:** yes, with 36 busy loops and 108 loops that only start
+  `/usr/bin/true`:
 
-  Time of the two parts side by side under that load, the old ones without a limit.
-  The new ones under bash are from the run of all four files below:
+  ```sh
+  bun scripts/test-under-contention.ts --burners 36 -- sh storm.sh 108 <command>
+  ```
 
-  | Part | Shell | Old | New |
-  | --- | --- | --- | --- |
-  | `interruptions-before-updates` | bash | 175.0 s | 61.7 s |
-  | `helper-interruptions-before-host` | bash | 144.0 s | 80.9 s |
-  | `interruptions-before-updates` | dash | 123.2 s | 48.6 s |
-  | `helper-interruptions-before-host` | dash | 113.4 s | 64.7 s |
+  `storm.sh` is not in the repository. It is this, and its loops end with it:
 
-  The longest silence was 8.5 s in the old parts, under bash, and 6.0 s in the new
-  ones under dash, of 60 s. That of the new ones under bash was not measured there.
+  ```sh
+  k=$1; shift; me=$$; pids=
+  while [ "$k" -gt 0 ]; do
+    k=$((k - 1))
+    ( while kill -0 "$me" 2>/dev/null; do i=0; while [ $i -lt 50 ]; do i=$((i+1)); /usr/bin/true; done; done ) &
+    pids="$pids $!"
+  done
+  "$@" & cmd=$!
+  trap 'kill $cmd $pids 2>/dev/null' INT TERM
+  wait $cmd; c=$?
+  kill $pids 2>/dev/null; wait 2>/dev/null
+  exit $c
+  ```
 
-  Processes started (forks, counted under bash without that load):
+  It brought the load average to 170 to 270, about twice that of the night. With
+  `interruptions-before-updates` and `helper-interruptions-before-host` under bash
+  side by side, the old files stopped both at the limit (150,474 and 150,766 ms,
+  `FAILED: stopped by a signal, such as at the time limit`). The new ones passed both,
+  in 72.8 s for the whole run.
+- **Each part, before and after:** `229fc3ad6` and this fix (`7f2b1ca4e` on its
+  branch), with `check.sh` run directly and without a limit, all under one
+  uninterrupted load of that kind. More other work ran on the machine this time: the
+  load average was 216 to 534, and the times are longer than those above. Two parts
+  ran side by side: `interruptions-before-updates` with
+  `helper-interruptions-before-host`, `-before-rest` with `-before-restart`,
+  `-after-updates` with `-after-host`, and `-after-rest` with `-after-restart`. The new
+  version of a pair ran right after the old one. All of these runs passed. The
+  silence is the longest time without output, from the start of a part to its end.
 
-  | Part | Old | New |
-  | --- | --- | --- |
-  | `interruptions-before-updates` | 12,086 | 10,808 |
-  | `interruptions-before-rest` | 10,596 | 9,505 |
-  | `interruptions-after-updates` | 8,487 | 7,805 |
-  | `interruptions-after-rest` | 6,688 | 6,233 |
-  | `helper-interruptions-before-host` | 22,947 | 19,613 |
-  | `helper-interruptions-after-host` | 13,712 | 14,149 |
+  The forks are from separate runs of the same commits under the same load (load
+  average 207 to 245), four parts side by side. A library that was loaded into every
+  shell counted them (`DYLD_INSERT_LIBRARIES`). macOS does not load one into its own
+  dash, so these runs used a copy of it that was signed again. Forks vary a little
+  with the load, because what waits for the helper polls.
 
-  Most of them are those of `ork-worker` itself, which did not change. Each run ends
-  with a round that is not interrupted, so more runs add some. Most of the gain is
-  from the cheaper shell of the fixture and from the runs side by side.
+  | Part | Shell | Old time | New time | Old silence | New silence | Old forks | New forks |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `interruptions-before-updates` | bash | 243.4 s | 82.9 s | 8.7 s | 6.7 s | 12,312 | 10,894 |
+  | `interruptions-before-rest` | bash | 145.9 s | 40.5 s | 5.2 s | 2.8 s | 10,790 | 9,556 |
+  | `interruptions-after-updates` | bash | 149.0 s | 41.3 s | 9.0 s | 4.4 s | 8,681 | 7,867 |
+  | `interruptions-after-rest` | bash | 81.7 s | 28.4 s | 5.4 s | 2.5 s | 6,828 | 6,268 |
+  | `helper-interruptions-before-restart` | bash | 178.6 s | 67.5 s | 11.3 s | 5.7 s | 30,731 | 25,535 |
+  | `helper-interruptions-before-host` | bash | 195.8 s | 99.1 s | 12.3 s | 6.8 s | 26,274 | 22,099 |
+  | `helper-interruptions-after-restart` | bash | 98.6 s | 44.0 s | 6.9 s | 5.3 s | 20,384 | 17,903 |
+  | `helper-interruptions-after-host` | bash | 121.4 s | 44.0 s | 7.0 s | 4.8 s | 17,461 | 15,627 |
+  | `interruptions-before-updates` | dash | 101.3 s | 41.9 s | 3.1 s | 3.2 s | 10,383 | 9,005 |
+  | `interruptions-before-rest` | dash | 68.8 s | 28.7 s | 3.1 s | 2.3 s | 9,079 | 7,835 |
+  | `interruptions-after-updates` | dash | 82.8 s | 35.0 s | 4.3 s | 3.2 s | 7,348 | 6,536 |
+  | `interruptions-after-rest` | dash | 54.2 s | 24.6 s | 4.2 s | 2.6 s | 5,782 | 5,182 |
+  | `helper-interruptions-before-restart` | dash | 98.6 s | 54.2 s | 5.2 s | 4.8 s | 28,216 | 24,492 |
+  | `helper-interruptions-before-host` | dash | 88.8 s | 53.6 s | 5.2 s | 5.2 s | 23,987 | 20,766 |
+  | `helper-interruptions-after-restart` | dash | 76.1 s | 45.1 s | 7.4 s | 5.8 s | 18,716 | 17,080 |
+  | `helper-interruptions-after-host` | dash | 70.2 s | 42.6 s | 4.6 s | 5.8 s | 15,904 | 14,741 |
+
+  The part that failed in the night, `helper-interruptions-before-host` under bash,
+  is now the longest one. It took 99.1 of its 150 s, and its silence of 6.8 of 60 s is
+  the longest of the new ones too.
+
+  Most forks are those of `ork-worker` and the helper themselves, which did not
+  change, and each run ends with a round that is not interrupted. So there are only
+  7% to 17% fewer. Most of the gain is from the cheaper shell of the fixture and from
+  the runs side by side.
 - **Stress:** the four interruption files under that load, two at a time
   (`bun test <the four files> --parallel=2`): 16 of 16 passed, the longest check in
-  80.9 s. The load average was 181 to 268.
+  80.9 s. The load average was 181 to 268. This and the next run were before the tests
+  recorded their rounds.
 
   | File | Time |
   | --- | --- |

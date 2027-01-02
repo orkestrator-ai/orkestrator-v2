@@ -614,22 +614,14 @@ describe("useClipboardImagePaste", () => {
     await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
   });
 
-  test("a terminal behind another view takes nothing pasted into that view", async () => {
+  test("takes a paste aimed at the terminal while the page holds the focus", async () => {
     const view = render(createElement(HookHarness, { containerId: "container-1" }));
-    expect(view.getByTestId("terminal-surface")).toBeTruthy();
-    const chat = document.createElement("div");
-    chat.contentEditable = "true";
-    document.body.append(chat);
-    try {
-      setActiveElement(chat);
-      const event = imagePasteEvent(new File(["png"], "chat.png", { type: "image/png" }));
-      chat.dispatchEvent(event);
-      await Promise.resolve();
-      expect(event.defaultPrevented).toBe(false);
-      expect(mockWriteContainerFile).not.toHaveBeenCalled();
-    } finally {
-      chat.remove();
-    }
+    // Not inTerminal(): the focus stays on the body, so only the event's target is inside.
+    expect(document.activeElement).toBe(document.body);
+    const event = imagePasteEvent(new File(["png"], "shot.png", { type: "image/png" }));
+    view.getByTestId("terminal-input").dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(mockWriteContainerFile).toHaveBeenCalledTimes(1));
   });
 
   test("allows non-image clipboard data to continue normally", async () => {

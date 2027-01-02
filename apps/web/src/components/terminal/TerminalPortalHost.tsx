@@ -184,9 +184,6 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
     const isActive =
       paneLeaf !== undefined &&
       presentedPaneTabs(paneLeaf, environmentId, pendingAgentCloses).activeTabId === tabId;
-    // A shown terminal of the ACTIVE environment can hold the focus. Its pane need not be the
-    // active one: the keyboard moves focus between panes without making either active.
-    const isFocused = isActive && environmentId === activeEnvironmentId;
 
     portalElements.push(
       createPortal(
@@ -202,7 +199,6 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
             environmentId={environmentId}
             isEnvironmentVisible={environmentId === activeEnvironmentId}
             isActive={isActive}
-            isFocused={isFocused}
             isFirstTab={tabId === "default" && paneId === "default"}
             initialCommands={tab.isSetupTab ? tab.initialCommands : undefined}
             isReviewTab={tab.isReviewTab}
